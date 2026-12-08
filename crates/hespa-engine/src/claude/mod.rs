@@ -1432,6 +1432,7 @@ echo '{"type":"system","subtype":"init","model":"claude-sonnet-4-6","claude_code
             format!(
                 r#"#!/bin/sh
 echo "$@" >> "{args}"
+IFS= read -r _init_req || true
 echo '{{"type":"system","subtype":"init","model":"claude-opus-5-5","claude_code_version":"2.1.336","permissionMode":"manual","apiKeySource":"none","tools":[],"mcp_servers":[{{"name":"hespa","status":"failed","error":"ECONNREFUSED"}}],"slash_commands":[]}}'
 "#,
                 args = args_log.display(),
@@ -1530,6 +1531,7 @@ case "$*" in
     exit 1
     ;;
   *)
+    IFS= read -r _init_req || true
     echo '{{"type":"system","subtype":"init","model":"claude-opus-5-5","claude_code_version":"2.1.336","permissionMode":"manual","apiKeySource":"none","tools":[],"mcp_servers":[{{"name":"hespa","status":"connected"}}],"slash_commands":[]}}'
     ;;
 esac
