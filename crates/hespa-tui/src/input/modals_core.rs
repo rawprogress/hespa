@@ -144,7 +144,11 @@ pub(super) async fn handle_modal_key(
     match modal_snapshot {
         Modal::Onboarding { step, .. } => {
             if step == 0 {
-                if matches!(
+                if matches!(key.code, KeyCode::Char('t' | 'T')) {
+                    let next_name = state.theme.next_builtin_name();
+                    state.theme = crate::theme::Theme::resolve(next_name);
+                    state.status_banner = Some(format!("Theme: {next_name}"));
+                } else if matches!(
                     key.code,
                     KeyCode::Enter | KeyCode::Right | KeyCode::Char(' ')
                 ) && let Modal::Onboarding { step, .. } = &mut state.modal

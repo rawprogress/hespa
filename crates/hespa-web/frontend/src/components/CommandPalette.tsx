@@ -22,6 +22,7 @@ import {
   Search,
   Server,
   Settings2,
+  Sparkles,
   Sun,
   Target,
   Trash2,
@@ -39,6 +40,7 @@ export function CommandPalette() {
     setInboxOpen,
     setEvolutionOpen,
     setCreateBotOpen,
+    setOnboardingOpen,
     setEditingBot,
     deleteBot,
     setSearchOpen,
@@ -211,6 +213,13 @@ export function CommandPalette() {
               >
                 <Plus className="h-4 w-4 text-muted-foreground" />
                 New Bot
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => setOnboardingOpen(true))}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Sparkles className="h-4 w-4 text-muted-foreground" />
+                Setup &amp; Onboarding Wizard
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => openThreadModal("thread", false))}

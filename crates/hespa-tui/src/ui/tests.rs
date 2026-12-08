@@ -192,6 +192,8 @@ fn renders_two_step_guided_onboarding_flow() {
     assert!(!step1.contains("Gemini CLI"));
     assert!(step1.contains("Antigravity CLI"));
     assert!(step1.contains("● ready"));
+    assert!(step1.contains("t cycle theme"));
+    assert!(step1.contains("hespa onboard"));
     assert_clean_macos_ui(&step1);
 
     if let Modal::Onboarding { step, .. } = &mut state.modal {

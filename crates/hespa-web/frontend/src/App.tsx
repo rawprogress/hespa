@@ -6,6 +6,7 @@ import { DiffReviewDialog } from "@/components/DiffReviewDialog";
 import { EvolutionModal } from "@/components/EvolutionModal";
 import { InboxSheet } from "@/components/InboxSheet";
 import { WorkspaceModals } from "@/components/Modals";
+import { OnboardingWizard } from "@/components/OnboardingWizard";
 import { SidebarContent } from "@/components/Sidebar";
 import { Timeline } from "@/components/Timeline";
 import { Topbar } from "@/components/Topbar";
@@ -116,6 +117,7 @@ function WorkspaceShell() {
       <CommandPalette />
       <DiffReviewDialog />
       <EvolutionModal />
+      <OnboardingWizard />
       <WorkspaceModals />
     </div>
   );

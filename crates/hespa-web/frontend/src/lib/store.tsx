@@ -123,6 +123,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
     hint: "[dark | obsidian | slate | forest | light | sand]",
     desc: "Switch neutral architectural appearance theme",
   },
+  { name: "/onboard", hint: "", desc: "Open first-run setup & onboarding wizard" },
 ];
 
 export type ThemeMode = "dark" | "obsidian" | "slate" | "forest" | "light" | "sand";
@@ -182,6 +183,8 @@ export interface HespaStore {
   setPaletteOpen: (v: boolean) => void;
 
   // Modals & Confirmations
+  onboardingOpen: boolean;
+  setOnboardingOpen: (v: boolean) => void;
   createBotOpen: boolean;
   setCreateBotOpen: (v: boolean) => void;
   editingBot: Bot | null;
@@ -629,6 +632,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const onboardingCheckedRef = useRef(false);
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [editingBot, setEditingBot] = useState<Bot | null>(null);
   const [createThreadModal, setCreateThreadModal] = useState<{
@@ -1671,6 +1676,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (arg) runHistorySearch(arg, null);
           return;
         }
+        if (cmd === "/onboard" || cmd === "/setup") {
+          setOnboardingOpen(true);
+          return;
+        }
         if (cmd === "/theme") {
           const normalized = arg.trim().toLowerCase();
           const aliased =
@@ -1990,6 +1999,20 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "bots": {
           const list = (msg.bots as Bot[]) || [];
           setBots(list);
+          if (!onboardingCheckedRef.current) {
+            onboardingCheckedRef.current = true;
+            if (list.length === 0) {
+              let dismissed = false;
+              try {
+                dismissed = localStorage.getItem("hespa_onboarding_dismissed") === "1";
+              } catch {
+                dismissed = false;
+              }
+              if (!dismissed) {
+                setOnboardingOpen(true);
+              }
+            }
+          }
           for (const b of list) {
             sendFrame({ type: "list_sessions", bot_id: b.id }, { silent: true });
           }
@@ -2966,6 +2989,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setMobileSidebarOpen,
       paletteOpen,
       setPaletteOpen,
+      onboardingOpen,
+      setOnboardingOpen,
       createBotOpen,
       setCreateBotOpen,
       editingBot,
@@ -3129,6 +3154,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       inboxOpen,
       mobileSidebarOpen,
       paletteOpen,
+      onboardingOpen,
       createBotOpen,
       editingBot,
       createThreadModal,

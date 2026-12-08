@@ -109,21 +109,43 @@ Every spawned session receives an ephemeral `0o600` MCP configuration pointing a
 
 ### Install
 
-**Option A — Pre-built release binary (macOS & Linux):**
-
-Download the latest tarball and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/rawprogress/hespa/releases), verify the checksum, and place `hespa` on your `PATH`:
+**Option A — One-line installer (macOS & Linux, zero-sudo, SHA-256 verified):**
 
 ```bash
-tar -xzf hespa-v0.4.0-<target>.tar.gz
-install -m 0755 hespa /usr/local/bin/hespa
+curl -fsSL https://raw.githubusercontent.com/rawprogress/hespa/main/install.sh | sh
 ```
 
-**Option B — Build from source:**
+Automatically detects your OS/architecture, verifies `SHA256SUMS.txt` against [GitHub Releases](https://github.com/rawprogress/hespa/releases), installs `hespa` into `~/.local/bin`, and offers to launch the guided setup wizard immediately.
+
+**Option B — Container image (Podman or Docker):**
+
+```bash
+podman run -d --name hespa -p 127.0.0.1:7420:7420 -v hespa-data:/data ghcr.io/rawprogress/hespa:latest
+```
+
+**Option C — Build from source:**
 
 ```bash
 git clone https://github.com/rawprogress/hespa.git
 cd hespa
 cargo install --path crates/hespa-cli --locked
+```
+
+### Guided First-Run Onboarding & Launch
+
+On your very first `hespa` run (when no `config.toml` exists yet), Hespa launches the interactive **5-step onboarding wizard** automatically — or invoke it anytime manually:
+
+```bash
+# Run the interactive setup wizard (also aliased as `hespa setup`)
+# Detects installed CLIs, offers confirmed install/login for missing CLIs, configures
+# theme, optional Playbook media tools & Tailscale Serve, starts the daemon, and creates starter bots
+hespa onboard
+
+# Non-interactive defaults for servers / CI
+hespa onboard --yes
+
+# Launch the TUI (auto-starts local daemon; pass --no-onboard to skip first-run setup)
+hespa
 ```
 
 ### Verify Environment & Offline Demo
@@ -137,17 +159,7 @@ hespa --demo
 # (or `hespa tui --demo --no-intro`)
 ```
 
-### Launch Hespa
-
-```bash
-# Authenticate via official Claude Code login (or configure --api-key-env / --base-url per bot)
-hespa login
-
-# Launch the TUI (auto-starts the local daemon if stopped)
-hespa
-```
-
-The embedded Web PWA is available immediately at `http://127.0.0.1:7420/` (or your configured `daemon_bind` / Tailscale address).
+The embedded Web PWA is available immediately at `http://127.0.0.1:7420/` (with its own first-run setup dialog when 0 bots exist, or anytime via `⌘K → Setup & Onboarding Wizard` / `/onboard`).
 
 ---
 
@@ -158,7 +170,7 @@ The embedded Web PWA is available immediately at `http://127.0.0.1:7420/` (or yo
 Hespa honors `HESPA_CONFIG`, then `$XDG_CONFIG_HOME/hespa/config.toml`, then `~/.config/hespa/config.toml`. Read-only commands (`hespa doctor`, `hespa config`, `hespa --demo`) never write a default config file.
 
 ```toml
-theme = "neutral"                 # "neutral" (dark), "light", or path to a custom TOML theme
+theme = "neutral"                 # neutral (dark), obsidian, slate, forest, light, sand, or custom TOML path
 daemon_bind = "127.0.0.1:7420"    # or Tailscale IP for private Tailnet access
 claude_bin = "claude"
 codex_bin = "codex"
