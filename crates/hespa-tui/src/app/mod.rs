@@ -89,6 +89,7 @@ pub struct ChatCacheKey {
     pub assistant_name: String,
     pub engine_tag: &'static str,
     pub bots_empty: bool,
+    pub copied_code_block: Option<usize>,
 }
 
 /// Cached wrapped historical chat entries + extracted fenced code blocks for O(1) 60 FPS streaming.
@@ -193,6 +194,8 @@ pub struct AppState {
     pub pending_attachments: Vec<Attachment>,
     pub permission_reject: Option<PermissionRejectDraft>,
     pub mouse_capture_enabled: bool,
+    /// Recently copied fenced code block `(session_id, block_idx, tick)` for inline `[copied ✓]` feedback.
+    pub copied_code_block: Option<(Uuid, usize, u64)>,
 
     // Protocol v5 (Hespa v0.4): Goals, Loops, Kanban, Hooks, `/btw`, `/save`, `@`-ContextRef
     pub goals_by_session: HashMap<Uuid, SessionGoal>,
@@ -366,6 +369,7 @@ impl AppState {
             pending_attachments: Vec::new(),
             permission_reject: None,
             mouse_capture_enabled: true,
+            copied_code_block: None,
             goals_by_session: HashMap::new(),
             loops_by_session: HashMap::new(),
             kanban_board: DEFAULT_KANBAN_BOARD.to_owned(),
@@ -564,6 +568,17 @@ impl AppState {
         }
         let live_idx = idx.saturating_sub(cache.history_code_blocks.len());
         cache.live_code_blocks.get(live_idx).cloned()
+    }
+
+    /// Returns the recently copied code block index for the active session (valid ~2s / 60 ticks).
+    pub fn active_copied_code_block(&self) -> Option<usize> {
+        let active_sid = self.active_session_id()?;
+        let (sid, idx, copied_tick) = self.copied_code_block?;
+        if sid == active_sid && self.tick.saturating_sub(copied_tick) <= 60 {
+            Some(idx)
+        } else {
+            None
+        }
     }
 
     /// Maps a [`KanbanStatus`] onto its 5-column board column index (`0..5`).

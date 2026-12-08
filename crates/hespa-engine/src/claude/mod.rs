@@ -1250,6 +1250,7 @@ mod tests {
         std::fs::write(
             &fake_claude,
             r#"#!/bin/sh
+IFS= read -r _init_req || true
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"init_1","response":{"commands":[{"name":"compact","menuDescription":"Compact conversation","argumentHint":"[notes]"}]}}}'
 echo '{"type":"system","subtype":"init","model":"claude-sonnet-4-6","claude_code_version":"2.1.336","permissionMode":"manual","apiKeySource":"none","tools":["Bash"],"mcp_servers":[],"slash_commands":["compact","review"]}'
 "#,
