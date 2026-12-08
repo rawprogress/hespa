@@ -14,6 +14,7 @@ mod daemon_ctl;
 mod ops;
 mod service;
 
+use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -78,6 +79,10 @@ struct Cli {
     /// Skip the animated HESPA startup intro sequence (bare `hespa`).
     #[arg(long, env = "HESPA_NO_INTRO")]
     no_intro: bool,
+
+    /// Skip the automatic first-run setup wizard when no config exists yet (bare `hespa`).
+    #[arg(long, env = "HESPA_NO_ONBOARD")]
+    no_onboard: bool,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -316,8 +321,19 @@ enum Commands {
         bot: Option<String>,
     },
 
-    /// Interactive first-run onboarding wizard (engine detection, config, first bot, OS service).
-    Onboard,
+    /// Interactive first-run onboarding wizard (engine detection, install, auth, config, starter bots, OS service).
+    #[command(visible_alias = "setup")]
+    Onboard {
+        /// Accept recommended defaults non-interactively without prompting.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Skip offering to install missing engine CLIs or optional power tools.
+        #[arg(long)]
+        skip_install: bool,
+        /// Do not offer to launch the TUI after completing onboarding.
+        #[arg(long)]
+        no_launch: bool,
+    },
 
     /// Manage pending channel DM pairing codes (Telegram, Discord, Slack).
     Pairing {
@@ -384,6 +400,7 @@ async fn main() -> Result<()> {
 
     let readonly = is_readonly_command(&cli);
     let config_path = config::resolve_config_path()?;
+    let config_existed_before = config_path.exists();
     let mut cfg = if readonly {
         config::load_config_readonly(&config_path)?
     } else {
@@ -404,7 +421,7 @@ async fn main() -> Result<()> {
     if let Some(agy_bin) = cli.agy_bin {
         cfg.agy_bin = agy_bin;
     }
-    let theme_name = cli.theme.unwrap_or_else(|| cfg.theme.clone());
+    let theme_name = cli.theme.clone().unwrap_or_else(|| cfg.theme.clone());
     let json_output = cli.json;
     let default_ws_url = cfg
         .daemon_bind
@@ -415,6 +432,48 @@ async fn main() -> Result<()> {
 
     match cli.command {
         None => {
+            let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            if ops::should_auto_onboard(
+                config_existed_before,
+                cli.demo,
+                cli.no_onboard,
+                cli.url.is_some(),
+                interactive_tty,
+            ) {
+                println!(
+                    "Welcome to Hespa! First run detected — starting guided setup (pass `--no-onboard` to skip)."
+                );
+                let outcome = ops::run_onboard_wizard(
+                    &config_path,
+                    &data_dir,
+                    &bots_dir,
+                    &ws_url,
+                    &claude_bin,
+                    &cfg.agy_bin,
+                    ops::OnboardOptions {
+                        yes: false,
+                        skip_install: false,
+                        no_launch: true,
+                    },
+                )
+                .await?;
+                if let Ok(reloaded) = config::load_config_readonly(&config_path) {
+                    cfg = reloaded;
+                }
+                let active_theme = cli.theme.unwrap_or(outcome.theme);
+                return daemon_ctl::run_tui_launcher(
+                    cli.url,
+                    &data_dir,
+                    &bots_dir,
+                    &config_path,
+                    &cfg,
+                    &claude_bin,
+                    &active_theme,
+                    cli.demo,
+                    cli.no_intro,
+                )
+                .await;
+            }
             daemon_ctl::run_tui_launcher(
                 cli.url,
                 &data_dir,
@@ -564,16 +623,44 @@ async fn main() -> Result<()> {
         Some(Commands::Host { action }) => commands::run_host_command(&ws_url, action).await,
         Some(Commands::Login) => daemon_ctl::run_login(&claude_bin),
         Some(Commands::Acp { bot }) => acp::run_acp_server(&ws_url, bot).await,
-        Some(Commands::Onboard) => {
-            ops::run_onboard_wizard(
+        Some(Commands::Onboard {
+            yes,
+            skip_install,
+            no_launch,
+        }) => {
+            let outcome = ops::run_onboard_wizard(
                 &config_path,
                 &data_dir,
                 &bots_dir,
                 &ws_url,
                 &claude_bin,
                 &cfg.agy_bin,
+                ops::OnboardOptions {
+                    yes,
+                    skip_install,
+                    no_launch,
+                },
             )
-            .await
+            .await?;
+            if outcome.launch_tui {
+                if let Ok(reloaded) = config::load_config_readonly(&config_path) {
+                    cfg = reloaded;
+                }
+                let active_theme = cli.theme.unwrap_or(outcome.theme);
+                daemon_ctl::run_tui_launcher(
+                    cli.url,
+                    &data_dir,
+                    &bots_dir,
+                    &config_path,
+                    &cfg,
+                    &claude_bin,
+                    &active_theme,
+                    false,
+                    cli.no_intro,
+                )
+                .await?;
+            }
+            Ok(())
         }
         Some(Commands::Pairing { action }) => {
             ops::run_pairing_command(&ws_url, &config_path, action, json_output).await
@@ -1449,7 +1536,28 @@ mod tests {
         ));
 
         let onboard = Cli::try_parse_from(["hespa", "onboard"])?;
-        assert!(matches!(onboard.command, Some(Commands::Onboard)));
+        assert!(matches!(
+            onboard.command,
+            Some(Commands::Onboard {
+                yes: false,
+                skip_install: false,
+                no_launch: false,
+            })
+        ));
+
+        let setup_alias =
+            Cli::try_parse_from(["hespa", "setup", "--yes", "--skip-install", "--no-launch"])?;
+        assert!(matches!(
+            setup_alias.command,
+            Some(Commands::Onboard {
+                yes: true,
+                skip_install: true,
+                no_launch: true,
+            })
+        ));
+
+        let bare_no_onboard = Cli::try_parse_from(["hespa", "--no-onboard"])?;
+        assert!(bare_no_onboard.no_onboard);
 
         let pair_list = Cli::try_parse_from(["hespa", "pairing", "list"])?;
         assert!(matches!(

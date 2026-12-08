@@ -1,0 +1,217 @@
+#!/usr/bin/env sh
+# Hespa One-Line Installer (macOS & Linux, zero-sudo by default)
+#
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/rawprogress/hespa/main/install.sh | sh
+#
+# Options (pass via `sh -s -- [options]`):
+#   --version <tag>   Install a specific release tag (e.g. v0.4.0; default: latest)
+#   --dir <path>      Install directory (default: $HESPA_INSTALL_DIR or ~/.local/bin)
+#   --no-onboard      Skip launching `hespa onboard` after installation
+#   --yes             Non-interactive mode (accept defaults, skip prompts)
+#   -h, --help        Show this help message
+
+set -eu
+
+REPO="${HESPA_REPO:-rawprogress/hespa}"
+VERSION="${HESPA_VERSION:-latest}"
+INSTALL_DIR="${HESPA_INSTALL_DIR:-$HOME/.local/bin}"
+RUN_ONBOARD=1
+NON_INTERACTIVE=0
+
+say()  { printf '\033[1;34m[hespa]\033[0m %s\n' "$*"; }
+ok()   { printf '\033[1;32m[ok]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[warn]\033[0m %s\n' "$*"; }
+die()  { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Hespa Installer — single-binary Rust agent harness
+
+Usage:
+  curl -fsSL https://raw.githubusercontent.com/rawprogress/hespa/main/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/rawprogress/hespa/main/install.sh | sh -s -- [options]
+
+Options:
+  --version <tag>   Release tag to install (e.g. v0.4.0). Defaults to latest.
+  --dir <path>      Target directory for the `hespa` binary (default: ~/.local/bin).
+  --no-onboard      Do not offer or launch `hespa onboard` after install.
+  --yes             Non-interactive mode (do not prompt on /dev/tty).
+  -h, --help        Print this help.
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --version)
+      [ "$#" -ge 2 ] || die "--version requires an argument"
+      VERSION="$2"
+      shift 2
+      ;;
+    --dir)
+      [ "$#" -ge 2 ] || die "--dir requires an argument"
+      INSTALL_DIR="$2"
+      shift 2
+      ;;
+    --no-onboard)
+      RUN_ONBOARD=0
+      shift
+      ;;
+    --yes|-y)
+      NON_INTERACTIVE=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "Unknown option: $1 (try --help)"
+      ;;
+  esac
+done
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "Required command '$1' not found on PATH."
+}
+
+detect_target() {
+  os="$(uname -s)"
+  arch="$(uname -m)"
+  case "$os" in
+    Darwin)
+      case "$arch" in
+        arm64|aarch64) echo "aarch64-apple-darwin" ;;
+        x86_64|amd64)  echo "x86_64-apple-darwin" ;;
+        *) die "Unsupported macOS architecture: $arch" ;;
+      esac
+      ;;
+    Linux)
+      case "$arch" in
+        x86_64|amd64) echo "x86_64-unknown-linux-gnu" ;;
+        *) die "Unsupported Linux architecture for pre-built binary: $arch (build from source with: cargo install --git https://github.com/${REPO}.git hespa-cli)" ;;
+      esac
+      ;;
+    *)
+      die "Unsupported operating system: $os (Hespa supports macOS and Linux)"
+      ;;
+  esac
+}
+
+resolve_latest_version() {
+  # Resolve tag via HTTP redirect (avoids GitHub REST API rate limits).
+  effective_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+  tag="$(printf '%s' "$effective_url" | sed -n 's|.*/releases/tag/\([^/?#]*\).*|\1|p')"
+  if [ -n "$tag" ]; then
+    printf '%s' "$tag"
+    return 0
+  fi
+  return 1
+}
+
+verify_checksum() {
+  archive_path="$1"
+  archive_name="$2"
+  sums_path="$3"
+
+  expected="$(awk -v name="$archive_name" '$2 == name || $2 == "*"name { print $1; exit }' "$sums_path")"
+  if [ -z "$expected" ]; then
+    die "Checksum entry for ${archive_name} not found in SHA256SUMS.txt"
+  fi
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual="$(sha256sum "$archive_path" | awk '{ print $1 }')"
+  elif command -v shasum >/dev/null 2>&1; then
+    actual="$(shasum -a 256 "$archive_path" | awk '{ print $1 }')"
+  else
+    die "Neither 'sha256sum' nor 'shasum' is available to verify download integrity."
+  fi
+
+  if [ "$actual" != "$expected" ]; then
+    die "SHA-256 verification failed for ${archive_name} (expected ${expected}, got ${actual})"
+  fi
+  ok "SHA-256 checksum verified (${actual})."
+}
+
+main() {
+  need_cmd curl
+  need_cmd tar
+
+  target="$(detect_target)"
+  say "Detected platform target: ${target}"
+
+  if [ "$VERSION" = "latest" ]; then
+    say "Resolving latest release from github.com/${REPO}..."
+    if ! VERSION="$(resolve_latest_version)"; then
+      die "No published GitHub Release found yet for ${REPO}. You can build from source with: cargo install --git https://github.com/${REPO}.git hespa-cli --locked"
+    fi
+  fi
+
+  case "$VERSION" in
+    v*) ;;
+    *)  VERSION="v${VERSION}" ;;
+  esac
+
+  archive_name="hespa-${VERSION}-${target}.tar.gz"
+  base_url="https://github.com/${REPO}/releases/download/${VERSION}"
+
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/hespa-install.XXXXXX")"
+  trap 'rm -rf "$tmp_dir"' EXIT INT TERM
+
+  say "Downloading ${archive_name}..."
+  curl -fsSL "${base_url}/${archive_name}" -o "${tmp_dir}/${archive_name}" \
+    || die "Failed to download ${base_url}/${archive_name}"
+
+  say "Downloading SHA256SUMS.txt..."
+  curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${tmp_dir}/SHA256SUMS.txt" \
+    || die "Failed to download ${base_url}/SHA256SUMS.txt"
+
+  verify_checksum "${tmp_dir}/${archive_name}" "${archive_name}" "${tmp_dir}/SHA256SUMS.txt"
+
+  mkdir -p "${tmp_dir}/extract" "$INSTALL_DIR"
+  tar -xzf "${tmp_dir}/${archive_name}" -C "${tmp_dir}/extract"
+  [ -f "${tmp_dir}/extract/hespa" ] || die "Release archive did not contain the 'hespa' binary."
+
+  # Atomic replace so an existing running binary is never corrupted.
+  cp "${tmp_dir}/extract/hespa" "${INSTALL_DIR}/.hespa.tmp.$$"
+  chmod 0755 "${INSTALL_DIR}/.hespa.tmp.$$"
+  mv -f "${INSTALL_DIR}/.hespa.tmp.$$" "${INSTALL_DIR}/hespa"
+
+  ok "Installed Hespa ${VERSION} to ${INSTALL_DIR}/hespa"
+
+  case ":${PATH}:" in
+    *":${INSTALL_DIR}:"*) ;;
+    *)
+      shell_rc="$HOME/.profile"
+      case "${SHELL:-}" in
+        */zsh)  shell_rc="$HOME/.zshrc" ;;
+        */bash) shell_rc="$HOME/.bashrc" ;;
+      esac
+      warn "${INSTALL_DIR} is not currently on your PATH."
+      printf '  Add it permanently:\n    echo '\''export PATH="%s:$PATH"'\'' >> %s\n' "$INSTALL_DIR" "$shell_rc"
+      printf '  Or for this session:\n    export PATH="%s:$PATH"\n\n' "$INSTALL_DIR"
+      ;;
+  esac
+
+  if [ "$RUN_ONBOARD" -eq 1 ]; then
+    if [ "$NON_INTERACTIVE" -eq 1 ]; then
+      say "Running non-interactive onboarding..."
+      "${INSTALL_DIR}/hespa" onboard --yes || true
+    elif [ -r /dev/tty ]; then
+      printf '\nLaunch the interactive Hespa onboarding wizard now? [Y/n]: ' > /dev/tty
+      read -r answer < /dev/tty || answer="n"
+      case "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" in
+        ""|y|yes)
+          exec "${INSTALL_DIR}/hespa" onboard < /dev/tty
+          ;;
+        *)
+          say "Skipped onboarding. Run '${INSTALL_DIR}/hespa onboard' anytime to configure Hespa."
+          ;;
+      esac
+    else
+      say "Next step: run '${INSTALL_DIR}/hespa onboard' to configure your CLIs and launch Hespa."
+    fi
+  fi
+}
+
+main "$@"

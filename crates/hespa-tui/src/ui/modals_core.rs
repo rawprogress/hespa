@@ -77,7 +77,7 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             ..
         } => {
             if *step == 0 {
-                let popup = centered_rect(62, 15, area);
+                let popup = centered_rect(72, 19, area);
                 state.last_floating_modal_rect.set(popup);
                 frame.render_widget(Clear, popup);
                 let block = modal_block(" Onboarding ", t);
@@ -88,7 +88,7 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                     Line::from(""),
                     Line::from(vec![
                         Span::styled(
-                            "  Step 1 of 2 · Engines",
+                            "  Step 1 of 2 · Engines & Theme",
                             Style::default().fg(t.text).add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
@@ -104,21 +104,32 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 ];
                 for eng in &engines {
                     let (badge, badge_color) = if eng.available {
-                        ("● ready", t.success)
+                        ("● ready  ", t.success)
                     } else {
                         ("○ missing", t.text_muted)
                     };
-                    let ver = match (eng.version.as_deref(), eng.models.len()) {
-                        (Some(v), n) if eng.available && n > 0 => {
-                            let noun = if n == 1 { "model" } else { "models" };
-                            format!("  {v} ({n} {noun})")
+                    let detail = if eng.available {
+                        match (eng.version.as_deref(), eng.models.len()) {
+                            (Some(v), n) if n > 0 => {
+                                let noun = if n == 1 { "model" } else { "models" };
+                                format!("  {v} ({n} {noun})")
+                            }
+                            (Some(v), _) => format!("  {v}"),
+                            (None, n) if n > 0 => {
+                                let noun = if n == 1 { "model" } else { "models" };
+                                format!("  ({n} {noun})")
+                            }
+                            (None, _) => String::new(),
                         }
-                        (Some(v), _) => format!("  {v}"),
-                        (None, n) if eng.available && n > 0 => {
-                            let noun = if n == 1 { "model" } else { "models" };
-                            format!("  ({n} {noun})")
+                    } else {
+                        match eng.engine {
+                            EngineKind::ClaudeCode => {
+                                "  curl -fsSL https://claude.ai/install.sh | bash".to_owned()
+                            }
+                            EngineKind::Codex => "  npm install -g @openai/codex".to_owned(),
+                            EngineKind::Antigravity => "  install `agy` on PATH".to_owned(),
+                            EngineKind::Gemini => "  npm install -g @google/gemini-cli".to_owned(),
                         }
-                        (None, _) => String::new(),
                     };
                     lines.push(Line::from(vec![
                         Span::styled(
@@ -126,11 +137,27 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                             Style::default().fg(t.text),
                         ),
                         Span::styled(badge, Style::default().fg(badge_color)),
-                        Span::styled(ver, Style::default().fg(t.text_muted)),
+                        Span::styled(truncate(&detail, 44), Style::default().fg(t.text_muted)),
                     ]));
                 }
                 lines.push(Line::from(""));
-                lines.push(modal_hint("Enter continue   Esc skip", t));
+                lines.push(Line::from(vec![
+                    Span::styled("  Theme       : ", Style::default().fg(t.text_muted)),
+                    Span::styled(
+                        t.name.clone(),
+                        Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        "   (press `t` to cycle 6 themes)",
+                        Style::default().fg(t.text_muted),
+                    ),
+                ]));
+                lines.push(Line::from(Span::styled(
+                    "  Tip         : Run `hespa onboard` in your shell to auto-install CLIs.",
+                    Style::default().fg(t.text_muted),
+                )));
+                lines.push(Line::from(""));
+                lines.push(modal_hint("Enter continue   t cycle theme   Esc skip", t));
                 frame.render_widget(Paragraph::new(lines).block(block), popup);
             } else {
                 let popup = centered_rect(66, 16, area);
