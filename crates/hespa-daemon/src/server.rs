@@ -185,10 +185,9 @@ fn parse_origin(raw: &str) -> Option<(String, Option<u16>, u16)> {
     let trimmed = raw.trim();
     let (default_port, authority) = if let Some(rest) = trimmed.strip_prefix("http://") {
         (80u16, rest)
-    } else if let Some(rest) = trimmed.strip_prefix("https://") {
-        (443u16, rest)
     } else {
-        return None;
+        let rest = trimmed.strip_prefix("https://")?;
+        (443u16, rest)
     };
     let (host, port) = parse_authority(authority, Some(default_port))?;
     Some((host, port, default_port))

@@ -248,10 +248,9 @@ pub fn parse_duration_token(tok: &str) -> Option<u64> {
         (s, 60u64)
     } else if let Some(s) = lower.strip_suffix('h') {
         (s, 3_600u64)
-    } else if let Some(s) = lower.strip_suffix('d') {
-        (s, 86_400u64)
     } else {
-        return None;
+        let s = lower.strip_suffix('d')?;
+        (s, 86_400u64)
     };
     let n = num_str.parse::<u64>().ok()?;
     (n > 0).then(|| n.saturating_mul(mult))

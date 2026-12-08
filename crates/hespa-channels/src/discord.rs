@@ -4119,7 +4119,7 @@ mod tests {
                 "guild_id": "777777777777777777",
                 "author": {
                     "id": "555555555555555555",
-                    "username": "eduard",
+                    "username": "alice",
                     "bot": false
                 },
                 "content": "@coder: inspect the latest failure"
@@ -4469,7 +4469,7 @@ mod tests {
                 guild_id: None,
                 author: DiscordAuthor {
                     id: "u2".to_owned(),
-                    username: Some("eduard".to_owned()),
+                    username: Some("alice".to_owned()),
                     bot: Some(false),
                 },
                 content: "@coder run tests".to_owned(),
@@ -4523,7 +4523,7 @@ mod tests {
                 guild_id: None,
                 author: DiscordAuthor {
                     id: "u2".to_owned(),
-                    username: Some("eduard".to_owned()),
+                    username: Some("alice".to_owned()),
                     bot: Some(false),
                 },
                 content: "/thread @coder Sprint review".to_owned(),
@@ -4544,7 +4544,7 @@ mod tests {
                 guild_id: None,
                 author: DiscordAuthor {
                     id: "u2".to_owned(),
-                    username: Some("eduard".to_owned()),
+                    username: Some("alice".to_owned()),
                     bot: Some(false),
                 },
                 content: "/bots".to_owned(),
@@ -4632,7 +4632,7 @@ mod tests {
             guild_id: Some("guild-1".to_owned()),
             author: DiscordAuthor {
                 id: "u2".to_owned(),
-                username: Some("eduard".to_owned()),
+                username: Some("alice".to_owned()),
                 bot: Some(false),
             },
             content: content.to_owned(),
@@ -4871,7 +4871,7 @@ mod tests {
             guild_id: None,
             author: DiscordAuthor {
                 id: "u2".to_owned(),
-                username: Some("eduard".to_owned()),
+                username: Some("alice".to_owned()),
                 bot: Some(false),
             },
             content: content.to_owned(),
@@ -5128,7 +5128,7 @@ mod tests {
             "d": {
                 "id": "999111",
                 "channel_id": "111111111111111111",
-                "author": { "id": "555", "username": "eduard", "bot": false },
+                "author": { "id": "555", "username": "alice", "bot": false },
                 "content": "",
                 "attachments": [
                     {
@@ -5211,7 +5211,7 @@ mod tests {
                 guild_id: None,
                 author: DiscordAuthor {
                     id: "u2".to_owned(),
-                    username: Some("eduard".to_owned()),
+                    username: Some("alice".to_owned()),
                     bot: Some(false),
                 },
                 content: String::new(),

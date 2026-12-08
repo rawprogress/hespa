@@ -497,10 +497,9 @@ fn parse_metadata_kv(trimmed: &str) -> Option<(&'static str, &str)> {
         ("skill-level", r)
     } else if let Some(r) = strip_prefix_ci(candidate, "stack") {
         ("stack", r)
-    } else if let Some(r) = strip_prefix_ci(candidate, "tags") {
-        ("tags", r)
     } else {
-        return None;
+        let r = strip_prefix_ci(candidate, "tags")?;
+        ("tags", r)
     };
 
     // Allow optional closing emphasis either before or after the colon:

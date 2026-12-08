@@ -1022,7 +1022,7 @@ mod tests {
         let a = mem
             .remember(&RememberFactSpec {
                 bot_id: None,
-                subject: "eddie".to_owned(),
+                subject: "alice".to_owned(),
                 predicate: "prefers_style".to_owned(),
                 object: "concise".to_owned(),
                 valid_from: None,
@@ -1037,7 +1037,7 @@ mod tests {
         let dup = mem
             .remember(&RememberFactSpec {
                 bot_id: None,
-                subject: "eddie".to_owned(),
+                subject: "alice".to_owned(),
                 predicate: "prefers_style".to_owned(),
                 object: "CONCISE".to_owned(),
                 valid_from: None,
