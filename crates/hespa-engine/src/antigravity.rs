@@ -230,10 +230,7 @@ fn is_valid_agy_model_id(token: &str) -> bool {
     let has_id_marker = token
         .chars()
         .any(|c| c.is_ascii_digit() || matches!(c, '-' | '.' | '_'));
-    if has_upper && !has_id_marker {
-        return false;
-    }
-    true
+    !has_upper || has_id_marker
 }
 
 /// Parses raw stdout/stderr from `agy models`, stripping ANSI escapes and terminal
