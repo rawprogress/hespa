@@ -746,11 +746,17 @@ pub(super) fn copy_code_block_by_idx(idx: usize, state: &mut AppState) {
         return;
     };
     copy_to_clipboard(&code);
-    state.status_banner = Some("Copied code block".to_owned());
+    if let Some(sid) = state.active_session_id() {
+        state.copied_code_block = Some((sid, idx, state.tick));
+    }
+    state.status_banner = Some(format!(
+        "Copied code block ({} chars)",
+        code.chars().count()
+    ));
 }
 
 /// Copies `text` to the system clipboard using native tools (`pbcopy`, `wl-copy`, `xclip`)
-/// with an OSC 52 terminal escape fallback. Never panics.
+/// with an OSC 52 terminal escape fallback (also emitted over SSH so remote terminals sync).
 fn copy_to_clipboard(text: &str) {
     let copied = if cfg!(target_os = "macos") {
         pipe_to_command("pbcopy", &[], text)
@@ -760,7 +766,7 @@ fn copy_to_clipboard(text: &str) {
             || pipe_to_command("xsel", &["--clipboard", "--input"], text)
     };
 
-    if !copied {
+    if !copied || std::env::var_os("SSH_TTY").is_some() {
         let encoded = base64_encode(text.as_bytes());
         let mut stdout = io::stdout();
         let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");

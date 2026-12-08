@@ -67,11 +67,21 @@ pub fn render_markdown_with_width(
 }
 
 /// Renders Markdown into styled Ratatui lines tagged with fenced code block indices
-/// (on clickable `[copy]` headers) and returns all extracted code block contents.
+/// (on clickable `[copy]` headers and code rows) and returns all extracted code block contents.
 pub fn render_markdown_rich(
     input: &str,
     theme: &Theme,
     max_width: Option<usize>,
+) -> RenderedMarkdown {
+    render_markdown_rich_with_copied(input, theme, max_width, None)
+}
+
+/// Renders Markdown into styled Ratatui lines, highlighting `copied_block_idx` as `[copied ✓]`.
+pub fn render_markdown_rich_with_copied(
+    input: &str,
+    theme: &Theme,
+    max_width: Option<usize>,
+    copied_block_idx: Option<usize>,
 ) -> RenderedMarkdown {
     let parser = Parser::new_ext(
         input,
@@ -345,11 +355,41 @@ pub fn render_markdown_rich(
                 } else {
                     None
                 };
+                let is_copied = block_tag.is_some() && block_tag == copied_block_idx;
 
-                let mut header_spans = vec![
-                    Span::styled("    ", Style::default().bg(theme.bg)),
-                    Span::styled("╭─ ", Style::default().fg(theme.border).bg(theme.code_bg)),
-                ];
+                // Responsive card width: fits longest code line cleanly inside viewport
+                // (4-col left gutter + 2-col right margin) so borders & background align flush.
+                let max_box_width = max_width.map(|w| w.saturating_sub(6)).unwrap_or(76).max(28);
+                let longest_code_line = code_buffer
+                    .lines()
+                    .map(UnicodeWidthStr::width)
+                    .max()
+                    .unwrap_or(0);
+                let lang_pill_w = if code_lang_label.is_empty() {
+                    0
+                } else {
+                    UnicodeWidthStr::width(code_lang_label.as_str()) + 3
+                };
+                let copy_label = if is_copied {
+                    " [copied ✓] "
+                } else {
+                    " [copy] "
+                };
+                let copy_pill_w = if block_tag.is_some() {
+                    UnicodeWidthStr::width(copy_label)
+                } else {
+                    0
+                };
+                let min_hdr_w = 3 + lang_pill_w + copy_pill_w + 4;
+                let box_width = (longest_code_line + 4)
+                    .max(min_hdr_w)
+                    .max(40)
+                    .min(max_box_width);
+                let border_style = Style::default().fg(theme.border_focus).bg(theme.code_bg);
+                let gutter_span = || Span::styled("    ", Style::default().bg(theme.bg));
+
+                let mut header_spans = vec![gutter_span(), Span::styled("╭─ ", border_style)];
+                let mut used_w = 3usize;
                 if !code_lang_label.is_empty() {
                     header_spans.push(Span::styled(
                         format!(" {code_lang_label} "),
@@ -358,54 +398,79 @@ pub fn render_markdown_rich(
                             .bg(theme.surface_elevated)
                             .add_modifier(Modifier::BOLD),
                     ));
-                    header_spans.push(Span::styled(
-                        " ────────────── ",
-                        Style::default().fg(theme.border).bg(theme.code_bg),
-                    ));
-                } else {
-                    header_spans.push(Span::styled(
-                        "──────────────────── ",
-                        Style::default().fg(theme.border).bg(theme.code_bg),
-                    ));
+                    header_spans.push(Span::styled(" ", border_style));
+                    used_w += lang_pill_w;
                 }
+                let right_tail_w = if block_tag.is_some() {
+                    copy_pill_w + 3
+                } else {
+                    1
+                };
+                let dash_count = box_width.saturating_sub(used_w + right_tail_w).max(1);
+                header_spans.push(Span::styled("─".repeat(dash_count), border_style));
                 if block_tag.is_some() {
-                    header_spans.push(Span::styled(
-                        " [copy] ",
+                    header_spans.push(Span::styled(" ", border_style));
+                    let pill_style = if is_copied {
                         Style::default()
-                            .fg(theme.text_muted)
+                            .fg(theme.bg)
+                            .bg(theme.success)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                            .fg(theme.text)
                             .bg(theme.surface_elevated)
-                            .add_modifier(Modifier::BOLD),
-                    ));
+                            .add_modifier(Modifier::BOLD)
+                    };
+                    header_spans.push(Span::styled(copy_label.to_owned(), pill_style));
+                    header_spans.push(Span::styled("─╮", border_style));
+                } else {
+                    header_spans.push(Span::styled("╮", border_style));
                 }
                 lines.push((
-                    Line::from(header_spans).style(Style::default().bg(theme.code_bg)),
+                    Line::from(header_spans).style(Style::default().bg(theme.bg)),
                     block_tag,
                 ));
 
-                for code_line in code_buffer.lines() {
-                    let mut spans = vec![
-                        Span::styled("    ", Style::default().bg(theme.bg)),
-                        Span::styled(
-                            "│ ",
-                            Style::default().fg(theme.border_focus).bg(theme.code_bg),
-                        ),
-                    ];
-                    spans.extend(highlight_code_line(code_line, code_lang, theme));
-                    lines.push((
-                        Line::from(spans).style(Style::default().bg(theme.code_bg)),
-                        None,
-                    ));
+                // Wrap & pad every code row cleanly inside `box_width` so long lines never
+                // escape the card and every row is clickable to copy the fenced block.
+                let inner_code_w = box_width.saturating_sub(3).max(8);
+                let raw_code_lines: Vec<&str> = if code_buffer.is_empty() {
+                    vec![""]
+                } else {
+                    code_buffer.lines().collect()
+                };
+                for code_line in raw_code_lines {
+                    let highlighted = highlight_code_line(code_line, code_lang, theme);
+                    let wrapped_chunks = wrap_styled_spans_hard(highlighted, inner_code_w);
+                    for chunk in wrapped_chunks {
+                        let chunk_w: usize = chunk
+                            .iter()
+                            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+                            .sum();
+                        let pad = box_width.saturating_sub(2 + chunk_w);
+                        let mut spans = vec![gutter_span(), Span::styled("│ ", border_style)];
+                        spans.extend(chunk);
+                        if pad > 0 {
+                            spans.push(Span::styled(
+                                " ".repeat(pad),
+                                Style::default().bg(theme.code_bg),
+                            ));
+                        }
+                        lines.push((
+                            Line::from(spans).style(Style::default().bg(theme.bg)),
+                            block_tag,
+                        ));
+                    }
                 }
+
+                let bottom_dashes = "─".repeat(box_width.saturating_sub(2).max(1));
                 lines.push((
                     Line::from(vec![
-                        Span::styled("    ", Style::default().bg(theme.bg)),
-                        Span::styled(
-                            "╰────────────────────────────────",
-                            Style::default().fg(theme.border).bg(theme.code_bg),
-                        ),
+                        gutter_span(),
+                        Span::styled(format!("╰{bottom_dashes}╯"), border_style),
                     ])
-                    .style(Style::default().bg(theme.code_bg)),
-                    None,
+                    .style(Style::default().bg(theme.bg)),
+                    block_tag,
                 ));
                 code_buffer.clear();
                 code_lang_label.clear();
@@ -627,6 +692,37 @@ fn fit_cell_width(cell: &str, target_w: usize) -> String {
 }
 
 /// Lightweight per-line syntax highlighter for Rust, TS/JS, Python, Bash, JSON, TOML.
+fn wrap_styled_spans_hard(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Vec<Span<'static>>> {
+    let limit = max_w.max(1);
+    let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
+    let mut cur_row: Vec<Span<'static>> = Vec::new();
+    let mut cur_w = 0usize;
+
+    for span in spans {
+        let style = span.style;
+        let mut buf = String::new();
+        for ch in span.content.chars() {
+            let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if cur_w > 0 && cur_w + cw > limit {
+                if !buf.is_empty() {
+                    cur_row.push(Span::styled(std::mem::take(&mut buf), style));
+                }
+                rows.push(std::mem::take(&mut cur_row));
+                cur_w = 0;
+            }
+            buf.push(ch);
+            cur_w += cw;
+        }
+        if !buf.is_empty() {
+            cur_row.push(Span::styled(buf, style));
+        }
+    }
+    if !cur_row.is_empty() || rows.is_empty() {
+        rows.push(cur_row);
+    }
+    rows
+}
+
 fn highlight_code_line(line: &str, lang: CodeLang, theme: &Theme) -> Vec<Span<'static>> {
     let base = Style::default().fg(theme.text).bg(theme.code_bg);
     if line.is_empty() {
@@ -1410,7 +1506,7 @@ pub fn ping() -> &'static str {
             }
         }
 
-        // Verify fenced code body lines have full-width `code_bg`.
+        // Verify fenced code body lines paint `code_bg` across the entire card width.
         let code_body = rich
             .lines
             .iter()
@@ -1422,6 +1518,55 @@ pub fn ping() -> &'static str {
                     .contains("pub fn ping")
             })
             .expect("code body line");
-        assert_eq!(code_body.0.style.bg, Some(theme.code_bg));
+        assert!(
+            code_body
+                .0
+                .spans
+                .iter()
+                .skip(1)
+                .all(|s| s.style.bg == Some(theme.code_bg))
+        );
+        assert_eq!(code_body.1, Some(0));
+    }
+
+    #[test]
+    fn fenced_code_card_aligns_borders_with_long_lines_and_shows_copied_feedback() {
+        let theme = Theme::neutral();
+        let md = "```\nssh prod-host-01 'grep ^API_SERVER_KEY= /srv/app/service/.env'\n```";
+        let rich = render_markdown_rich_with_copied(md, &theme, Some(90), None);
+        let card_rows: Vec<(&Line<'static>, Option<usize>)> = rich
+            .lines
+            .iter()
+            .filter(|(_, tag)| *tag == Some(0))
+            .map(|(l, tag)| (l, *tag))
+            .collect();
+        // Header + at least 1 code row + footer are ALL clickable (`Some(0)`).
+        assert!(card_rows.len() >= 3);
+        let widths: Vec<usize> = card_rows
+            .iter()
+            .map(|(l, _)| {
+                l.spans
+                    .iter()
+                    .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+                    .sum()
+            })
+            .collect();
+        // Every row of the code card has identical width and fits within viewport width 90.
+        assert!(widths.iter().all(|&w| w == widths[0] && w <= 90));
+
+        // When copied, header flips cleanly from `[copy]` to `[copied ✓]`.
+        let copied = render_markdown_rich_with_copied(md, &theme, Some(90), Some(0));
+        let hdr_text: String = copied
+            .lines
+            .iter()
+            .find(|(_, tag)| *tag == Some(0))
+            .expect("header row")
+            .0
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(hdr_text.contains("[copied ✓]"));
+        assert!(!hdr_text.contains("[copy]"));
     }
 }

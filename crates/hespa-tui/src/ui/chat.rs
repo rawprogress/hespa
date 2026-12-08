@@ -15,7 +15,7 @@ use super::widgets::fill_surface;
 use super::{SPINNER_FRAMES, attachment_label, summarize_tool_input};
 use crate::app::{AppState, ChatCacheKey, ChatRowTarget, EmptyChatAction, Focus, format_file_size};
 use crate::fx::apply_shimmer_band;
-use crate::markdown::{render_markdown_rich, wrap_lines_with_tag};
+use crate::markdown::{render_markdown_rich_with_copied, wrap_lines_with_tag};
 
 /// Builds logical (unwrapped) chat transcript lines for the active session.
 pub fn build_chat_lines(state: &AppState) -> Vec<Line<'static>> {
@@ -408,7 +408,11 @@ fn build_history_entries(
                     entries.push((Line::from(hdr), None));
                     entries.push((Line::from(""), None));
                     let base_idx = code_blocks.len();
-                    let rendered = render_markdown_rich(text, t, wrap_width);
+                    let copied_local = state
+                        .active_copied_code_block()
+                        .and_then(|g| g.checked_sub(base_idx));
+                    let rendered =
+                        render_markdown_rich_with_copied(text, t, wrap_width, copied_local);
                     code_blocks.extend(rendered.code_blocks);
                     for (md_line, block_local_idx) in rendered.lines {
                         let target =
@@ -656,7 +660,10 @@ fn build_live_tail_entries(
             None,
         ));
         entries.push((Line::from(""), None));
-        let rendered = render_markdown_rich(stream, t, wrap_width);
+        let copied_local = state
+            .active_copied_code_block()
+            .and_then(|g| g.checked_sub(code_block_offset));
+        let rendered = render_markdown_rich_with_copied(stream, t, wrap_width, copied_local);
         code_blocks = rendered.code_blocks;
         let mut md_lines: Vec<(Line<'static>, Option<ChatRowTarget>)> = rendered
             .lines
@@ -769,6 +776,7 @@ fn build_chat_cache_key(state: &AppState, wrap_width: usize) -> ChatCacheKey {
         assistant_name,
         engine_tag,
         bots_empty: state.bots.is_empty(),
+        copied_code_block: state.active_copied_code_block(),
     }
 }
 
