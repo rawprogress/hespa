@@ -1,0 +1,22 @@
+# Build artifacts & local caches
+target/
+dist/
+crates/hespa-web/frontend/node_modules/
+crates/hespa-web/frontend/.vite/
+
+# VCS & local editor state
+.git/
+.github/
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Local secrets & runtime data
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+*.log

@@ -1,0 +1,2542 @@
+//! CLI subcommand definitions and WebSocket handlers for bots, messaging, search,
+//! jobs, inbox, knowledge, cognitive memory, War-Rooms, audit trail, quota,
+//! skill/MCP library, and Tailscale remote hosts.
+
+use std::fs;
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use clap::{Subcommand, ValueEnum};
+use hespa_proto::{
+    Attachment, AuthMode, ClientFrame, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec,
+    EngineKind, EpistemicState, EventPayload, InboxMode, JobAction as ProtoJobAction, JobDelivery,
+    JobKind, JobRun, JobRunOutcome, JobTarget, LibraryItemKind, PermissionBehavior, PermissionMode,
+    QuotaPolicy, ReasoningEffort, RememberFactSpec, SandboxMode, ServerFrame, SessionKind,
+    UpdateBotSpec, UpdateJobSpec,
+};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::client::{
+    connect_and_hello, find_bot_by_name, find_bot_by_name_or_id, recv_frame, send_frame,
+};
+
+#[derive(Debug, Subcommand)]
+pub enum BotAction {
+    List,
+    Create {
+        name: String,
+
+        #[arg(long, value_enum, default_value_t = CliEngineKind::Claude)]
+        engine: CliEngineKind,
+
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+
+        #[arg(long, default_value = "")]
+        persona: String,
+
+        #[arg(long)]
+        model: Option<String>,
+
+        /// Reasoning effort (`default`, `low`, `medium`, `high`, `xhigh`, `max`).
+        #[arg(long, default_value = "default")]
+        effort: String,
+
+        #[arg(long, value_enum, default_value_t = CliPermissionMode::Bypass)]
+        permissions: CliPermissionMode,
+
+        /// Optional env var holding an API key (defaults to subscription login).
+        #[arg(long)]
+        api_key_env: Option<String>,
+
+        /// Optional custom OpenAI/Anthropic-compatible endpoint base URL (used with `--api-key-env`).
+        #[arg(long)]
+        base_url: Option<String>,
+    },
+    /// Update an existing bot's engine, model, effort, permission mode, or persona.
+    Update {
+        name: String,
+
+        #[arg(long, value_enum)]
+        engine: Option<CliEngineKind>,
+
+        /// Model name, or `default`/`none` to clear the override.
+        #[arg(long)]
+        model: Option<String>,
+
+        /// Reasoning effort (`default`, `low`, `medium`, `high`, `xhigh`, `max`).
+        #[arg(long)]
+        effort: Option<String>,
+
+        #[arg(long, value_enum)]
+        permissions: Option<CliPermissionMode>,
+
+        #[arg(long)]
+        persona: Option<String>,
+    },
+    Delete {
+        name: String,
+    },
+    /// Configure fail-closed Docker/Podman container sandboxing for a bot.
+    Sandbox {
+        /// Bot name or UUID.
+        bot: String,
+
+        /// Sandbox backend (`off`, `docker`, or `podman`).
+        #[arg(value_enum)]
+        mode: CliSandboxMode,
+
+        /// Optional container image override (e.g. `hespa-sandbox:latest`).
+        #[arg(long)]
+        image: Option<String>,
+
+        /// Disable outbound container networking (`--network none`).
+        #[arg(long)]
+        network_none: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SessionAction {
+    /// List sessions (Main + sub-threads) for a bot.
+    List {
+        /// Bot name or UUID.
+        bot: String,
+    },
+    /// Open a new sub-thread session (optionally in an isolated Git worktree).
+    Create {
+        /// Bot name or UUID.
+        bot: String,
+
+        /// Thread title.
+        title: String,
+
+        /// Allocate an isolated Git worktree for the thread.
+        #[arg(long)]
+        worktree: bool,
+    },
+    /// Fork an existing session into a new thread.
+    Fork { session_id: Uuid, title: String },
+    /// Interrupt an active turn running in a session.
+    Interrupt { session_id: Uuid },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InboxAction {
+    /// List Inbox digests and pending `shared/USER.md` proposals.
+    List {
+        #[arg(long)]
+        unread: bool,
+    },
+    /// Approve a pending `shared/USER.md` proposal by UUID.
+    Approve { id: Uuid },
+    /// Reject a pending `shared/USER.md` proposal by UUID.
+    Reject { id: Uuid },
+    /// Mark an Inbox digest item as read by UUID.
+    Read { id: Uuid },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum JobAction {
+    List {
+        #[arg(long)]
+        bot: Option<String>,
+    },
+    Create {
+        #[arg(long)]
+        bot: String,
+
+        #[arg(long)]
+        name: String,
+
+        #[arg(long, value_enum)]
+        kind: CliJobKind,
+
+        /// Cron expression, interval seconds, RFC3339 timestamp, webhook label, or directory path (for file-watch).
+        #[arg(long)]
+        spec: String,
+
+        /// Prompt text for `bot-prompt` actions (optional/empty for system actions).
+        #[arg(long, default_value = "")]
+        prompt: String,
+
+        /// Routine action (`bot-prompt`, `evolve-a`, `evolve-b`, `backup`, `playbook-queue`).
+        #[arg(long, value_enum, default_value_t = CliJobAction::BotPrompt)]
+        action: CliJobAction,
+
+        /// Evolution Layer-B campaign UUID (required for `--action evolve-b`).
+        #[arg(long)]
+        campaign: Option<Uuid>,
+
+        /// Playbook name (required for `--action playbook-queue`).
+        #[arg(long)]
+        playbook: Option<String>,
+
+        /// Optional backup destination directory (for `--action backup`).
+        #[arg(long)]
+        backup_dir: Option<PathBuf>,
+
+        /// Number of automatic backup snapshots to retain (for `--action backup`).
+        #[arg(long)]
+        keep_last: Option<u32>,
+
+        /// Output delivery policy (`silent`, `inbox-on-output`, `inbox-always`, `channel-push`).
+        #[arg(long, value_enum, default_value_t = CliJobDelivery::InboxOnOutput)]
+        delivery: CliJobDelivery,
+
+        /// Evaluate cron expressions and active-hours in UTC instead of the host local timezone.
+        #[arg(long)]
+        utc: bool,
+
+        #[arg(long, value_enum, default_value_t = CliJobTarget::Thread)]
+        target: CliJobTarget,
+
+        #[arg(long)]
+        active_hours: Option<String>,
+
+        #[arg(long)]
+        idle_only: bool,
+
+        /// Zero-token pre-check shell command (exit 0 + empty stdout skips LLM wakeup).
+        #[arg(long)]
+        pre_check: Option<String>,
+
+        #[arg(long, value_enum, default_value_t = CliQuotaPolicy::SkipWhenHigh)]
+        quota_policy: CliQuotaPolicy,
+    },
+    /// Update an existing scheduled job / routine in place.
+    Update {
+        job_id: Uuid,
+
+        #[arg(long)]
+        name: Option<String>,
+
+        #[arg(long, value_enum)]
+        kind: Option<CliJobKind>,
+
+        #[arg(long)]
+        spec: Option<String>,
+
+        #[arg(long)]
+        prompt: Option<String>,
+
+        #[arg(long, conflicts_with = "clear_active_hours")]
+        active_hours: Option<String>,
+
+        #[arg(long, conflicts_with = "active_hours")]
+        clear_active_hours: bool,
+
+        #[arg(long, conflicts_with = "clear_pre_check")]
+        pre_check: Option<String>,
+
+        #[arg(long, conflicts_with = "pre_check")]
+        clear_pre_check: bool,
+
+        #[arg(long, value_enum)]
+        delivery: Option<CliJobDelivery>,
+
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+
+        #[arg(long, conflicts_with = "enable")]
+        disable: bool,
+
+        #[arg(long, conflicts_with = "local_tz")]
+        utc: bool,
+
+        #[arg(long, conflicts_with = "utc")]
+        local_tz: bool,
+    },
+    /// Trigger a scheduled job / routine immediately and print its execution outcome.
+    Run {
+        job_id: Uuid,
+    },
+    /// List durable run history for a specific routine or across all routines.
+    Runs {
+        job_id: Option<Uuid>,
+
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    Delete {
+        id: Uuid,
+    },
+    Toggle {
+        id: Uuid,
+        #[arg(long, action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
+    /// Read or update a job's private 64 KiB persistent scratchpad.
+    Scratch {
+        job_id: Uuid,
+
+        /// Replace scratchpad contents with this text (omit to read).
+        #[arg(long)]
+        set: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum KnowledgeAction {
+    List,
+    Search { query: String },
+    Save { name: String, file: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MemoryAction {
+    List {
+        #[arg(long)]
+        all: bool,
+        #[arg(long, default_value_t = 40)]
+        limit: u32,
+    },
+    Recall {
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        limit: u32,
+    },
+    /// Record a bi-temporal fact: either 3 args (`<subject> <predicate> <object>`)
+    /// or a single note (`"<free text>"` or `"<subject> | <predicate> | <object>"`).
+    Remember {
+        /// Subject (in 3-arg form) or full note / `"subject | predicate | object"` (in 1-arg form).
+        subject: String,
+        /// Predicate (required when passing a 3-arg triple; omit for a free-text note).
+        predicate: Option<String>,
+        /// Object value (required when passing a 3-arg triple).
+        object: Option<String>,
+        #[arg(long)]
+        inferred: bool,
+    },
+    Confirm {
+        id: Uuid,
+    },
+    Invalidate {
+        id: Uuid,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    History {
+        subject: String,
+        #[arg(long)]
+        predicate: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RoomAction {
+    List,
+    Create {
+        name: String,
+        #[arg(long, value_delimiter = ',')]
+        bots: Vec<String>,
+    },
+    Send {
+        room: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LibraryAction {
+    List,
+    Add {
+        #[arg(long, value_enum)]
+        kind: CliLibraryKind,
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
+    Delete {
+        id: Uuid,
+    },
+    Assign {
+        #[arg(long)]
+        bot: String,
+        #[arg(long)]
+        item: String,
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Install a portable `agentskills.io` `SKILL.md` from an HTTPS URL or Git repo.
+    Install {
+        url: String,
+
+        /// Optional SHA-256 / Git commit SHA pin for supply-chain verification.
+        #[arg(long)]
+        sha: Option<String>,
+    },
+    /// Curate a library item (pin/unpin or archive/unarchive).
+    Curate {
+        id: Uuid,
+
+        #[arg(long, conflicts_with = "unpin")]
+        pin: bool,
+
+        #[arg(long, conflicts_with = "pin")]
+        unpin: bool,
+
+        #[arg(long, conflicts_with = "unarchive")]
+        archive: bool,
+
+        #[arg(long, conflicts_with = "archive")]
+        unarchive: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum HostAction {
+    List,
+    Live,
+    Add {
+        name: String,
+        ws_url: String,
+        #[arg(long)]
+        tailscale_name: Option<String>,
+    },
+    Remove {
+        id: Uuid,
+    },
+    Send {
+        host: String,
+        bot: String,
+        message: String,
+    },
+    /// Configure or clear Bearer auth token env var for a remote Tailscale host.
+    Auth {
+        /// Host name or UUID.
+        host: String,
+
+        /// Environment variable holding the remote daemon Bearer token.
+        #[arg(long, conflicts_with = "clear")]
+        token_env: Option<String>,
+
+        /// Clear the configured auth token env var for this host.
+        #[arg(long, conflicts_with = "token_env")]
+        clear: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliSandboxMode {
+    Off,
+    Docker,
+    Podman,
+}
+
+impl From<CliSandboxMode> for SandboxMode {
+    fn from(value: CliSandboxMode) -> Self {
+        match value {
+            CliSandboxMode::Off => Self::Off,
+            CliSandboxMode::Docker => Self::Docker,
+            CliSandboxMode::Podman => Self::Podman,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliEngineKind {
+    Claude,
+    Codex,
+    Gemini,
+    #[value(alias = "agy")]
+    Antigravity,
+}
+
+impl From<CliEngineKind> for EngineKind {
+    fn from(value: CliEngineKind) -> Self {
+        match value {
+            CliEngineKind::Claude => Self::ClaudeCode,
+            CliEngineKind::Codex => Self::Codex,
+            CliEngineKind::Gemini => Self::Gemini,
+            CliEngineKind::Antigravity => Self::Antigravity,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliPermissionMode {
+    Bypass,
+    Manual,
+    AcceptEdits,
+    Plan,
+    DontAsk,
+}
+
+impl From<CliPermissionMode> for PermissionMode {
+    fn from(value: CliPermissionMode) -> Self {
+        match value {
+            CliPermissionMode::Bypass => Self::BypassPermissions,
+            CliPermissionMode::Manual => Self::Manual,
+            CliPermissionMode::AcceptEdits => Self::AcceptEdits,
+            CliPermissionMode::Plan => Self::Plan,
+            CliPermissionMode::DontAsk => Self::DontAsk,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliJobAction {
+    BotPrompt,
+    EvolveA,
+    EvolveB,
+    Backup,
+    PlaybookQueue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliJobDelivery {
+    Silent,
+    InboxOnOutput,
+    InboxAlways,
+    ChannelPush,
+}
+
+impl From<CliJobDelivery> for JobDelivery {
+    fn from(value: CliJobDelivery) -> Self {
+        match value {
+            CliJobDelivery::Silent => Self::Silent,
+            CliJobDelivery::InboxOnOutput => Self::InboxOnOutput,
+            CliJobDelivery::InboxAlways => Self::InboxAlways,
+            CliJobDelivery::ChannelPush => Self::ChannelPush,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliJobKind {
+    Cron,
+    Every,
+    At,
+    Heartbeat,
+    Webhook,
+    FileWatch,
+}
+
+impl From<CliJobKind> for JobKind {
+    fn from(value: CliJobKind) -> Self {
+        match value {
+            CliJobKind::Cron => Self::Cron,
+            CliJobKind::Every => Self::Every,
+            CliJobKind::At => Self::At,
+            CliJobKind::Heartbeat => Self::Heartbeat,
+            CliJobKind::Webhook => Self::Webhook,
+            CliJobKind::FileWatch => Self::FileWatch,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliJobTarget {
+    Main,
+    Thread,
+}
+
+impl From<CliJobTarget> for JobTarget {
+    fn from(value: CliJobTarget) -> Self {
+        match value {
+            CliJobTarget::Main => Self::Main,
+            CliJobTarget::Thread => Self::Thread,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliQuotaPolicy {
+    Run,
+    SkipWhenHigh,
+}
+
+impl From<CliQuotaPolicy> for QuotaPolicy {
+    fn from(value: CliQuotaPolicy) -> Self {
+        match value {
+            CliQuotaPolicy::Run => Self::Run,
+            CliQuotaPolicy::SkipWhenHigh => Self::SkipWhenHigh,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CliLibraryKind {
+    Skill,
+    Mcp,
+}
+
+impl From<CliLibraryKind> for LibraryItemKind {
+    fn from(value: CliLibraryKind) -> Self {
+        match value {
+            CliLibraryKind::Skill => Self::Skill,
+            CliLibraryKind::Mcp => Self::Mcp,
+        }
+    }
+}
+
+pub async fn run_bot_command(
+    url: &str,
+    bots_dir: &Path,
+    action: BotAction,
+    json_output: bool,
+) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        BotAction::List => {
+            send_frame(&mut ws, &ClientFrame::ListBots).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Bots { bots } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&bots)?);
+                    } else if bots.is_empty() {
+                        println!("No bots configured.");
+                    } else {
+                        for b in bots {
+                            let model = b.model.as_deref().unwrap_or("default");
+                            println!(
+                                "{:<14} {:<12} {:<16} {:<10} {:<18} {}",
+                                b.name,
+                                b.engine.as_str(),
+                                model,
+                                b.effort.as_str(),
+                                b.permissions.as_cli_arg(),
+                                b.workspace_path
+                            );
+                        }
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        BotAction::Create {
+            name,
+            engine,
+            workspace,
+            persona,
+            model,
+            effort,
+            permissions,
+            api_key_env,
+            base_url,
+        } => {
+            let abs_ws = match workspace {
+                Some(w) if w.is_absolute() => w,
+                Some(w) => std::env::current_dir()?.join(w),
+                None => bots_dir.join(&name),
+            };
+            let auth_mode = match (base_url, api_key_env) {
+                (Some(base_url), Some(api_key_env)) => AuthMode::CustomEndpoint {
+                    base_url,
+                    api_key_env,
+                },
+                (Some(_), None) => {
+                    bail!("`--base-url` requires `--api-key-env <ENV_VAR>`");
+                }
+                (None, Some(env_var)) => AuthMode::ApiKey { env_var },
+                (None, None) => AuthMode::Subscription,
+            };
+            send_frame(
+                &mut ws,
+                &ClientFrame::CreateBot {
+                    spec: CreateBotSpec {
+                        name,
+                        engine: engine.into(),
+                        workspace_path: abs_ws.to_string_lossy().into_owned(),
+                        persona,
+                        model,
+                        effort: ReasoningEffort::parse_str(&effort),
+                        auth_mode,
+                        permissions: permissions.into(),
+                    },
+                },
+            )
+            .await?;
+
+            match recv_frame(&mut ws).await? {
+                ServerFrame::BotCreated { bot, main_session } => {
+                    if json_output {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "bot": bot,
+                                "main_session": main_session,
+                            }))?
+                        );
+                    } else {
+                        println!(
+                            "Created bot `{}` (engine={}, id={}, main_session={}, workspace={})",
+                            bot.name,
+                            bot.engine.as_str(),
+                            bot.id,
+                            main_session.id,
+                            bot.workspace_path
+                        );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        BotAction::Update {
+            name,
+            engine,
+            model,
+            effort,
+            permissions,
+            persona,
+        } => {
+            if engine.is_none()
+                && model.is_none()
+                && effort.is_none()
+                && permissions.is_none()
+                && persona.is_none()
+            {
+                bail!(
+                    "specify at least one field to update (`--engine`, `--model`, `--effort`, `--permissions`, `--persona`)"
+                );
+            }
+            let bot = find_bot_by_name_or_id(&mut ws, &name).await?;
+            let parsed_model = model.map(|raw| {
+                let trimmed = raw.trim();
+                if trimmed.is_empty()
+                    || trimmed.eq_ignore_ascii_case("default")
+                    || trimmed.eq_ignore_ascii_case("none")
+                    || trimmed.eq_ignore_ascii_case("reset")
+                {
+                    None
+                } else {
+                    Some(trimmed.to_owned())
+                }
+            });
+            let parsed_effort = effort.map(|raw| ReasoningEffort::parse_str(&raw));
+            send_frame(
+                &mut ws,
+                &ClientFrame::UpdateBot {
+                    bot_id: bot.id,
+                    spec: UpdateBotSpec {
+                        engine: engine.map(Into::into),
+                        persona,
+                        model: parsed_model,
+                        effort: parsed_effort,
+                        permissions: permissions.map(Into::into),
+                        auth_mode: None,
+                    },
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::BotUpdated { bot } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&bot)?);
+                    } else {
+                        println!(
+                            "Updated bot `{}` (engine={}, model={}, effort={}, permissions={}).",
+                            bot.name,
+                            bot.engine.as_str(),
+                            bot.model.as_deref().unwrap_or("default"),
+                            bot.effort.as_str(),
+                            bot.permissions.as_cli_arg()
+                        );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        BotAction::Delete { name } => {
+            let bot = find_bot_by_name(&mut ws, &name).await?;
+            send_frame(&mut ws, &ClientFrame::DeleteBot { bot_id: bot.id }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::BotDeleted { .. } => println!("Deleted bot `{name}`."),
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        BotAction::Sandbox {
+            bot,
+            mode,
+            image,
+            network_none,
+        } => {
+            let bot_obj = find_bot_by_name_or_id(&mut ws, &bot).await?;
+            let sandbox_mode: SandboxMode = mode.into();
+            send_frame(
+                &mut ws,
+                &ClientFrame::SetBotSandbox {
+                    bot_id: bot_obj.id,
+                    mode: sandbox_mode,
+                    image: image.clone(),
+                    network_none,
+                },
+            )
+            .await?;
+            let sandboxes = loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::BotSandboxes { sandboxes } => break sandboxes,
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            };
+            if json_output {
+                let entry = sandboxes.into_iter().find(|s| s.bot_id == bot_obj.id);
+                println!("{}", serde_json::to_string_pretty(&entry)?);
+            } else {
+                println!(
+                    "Updated sandbox for bot `{}`: mode={}, image={}, network_none={}.",
+                    bot_obj.name,
+                    sandbox_mode.as_str(),
+                    image.as_deref().unwrap_or("default"),
+                    network_none
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_session_command(
+    url: &str,
+    action: SessionAction,
+    json_output: bool,
+) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        SessionAction::List { bot } => {
+            let bot_obj = find_bot_by_name_or_id(&mut ws, &bot).await?;
+            send_frame(&mut ws, &ClientFrame::ListSessions { bot_id: bot_obj.id }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Sessions { sessions, .. } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&sessions)?);
+                    } else if sessions.is_empty() {
+                        println!("No sessions found for bot `{}`.", bot_obj.name);
+                    } else {
+                        for s in sessions {
+                            let wt = s
+                                .worktree_path
+                                .as_deref()
+                                .map(|p| format!("  wt={p}"))
+                                .unwrap_or_default();
+                            println!(
+                                "{}  {:<6}  {:<18}  seq={:<4}  {}{}",
+                                s.id,
+                                s.kind.as_str(),
+                                s.status.as_str(),
+                                s.last_seq,
+                                s.title,
+                                wt
+                            );
+                        }
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        SessionAction::Create {
+            bot,
+            title,
+            worktree,
+        } => {
+            let bot_obj = find_bot_by_name_or_id(&mut ws, &bot).await?;
+            send_frame(
+                &mut ws,
+                &ClientFrame::CreateThread {
+                    bot_id: bot_obj.id,
+                    title,
+                    worktree,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::SessionUpdated { session } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&session)?);
+                    } else {
+                        println!(
+                            "Created thread `{}` (id={}, bot={}{}).",
+                            session.title,
+                            session.id,
+                            bot_obj.name,
+                            session
+                                .worktree_path
+                                .as_deref()
+                                .map(|p| format!(", worktree={p}"))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        SessionAction::Fork { session_id, title } => {
+            send_frame(&mut ws, &ClientFrame::ForkSession { session_id, title }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::SessionUpdated { session } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&session)?);
+                    } else {
+                        println!(
+                            "Forked session into `{}` (id={}).",
+                            session.title, session.id
+                        );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        SessionAction::Interrupt { session_id } => {
+            send_frame(&mut ws, &ClientFrame::Interrupt { session_id }).await?;
+            send_frame(&mut ws, &ClientFrame::Ping).await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::Pong => {
+                        println!("Sent interrupt to session {session_id}.");
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn attachment_from_path(path: &Path) -> Result<Attachment> {
+    let meta = fs::metadata(path)
+        .with_context(|| format!("attachment file not found: {}", path.display()))?;
+    if meta.is_dir() {
+        bail!("attachment path is a directory: {}", path.display());
+    }
+    let canonical = fs::canonicalize(path)
+        .with_context(|| format!("failed to canonicalize attachment path: {}", path.display()))?;
+    Ok(Attachment::from_path(
+        canonical.to_string_lossy().into_owned(),
+        meta.len(),
+    ))
+}
+
+fn select_target_session(
+    sessions: &[hespa_proto::Session],
+    explicit_session: Option<Uuid>,
+    bot_name: &str,
+) -> Result<hespa_proto::Session> {
+    if let Some(sid) = explicit_session {
+        return sessions
+            .iter()
+            .find(|s| s.id == sid)
+            .cloned()
+            .with_context(|| format!("session `{sid}` not found on bot `{bot_name}`"));
+    }
+    sessions
+        .iter()
+        .find(|s| s.kind == SessionKind::Main)
+        .or_else(|| sessions.first())
+        .cloned()
+        .with_context(|| format!("bot `{bot_name}` has no sessions"))
+}
+
+pub async fn run_send(
+    url: &str,
+    bot_name: &str,
+    message: &str,
+    images: &[PathBuf],
+    explicit_session: Option<Uuid>,
+    auto_approve: bool,
+) -> Result<()> {
+    // Validate & canonicalize all attachments before connecting.
+    let mut attachments = Vec::with_capacity(images.len());
+    for p in images {
+        attachments.push(attachment_from_path(p)?);
+    }
+
+    let mut ws = connect_and_hello(url).await?;
+    let bot = find_bot_by_name_or_id(&mut ws, bot_name).await?;
+
+    send_frame(&mut ws, &ClientFrame::ListSessions { bot_id: bot.id }).await?;
+    let sessions = match recv_frame(&mut ws).await? {
+        ServerFrame::Sessions { sessions, .. } => sessions,
+        ServerFrame::Error { message, .. } => bail!("{message}"),
+        other => bail!("unexpected reply: {other:?}"),
+    };
+    let target = select_target_session(&sessions, explicit_session, &bot.name)?;
+
+    send_frame(
+        &mut ws,
+        &ClientFrame::Subscribe {
+            session_id: target.id,
+            after_seq: target.last_seq,
+        },
+    )
+    .await?;
+    let _ = recv_frame(&mut ws).await?;
+
+    send_frame(
+        &mut ws,
+        &ClientFrame::SendMessage {
+            session_id: target.id,
+            delivery_id: Uuid::new_v4(),
+            text: message.to_owned(),
+            mode: InboxMode::Queue,
+            attachments,
+        },
+    )
+    .await?;
+
+    let mut streamed_any = false;
+    loop {
+        match recv_frame(&mut ws).await? {
+            ServerFrame::Event { event } if event.session_id == target.id => match event.payload {
+                EventPayload::TextDelta { text } => {
+                    streamed_any = true;
+                    print!("{text}");
+                    let _ = io::stdout().flush();
+                }
+                EventPayload::AssistantText { text, .. } => {
+                    if !streamed_any {
+                        println!("{text}");
+                    } else {
+                        println!();
+                    }
+                    streamed_any = false;
+                }
+                EventPayload::ToolCall { tool_name, .. } => {
+                    eprintln!("[tool] {tool_name}");
+                }
+                EventPayload::PermissionRequest {
+                    request_id,
+                    tool_name,
+                    description,
+                    ..
+                } => {
+                    let behavior = if auto_approve {
+                        eprintln!("[permission] auto-approved `{tool_name}`");
+                        PermissionBehavior::AllowOnce
+                    } else if io::stdin().is_terminal() {
+                        let desc = description
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(|d| format!(" — {d}"))
+                            .unwrap_or_default();
+                        eprint!(
+                            "\n[permission] `{tool_name}`{desc}\nAllow [y] once / [a] session / [n] deny: "
+                        );
+                        let _ = io::stderr().flush();
+                        let choice = tokio::task::spawn_blocking(|| {
+                            let mut line = String::new();
+                            let _ = io::stdin().read_line(&mut line);
+                            line.trim().to_ascii_lowercase()
+                        })
+                        .await
+                        .unwrap_or_default();
+                        match choice.as_str() {
+                            "y" | "yes" => PermissionBehavior::AllowOnce,
+                            "a" | "always" => PermissionBehavior::AllowAlways,
+                            _ => PermissionBehavior::Reject {
+                                reason: Some("Denied via CLI prompt".to_owned()),
+                            },
+                        }
+                    } else {
+                        eprintln!(
+                            "[permission] `{tool_name}` requires approval (non-interactive CLI; re-run with `--auto-approve` or approve in TUI/Web)"
+                        );
+                        PermissionBehavior::Reject {
+                            reason: Some("Non-interactive CLI without --auto-approve".to_owned()),
+                        }
+                    };
+                    send_frame(
+                        &mut ws,
+                        &ClientFrame::RespondPermission {
+                            session_id: target.id,
+                            request_id,
+                            behavior,
+                        },
+                    )
+                    .await?;
+                }
+                EventPayload::GoalStatusChanged {
+                    status,
+                    turns_used,
+                    max_turns,
+                    detail,
+                } => {
+                    eprintln!(
+                        "[goal:{status} {turns_used}/{max_turns}] {detail}",
+                        status = status.as_str()
+                    );
+                }
+                EventPayload::LoopTick {
+                    tick,
+                    max_ticks,
+                    detail,
+                } => {
+                    eprintln!("[loop {tick}/{max_ticks}] {detail}");
+                }
+                EventPayload::Deliverables { files } => {
+                    for f in files {
+                        eprintln!(
+                            "[deliverable] {} ({}, {} bytes) -> {}",
+                            f.filename,
+                            f.kind.as_str(),
+                            f.size_bytes,
+                            f.path
+                        );
+                    }
+                }
+                EventPayload::Error { message } => {
+                    eprintln!("[error] {message}");
+                }
+                EventPayload::TurnComplete {
+                    usage, is_error, ..
+                } => {
+                    eprintln!(
+                        "[done] {:.1}s · ${:.4} · {}in/{}out · {} cached",
+                        usage.duration_ms as f64 / 1000.0,
+                        usage.cost_usd,
+                        usage.input_tokens,
+                        usage.output_tokens,
+                        usage.cache_read_tokens
+                    );
+                    if is_error {
+                        bail!("turn ended with error");
+                    }
+                    break;
+                }
+                _ => {}
+            },
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn run_search(url: &str, query: &str, limit: u32, json_output: bool) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    send_frame(
+        &mut ws,
+        &ClientFrame::SearchHistory {
+            query: query.to_owned(),
+            bot_id: None,
+            limit,
+        },
+    )
+    .await?;
+    match recv_frame(&mut ws).await? {
+        ServerFrame::SearchResults { hits, .. } => {
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+            } else if hits.is_empty() {
+                println!("No matching events.");
+            } else {
+                for hit in hits {
+                    println!(
+                        "[{} | session {} #{}] {}",
+                        hit.ts.format("%Y-%m-%d %H:%M"),
+                        &hit.session_id.to_string()[..8],
+                        hit.seq,
+                        hit.snippet
+                    );
+                }
+            }
+        }
+        ServerFrame::Error { message, .. } => bail!("{message}"),
+        other => bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
+fn build_proto_job_action(
+    action: CliJobAction,
+    campaign: Option<Uuid>,
+    playbook: Option<String>,
+    backup_dir: Option<PathBuf>,
+    keep_last: Option<u32>,
+) -> Result<ProtoJobAction> {
+    match action {
+        CliJobAction::BotPrompt => Ok(ProtoJobAction::BotPrompt),
+        CliJobAction::EvolveA => Ok(ProtoJobAction::EvolveLayerA),
+        CliJobAction::EvolveB => {
+            let campaign_id = campaign.ok_or_else(|| {
+                anyhow::anyhow!("`--campaign <uuid>` is required for `--action evolve-b`")
+            })?;
+            Ok(ProtoJobAction::EvolveLayerB { campaign_id })
+        }
+        CliJobAction::Backup => Ok(ProtoJobAction::Backup {
+            dest_dir: backup_dir.map(|p| p.to_string_lossy().into_owned()),
+            keep_last,
+        }),
+        CliJobAction::PlaybookQueue => {
+            let playbook = playbook
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("`--playbook <name>` is required for `--action playbook-queue`")
+                })?;
+            Ok(ProtoJobAction::PlaybookQueue { playbook })
+        }
+    }
+}
+
+fn format_run_duration(duration_ms: Option<u64>) -> String {
+    match duration_ms {
+        None => "-".to_owned(),
+        Some(ms) if ms < 1_000 => format!("{ms}ms"),
+        Some(ms) if ms < 60_000 => format!("{:.1}s", ms as f64 / 1_000.0),
+        Some(ms) => {
+            let secs = ms / 1_000;
+            format!("{}m{}s", secs / 60, secs % 60)
+        }
+    }
+}
+
+fn format_job_run_row(run: &JobRun) -> String {
+    let ts = run.started_at.format("%Y-%m-%d %H:%M:%S");
+    let dur = format_run_duration(run.duration_ms);
+    let summary = if run.summary.trim().is_empty() {
+        "-"
+    } else {
+        run.summary.trim()
+    };
+    format!(
+        "{ts} | {:<10} | {:<18} | {:>7} | {summary}",
+        run.trigger,
+        run.outcome.as_str(),
+        dur
+    )
+}
+
+pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        JobAction::List { bot } => {
+            let bot_id = if let Some(name) = bot {
+                Some(find_bot_by_name(&mut ws, &name).await?.id)
+            } else {
+                None
+            };
+            send_frame(&mut ws, &ClientFrame::ListJobs { bot_id }).await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::Jobs { jobs } => {
+                        if json_output {
+                            println!("{}", serde_json::to_string_pretty(&jobs)?);
+                        } else if jobs.is_empty() {
+                            println!("No scheduled jobs.");
+                        } else {
+                            for j in jobs {
+                                let state = if j.enabled { "on " } else { "off" };
+                                let tz = if j.use_local_tz { "local" } else { "UTC" };
+                                let next = j.next_run_at.map_or_else(
+                                    || "-".to_owned(),
+                                    |t| t.format("%Y-%m-%d %H:%M UTC").to_string(),
+                                );
+                                let pre = j.pre_check_cmd.as_deref().unwrap_or("-");
+                                println!(
+                                    "{} [{}] {:<10} {:<18} action={:<24} delivery={:<15} tz={:<5} spec={:<14} pre={:<14} next={}",
+                                    j.id,
+                                    state,
+                                    j.kind.as_str(),
+                                    j.name,
+                                    j.action.display_label(),
+                                    j.delivery.as_str(),
+                                    tz,
+                                    j.spec,
+                                    pre,
+                                    next
+                                );
+                            }
+                        }
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        JobAction::Create {
+            bot,
+            name,
+            kind,
+            spec,
+            prompt,
+            action,
+            campaign,
+            playbook,
+            backup_dir,
+            keep_last,
+            delivery,
+            utc,
+            target,
+            active_hours,
+            idle_only,
+            pre_check,
+            quota_policy,
+        } => {
+            let proto_action =
+                build_proto_job_action(action, campaign, playbook, backup_dir, keep_last)?;
+            if matches!(proto_action, ProtoJobAction::BotPrompt) && prompt.trim().is_empty() {
+                bail!("`--prompt` is required for `--action bot-prompt`");
+            }
+            let bot_obj = find_bot_by_name(&mut ws, &bot).await?;
+            send_frame(
+                &mut ws,
+                &ClientFrame::CreateJob {
+                    spec: CreateJobSpec {
+                        bot_id: bot_obj.id,
+                        name,
+                        kind: kind.into(),
+                        spec,
+                        prompt,
+                        target: target.into(),
+                        active_hours,
+                        idle_only,
+                        pre_check_cmd: pre_check,
+                        quota_policy: quota_policy.into(),
+                        action: proto_action,
+                        delivery: delivery.into(),
+                        use_local_tz: !utc,
+                    },
+                },
+            )
+            .await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::JobUpdated { job } => {
+                        if json_output {
+                            println!("{}", serde_json::to_string_pretty(&job)?);
+                        } else {
+                            let tz = if job.use_local_tz { "local" } else { "UTC" };
+                            println!(
+                                "Created routine `{}` (id={}, kind={}, action={}, delivery={}, tz={})",
+                                job.name,
+                                job.id,
+                                job.kind.as_str(),
+                                job.action.display_label(),
+                                job.delivery.as_str(),
+                                tz
+                            );
+                            if let Some(secret) = job.webhook_secret {
+                                println!(
+                                    "Webhook endpoint: POST /hooks/{}  (Authorization: Bearer {secret})",
+                                    job.id
+                                );
+                            }
+                        }
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        JobAction::Update {
+            job_id,
+            name,
+            kind,
+            spec,
+            prompt,
+            active_hours,
+            clear_active_hours,
+            pre_check,
+            clear_pre_check,
+            delivery,
+            enable,
+            disable,
+            utc,
+            local_tz,
+        } => {
+            let update_spec = UpdateJobSpec {
+                name,
+                kind: kind.map(Into::into),
+                spec,
+                prompt,
+                target: None,
+                active_hours: if clear_active_hours {
+                    Some(None)
+                } else {
+                    active_hours.map(Some)
+                },
+                idle_only: None,
+                pre_check_cmd: if clear_pre_check {
+                    Some(None)
+                } else {
+                    pre_check.map(Some)
+                },
+                quota_policy: None,
+                action: None,
+                delivery: delivery.map(Into::into),
+                use_local_tz: if utc {
+                    Some(false)
+                } else if local_tz {
+                    Some(true)
+                } else {
+                    None
+                },
+                enabled: if enable {
+                    Some(true)
+                } else if disable {
+                    Some(false)
+                } else {
+                    None
+                },
+            };
+            send_frame(
+                &mut ws,
+                &ClientFrame::UpdateJob {
+                    job_id,
+                    spec: update_spec,
+                },
+            )
+            .await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::JobUpdated { job } if job.id == job_id => {
+                        if json_output {
+                            println!("{}", serde_json::to_string_pretty(&job)?);
+                        } else {
+                            let tz = if job.use_local_tz { "local" } else { "UTC" };
+                            let state = if job.enabled { "enabled" } else { "paused" };
+                            println!(
+                                "Updated routine `{}` (id={}, {state}, action={}, delivery={}, tz={})",
+                                job.name,
+                                job.id,
+                                job.action.display_label(),
+                                job.delivery.as_str(),
+                                tz
+                            );
+                        }
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        JobAction::Run { job_id } => {
+            send_frame(&mut ws, &ClientFrame::RunJobNow { job_id }).await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::JobRunUpdated { run }
+                        if run.job_id == job_id && run.outcome != JobRunOutcome::Running =>
+                    {
+                        if json_output {
+                            println!("{}", serde_json::to_string_pretty(&run)?);
+                        } else {
+                            println!("{}", format_job_run_row(&run));
+                        }
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        JobAction::Runs { job_id, limit } => {
+            send_frame(&mut ws, &ClientFrame::ListJobRuns { job_id, limit }).await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::JobRuns { runs, .. } => {
+                        if json_output {
+                            println!("{}", serde_json::to_string_pretty(&runs)?);
+                        } else if runs.is_empty() {
+                            println!("No routine runs recorded.");
+                        } else {
+                            println!(
+                                "time                | {:<10} | {:<18} | {:>7} | summary",
+                                "trigger", "outcome", "dur"
+                            );
+                            for run in &runs {
+                                println!("{}", format_job_run_row(run));
+                            }
+                        }
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        JobAction::Delete { id } => {
+            send_frame(&mut ws, &ClientFrame::DeleteJob { job_id: id }).await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::JobDeleted { .. } => {
+                        println!("Deleted job {id}.");
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        JobAction::Toggle { id, enabled } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::ToggleJob {
+                    job_id: id,
+                    enabled,
+                },
+            )
+            .await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::JobUpdated { job } => {
+                        println!(
+                            "Job `{}` is now {}.",
+                            job.name,
+                            if job.enabled { "enabled" } else { "disabled" }
+                        );
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        JobAction::Scratch { job_id, set } => {
+            if let Some(scratch) = set {
+                send_frame(&mut ws, &ClientFrame::UpdateJobScratch { job_id, scratch }).await?;
+            } else {
+                send_frame(&mut ws, &ClientFrame::GetJobScratch { job_id }).await?;
+            }
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::JobScratch {
+                        job_id: resp_id,
+                        scratch,
+                    } if resp_id == job_id => {
+                        if scratch.is_empty() {
+                            println!("(empty scratchpad for job {job_id})");
+                        } else {
+                            println!("{scratch}");
+                        }
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_inbox_command(url: &str, action: InboxAction, json_output: bool) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        InboxAction::List { unread } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::ListPostfach {
+                    unread_only: unread,
+                },
+            )
+            .await?;
+            let items = match recv_frame(&mut ws).await? {
+                ServerFrame::Postfach { items } => items,
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            };
+
+            send_frame(&mut ws, &ClientFrame::ListProposals).await?;
+            let pending: Vec<_> = match recv_frame(&mut ws).await? {
+                ServerFrame::Proposals { proposals } => proposals
+                    .into_iter()
+                    .filter(|p| p.status == hespa_proto::ProposalStatus::Pending)
+                    .collect(),
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            };
+
+            if json_output {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "items": items,
+                        "pending_proposals": pending,
+                    }))?
+                );
+                return Ok(());
+            }
+
+            println!("Inbox ({}):", items.len());
+            for item in items {
+                let mark = if item.read { " " } else { "●" };
+                println!(
+                    "{mark} {} [{}] {} — {}",
+                    item.id,
+                    item.created_at.format("%Y-%m-%d %H:%M"),
+                    item.title,
+                    item.summary
+                );
+            }
+
+            println!("\nPending USER.md proposals ({}):", pending.len());
+            for p in pending {
+                println!("◆ {} — {} ({})", p.id, p.proposed_text, p.reason);
+            }
+        }
+        InboxAction::Approve { id } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::ResolveProposal {
+                    proposal_id: id,
+                    approve: true,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::ProposalUpdated { proposal } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&proposal)?);
+                    } else {
+                        println!(
+                            "Approved proposal {} ({}).",
+                            proposal.id,
+                            proposal.status.as_str()
+                        );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        InboxAction::Reject { id } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::ResolveProposal {
+                    proposal_id: id,
+                    approve: false,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::ProposalUpdated { proposal } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&proposal)?);
+                    } else {
+                        println!(
+                            "Rejected proposal {} ({}).",
+                            proposal.id,
+                            proposal.status.as_str()
+                        );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        InboxAction::Read { id } => {
+            send_frame(&mut ws, &ClientFrame::MarkPostfachRead { item_id: id }).await?;
+            send_frame(&mut ws, &ClientFrame::Ping).await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::Pong | ServerFrame::Postfach { .. } => {
+                        println!("Marked Inbox item {id} as read.");
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_knowledge_command(url: &str, action: KnowledgeAction) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        KnowledgeAction::List => {
+            send_frame(&mut ws, &ClientFrame::ListKnowledge).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::KnowledgeList { docs } => {
+                    if docs.is_empty() {
+                        println!("No knowledge docs yet.");
+                    } else {
+                        for d in docs {
+                            println!(
+                                "{:<24} {} bytes  updated {}",
+                                d.name,
+                                d.content.len(),
+                                d.updated_at.format("%Y-%m-%d %H:%M")
+                            );
+                        }
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        KnowledgeAction::Search { query } => {
+            send_frame(&mut ws, &ClientFrame::SearchKnowledge { query }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::KnowledgeSearchResults { hits, .. } => {
+                    for h in hits {
+                        println!("[{}] {}", h.name, h.snippet);
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        KnowledgeAction::Save { name, file } => {
+            let content = fs::read_to_string(&file)?;
+            send_frame(
+                &mut ws,
+                &ClientFrame::SaveKnowledge {
+                    name: name.clone(),
+                    content,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::KnowledgeList { docs } => {
+                    println!("Saved `{name}` ({} total knowledge docs).", docs.len());
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bool) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        MemoryAction::List { all, limit } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::ListMemory {
+                    bot_id: None,
+                    include_invalidated: all,
+                    limit,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::MemoryList { facts, stats } => {
+                    if json_output {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "stats": stats,
+                                "facts": facts,
+                            }))?
+                        );
+                        return Ok(());
+                    }
+                    println!(
+                        "Memory: {} active ({} confirmed, {} inferred) · {} invalidated · {} recalls",
+                        stats.active_facts,
+                        stats.confirmed_facts,
+                        stats.inferred_facts,
+                        stats.invalidated_facts,
+                        stats.total_recalls
+                    );
+                    for f in facts {
+                        let mark = if f.valid_until.is_some() {
+                            "✕"
+                        } else if f.epistemic == EpistemicState::Confirmed {
+                            "✓"
+                        } else {
+                            "~"
+                        };
+                        println!(
+                            "{mark} {}  {} · {} → {}  (from {}, accesses={})",
+                            &f.id.to_string()[..8],
+                            f.subject,
+                            f.predicate,
+                            f.object,
+                            f.valid_from.format("%Y-%m-%d"),
+                            f.access_count
+                        );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        MemoryAction::Recall { query, limit } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::RecallMemory {
+                    query,
+                    bot_id: None,
+                    as_of: None,
+                    limit,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::MemoryRecalled { hits, .. } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&hits)?);
+                    } else if hits.is_empty() {
+                        println!("No matching active facts.");
+                    } else {
+                        for h in hits {
+                            println!(
+                                "[score={:.2} act={:.2} hop={} {}] {} · {} → {}",
+                                h.score,
+                                h.activation,
+                                h.hop_distance,
+                                h.fact.epistemic.as_str(),
+                                h.fact.subject,
+                                h.fact.predicate,
+                                h.fact.object
+                            );
+                        }
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        MemoryAction::Remember {
+            subject,
+            predicate,
+            object,
+            inferred,
+        } => {
+            let (subject, predicate, object) = parse_cli_remember_args(subject, predicate, object)?;
+            let epistemic = if inferred {
+                EpistemicState::Inferred
+            } else {
+                EpistemicState::Confirmed
+            };
+            send_frame(
+                &mut ws,
+                &ClientFrame::RememberMemory {
+                    spec: RememberFactSpec {
+                        bot_id: None,
+                        subject,
+                        predicate,
+                        object,
+                        valid_from: None,
+                        source_session_id: None,
+                        source_seq: None,
+                        epistemic,
+                        base_salience: None,
+                    },
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::MemoryUpdated { fact } => {
+                    println!(
+                        "Stored fact {} ({} · {} → {}, {}).",
+                        fact.id,
+                        fact.subject,
+                        fact.predicate,
+                        fact.object,
+                        fact.epistemic.as_str()
+                    );
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        MemoryAction::Confirm { id } => {
+            send_frame(&mut ws, &ClientFrame::ConfirmMemory { fact_id: id }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::MemoryUpdated { fact } => {
+                    println!(
+                        "Confirmed fact {} ({} · {} → {}).",
+                        fact.id, fact.subject, fact.predicate, fact.object
+                    );
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        MemoryAction::Invalidate { id, reason } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::InvalidateMemory {
+                    fact_id: id,
+                    reason,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::MemoryUpdated { fact } => {
+                    println!("Invalidated fact {}.", fact.id);
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        MemoryAction::History { subject, predicate } => {
+            send_frame(&mut ws, &ClientFrame::MemoryHistory { subject, predicate }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::MemoryHistoryResult { facts, .. } => {
+                    for f in facts {
+                        let until = f.valid_until.map_or_else(
+                            || "present".to_owned(),
+                            |t| t.format("%Y-%m-%d %H:%M").to_string(),
+                        );
+                        println!(
+                            "[{} → {}] {} · {} → {} ({})",
+                            f.valid_from.format("%Y-%m-%d %H:%M"),
+                            until,
+                            f.subject,
+                            f.predicate,
+                            f.object,
+                            f.epistemic.as_str()
+                        );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_room_command(url: &str, action: RoomAction) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        RoomAction::List => {
+            send_frame(&mut ws, &ClientFrame::ListRooms).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Rooms { rooms } => {
+                    if rooms.is_empty() {
+                        println!("No War-Rooms created yet.");
+                    } else {
+                        for r in rooms {
+                            println!("{} {:<18} ({} bots)", r.id, r.name, r.bot_ids.len());
+                        }
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        RoomAction::Create { name, bots } => {
+            send_frame(&mut ws, &ClientFrame::ListBots).await?;
+            let all_bots = match recv_frame(&mut ws).await? {
+                ServerFrame::Bots { bots } => bots,
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            };
+            let mut bot_ids = Vec::new();
+            for bname in bots {
+                let found = all_bots
+                    .iter()
+                    .find(|b| b.name == bname)
+                    .with_context(|| format!("bot `{bname}` not found"))?;
+                bot_ids.push(found.id);
+            }
+            send_frame(&mut ws, &ClientFrame::CreateRoom { name, bot_ids }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::RoomUpdated { room } => {
+                    println!(
+                        "Created War-Room `{}` (id={}, {} bots).",
+                        room.name,
+                        room.id,
+                        room.bot_ids.len()
+                    );
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        RoomAction::Send { room, message } => {
+            send_frame(&mut ws, &ClientFrame::ListRooms).await?;
+            let rooms = match recv_frame(&mut ws).await? {
+                ServerFrame::Rooms { rooms } => rooms,
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            };
+            let target = rooms
+                .into_iter()
+                .find(|r| r.name == room || r.id.to_string() == room)
+                .with_context(|| format!("room `{room}` not found"))?;
+            send_frame(
+                &mut ws,
+                &ClientFrame::SendRoomMessage {
+                    room_id: target.id,
+                    text: message,
+                },
+            )
+            .await?;
+            send_frame(&mut ws, &ClientFrame::Ping).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Pong | ServerFrame::RoomMessageAdded { .. } => {
+                    println!("Posted to War-Room `{}`.", target.name);
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_audit_command(
+    url: &str,
+    kind: Option<String>,
+    limit: u32,
+    json_output: bool,
+) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    send_frame(
+        &mut ws,
+        &ClientFrame::ListAudit {
+            bot_id: None,
+            kind,
+            limit,
+        },
+    )
+    .await?;
+    match recv_frame(&mut ws).await? {
+        ServerFrame::AuditLog { entries } => {
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+            } else if entries.is_empty() {
+                println!("Audit log is empty.");
+            } else {
+                for e in entries {
+                    println!(
+                        "[{}] {:<18} {}",
+                        e.ts.format("%Y-%m-%d %H:%M:%S"),
+                        e.kind,
+                        e.summary
+                    );
+                }
+            }
+        }
+        ServerFrame::Error { message, .. } => bail!("{message}"),
+        other => bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
+pub async fn run_quota_command(url: &str, json_output: bool) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    send_frame(&mut ws, &ClientFrame::GetQuotaStats).await?;
+    match recv_frame(&mut ws).await? {
+        ServerFrame::QuotaStats { stats } => {
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&stats)?);
+                return Ok(());
+            }
+            println!(
+                "Quota utilization : {}",
+                stats
+                    .utilization_pct
+                    .map_or_else(|| "unknown".to_owned(), |u| format!("{u:.1}%"))
+            );
+            println!("Throttle threshold: {:.0}%", stats.throttle_pct);
+            println!("Total tracked cost: ${:.4}", stats.total_cost_usd);
+            println!("Cache hit ratio   : {:.1}%", stats.cache_hit_ratio * 100.0);
+            for b in stats.bot_costs {
+                println!(
+                    "  {:<16} {:>4} turns  ${:.4}  ({} cached / {} in / {} out)",
+                    b.bot_name,
+                    b.turns,
+                    b.cost_usd,
+                    b.cache_read_tokens,
+                    b.input_tokens,
+                    b.output_tokens
+                );
+            }
+        }
+        ServerFrame::Error { message, .. } => bail!("{message}"),
+        other => bail!("unexpected reply: {other:?}"),
+    }
+    Ok(())
+}
+
+pub async fn run_library_command(url: &str, action: LibraryAction) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        LibraryAction::List => {
+            send_frame(&mut ws, &ClientFrame::ListLibrary).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Library { items } => {
+                    if items.is_empty() {
+                        println!("Library is empty.");
+                    } else {
+                        for item in items {
+                            println!(
+                                "{} {:<6} {:<20} {}",
+                                item.id,
+                                item.kind.as_str(),
+                                item.name,
+                                item.description
+                            );
+                        }
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        LibraryAction::Add {
+            kind,
+            name,
+            description,
+            file,
+        } => {
+            let content = fs::read_to_string(&file)
+                .with_context(|| format!("failed reading {}", file.display()))?;
+            send_frame(
+                &mut ws,
+                &ClientFrame::CreateLibraryItem {
+                    spec: CreateLibraryItemSpec {
+                        kind: kind.into(),
+                        name: name.clone(),
+                        description,
+                        content,
+                    },
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Library { items } => {
+                    println!("Saved library item `{name}` ({} total items).", items.len());
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        LibraryAction::Delete { id } => {
+            send_frame(&mut ws, &ClientFrame::DeleteLibraryItem { item_id: id }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Library { .. } => println!("Deleted library item {id}."),
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        LibraryAction::Assign { bot, item, remove } => {
+            let bot_obj = find_bot_by_name(&mut ws, &bot).await?;
+            send_frame(&mut ws, &ClientFrame::ListLibrary).await?;
+            let items = match recv_frame(&mut ws).await? {
+                ServerFrame::Library { items } => items,
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            };
+            let found = items
+                .into_iter()
+                .find(|i| i.name == item || i.id.to_string() == item)
+                .with_context(|| format!("library item `{item}` not found"))?;
+            send_frame(
+                &mut ws,
+                &ClientFrame::AssignLibraryItem {
+                    bot_id: bot_obj.id,
+                    item_id: found.id,
+                    assigned: !remove,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::BotLibrary { item_ids, .. } => {
+                    println!(
+                        "{} `{}` for bot `{}` ({} assigned items synced).",
+                        if remove { "Unassigned" } else { "Assigned" },
+                        found.name,
+                        bot_obj.name,
+                        item_ids.len()
+                    );
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        LibraryAction::Install { url, sha } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::InstallLibrarySkill {
+                    source_url: url.clone(),
+                    pinned_sha: sha,
+                },
+            )
+            .await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::Library { items } => {
+                        println!(
+                            "Installed skill from `{url}` ({} total library items).",
+                            items.len()
+                        );
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        LibraryAction::Curate {
+            id,
+            pin,
+            unpin,
+            archive,
+            unarchive,
+        } => {
+            let pinned = if pin {
+                Some(true)
+            } else if unpin {
+                Some(false)
+            } else {
+                None
+            };
+            let archived = if archive {
+                Some(true)
+            } else if unarchive {
+                Some(false)
+            } else {
+                None
+            };
+            if pinned.is_none() && archived.is_none() {
+                bail!("specify at least one of --pin, --unpin, --archive, or --unarchive");
+            }
+            send_frame(
+                &mut ws,
+                &ClientFrame::CurateLibraryItem {
+                    item_id: id,
+                    pinned,
+                    archived,
+                },
+            )
+            .await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::LibraryMeta { items } => {
+                        if let Some(meta) = items.into_iter().find(|m| m.item_id == id) {
+                            println!(
+                                "Updated library item {id}: pinned={}, archived={}, eligible={}.",
+                                meta.pinned, meta.archived, meta.eligible
+                            );
+                        } else {
+                            println!("Updated curation state for library item {id}.");
+                        }
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run_host_command(url: &str, action: HostAction) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        HostAction::List => {
+            send_frame(&mut ws, &ClientFrame::ListHosts).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Hosts { hosts } => {
+                    if hosts.is_empty() {
+                        println!("No remote Tailscale hosts registered.");
+                    } else {
+                        for h in hosts {
+                            println!(
+                                "{} {:<16} {} {}",
+                                h.id,
+                                h.name,
+                                h.ws_url,
+                                h.tailscale_name.as_deref().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        HostAction::Live => {
+            send_frame(&mut ws, &ClientFrame::ListRemoteBots).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::RemoteBots { hosts } => {
+                    if hosts.is_empty() {
+                        println!("No remote Tailscale hosts registered.");
+                    } else {
+                        for r in hosts {
+                            let status = if r.connected { "connected" } else { "offline" };
+                            println!("{} [{}] ({})", r.host.name, status, r.host.ws_url);
+                            for b in r.bots {
+                                println!("  - {} ({})", b.name, b.engine.as_str());
+                            }
+                        }
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        HostAction::Add {
+            name,
+            ws_url,
+            tailscale_name,
+        } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::AddHost {
+                    name: name.clone(),
+                    ws_url,
+                    tailscale_name,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Hosts { hosts } => {
+                    println!("Registered host `{name}` ({} total hosts).", hosts.len());
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        HostAction::Remove { id } => {
+            send_frame(&mut ws, &ClientFrame::RemoveHost { host_id: id }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Hosts { .. } => println!("Removed host {id}."),
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        HostAction::Send { host, bot, message } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::SendRemoteMessage {
+                    host_name: host.clone(),
+                    bot_name: bot.clone(),
+                    text: message,
+                },
+            )
+            .await?;
+            // SendRemoteMessage returns no error frame on success; send Ping as sync barrier.
+            send_frame(&mut ws, &ClientFrame::Ping).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Pong => println!("Delivered message to {host}/{bot}."),
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        HostAction::Auth {
+            host,
+            token_env,
+            clear,
+        } => {
+            if !clear && token_env.is_none() {
+                bail!("specify either `--token-env <VAR>` or `--clear`");
+            }
+            send_frame(&mut ws, &ClientFrame::ListHosts).await?;
+            let hosts = loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::Hosts { hosts } => break hosts,
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            };
+            let parsed_id = Uuid::parse_str(&host).ok();
+            let target = hosts
+                .into_iter()
+                .find(|h| h.name == host || parsed_id.is_some_and(|id| h.id == id))
+                .with_context(|| format!("remote host `{host}` not found"))?;
+
+            let auth_token_env = if clear { None } else { token_env };
+            send_frame(
+                &mut ws,
+                &ClientFrame::SetHostAuth {
+                    host_id: target.id,
+                    auth_token_env: auth_token_env.clone(),
+                },
+            )
+            .await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::HostAuthUpdated {
+                        host_id,
+                        auth_token_env: saved,
+                    } if host_id == target.id => {
+                        match saved {
+                            Some(var) => println!(
+                                "Configured Bearer auth env `{var}` for host `{}`.",
+                                target.name
+                            ),
+                            None => println!("Cleared Bearer auth for host `{}`.", target.name),
+                        }
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_cli_remember_args(
+    subject: String,
+    predicate: Option<String>,
+    object: Option<String>,
+) -> Result<(String, String, String)> {
+    match (predicate, object) {
+        (Some(p), Some(o)) => {
+            let s = subject.trim().to_owned();
+            let p = p.trim().to_owned();
+            let o = o.trim().to_owned();
+            if s.is_empty() || p.is_empty() || o.is_empty() {
+                bail!("subject, predicate, and object must all be non-empty");
+            }
+            Ok((s, p, o))
+        }
+        (None, None) => {
+            let trimmed = subject.trim();
+            if trimmed.is_empty() {
+                bail!(
+                    "note must be non-empty — use `hespa memory remember \"<note>\"` \
+                     or `hespa memory remember <subject> <predicate> <object>`"
+                );
+            }
+            if trimmed.contains('|') {
+                let mut parts = trimmed.splitn(3, '|').map(str::trim);
+                if let (Some(s), Some(p), Some(o)) = (parts.next(), parts.next(), parts.next())
+                    && !s.is_empty()
+                    && !p.is_empty()
+                    && !o.is_empty()
+                {
+                    return Ok((s.to_owned(), p.to_owned(), o.to_owned()));
+                }
+                bail!(
+                    "pipe syntax requires 3 non-empty parts: `\"<subject> | <predicate> | <object>\"`"
+                );
+            }
+            Ok(("user".to_owned(), "note".to_owned(), trimmed.to_owned()))
+        }
+        _ => bail!(
+            "provide either 1 note (`hespa memory remember \"<note>\"`) \
+             or 3 arguments (`hespa memory remember <subject> <predicate> <object>`)"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachment_from_path_canonicalizes_and_validates_files() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("hespa-att-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir)?;
+
+        // Missing file errors cleanly.
+        assert!(attachment_from_path(&dir.join("missing.png")).is_err());
+        // Directory errors cleanly.
+        assert!(attachment_from_path(&dir).is_err());
+
+        let image_cases = [
+            ("shot.png", "image/png"),
+            ("photo.JPG", "image/jpeg"),
+            ("photo.jpeg", "image/jpeg"),
+            ("anim.webp", "image/webp"),
+            ("demo.gif", "image/gif"),
+        ];
+        for (file, expected_mime) in image_cases {
+            let p = dir.join(file);
+            fs::write(&p, b"img")?;
+            let att = attachment_from_path(&p)?;
+            assert!(att.is_image(), "expected image attachment for {file}");
+            assert!(Path::new(att.path()).is_absolute());
+            assert_eq!(att.media_type(), expected_mime);
+            assert!(matches!(att, Attachment::Image { .. }));
+        }
+
+        let file_cases = [
+            ("report.pdf", "application/pdf"),
+            ("metrics.csv", "text/csv"),
+            ("diagram.svg", "image/svg+xml"),
+            ("bundle.zip", "application/zip"),
+        ];
+        for (file, expected_mime) in file_cases {
+            let p = dir.join(file);
+            fs::write(&p, b"doc")?;
+            let att = attachment_from_path(&p)?;
+            assert!(!att.is_image(), "expected file attachment for {file}");
+            assert!(Path::new(att.path()).is_absolute());
+            assert_eq!(att.filename(), file);
+            assert_eq!(att.media_type(), expected_mime);
+            assert!(matches!(att, Attachment::File { size_bytes: 3, .. }));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn cli_enum_conversions_match_proto() {
+        assert_eq!(
+            EngineKind::from(CliEngineKind::Claude),
+            EngineKind::ClaudeCode
+        );
+        assert_eq!(EngineKind::from(CliEngineKind::Codex), EngineKind::Codex);
+        assert_eq!(EngineKind::from(CliEngineKind::Gemini), EngineKind::Gemini);
+        assert_eq!(
+            EngineKind::from(CliEngineKind::Antigravity),
+            EngineKind::Antigravity
+        );
+        assert_eq!(
+            PermissionMode::from(CliPermissionMode::AcceptEdits),
+            PermissionMode::AcceptEdits
+        );
+        assert_eq!(JobKind::from(CliJobKind::FileWatch), JobKind::FileWatch);
+        assert_eq!(
+            QuotaPolicy::from(CliQuotaPolicy::SkipWhenHigh),
+            QuotaPolicy::SkipWhenHigh
+        );
+        assert_eq!(
+            LibraryItemKind::from(CliLibraryKind::Mcp),
+            LibraryItemKind::Mcp
+        );
+    }
+
+    #[test]
+    fn parse_cli_remember_args_supports_triple_pipe_and_natural_note() -> Result<()> {
+        assert_eq!(
+            parse_cli_remember_args(
+                "deploy".to_owned(),
+                Some("target".to_owned()),
+                Some("eu-central-1".to_owned())
+            )?,
+            (
+                "deploy".to_owned(),
+                "target".to_owned(),
+                "eu-central-1".to_owned()
+            )
+        );
+        assert_eq!(
+            parse_cli_remember_args("prefer dark mode".to_owned(), None, None)?,
+            (
+                "user".to_owned(),
+                "note".to_owned(),
+                "prefer dark mode".to_owned()
+            )
+        );
+        assert_eq!(
+            parse_cli_remember_args("editor | prefers | neovim".to_owned(), None, None)?,
+            (
+                "editor".to_owned(),
+                "prefers".to_owned(),
+                "neovim".to_owned()
+            )
+        );
+        assert!(parse_cli_remember_args("only".to_owned(), Some("two".to_owned()), None).is_err());
+        Ok(())
+    }
+}

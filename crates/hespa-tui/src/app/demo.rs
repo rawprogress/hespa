@@ -1,0 +1,1392 @@
+//! Offline demo fixture data showcasing all Hespa v0.3 TUI workflows.
+
+use chrono::{Duration as ChronoDuration, Utc};
+use hespa_proto::{
+    AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig, ChannelKind, ChannelPairingCode,
+    Checkpoint, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind, EngineModelInfo,
+    EpistemicState, EventPayload, EvolutionArtifactKind, EvolutionCampaign,
+    EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus, EvolutionVariant,
+    EvolutionVariantStatus, FrictionEpisode, FrictionKind, HookAction, HookConfig, HookEvent,
+    HostNode, Job, JobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget,
+    KanbanComment, KanbanStatus, KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, LibraryItem,
+    LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, PendingPermission,
+    PermissionMode, PostfachItem, ProposalStatus, QuotaPolicy, QuotaStats, RateLimitStatus,
+    ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session, SessionEvent,
+    SessionKind, SessionStatus, TurnUsage, UserCoreProposal,
+};
+use serde_json::json;
+use uuid::Uuid;
+
+use super::AppState;
+
+impl AppState {
+    /// Populates realistic offline demo data to showcase all v0.3 TUI capabilities.
+    pub(super) fn populate_demo(&mut self) {
+        self.claude_version = Some("2.1.336".to_owned());
+        self.host_name = "macbook-pro".to_owned();
+        self.active_model = Some("claude-opus-5-5".to_owned());
+        self.engines = vec![
+            EngineAvailability {
+                engine: EngineKind::ClaudeCode,
+                available: true,
+                version: Some("2.1.336".to_owned()),
+                logged_in: true,
+                models: vec![
+                    EngineModelInfo {
+                        id: "opus".to_owned(),
+                        display_name: "Opus".to_owned(),
+                    },
+                    EngineModelInfo {
+                        id: "sonnet".to_owned(),
+                        display_name: "Sonnet".to_owned(),
+                    },
+                    EngineModelInfo {
+                        id: "haiku".to_owned(),
+                        display_name: "Haiku".to_owned(),
+                    },
+                    EngineModelInfo {
+                        id: "claude-opus-5-5".to_owned(),
+                        display_name: "Claude Opus 5.5".to_owned(),
+                    },
+                    EngineModelInfo {
+                        id: "claude-sonnet-4-6".to_owned(),
+                        display_name: "Claude Sonnet 4.6".to_owned(),
+                    },
+                    EngineModelInfo {
+                        id: "claude-haiku-4-5".to_owned(),
+                        display_name: "Claude Haiku 4.5".to_owned(),
+                    },
+                ],
+            },
+            EngineAvailability {
+                engine: EngineKind::Codex,
+                available: true,
+                version: Some("0.41.0".to_owned()),
+                logged_in: true,
+                models: vec![
+                    EngineModelInfo {
+                        id: "gpt-5.4".to_owned(),
+                        display_name: "GPT-5.4".to_owned(),
+                    },
+                    EngineModelInfo {
+                        id: "gpt-5.3-codex".to_owned(),
+                        display_name: "GPT-5.3 Codex".to_owned(),
+                    },
+                    EngineModelInfo {
+                        id: "gpt-5.3-codex-spark".to_owned(),
+                        display_name: "GPT-5.3 Codex Spark".to_owned(),
+                    },
+                ],
+            },
+            EngineAvailability {
+                engine: EngineKind::Antigravity,
+                available: true,
+                version: Some("1.5.25".to_owned()),
+                logged_in: true,
+                models: vec![
+                    EngineModelInfo {
+                        id: "gemini-4-neon-high".to_owned(),
+                        display_name: "Gemini 4 Neon (High)".to_owned(),
+                    },
+                    EngineModelInfo {
+                        id: "gemini-3-flash".to_owned(),
+                        display_name: "Gemini 3 Flash".to_owned(),
+                    },
+                    EngineModelInfo {
+                        id: "claude-opus-4-6-thinking".to_owned(),
+                        display_name: "Claude Opus 4.6 (Thinking)".to_owned(),
+                    },
+                ],
+            },
+        ];
+        self.last_rate_limit = Some(RateLimitStatus {
+            status: "allowed".to_owned(),
+            rate_limit_type: Some("seven_day".to_owned()),
+            utilization: Some(0.24),
+            resets_at: None,
+        });
+
+        let now = Utc::now();
+        let bot1_id = Uuid::new_v4();
+        let bot2_id = Uuid::new_v4();
+        let bot3_id = Uuid::new_v4();
+
+        self.bots = vec![
+            Bot {
+                id: bot1_id,
+                name: "architect".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                model: Some("claude-opus-5-5".to_owned()),
+                effort: ReasoningEffort::High,
+                auth_mode: AuthMode::Subscription,
+                workspace_path: "~/hespa/bots/architect".to_owned(),
+                persona: "Principal Rust systems engineer".to_owned(),
+                permissions: PermissionMode::Manual,
+                created_at: now,
+            },
+            Bot {
+                id: bot2_id,
+                name: "ops".to_owned(),
+                engine: EngineKind::Codex,
+                model: Some("gpt-5.4".to_owned()),
+                effort: ReasoningEffort::Medium,
+                auth_mode: AuthMode::Subscription,
+                workspace_path: "~/hespa/bots/ops".to_owned(),
+                persona: "Infrastructure & Tailscale specialist".to_owned(),
+                permissions: PermissionMode::BypassPermissions,
+                created_at: now,
+            },
+            Bot {
+                id: bot3_id,
+                name: "research".to_owned(),
+                engine: EngineKind::Antigravity,
+                model: Some("gemini-4-neon-high".to_owned()),
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                workspace_path: "~/hespa/bots/research".to_owned(),
+                persona: "Deep code & paper analyst".to_owned(),
+                permissions: PermissionMode::BypassPermissions,
+                created_at: now,
+            },
+        ];
+
+        let main1 = Uuid::new_v4();
+        let thread1 = Uuid::new_v4();
+        let main2 = Uuid::new_v4();
+        let main3 = Uuid::new_v4();
+
+        self.sessions_by_bot.insert(
+            bot1_id,
+            vec![
+                Session {
+                    id: main1,
+                    bot_id: bot1_id,
+                    kind: SessionKind::Main,
+                    engine_session_id: Uuid::new_v4(),
+                    title: "Main".to_owned(),
+                    status: SessionStatus::WaitingPermission,
+                    parent_id: None,
+                    worktree_path: None,
+                    unread_count: 0,
+                    last_seq: 8,
+                    created_at: now,
+                    updated_at: now,
+                },
+                Session {
+                    id: thread1,
+                    bot_id: bot1_id,
+                    kind: SessionKind::Thread,
+                    engine_session_id: Uuid::new_v4(),
+                    title: "sqlite-fts5-bench".to_owned(),
+                    status: SessionStatus::Done,
+                    parent_id: Some(main1),
+                    worktree_path: Some("~/hespa/worktrees/sqlite-fts5-bench".to_owned()),
+                    unread_count: 1,
+                    last_seq: 1,
+                    created_at: now,
+                    updated_at: now,
+                },
+            ],
+        );
+        self.sessions_by_bot.insert(
+            bot2_id,
+            vec![Session {
+                id: main2,
+                bot_id: bot2_id,
+                kind: SessionKind::Main,
+                engine_session_id: Uuid::new_v4(),
+                title: "Main".to_owned(),
+                status: SessionStatus::Running,
+                parent_id: None,
+                worktree_path: None,
+                unread_count: 2,
+                last_seq: 0,
+                created_at: now,
+                updated_at: now,
+            }],
+        );
+        self.sessions_by_bot.insert(
+            bot3_id,
+            vec![Session {
+                id: main3,
+                bot_id: bot3_id,
+                kind: SessionKind::Main,
+                engine_session_id: Uuid::new_v4(),
+                title: "Main".to_owned(),
+                status: SessionStatus::Idle,
+                parent_id: None,
+                worktree_path: None,
+                unread_count: 0,
+                last_seq: 0,
+                created_at: now,
+                updated_at: now,
+            }],
+        );
+
+        self.selected_session_id = Some(main1);
+        self.events_by_session.insert(
+            thread1,
+            vec![SessionEvent {
+                seq: 1,
+                session_id: thread1,
+                ts: now,
+                payload: EventPayload::AssistantText {
+                    text: "Benchmarked SQLite FTS5 over 100k events: **1.8ms** median query time with WAL + FULLFSYNC.".to_owned(),
+                    thinking_duration_ms: Some(190),
+                },
+            }],
+        );
+        self.events_by_session.insert(
+            main1,
+            vec![
+                SessionEvent {
+                    seq: 1,
+                    session_id: main1,
+                    ts: now,
+                    payload: EventPayload::UserMessage {
+                        delivery_id: Uuid::new_v4(),
+                        text: "Verify untouched Claude Code CLI, Harness-MCP tools, and SQLite WAL locking.".to_owned(),
+                        attachments: Vec::new(),
+                    },
+                },
+                SessionEvent {
+                    seq: 2,
+                    session_id: main1,
+                    ts: now,
+                    payload: EventPayload::AssistantThinking {
+                        text: "Checking workspace test results first, then verifying the MCP loopback route registration and SQLite WAL lock guarantees.".to_owned(),
+                        duration_ms: Some(1240),
+                    },
+                },
+                SessionEvent {
+                    seq: 3,
+                    session_id: main1,
+                    ts: now,
+                    payload: EventPayload::ToolCall {
+                        tool_use_id: "toolu_demo_1".to_owned(),
+                        tool_name: "Bash".to_owned(),
+                        input: json!({"command": "cargo test --workspace"}),
+                    },
+                },
+                SessionEvent {
+                    seq: 4,
+                    session_id: main1,
+                    ts: now,
+                    payload: EventPayload::ToolResult {
+                        tool_use_id: "toolu_demo_1".to_owned(),
+                        content: "running 24 tests ... ok. 24 passed; 0 failed".to_owned(),
+                        is_error: false,
+                    },
+                },
+                SessionEvent {
+                    seq: 5,
+                    session_id: main1,
+                    ts: now,
+                    payload: EventPayload::ToolCall {
+                        tool_use_id: "toolu_demo_edit".to_owned(),
+                        tool_name: "Edit".to_owned(),
+                        input: json!({
+                            "file_path": "crates/hespa-daemon/src/server.rs",
+                            "old_string": ".route(\"/ws\", get(ws_handler))",
+                            "new_string": ".route(\"/ws\", get(ws_handler))\n        .route(\"/mcp\", post(mcp_http_handler))"
+                        }),
+                    },
+                },
+                SessionEvent {
+                    seq: 6,
+                    session_id: main1,
+                    ts: now,
+                    payload: EventPayload::ToolResult {
+                        tool_use_id: "toolu_demo_edit".to_owned(),
+                        content: "Updated crates/hespa-daemon/src/server.rs".to_owned(),
+                        is_error: false,
+                    },
+                },
+                SessionEvent {
+                    seq: 7,
+                    session_id: main1,
+                    ts: now,
+                    payload: EventPayload::AssistantText {
+                        text: "## Verification complete\n\n> All workspace invariants hold under strict clippy and WAL concurrency.\n\n| Subsystem | Status | Notes |\n| --- | --- | --- |\n| Claude Code CLI | Ready | All built-in tools intact |\n| Harness-MCP | Ready | Loopback `/mcp` with Bearer tokens |\n| SQLite Store | Ready | Exclusive lock + WAL + FTS5 |\n\n```rust\n// Open single-owner durable store\nlet store = Store::open(&data_dir)?;\nlet count = 24;\n```".to_owned(),
+                        thinking_duration_ms: Some(1240),
+                    },
+                },
+                SessionEvent {
+                    seq: 8,
+                    session_id: main1,
+                    ts: now,
+                    payload: EventPayload::TurnComplete {
+                        usage: TurnUsage {
+                            input_tokens: 18,
+                            output_tokens: 142,
+                            cache_read_tokens: 28400,
+                            cache_creation_tokens: 920,
+                            thinking_tokens: 64,
+                            cost_usd: 0.019,
+                            duration_ms: 1840,
+                        },
+                        is_error: false,
+                        result_text: None,
+                    },
+                },
+            ],
+        );
+
+        self.pending_permissions.insert(
+            main1,
+            vec![PendingPermission {
+                request_id: "demo_perm_1".to_owned(),
+                session_id: main1,
+                tool_use_id: Some("toolu_demo_2".to_owned()),
+                tool_name: "Write".to_owned(),
+                description: Some("Cargo.toml".to_owned()),
+                input: json!({"file_path": "Cargo.toml"}),
+                created_at: now,
+            }],
+        );
+
+        self.postfach = vec![
+            PostfachItem {
+                id: Uuid::new_v4(),
+                bot_id: bot1_id,
+                session_id: Some(thread1),
+                title: "SQLite FTS5 benchmark finished".to_owned(),
+                summary: "Median FTS5 latency is 1.8ms across 100k events with WAL + FULLFSYNC."
+                    .to_owned(),
+                read: false,
+                created_at: now - ChronoDuration::minutes(12),
+            },
+            PostfachItem {
+                id: Uuid::new_v4(),
+                bot_id: bot2_id,
+                session_id: Some(main2),
+                title: "Tailscale peer health check".to_owned(),
+                summary: "All 3 Tailnet hosts reachable (<14ms RTT).".to_owned(),
+                read: true,
+                created_at: now - ChronoDuration::hours(2),
+            },
+        ];
+
+        self.proposals = vec![UserCoreProposal {
+            id: Uuid::new_v4(),
+            bot_id: bot1_id,
+            session_id: Some(main1),
+            proposed_text: "Prefer `cargo clippy --all-targets -- -D warnings` before every PR."
+                .to_owned(),
+            reason: "Observed consistent strict lint workflow across all Rust crates.".to_owned(),
+            status: ProposalStatus::Pending,
+            created_at: now - ChronoDuration::minutes(5),
+        }];
+
+        let job1_id = Uuid::new_v4();
+        let job_evo_id = Uuid::new_v4();
+        let job_backup_id = Uuid::new_v4();
+        let job_standup_id = Uuid::new_v4();
+        let job_audit_id = Uuid::new_v4();
+        self.jobs = vec![
+            Job {
+                id: job1_id,
+                bot_id: bot1_id,
+                name: "repo-heartbeat".to_owned(),
+                kind: JobKind::Heartbeat,
+                spec: "1800".to_owned(),
+                prompt: "Check CI failures and stale PRs; call nothing_to_do if green.".to_owned(),
+                target: JobTarget::Thread,
+                active_hours: Some("08:00-22:00".to_owned()),
+                idle_only: true,
+                pre_check_cmd: Some("git status --porcelain".to_owned()),
+                quota_policy: QuotaPolicy::SkipWhenHigh,
+                action: JobAction::BotPrompt,
+                delivery: JobDelivery::InboxOnOutput,
+                use_local_tz: true,
+                enabled: true,
+                webhook_secret: None,
+                next_run_at: Some(now + ChronoDuration::minutes(24)),
+                last_run_at: Some(now - ChronoDuration::minutes(6)),
+                created_at: now - ChronoDuration::days(3),
+            },
+            Job {
+                id: job_evo_id,
+                bot_id: bot1_id,
+                name: "nightly-skill-evolution".to_owned(),
+                kind: JobKind::Cron,
+                spec: "0 3 * * *".to_owned(),
+                prompt: String::new(),
+                target: JobTarget::Thread,
+                active_hours: None,
+                idle_only: false,
+                pre_check_cmd: None,
+                quota_policy: QuotaPolicy::SkipWhenHigh,
+                action: JobAction::EvolveLayerA,
+                delivery: JobDelivery::InboxOnOutput,
+                use_local_tz: true,
+                enabled: true,
+                webhook_secret: None,
+                next_run_at: Some(now + ChronoDuration::hours(8)),
+                last_run_at: Some(now - ChronoDuration::hours(16)),
+                created_at: now - ChronoDuration::days(5),
+            },
+            Job {
+                id: job_backup_id,
+                bot_id: bot1_id,
+                name: "daily-auto-backup".to_owned(),
+                kind: JobKind::Cron,
+                spec: "0 2 * * *".to_owned(),
+                prompt: String::new(),
+                target: JobTarget::Thread,
+                active_hours: None,
+                idle_only: false,
+                pre_check_cmd: None,
+                quota_policy: QuotaPolicy::Run,
+                action: JobAction::Backup {
+                    dest_dir: None,
+                    keep_last: Some(7),
+                },
+                delivery: JobDelivery::Silent,
+                use_local_tz: true,
+                enabled: true,
+                webhook_secret: None,
+                next_run_at: Some(now + ChronoDuration::hours(7)),
+                last_run_at: Some(now - ChronoDuration::hours(17)),
+                created_at: now - ChronoDuration::days(10),
+            },
+            Job {
+                id: job_standup_id,
+                bot_id: bot1_id,
+                name: "weekday-standup".to_owned(),
+                kind: JobKind::Cron,
+                spec: "0 9 * * 1-5".to_owned(),
+                prompt: "Summarize merged commits and open blockers into Inbox.".to_owned(),
+                target: JobTarget::Thread,
+                active_hours: None,
+                idle_only: false,
+                pre_check_cmd: None,
+                quota_policy: QuotaPolicy::Run,
+                action: JobAction::BotPrompt,
+                delivery: JobDelivery::ChannelPush,
+                use_local_tz: false,
+                enabled: false,
+                webhook_secret: None,
+                next_run_at: Some(now + ChronoDuration::hours(14)),
+                last_run_at: None,
+                created_at: now - ChronoDuration::days(1),
+            },
+            Job {
+                id: job_audit_id,
+                bot_id: bot2_id,
+                name: "tailscale-audit".to_owned(),
+                kind: JobKind::Every,
+                spec: "3600".to_owned(),
+                prompt: "Verify Tailscale peer connectivity and daemon uptime.".to_owned(),
+                target: JobTarget::Thread,
+                active_hours: Some("07:00-23:00".to_owned()),
+                idle_only: true,
+                pre_check_cmd: None,
+                quota_policy: QuotaPolicy::SkipWhenHigh,
+                action: JobAction::BotPrompt,
+                delivery: JobDelivery::InboxAlways,
+                use_local_tz: true,
+                enabled: true,
+                webhook_secret: None,
+                next_run_at: Some(now + ChronoDuration::minutes(45)),
+                last_run_at: Some(now - ChronoDuration::minutes(15)),
+                created_at: now - ChronoDuration::days(2),
+            },
+        ];
+
+        self.job_runs = vec![
+            JobRun {
+                id: Uuid::new_v4(),
+                job_id: job1_id,
+                bot_id: bot1_id,
+                trigger: "schedule".to_owned(),
+                outcome: JobRunOutcome::SkippedPreCheck,
+                session_id: None,
+                summary: "Pre-check `git status --porcelain` returned empty (0 tokens)".to_owned(),
+                started_at: now - ChronoDuration::minutes(6),
+                finished_at: Some(now - ChronoDuration::minutes(6)),
+                duration_ms: Some(42),
+            },
+            JobRun {
+                id: Uuid::new_v4(),
+                job_id: job1_id,
+                bot_id: bot1_id,
+                trigger: "manual".to_owned(),
+                outcome: JobRunOutcome::Succeeded,
+                session_id: Some(main1),
+                summary: "Found 1 stale PR (#42) and posted CI summary to Inbox".to_owned(),
+                started_at: now - ChronoDuration::minutes(36),
+                finished_at: Some(now - ChronoDuration::minutes(35)),
+                duration_ms: Some(14_200),
+            },
+            JobRun {
+                id: Uuid::new_v4(),
+                job_id: job1_id,
+                bot_id: bot1_id,
+                trigger: "schedule".to_owned(),
+                outcome: JobRunOutcome::NothingToDo,
+                session_id: Some(main1),
+                summary: "All CI checks green; suppressed noisy Inbox digest".to_owned(),
+                started_at: now - ChronoDuration::minutes(66),
+                finished_at: Some(now - ChronoDuration::minutes(66)),
+                duration_ms: Some(3_800),
+            },
+            JobRun {
+                id: Uuid::new_v4(),
+                job_id: job_evo_id,
+                bot_id: bot1_id,
+                trigger: "schedule".to_owned(),
+                outcome: JobRunOutcome::Succeeded,
+                session_id: None,
+                summary: "Mined 2 friction episodes, proposed 1 skill candidate".to_owned(),
+                started_at: now - ChronoDuration::hours(16),
+                finished_at: Some(now - ChronoDuration::hours(16)),
+                duration_ms: Some(8_400),
+            },
+            JobRun {
+                id: Uuid::new_v4(),
+                job_id: job_evo_id,
+                bot_id: bot1_id,
+                trigger: "schedule".to_owned(),
+                outcome: JobRunOutcome::NothingToDo,
+                session_id: None,
+                summary: "0 open friction episodes — skipped LLM reflection".to_owned(),
+                started_at: now - ChronoDuration::hours(40),
+                finished_at: Some(now - ChronoDuration::hours(40)),
+                duration_ms: Some(18),
+            },
+            JobRun {
+                id: Uuid::new_v4(),
+                job_id: job_backup_id,
+                bot_id: bot1_id,
+                trigger: "schedule".to_owned(),
+                outcome: JobRunOutcome::Succeeded,
+                session_id: None,
+                summary: "VACUUM INTO snapshot saved (hespa.db + memory.db, kept 7)".to_owned(),
+                started_at: now - ChronoDuration::hours(17),
+                finished_at: Some(now - ChronoDuration::hours(17)),
+                duration_ms: Some(190),
+            },
+            JobRun {
+                id: Uuid::new_v4(),
+                job_id: job_audit_id,
+                bot_id: bot2_id,
+                trigger: "schedule".to_owned(),
+                outcome: JobRunOutcome::Failed,
+                session_id: None,
+                summary: "Timed out probing peer hetzner-eu after 10s".to_owned(),
+                started_at: now - ChronoDuration::minutes(15),
+                finished_at: Some(now - ChronoDuration::minutes(15)),
+                duration_ms: Some(10_040),
+            },
+        ];
+
+        let remote_host1 = HostNode {
+            id: Uuid::new_v4(),
+            name: "studio-m4".to_owned(),
+            ws_url: "ws://studio-m4.ts.net:7420/ws".to_owned(),
+            tailscale_name: Some("studio-m4.ts.net".to_owned()),
+            created_at: now - ChronoDuration::days(5),
+        };
+        let remote_host2 = HostNode {
+            id: Uuid::new_v4(),
+            name: "hetzner-eu".to_owned(),
+            ws_url: "ws://hetzner-eu.ts.net:7420/ws".to_owned(),
+            tailscale_name: Some("hetzner-eu.ts.net".to_owned()),
+            created_at: now - ChronoDuration::days(2),
+        };
+        let remote_host1_id = remote_host1.id;
+        let remote_builder_id = Uuid::new_v4();
+        let remote_main_sid = Uuid::new_v4();
+        self.hosts = vec![remote_host1.clone(), remote_host2.clone()];
+        self.remote_hosts = vec![
+            RemoteHostState {
+                host: remote_host1,
+                connected: true,
+                bots: vec![Bot {
+                    id: remote_builder_id,
+                    name: "builder".to_owned(),
+                    engine: EngineKind::Codex,
+                    model: None,
+                    effort: ReasoningEffort::Default,
+                    auth_mode: AuthMode::Subscription,
+                    workspace_path: "~/hespa/bots/builder".to_owned(),
+                    persona: "Remote build & benchmark runner".to_owned(),
+                    permissions: PermissionMode::BypassPermissions,
+                    created_at: now,
+                }],
+            },
+            RemoteHostState {
+                host: remote_host2,
+                connected: false,
+                bots: Vec::new(),
+            },
+        ];
+        self.remote_sessions.insert(
+            ("studio-m4".to_owned(), remote_builder_id),
+            vec![Session {
+                id: remote_main_sid,
+                bot_id: remote_builder_id,
+                kind: SessionKind::Main,
+                engine_session_id: Uuid::new_v4(),
+                title: "Main".to_owned(),
+                status: SessionStatus::Idle,
+                parent_id: None,
+                worktree_path: None,
+                unread_count: 0,
+                last_seq: 2,
+                created_at: now - ChronoDuration::minutes(20),
+                updated_at: now - ChronoDuration::minutes(3),
+            }],
+        );
+        self.events_by_session.insert(
+            remote_main_sid,
+            vec![
+                SessionEvent {
+                    seq: 1,
+                    session_id: remote_main_sid,
+                    ts: now - ChronoDuration::minutes(4),
+                    payload: EventPayload::UserMessage {
+                        delivery_id: Uuid::new_v4(),
+                        text: "Check release build throughput on M4.".to_owned(),
+                        attachments: Vec::new(),
+                    },
+                },
+                SessionEvent {
+                    seq: 2,
+                    session_id: remote_main_sid,
+                    ts: now - ChronoDuration::minutes(3),
+                    payload: EventPayload::AssistantText {
+                        text: "Clean workspace release build completed in **14.2s** with zero warnings.".to_owned(),
+                        thinking_duration_ms: Some(410),
+                    },
+                },
+            ],
+        );
+
+        self.knowledge_docs = vec![
+            KnowledgeDoc {
+                name: "architecture.md".to_owned(),
+                content: "# Hespa Architecture\n\n- Single-owner SQLite WAL store\n- Untouched native CLI adapters (Claude Code, Codex, Gemini, Antigravity)\n- Loopback Harness-MCP bridge with Bearer tokens".to_owned(),
+                updated_at: now - ChronoDuration::hours(3),
+            },
+            KnowledgeDoc {
+                name: "release-checklist.md".to_owned(),
+                content: "# Release Checklist\n\n1. Run cargo clippy --all-targets -- -D warnings\n2. Run cargo test --workspace\n3. Verify Tailscale federation handshake".to_owned(),
+                updated_at: now - ChronoDuration::days(1),
+            },
+        ];
+
+        self.quota_stats = Some(QuotaStats {
+            utilization_pct: Some(24.0),
+            throttle_pct: 80.0,
+            total_cost_usd: 0.1425,
+            cache_hit_ratio: 0.892,
+            bot_costs: vec![
+                BotCostSummary {
+                    bot_id: bot1_id,
+                    bot_name: "architect".to_owned(),
+                    turns: 14,
+                    cost_usd: 0.0980,
+                    input_tokens: 2450,
+                    output_tokens: 6180,
+                    cache_read_tokens: 248_000,
+                },
+                BotCostSummary {
+                    bot_id: bot2_id,
+                    bot_name: "ops".to_owned(),
+                    turns: 9,
+                    cost_usd: 0.0445,
+                    input_tokens: 1320,
+                    output_tokens: 2890,
+                    cache_read_tokens: 112_400,
+                },
+            ],
+        });
+
+        let fact_v4_id = Uuid::new_v4();
+        self.memory_facts = vec![
+            MemoryFact {
+                id: fact_v4_id,
+                bot_id: None,
+                subject: "hespa".to_owned(),
+                predicate: "protocol_version".to_owned(),
+                object: "v4 (memory, rooms, audit, remote stream)".to_owned(),
+                valid_from: now - ChronoDuration::hours(6),
+                valid_until: None,
+                observed_at: now - ChronoDuration::hours(6),
+                source_session_id: Some(main1),
+                source_seq: Some(7),
+                epistemic: EpistemicState::Confirmed,
+                base_salience: 0.9,
+                access_count: 8,
+                superseded_by: None,
+                invalidation_reason: None,
+            },
+            MemoryFact {
+                id: Uuid::new_v4(),
+                bot_id: None,
+                subject: "workspace".to_owned(),
+                predicate: "lint_policy".to_owned(),
+                object: "clippy -D warnings, zero unsafe, zero unwrap".to_owned(),
+                valid_from: now - ChronoDuration::days(4),
+                valid_until: None,
+                observed_at: now - ChronoDuration::days(4),
+                source_session_id: Some(main1),
+                source_seq: Some(1),
+                epistemic: EpistemicState::Confirmed,
+                base_salience: 0.85,
+                access_count: 14,
+                superseded_by: None,
+                invalidation_reason: None,
+            },
+            MemoryFact {
+                id: Uuid::new_v4(),
+                bot_id: Some(bot1_id),
+                subject: "sqlite_store".to_owned(),
+                predicate: "median_fts5_latency".to_owned(),
+                object: "1.8ms over 100k events with WAL".to_owned(),
+                valid_from: now - ChronoDuration::hours(2),
+                valid_until: None,
+                observed_at: now - ChronoDuration::hours(2),
+                source_session_id: Some(thread1),
+                source_seq: Some(1),
+                epistemic: EpistemicState::Inferred,
+                base_salience: 0.55,
+                access_count: 3,
+                superseded_by: None,
+                invalidation_reason: None,
+            },
+            MemoryFact {
+                id: Uuid::new_v4(),
+                bot_id: None,
+                subject: "hespa".to_owned(),
+                predicate: "protocol_version".to_owned(),
+                object: "v3 (legacy mesh)".to_owned(),
+                valid_from: now - ChronoDuration::days(14),
+                valid_until: Some(now - ChronoDuration::hours(6)),
+                observed_at: now - ChronoDuration::days(14),
+                source_session_id: None,
+                source_seq: None,
+                epistemic: EpistemicState::Confirmed,
+                base_salience: 0.4,
+                access_count: 5,
+                superseded_by: Some(fact_v4_id),
+                invalidation_reason: Some("Superseded by protocol v4 upgrade".to_owned()),
+            },
+        ];
+        self.memory_stats = MemoryStats {
+            active_facts: 3,
+            invalidated_facts: 1,
+            confirmed_facts: 2,
+            inferred_facts: 1,
+            total_recalls: 12,
+        };
+
+        let room_arch_id = Uuid::new_v4();
+        let room_rel_id = Uuid::new_v4();
+        self.rooms = vec![
+            Room {
+                id: room_arch_id,
+                name: "architecture".to_owned(),
+                bot_ids: vec![bot1_id, bot2_id],
+                created_at: now - ChronoDuration::hours(8),
+                updated_at: now - ChronoDuration::minutes(10),
+            },
+            Room {
+                id: room_rel_id,
+                name: "release-v0.3".to_owned(),
+                bot_ids: vec![bot1_id, bot2_id, bot3_id],
+                created_at: now - ChronoDuration::hours(2),
+                updated_at: now - ChronoDuration::minutes(25),
+            },
+        ];
+        self.room_messages.insert(
+            room_arch_id,
+            vec![
+                RoomMessage {
+                    id: 1,
+                    room_id: room_arch_id,
+                    sender: "user".to_owned(),
+                    sender_bot_id: None,
+                    text: "@architect @ops verify protocol v4 frame compatibility before cut."
+                        .to_owned(),
+                    ts: now - ChronoDuration::minutes(18),
+                },
+                RoomMessage {
+                    id: 2,
+                    room_id: room_arch_id,
+                    sender: "architect".to_owned(),
+                    sender_bot_id: Some(bot1_id),
+                    text: "All v4 frames round-trip cleanly; MIN_PROTOCOL_VERSION stays 1."
+                        .to_owned(),
+                    ts: now - ChronoDuration::minutes(14),
+                },
+                RoomMessage {
+                    id: 3,
+                    room_id: room_arch_id,
+                    sender: "ops".to_owned(),
+                    sender_bot_id: Some(bot2_id),
+                    text: "Tailscale relay stream tested against studio-m4 at 11ms RTT.".to_owned(),
+                    ts: now - ChronoDuration::minutes(10),
+                },
+            ],
+        );
+        self.room_messages.insert(
+            room_rel_id,
+            vec![RoomMessage {
+                id: 4,
+                room_id: room_rel_id,
+                sender: "user".to_owned(),
+                sender_bot_id: None,
+                text: "Checklist open for v0.3 sign-off.".to_owned(),
+                ts: now - ChronoDuration::minutes(25),
+            }],
+        );
+
+        self.audit_entries = vec![
+            AuditEntry {
+                id: 105,
+                ts: now - ChronoDuration::minutes(2),
+                bot_id: Some(bot1_id),
+                session_id: Some(main1),
+                kind: "permission".to_owned(),
+                summary: "Pending Write permission on Cargo.toml".to_owned(),
+            },
+            AuditEntry {
+                id: 104,
+                ts: now - ChronoDuration::minutes(4),
+                bot_id: Some(bot1_id),
+                session_id: Some(main1),
+                kind: "tool_call".to_owned(),
+                summary: "Edit crates/hespa-daemon/src/server.rs".to_owned(),
+            },
+            AuditEntry {
+                id: 103,
+                ts: now - ChronoDuration::minutes(7),
+                bot_id: Some(bot1_id),
+                session_id: Some(main1),
+                kind: "memory_write".to_owned(),
+                summary: "Recorded hespa · protocol_version → v4".to_owned(),
+            },
+            AuditEntry {
+                id: 102,
+                ts: now - ChronoDuration::minutes(15),
+                bot_id: Some(bot2_id),
+                session_id: None,
+                kind: "pre_check_skip".to_owned(),
+                summary: "Job repo-heartbeat skipped (clean tree)".to_owned(),
+            },
+            AuditEntry {
+                id: 101,
+                ts: now - ChronoDuration::minutes(32),
+                bot_id: Some(bot1_id),
+                session_id: Some(thread1),
+                kind: "worktree_merge".to_owned(),
+                summary: "Merged sqlite-fts5-bench into main".to_owned(),
+            },
+        ];
+
+        self.checkpoints_by_session.insert(
+            main1,
+            vec![
+                Checkpoint {
+                    id: Uuid::new_v4(),
+                    session_id: main1,
+                    seq: 6,
+                    git_head: "a3f9c12e84b109d4".to_owned(),
+                    stash_ref: Some("stash@{0}".to_owned()),
+                    label: "After Edit server.rs".to_owned(),
+                    created_at: now - ChronoDuration::minutes(4),
+                },
+                Checkpoint {
+                    id: Uuid::new_v4(),
+                    session_id: main1,
+                    seq: 2,
+                    git_head: "8b21d40f7a901c22".to_owned(),
+                    stash_ref: None,
+                    label: "Before verification turn".to_owned(),
+                    created_at: now - ChronoDuration::minutes(12),
+                },
+            ],
+        );
+
+        let lib_rust_id = Uuid::new_v4();
+        let lib_fs_id = Uuid::new_v4();
+        let lib_ops_id = Uuid::new_v4();
+        self.library_items = vec![
+            LibraryItem {
+                id: lib_rust_id,
+                kind: LibraryItemKind::Skill,
+                name: "rust-strict".to_owned(),
+                description: "Zero-unwrap strict Rust & clippy workflow".to_owned(),
+                content: "Always run cargo clippy --all-targets -- -D warnings.".to_owned(),
+                created_at: now - ChronoDuration::days(6),
+            },
+            LibraryItem {
+                id: lib_fs_id,
+                kind: LibraryItemKind::Mcp,
+                name: "filesystem".to_owned(),
+                description: "Scoped workspace file inspector MCP".to_owned(),
+                content: r#"{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","."]}"#.to_owned(),
+                created_at: now - ChronoDuration::days(4),
+            },
+            LibraryItem {
+                id: lib_ops_id,
+                kind: LibraryItemKind::Skill,
+                name: "incident-triage".to_owned(),
+                description: "Structured Tailscale & daemon diagnostics".to_owned(),
+                content: "Collect RTT, journal logs, and WAL lock state first.".to_owned(),
+                created_at: now - ChronoDuration::days(2),
+            },
+        ];
+        self.bot_library
+            .insert(bot1_id, vec![lib_rust_id, lib_fs_id]);
+        self.bot_library.insert(bot2_id, vec![lib_ops_id]);
+
+        // Multi-Agent Kanban demo tasks & comments
+        let kb1 = Uuid::new_v4();
+        let kb2 = Uuid::new_v4();
+        let kb3 = Uuid::new_v4();
+        self.kanban_board = DEFAULT_KANBAN_BOARD.to_owned();
+        self.kanban_tasks = vec![
+            KanbanTask {
+                id: kb1,
+                board: DEFAULT_KANBAN_BOARD.to_owned(),
+                title: "Verify Protocol v5 frame roundtrips".to_owned(),
+                body: "Run full workspace tests and confirm serde compatibility.".to_owned(),
+                status: KanbanStatus::Running,
+                assignee_bot_id: Some(bot1_id),
+                reviewer_bot_id: Some(bot2_id),
+                workspace_mode: KanbanWorkspaceMode::Worktree,
+                worktree_path: Some("~/hespa/worktrees/proto-v5".to_owned()),
+                session_id: Some(main1),
+                pr_url: None,
+                goal_mode: true,
+                quality_gate_cmd: Some("cargo test -p hespa-proto".to_owned()),
+                parent_ids: Vec::new(),
+                artifacts: vec!["proto-report.md".to_owned()],
+                retries: 0,
+                max_retries: 2,
+                last_error: None,
+                created_at: now - ChronoDuration::hours(2),
+                updated_at: now - ChronoDuration::minutes(5),
+            },
+            KanbanTask {
+                id: kb2,
+                board: DEFAULT_KANBAN_BOARD.to_owned(),
+                title: "Benchmark Tailscale mesh relay".to_owned(),
+                body: "Measure p95 latency across studio-m4 and hetzner-eu.".to_owned(),
+                status: KanbanStatus::Ready,
+                assignee_bot_id: Some(bot2_id),
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                worktree_path: None,
+                session_id: None,
+                pr_url: None,
+                goal_mode: false,
+                quality_gate_cmd: None,
+                parent_ids: Vec::new(),
+                artifacts: Vec::new(),
+                retries: 0,
+                max_retries: 2,
+                last_error: None,
+                created_at: now - ChronoDuration::hours(1),
+                updated_at: now - ChronoDuration::minutes(12),
+            },
+            KanbanTask {
+                id: kb3,
+                board: DEFAULT_KANBAN_BOARD.to_owned(),
+                title: "Publish v0.4 release notes".to_owned(),
+                body: "Draft concise changelog once verification gates pass.".to_owned(),
+                status: KanbanStatus::Todo,
+                assignee_bot_id: None,
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                worktree_path: None,
+                session_id: None,
+                pr_url: None,
+                goal_mode: false,
+                quality_gate_cmd: None,
+                parent_ids: vec![kb1],
+                artifacts: Vec::new(),
+                retries: 0,
+                max_retries: 2,
+                last_error: None,
+                created_at: now - ChronoDuration::minutes(30),
+                updated_at: now - ChronoDuration::minutes(30),
+            },
+        ];
+        self.kanban_open_count = self
+            .kanban_tasks
+            .iter()
+            .filter(|t| t.status.is_open())
+            .count();
+        self.kanban_comments.insert(
+            kb1,
+            vec![KanbanComment {
+                id: 1,
+                task_id: kb1,
+                author: "architect".to_owned(),
+                body: "All 7 protocol v5 serde roundtrip tests passed.".to_owned(),
+                created_at: now - ChronoDuration::minutes(6),
+            }],
+        );
+
+        // Event-Hooks & Outbound Webhooks demo entries
+        self.hooks = vec![
+            HookConfig {
+                id: "guard-rm".to_owned(),
+                name: "Block destructive Bash".to_owned(),
+                enabled: true,
+                events: vec![HookEvent::ToolPre],
+                action: HookAction::Shell {
+                    command: "hespa-guard-tool".to_owned(),
+                    timeout_secs: 10,
+                },
+            },
+            HookConfig {
+                id: "notify-done".to_owned(),
+                name: "Goal & Kanban webhook".to_owned(),
+                enabled: true,
+                events: vec![HookEvent::GoalAchieved, HookEvent::KanbanDone],
+                action: HookAction::Webhook {
+                    url: "https://hooks.internal.ts.net/hespa".to_owned(),
+                    secret_env: Some("HESPA_HOOK_SECRET".to_owned()),
+                    timeout_secs: 15,
+                },
+            },
+        ];
+        self.hooks_count = self.hooks.len();
+
+        // Multi-Media AI Playbooks demo entries (domain-agnostic Rust systems sample)
+        self.playbook_capabilities = Some(hespa_proto::PlaybookCapabilities {
+            playbooks_dir: "~/.local/share/hespa/playbooks".to_owned(),
+            yt_dlp: true,
+            ffmpeg: true,
+            whisper_cli: true,
+            pdftotext: true,
+            pdftoppm: true,
+            unzip: true,
+            llm_configured: false,
+            llm_model: None,
+            llm_vision: false,
+        });
+        self.active_playbook = Some("rust".to_owned());
+        self.playbooks = vec![hespa_proto::PlaybookSummary {
+            slug: "rust".to_owned(),
+            observation_count: 3,
+            guide_count: 1,
+            queue_pending: 1,
+            top_tags: vec![
+                ("async-locks".to_owned(), 2),
+                ("backpressure".to_owned(), 2),
+                ("sqlite-wal".to_owned(), 1),
+            ],
+            updated_at: now,
+        }];
+        self.playbook_handbook_md = "# Playbook: rust\n\n\
+## Core Principles\n\
+1. **Never hold a `std::sync::MutexGuard` across `.await`** — scope locks tightly or use message passing.\n\
+2. **Always bound channels** (`tokio::sync::mpsc::channel(256)`) for explicit backpressure.\n\
+3. **Prefer single-owner SQLite WAL** for local daemons.\n"
+            .to_owned();
+        self.playbook_guides = vec![hespa_proto::PlaybookGuideSummary {
+            slug: "async-locks".to_owned(),
+            rel_path: "guides/async-locks.md".to_owned(),
+            title: "Guide: async-locks (rust)".to_owned(),
+            updated_at: now,
+        }];
+        self.playbook_observations = vec![
+            hespa_proto::PlaybookObservationSummary {
+                slug: "tokio-concurrency".to_owned(),
+                rel_path: "observations/tokio-concurrency.md".to_owned(),
+                title: "Tokio Concurrency & Backpressure Patterns".to_owned(),
+                creator: "Systems Conf".to_owned(),
+                source_url: "https://example.com/tokio".to_owned(),
+                source_type: "web".to_owned(),
+                source_kind: hespa_proto::PlaybookSourceKind::WebArticle,
+                transcript_source: "html".to_owned(),
+                skill_level: "advanced".to_owned(),
+                duration: "14k chars".to_owned(),
+                ingested_at: "2026-12-07 12:00".to_owned(),
+                versions: vec!["Tokio 1.40".to_owned()],
+                stack: vec!["Rust 1.89".to_owned(), "Tokio".to_owned()],
+                tags: vec!["async-locks".to_owned(), "backpressure".to_owned()],
+                chapters_observed: 2,
+            },
+            hespa_proto::PlaybookObservationSummary {
+                slug: "sqlite-wal-paper".to_owned(),
+                rel_path: "observations/sqlite-wal-paper.md".to_owned(),
+                title: "SQLite WAL & FTS5 Tuning Field Guide".to_owned(),
+                creator: "Local PDF".to_owned(),
+                source_url: "sqlite-wal.pdf".to_owned(),
+                source_type: "pdf".to_owned(),
+                source_kind: hespa_proto::PlaybookSourceKind::Document,
+                transcript_source: "pdftotext".to_owned(),
+                skill_level: "intermediate".to_owned(),
+                duration: "24 pages".to_owned(),
+                ingested_at: "2026-12-07 11:30".to_owned(),
+                versions: vec!["SQLite 3.49".to_owned()],
+                stack: vec!["SQLite".to_owned(), "FTS5".to_owned()],
+                tags: vec!["sqlite-wal".to_owned()],
+                chapters_observed: 3,
+            },
+            hespa_proto::PlaybookObservationSummary {
+                slug: "session-deadlock-fix".to_owned(),
+                rel_path: "observations/session-deadlock-fix.md".to_owned(),
+                title: "Post-Mortem: Releasing RwLock Before Broadcast".to_owned(),
+                creator: "bot:architect".to_owned(),
+                source_url: "hespa://contribution".to_owned(),
+                source_type: "contribution".to_owned(),
+                source_kind: hespa_proto::PlaybookSourceKind::Session,
+                transcript_source: "hespa-session".to_owned(),
+                skill_level: "intermediate".to_owned(),
+                duration: String::new(),
+                ingested_at: "2026-12-07 10:15".to_owned(),
+                versions: Vec::new(),
+                stack: vec!["Rust".to_owned(), "Axum".to_owned()],
+                tags: vec!["async-locks".to_owned(), "backpressure".to_owned()],
+                chapters_observed: 1,
+            },
+        ];
+        self.playbook_queue_lines = vec![
+            "# Queue for Playbook \"rust\"".to_owned(),
+            "https://example.com/zero-copy-io".to_owned(),
+        ];
+
+        // Hespa v0.4 Competitive Upgrades demo data
+        self.bot_sandboxes.insert(
+            bot1_id,
+            BotSandboxConfig {
+                bot_id: bot1_id,
+                mode: SandboxMode::Docker,
+                image: Some("ubuntu:24.04".to_owned()),
+                network_none: true,
+            },
+        );
+        self.bot_sandboxes.insert(
+            bot2_id,
+            BotSandboxConfig {
+                bot_id: bot2_id,
+                mode: SandboxMode::Podman,
+                image: None,
+                network_none: false,
+            },
+        );
+        self.host_auth_envs
+            .insert(remote_host1_id, "HESPA_STUDIO_TOKEN".to_owned());
+        self.pairing_codes = vec![ChannelPairingCode {
+            code: "HESPA7K2".to_owned(),
+            channel: ChannelKind::Telegram,
+            external_id: "tg:884210".to_owned(),
+            display_name: "Alex Chen".to_owned(),
+            created_at: now - ChronoDuration::minutes(4),
+            expires_at: now + ChronoDuration::minutes(56),
+        }];
+        self.library_meta.insert(
+            lib_rust_id,
+            LibraryItemMeta {
+                item_id: lib_rust_id,
+                source_url: Some("https://agentskills.io/skills/rust-strict/SKILL.md".to_owned()),
+                pinned_sha: Some("a3f9c12e".to_owned()),
+                requires_bins: vec!["cargo".to_owned(), "rustc".to_owned()],
+                requires_env: Vec::new(),
+                requires_os: Vec::new(),
+                pinned: true,
+                archived: false,
+                use_count: 14,
+                last_used_at: Some(now - ChronoDuration::minutes(12)),
+                eligible: true,
+                missing_requirements: Vec::new(),
+            },
+        );
+        self.library_meta.insert(
+            lib_fs_id,
+            LibraryItemMeta {
+                item_id: lib_fs_id,
+                source_url: None,
+                pinned_sha: None,
+                requires_bins: vec!["npx".to_owned()],
+                requires_env: Vec::new(),
+                requires_os: Vec::new(),
+                pinned: false,
+                archived: false,
+                use_count: 6,
+                last_used_at: Some(now - ChronoDuration::hours(2)),
+                eligible: true,
+                missing_requirements: Vec::new(),
+            },
+        );
+        self.library_meta.insert(
+            lib_ops_id,
+            LibraryItemMeta {
+                item_id: lib_ops_id,
+                source_url: Some(
+                    "https://agentskills.io/skills/incident-triage/SKILL.md".to_owned(),
+                ),
+                pinned_sha: None,
+                requires_bins: vec!["tailscale".to_owned(), "journalctl".to_owned()],
+                requires_env: Vec::new(),
+                requires_os: vec!["linux".to_owned()],
+                pinned: false,
+                archived: false,
+                use_count: 2,
+                last_used_at: None,
+                eligible: false,
+                missing_requirements: vec!["bin:journalctl".to_owned()],
+            },
+        );
+        self.job_scratches.insert(
+            job1_id,
+            "Last check: all workspace crates green.\nPR #42 awaiting reviewer sign-off."
+                .to_owned(),
+        );
+        self.kanban_contracts
+            .insert(kb1, "acme/hespa-harness".to_owned());
+
+        // Hespa Evolution (Layer A: ACE/GEPA skills & friction + Layer B: DGM/HGM code archive)
+        let evo_ep1 = Uuid::new_v4();
+        let evo_ep2 = Uuid::new_v4();
+        self.evolution_episodes = vec![
+            FrictionEpisode {
+                id: evo_ep1,
+                bot_id: bot1_id,
+                session_id: main1,
+                kind: FrictionKind::GateFailureRecovery,
+                fingerprint: "clippy-await-holding-lock".to_owned(),
+                tool_name: Some("Bash".to_owned()),
+                error_summary: "clippy::await_holding_lock failed on MutexGuard across .await"
+                    .to_owned(),
+                recovery_summary:
+                    "Scoped MutexGuard drop before .await; cargo clippy -D warnings passed"
+                        .to_owned(),
+                occurrences: 3,
+                mined_at: now - ChronoDuration::minutes(25),
+                consumed: true,
+            },
+            FrictionEpisode {
+                id: evo_ep2,
+                bot_id: bot2_id,
+                session_id: main2,
+                kind: FrictionKind::ToolErrorRecovery,
+                fingerprint: "cargo-test-sqlite-wal-busy".to_owned(),
+                tool_name: Some("Bash".to_owned()),
+                error_summary: "SQLite SQLITE_BUSY during parallel integration test teardown"
+                    .to_owned(),
+                recovery_summary: "Configured busy_timeout=5000ms and isolated TempDir per test"
+                    .to_owned(),
+                occurrences: 2,
+                mined_at: now - ChronoDuration::minutes(9),
+                consumed: false,
+            },
+        ];
+
+        let cand_active = Uuid::new_v4();
+        let cand_pending = Uuid::new_v4();
+        self.evolution_candidates = vec![
+            EvolutionCandidate {
+                id: cand_active,
+                bot_id: bot1_id,
+                parent_candidate_id: None,
+                artifact_kind: EvolutionArtifactKind::Skill,
+                title: "rust-async-lock-hygiene".to_owned(),
+                content: "# Rust Async Lock Hygiene\n\nAlways drop `std::sync::MutexGuard` before `.await` points and verify with `cargo clippy --all-targets -- -D warnings`.".to_owned(),
+                hypothesis: "Eliminates repeated clippy::await_holding_lock gate retries in daemon handlers.".to_owned(),
+                evidence_summary: "Mined from 3 gate_failure_recovery traces on @architect".to_owned(),
+                source_session_id: Some(main1),
+                status: EvolutionCandidateStatus::Active,
+                pareto_status: ParetoStatus::Frontier,
+                library_item_id: Some(lib_rust_id),
+                uses: 12,
+                clean_turns: 11,
+                error_turns: 1,
+                avg_retries: 0.15,
+                created_at: now - ChronoDuration::days(2),
+                updated_at: now - ChronoDuration::minutes(18),
+            },
+            EvolutionCandidate {
+                id: cand_pending,
+                bot_id: bot2_id,
+                parent_candidate_id: None,
+                artifact_kind: EvolutionArtifactKind::ContextDelta,
+                title: "sqlite-isolated-tempdir-tests".to_owned(),
+                content: "- Always bind integration SQLite stores to unique `TempDir` paths with `busy_timeout = 5000ms`.".to_owned(),
+                hypothesis: "Prevents flaky SQLITE_BUSY failures under parallel `cargo test`.".to_owned(),
+                evidence_summary: "Mined from 2 tool_error_recovery traces on @ops".to_owned(),
+                source_session_id: Some(main2),
+                status: EvolutionCandidateStatus::Candidate,
+                pareto_status: ParetoStatus::Unmeasured,
+                library_item_id: None,
+                uses: 0,
+                clean_turns: 0,
+                error_turns: 0,
+                avg_retries: 0.0,
+                created_at: now - ChronoDuration::minutes(7),
+                updated_at: now - ChronoDuration::minutes(7),
+            },
+        ];
+
+        let camp_id = Uuid::new_v4();
+        let var1_id = Uuid::new_v4();
+        let var2_id = Uuid::new_v4();
+        self.evolution_campaigns = vec![EvolutionCampaign {
+            id: camp_id,
+            name: "fts5-query-latency".to_owned(),
+            bot_id: bot1_id,
+            repo_path: "~/hespa/bots/architect".to_owned(),
+            objective: "Reduce SQLite FTS5 BM25 recall p99 latency while keeping zero regressions"
+                .to_owned(),
+            eval_cmd: "cargo test -p hespa-daemon && cargo clippy --all-targets -- -D warnings"
+                .to_owned(),
+            protected_paths: vec!["tests/".to_owned(), "benches/".to_owned()],
+            max_generations: 8,
+            current_generation: 2,
+            status: EvolutionCampaignStatus::Idle,
+            created_at: now - ChronoDuration::hours(4),
+            updated_at: now - ChronoDuration::minutes(14),
+        }];
+        self.evolution_variants = vec![
+            EvolutionVariant {
+                id: var2_id,
+                campaign_id: camp_id,
+                parent_variant_id: Some(var1_id),
+                generation: 2,
+                branch_name: "hespa/evo/fts5-gen-2".to_owned(),
+                worktree_path: "~/hespa/worktrees/evo-fts5-gen-2".to_owned(),
+                commit_sha: Some("b7e41c9".to_owned()),
+                hypothesis: "Reuse prepared FTS5 statement with prefix index and bounded limit."
+                    .to_owned(),
+                diff_summary: "crates/hespa-daemon/src/db.rs (+28/-11)".to_owned(),
+                eval_passed: true,
+                score: 0.94,
+                duration_ms: 4120,
+                pareto_frontier: true,
+                cmp_score: 0.96,
+                status: EvolutionVariantStatus::Passed,
+                eval_output: "42 passed; 0 failed · p99=1.4ms".to_owned(),
+                created_at: now - ChronoDuration::minutes(14),
+            },
+            EvolutionVariant {
+                id: var1_id,
+                campaign_id: camp_id,
+                parent_variant_id: None,
+                generation: 1,
+                branch_name: "hespa/evo/fts5-gen-1".to_owned(),
+                worktree_path: "~/hespa/worktrees/evo-fts5-gen-1".to_owned(),
+                commit_sha: Some("91a0f3e".to_owned()),
+                hypothesis: "Batch BM25 token normalization outside inner row loop.".to_owned(),
+                diff_summary: "crates/hespa-daemon/src/db.rs (+14/-9)".to_owned(),
+                eval_passed: true,
+                score: 0.86,
+                duration_ms: 4680,
+                pareto_frontier: false,
+                cmp_score: 0.90,
+                status: EvolutionVariantStatus::Passed,
+                eval_output: "42 passed; 0 failed · p99=1.9ms".to_owned(),
+                created_at: now - ChronoDuration::hours(2),
+            },
+        ];
+        self.recompute_evolution_summary();
+    }
+}

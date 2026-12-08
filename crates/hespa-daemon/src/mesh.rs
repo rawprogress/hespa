@@ -1,0 +1,509 @@
+//! Live Tailscale multi-host mesh federation client.
+//!
+//! Connects to registered peer Hespa daemons over WebSocket (`tokio-tungstenite`),
+//! attaches `Authorization: Bearer <token>` when configured via the host's
+//! `auth_token_env` or fallback `HESPA_AUTH_TOKEN`, completes the `Hello` handshake
+//! with strict timeouts so offline hosts never hang, fetches remote bot rosters,
+//! and delivers cross-host messages idempotently.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use hespa_proto::{
+    ClientFrame, HostNode, InboxMode, PROTOCOL_VERSION, RemoteHostState, ServerFrame, Session,
+    SessionKind,
+};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, Request, header};
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Resolves the Bearer auth token for a remote peer host from `auth_token_env`
+/// (falling back to `HESPA_AUTH_TOKEN` when unset).
+pub fn resolve_peer_auth_token(auth_token_env: Option<&str>) -> Option<String> {
+    if let Some(env_name) = auth_token_env.map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(val) = std::env::var(env_name)
+    {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    if let Ok(fallback) = std::env::var("HESPA_AUTH_TOKEN") {
+        let trimmed = fallback.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    None
+}
+
+/// Builds a WebSocket handshake `Request` for `ws_url`, attaching
+/// `Authorization: Bearer <token>` when an auth token is available.
+pub fn build_ws_request(ws_url: &str, auth_token: Option<&str>) -> Result<Request<()>, String> {
+    let mut request = ws_url
+        .into_client_request()
+        .map_err(|err| format!("invalid peer ws_url `{ws_url}`: {err}"))?;
+    if let Some(token) = auth_token.map(str::trim).filter(|s| !s.is_empty()) {
+        let header_val = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|err| format!("invalid Bearer token for peer `{ws_url}`: {err}"))?;
+        request
+            .headers_mut()
+            .insert(header::AUTHORIZATION, header_val);
+    }
+    Ok(request)
+}
+
+/// Stateless client for live federation with peer Hespa daemons.
+#[derive(Debug, Default, Clone)]
+pub struct MeshClient;
+
+impl MeshClient {
+    pub const fn new() -> Self {
+        Self
+    }
+
+    /// Queries a single peer host for its live bot roster.
+    /// Offline or unreachable hosts return `connected: false` cleanly within `CONNECT_TIMEOUT`.
+    pub async fn fetch_host_state(
+        &self,
+        host: &HostNode,
+        auth_token: Option<&str>,
+    ) -> RemoteHostState {
+        match fetch_host_bots(&host.ws_url, auth_token).await {
+            Ok(bots) => RemoteHostState {
+                host: host.clone(),
+                connected: true,
+                bots,
+            },
+            Err(_) => RemoteHostState {
+                host: host.clone(),
+                connected: false,
+                bots: Vec::new(),
+            },
+        }
+    }
+
+    /// Queries all registered peer hosts concurrently, preserving input order.
+    pub async fn fetch_all_hosts(
+        &self,
+        hosts: &[HostNode],
+        auth_envs: &HashMap<Uuid, String>,
+    ) -> Vec<RemoteHostState> {
+        let futs = hosts.iter().map(|host| {
+            let token = resolve_peer_auth_token(auth_envs.get(&host.id).map(String::as_str));
+            async move { self.fetch_host_state(host, token.as_deref()).await }
+        });
+        futures_util::future::join_all(futs).await
+    }
+
+    /// Sends a message to `bot_name`'s Main session on a remote peer daemon.
+    pub async fn send_remote_message(
+        &self,
+        ws_url: &str,
+        auth_token: Option<&str>,
+        bot_name: &str,
+        text: &str,
+    ) -> Result<Uuid, String> {
+        send_remote_message_with_auth(ws_url, auth_token, bot_name, text).await
+    }
+
+    /// Lists all sessions belonging to `bot_id` on a remote peer daemon.
+    pub async fn list_remote_sessions(
+        &self,
+        ws_url: &str,
+        auth_token: Option<&str>,
+        bot_id: Uuid,
+    ) -> Result<Vec<Session>, String> {
+        list_remote_sessions_with_auth(ws_url, auth_token, bot_id).await
+    }
+
+    /// Opens a live bidirectional WebSocket proxy stream to a remote peer daemon,
+    /// completes `Hello`, sends `Subscribe { session_id, after_seq }`, and returns
+    /// `(cmd_tx, evt_rx)` for live event streaming and control forwarding.
+    pub async fn open_remote_stream(
+        &self,
+        host_name: &str,
+        ws_url: &str,
+        auth_token: Option<&str>,
+        session_id: Uuid,
+        after_seq: i64,
+    ) -> Result<(mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>), String> {
+        open_remote_stream_with_auth(host_name, ws_url, auth_token, session_id, after_seq).await
+    }
+
+    /// Sends a single control/message frame to a remote peer daemon and awaits a Ping/Pong barrier.
+    pub async fn send_remote_frame(
+        &self,
+        ws_url: &str,
+        auth_token: Option<&str>,
+        frame: ClientFrame,
+    ) -> Result<(), String> {
+        send_remote_frame_with_auth(ws_url, auth_token, frame).await
+    }
+}
+
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect_and_hello(ws_url: &str, auth_token: Option<&str>) -> Result<WsStream, String> {
+    let request = build_ws_request(ws_url, auth_token)?;
+    let (mut ws, _) = timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request))
+        .await
+        .map_err(|_| format!("timed out connecting to peer `{ws_url}`"))?
+        .map_err(|err| format!("failed connecting to peer `{ws_url}`: {err}"))?;
+
+    send_frame(
+        &mut ws,
+        &ClientFrame::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_name: "hespa-mesh".to_owned(),
+            client_version: env!("CARGO_PKG_VERSION").to_owned(),
+        },
+    )
+    .await?;
+
+    let ack = recv_matching(&mut ws, |frame| {
+        matches!(
+            frame,
+            ServerFrame::HelloAck { .. } | ServerFrame::Error { .. }
+        )
+    })
+    .await?;
+
+    match ack {
+        ServerFrame::HelloAck { .. } => Ok(ws),
+        ServerFrame::Error { message, .. } => {
+            Err(format!("peer `{ws_url}` rejected handshake: {message}"))
+        }
+        _ => Err(format!("unexpected handshake reply from `{ws_url}`")),
+    }
+}
+
+async fn fetch_host_bots(
+    ws_url: &str,
+    auth_token: Option<&str>,
+) -> Result<Vec<hespa_proto::Bot>, String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+    send_frame(&mut ws, &ClientFrame::ListBots).await?;
+
+    let reply = recv_matching(&mut ws, |frame| {
+        matches!(frame, ServerFrame::Bots { .. } | ServerFrame::Error { .. })
+    })
+    .await?;
+    let _ = ws.close(None).await;
+
+    match reply {
+        ServerFrame::Bots { bots } => Ok(bots),
+        ServerFrame::Error { message, .. } => Err(format!("peer `{ws_url}` error: {message}")),
+        _ => Err(format!("unexpected response to ListBots from `{ws_url}`")),
+    }
+}
+
+/// Connects to a remote peer daemon, resolves `bot_name`'s Main session, sends
+/// `ClientFrame::SendMessage` with an idempotent `delivery_id`, and returns once accepted.
+pub async fn send_remote_message(ws_url: &str, bot_name: &str, text: &str) -> Result<Uuid, String> {
+    let token = resolve_peer_auth_token(None);
+    send_remote_message_with_auth(ws_url, token.as_deref(), bot_name, text).await
+}
+
+pub async fn send_remote_message_with_auth(
+    ws_url: &str,
+    auth_token: Option<&str>,
+    bot_name: &str,
+    text: &str,
+) -> Result<Uuid, String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+
+    // 1. Resolve bot by name.
+    send_frame(&mut ws, &ClientFrame::ListBots).await?;
+    let bots = match recv_matching(&mut ws, |frame| {
+        matches!(frame, ServerFrame::Bots { .. } | ServerFrame::Error { .. })
+    })
+    .await?
+    {
+        ServerFrame::Bots { bots } => bots,
+        ServerFrame::Error { message, .. } => {
+            return Err(format!("peer `{ws_url}` failed ListBots: {message}"));
+        }
+        _ => return Err("unexpected reply while listing remote bots".to_owned()),
+    };
+
+    let target_bot = bots
+        .iter()
+        .find(|b| b.name == bot_name)
+        .or_else(|| bots.iter().find(|b| b.name.eq_ignore_ascii_case(bot_name)))
+        .ok_or_else(|| format!("remote bot `{bot_name}` not found on `{ws_url}`"))?;
+
+    // 2. Resolve Main session for target bot.
+    send_frame(
+        &mut ws,
+        &ClientFrame::ListSessions {
+            bot_id: target_bot.id,
+        },
+    )
+    .await?;
+    let sessions = match recv_matching(&mut ws, |frame| {
+        matches!(
+            frame,
+            ServerFrame::Sessions { .. } | ServerFrame::Error { .. }
+        )
+    })
+    .await?
+    {
+        ServerFrame::Sessions { sessions, .. } => sessions,
+        ServerFrame::Error { message, .. } => {
+            return Err(format!("peer `{ws_url}` failed ListSessions: {message}"));
+        }
+        _ => return Err("unexpected reply while listing remote sessions".to_owned()),
+    };
+
+    let main_session = sessions
+        .into_iter()
+        .find(|s| s.kind == SessionKind::Main)
+        .ok_or_else(|| format!("remote bot `{bot_name}` has no Main session"))?;
+
+    // 3. Deliver message idempotently and confirm acceptance via Ping/Pong barrier.
+    let delivery_id = Uuid::new_v4();
+    send_frame(
+        &mut ws,
+        &ClientFrame::SendMessage {
+            session_id: main_session.id,
+            delivery_id,
+            text: text.to_owned(),
+            mode: InboxMode::Queue,
+            attachments: Vec::new(),
+        },
+    )
+    .await?;
+    send_frame(&mut ws, &ClientFrame::Ping).await?;
+
+    let confirm = recv_matching(&mut ws, |frame| {
+        matches!(frame, ServerFrame::Pong | ServerFrame::Error { .. })
+    })
+    .await?;
+    let _ = ws.close(None).await;
+
+    match confirm {
+        ServerFrame::Pong => Ok(delivery_id),
+        ServerFrame::Error { message, .. } => {
+            Err(format!("remote daemon rejected SendMessage: {message}"))
+        }
+        _ => Err("unexpected confirmation frame from remote daemon".to_owned()),
+    }
+}
+
+/// Lists sessions for `bot_id` on a remote peer daemon.
+pub async fn list_remote_sessions(ws_url: &str, bot_id: Uuid) -> Result<Vec<Session>, String> {
+    let token = resolve_peer_auth_token(None);
+    list_remote_sessions_with_auth(ws_url, token.as_deref(), bot_id).await
+}
+
+pub async fn list_remote_sessions_with_auth(
+    ws_url: &str,
+    auth_token: Option<&str>,
+    bot_id: Uuid,
+) -> Result<Vec<Session>, String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+    send_frame(&mut ws, &ClientFrame::ListSessions { bot_id }).await?;
+    let reply = recv_matching(&mut ws, |frame| {
+        matches!(
+            frame,
+            ServerFrame::Sessions { .. } | ServerFrame::Error { .. }
+        )
+    })
+    .await?;
+    let _ = ws.close(None).await;
+
+    match reply {
+        ServerFrame::Sessions { sessions, .. } => Ok(sessions),
+        ServerFrame::Error { message, .. } => {
+            Err(format!("peer `{ws_url}` failed ListSessions: {message}"))
+        }
+        _ => Err(format!("unexpected reply to ListSessions from `{ws_url}`")),
+    }
+}
+
+/// Sends a single `ClientFrame` to a remote peer daemon and confirms acceptance via Ping/Pong.
+pub async fn send_remote_frame(ws_url: &str, frame: ClientFrame) -> Result<(), String> {
+    let token = resolve_peer_auth_token(None);
+    send_remote_frame_with_auth(ws_url, token.as_deref(), frame).await
+}
+
+pub async fn send_remote_frame_with_auth(
+    ws_url: &str,
+    auth_token: Option<&str>,
+    frame: ClientFrame,
+) -> Result<(), String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+    send_frame(&mut ws, &frame).await?;
+    send_frame(&mut ws, &ClientFrame::Ping).await?;
+    let confirm = recv_matching(&mut ws, |f| {
+        matches!(f, ServerFrame::Pong | ServerFrame::Error { .. })
+    })
+    .await?;
+    let _ = ws.close(None).await;
+
+    match confirm {
+        ServerFrame::Pong => Ok(()),
+        ServerFrame::Error { message, .. } => Err(format!("remote daemon error: {message}")),
+        _ => Err("unexpected confirmation frame from remote daemon".to_owned()),
+    }
+}
+
+/// Opens a live remote session subscription stream over WebSocket.
+pub async fn open_remote_stream(
+    host_name: &str,
+    ws_url: &str,
+    session_id: Uuid,
+    after_seq: i64,
+) -> Result<(mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>), String> {
+    let token = resolve_peer_auth_token(None);
+    open_remote_stream_with_auth(host_name, ws_url, token.as_deref(), session_id, after_seq).await
+}
+
+pub async fn open_remote_stream_with_auth(
+    host_name: &str,
+    ws_url: &str,
+    auth_token: Option<&str>,
+    session_id: Uuid,
+    after_seq: i64,
+) -> Result<(mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>), String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+    send_frame(
+        &mut ws,
+        &ClientFrame::Subscribe {
+            session_id,
+            after_seq,
+        },
+    )
+    .await?;
+
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<ClientFrame>(64);
+    let (evt_tx, evt_rx) = mpsc::channel::<ServerFrame>(256);
+
+    let host_label = host_name.to_owned();
+    tokio::spawn(async move {
+        debug!(host = %host_label, %session_id, "opened live remote session stream");
+        loop {
+            tokio::select! {
+                _ = evt_tx.closed() => {
+                    let _ = ws_tx.close().await;
+                    break;
+                }
+                maybe_cmd = cmd_rx.recv() => {
+                    let Some(frame) = maybe_cmd else {
+                        let _ = ws_tx.close().await;
+                        break;
+                    };
+                    match serde_json::to_string(&frame) {
+                        Ok(raw) => {
+                            if let Err(err) = ws_tx.send(Message::Text(raw.into())).await {
+                                warn!(host = %host_label, error = %err, "failed forwarding remote frame");
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            warn!(host = %host_label, error = %err, "failed serializing remote frame");
+                        }
+                    }
+                }
+                maybe_msg = ws_rx.next() => {
+                    match maybe_msg {
+                        Some(Ok(Message::Text(txt))) => {
+                            match serde_json::from_str::<ServerFrame>(txt.as_str()) {
+                                Ok(frame) => {
+                                    let should_relay = matches!(
+                                        frame,
+                                        ServerFrame::Replay { .. }
+                                            | ServerFrame::Event { .. }
+                                            | ServerFrame::Error { .. }
+                                    );
+                                    if should_relay && evt_tx.send(frame).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Err(err) => {
+                                    warn!(host = %host_label, error = %err, "invalid ServerFrame from remote peer");
+                                }
+                            }
+                        }
+                        Some(Ok(Message::Close(_))) | None => break,
+                        Some(Ok(_)) => {}
+                        Some(Err(err)) => {
+                            warn!(host = %host_label, error = %err, "remote session stream read error");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        debug!(host = %host_label, %session_id, "closed live remote session stream");
+    });
+
+    Ok((cmd_tx, evt_rx))
+}
+
+async fn send_frame(ws: &mut WsStream, frame: &ClientFrame) -> Result<(), String> {
+    let raw =
+        serde_json::to_string(frame).map_err(|err| format!("serialize frame failed: {err}"))?;
+    timeout(REQUEST_TIMEOUT, ws.send(Message::Text(raw.into())))
+        .await
+        .map_err(|_| "timed out sending frame to remote peer".to_owned())?
+        .map_err(|err| format!("failed sending frame to remote peer: {err}"))
+}
+
+async fn recv_matching<F>(ws: &mut WsStream, predicate: F) -> Result<ServerFrame, String>
+where
+    F: Fn(&ServerFrame) -> bool,
+{
+    timeout(REQUEST_TIMEOUT, async {
+        while let Some(msg_res) = ws.next().await {
+            let msg = msg_res.map_err(|err| format!("peer websocket read failed: {err}"))?;
+            match msg {
+                Message::Text(txt) => {
+                    let frame: ServerFrame = serde_json::from_str(txt.as_str())
+                        .map_err(|err| format!("invalid ServerFrame from peer: {err}"))?;
+                    if predicate(&frame) {
+                        return Ok(frame);
+                    }
+                }
+                Message::Close(_) => {
+                    return Err("peer closed websocket before replying".to_owned());
+                }
+                _ => {}
+            }
+        }
+        Err("peer websocket stream ended unexpectedly".to_owned())
+    })
+    .await
+    .map_err(|_| "timed out waiting for response from remote peer".to_owned())?
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_ws_request_attaches_bearer_token_when_present() {
+        let req = build_ws_request("ws://127.0.0.1:7420/ws", Some("secret-peer-tok")).unwrap();
+        assert_eq!(
+            req.headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer secret-peer-tok")
+        );
+
+        let no_auth = build_ws_request("ws://127.0.0.1:7420/ws", None).unwrap();
+        assert!(no_auth.headers().get(header::AUTHORIZATION).is_none());
+    }
+}

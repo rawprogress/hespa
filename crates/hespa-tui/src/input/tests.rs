@@ -1,0 +1,3778 @@
+use std::path::PathBuf;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use hespa_proto::{
+    ClientFrame, EngineKind, EventPayload, PermissionBehavior, PermissionMode, ReasoningEffort,
+    ServerFrame, SlashCommandInfo, WorktreeActionKind,
+};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use super::actions::base64_encode;
+use super::{handle_key, handle_mouse, handle_paste};
+use crate::app::{
+    AppState, ChatRowTarget, EmptyChatAction, Focus, HostsModalMode, LibraryModalMode,
+    MemoryModalMode, Modal, RoomsModalMode, TopNavTab,
+};
+use crate::theme::Theme;
+use crate::ui;
+use crate::ws::reconnect_delay_ms;
+
+fn draw_frame(width: u16, height: u16, state: &AppState) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| ui::draw(f, state)).unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect()
+}
+
+fn left_click(column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+#[test]
+fn reconnect_backoff_schedule_caps_at_10s() {
+    assert_eq!(reconnect_delay_ms(0), 500);
+    assert_eq!(reconnect_delay_ms(1), 1_000);
+    assert_eq!(reconnect_delay_ms(2), 2_000);
+    assert_eq!(reconnect_delay_ms(3), 5_000);
+    assert_eq!(reconnect_delay_ms(4), 10_000);
+    assert_eq!(reconnect_delay_ms(99), 10_000);
+}
+
+#[test]
+fn base64_encoder_matches_rfc4648() {
+    assert_eq!(base64_encode(b""), "");
+    assert_eq!(base64_encode(b"f"), "Zg==");
+    assert_eq!(base64_encode(b"fo"), "Zm8=");
+    assert_eq!(base64_encode(b"foo"), "Zm9v");
+    assert_eq!(base64_encode(b"hespa"), "aGVzcGE=");
+}
+
+#[test]
+fn bracketed_paste_inserts_into_composer_without_sending() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.focus = Focus::Chat;
+    state.composer_insert_str("prefix ");
+    handle_paste("line A\r\nline B", &mut state);
+    assert_eq!(state.focus, Focus::Composer);
+    assert_eq!(state.composer, "prefix line A\nline B");
+    assert_eq!(state.modal, Modal::None);
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn clickable_top_nav_pills_switch_views_and_return_to_chat() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    draw_frame(124, 34, &state);
+
+    let find_pill_pos = |s: &AppState, tab: TopNavTab| -> (u16, u16) {
+        s.last_nav_pills
+            .borrow()
+            .iter()
+            .find(|p| p.tab == tab)
+            .map(|p| (p.rect.x + 1, p.rect.y))
+            .unwrap()
+    };
+
+    // Click Memory in the Sidebar Workspace Dock
+    let (mx, my) = find_pill_pos(&state, TopNavTab::Memory);
+    handle_mouse(left_click(mx, my), &mut state, None).await;
+    assert!(matches!(state.modal, Modal::Memory { .. }));
+
+    // Re-draw and click directly to Rooms while Memory is open
+    draw_frame(124, 34, &state);
+    let (rx, ry) = find_pill_pos(&state, TopNavTab::Rooms);
+    handle_mouse(left_click(rx, ry), &mut state, None).await;
+    assert!(matches!(state.modal, Modal::Rooms { .. }));
+
+    // Click Playbooks -> Jobs -> Inbox -> Audit -> Hooks -> Kanban -> Hosts -> Chat
+    for (tab, check) in [
+        (TopNavTab::Playbooks, "Playbooks"),
+        (TopNavTab::Jobs, "Jobs"),
+        (TopNavTab::Inbox, "Postfach"),
+        (TopNavTab::Audit, "Audit"),
+        (TopNavTab::Hooks, "Hooks"),
+        (TopNavTab::Kanban, "Kanban"),
+        (TopNavTab::Hosts, "Hosts"),
+        (TopNavTab::Evolution, "Evolution"),
+        (TopNavTab::Chat, "None"),
+    ] {
+        draw_frame(124, 34, &state);
+        let (px, py) = find_pill_pos(&state, tab);
+        handle_mouse(left_click(px, py), &mut state, None).await;
+        match check {
+            "Playbooks" => assert!(matches!(state.modal, Modal::Playbooks { .. })),
+            "Jobs" => assert!(matches!(state.modal, Modal::Jobs { .. })),
+            "Postfach" => assert!(matches!(state.modal, Modal::Postfach { .. })),
+            "Audit" => assert!(matches!(state.modal, Modal::Audit { .. })),
+            "Hooks" => assert!(matches!(state.modal, Modal::Hooks { .. })),
+            "Kanban" => assert!(matches!(state.modal, Modal::Kanban { .. })),
+            "Hosts" => assert!(matches!(state.modal, Modal::Hosts { .. })),
+            "Evolution" => assert!(matches!(state.modal, Modal::Evolution { .. })),
+            "None" => assert_eq!(state.modal, Modal::None),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn clickable_composer_status_strip_pills_open_pickers_and_cycle_mode() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    draw_frame(120, 34, &state);
+    let strip = state.last_status_strip_area.get();
+    let [(m_s, _), (e_s, _), (p_s, _)] = state.last_status_pill_bounds.get();
+
+    // Click Model pill -> ModelPicker
+    handle_mouse(
+        left_click(strip.x + m_s + 1, strip.y),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::ModelPicker { .. }));
+    state.modal = Modal::None;
+
+    // Click Effort pill -> EffortPicker
+    handle_mouse(
+        left_click(strip.x + e_s + 1, strip.y),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::EffortPicker { .. }));
+    state.modal = Modal::None;
+
+    // Click Mode pill -> cycles permission mode (Manual -> BypassPermissions)
+    handle_mouse(
+        left_click(strip.x + p_s + 1, strip.y),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(
+        state.active_bot().map(|b| b.permissions),
+        Some(PermissionMode::BypassPermissions)
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. })
+            if spec.permissions == Some(PermissionMode::BypassPermissions)
+    ));
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn clicking_individual_tool_card_and_thought_block_toggles_only_that_item() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.expand_tools = false;
+    draw_frame(120, 60, &state);
+
+    let chat_area = state.last_chat_area.get();
+    let find_row = |s: &AppState, target: &ChatRowTarget| -> u16 {
+        let idx = s
+            .last_chat_hit_rows
+            .borrow()
+            .iter()
+            .position(|hit| hit.as_ref() == Some(target))
+            .unwrap();
+        chat_area.y + (idx as u16)
+    };
+
+    // Click the Edit tool card -> only Edit expands, Bash stays collapsed.
+    let edit_row = find_row(
+        &state,
+        &ChatRowTarget::ToolCard("toolu_demo_edit".to_owned()),
+    );
+    handle_mouse(left_click(chat_area.x + 4, edit_row), &mut state, None).await;
+    assert!(state.is_tool_expanded("toolu_demo_edit"));
+    assert!(!state.is_tool_expanded("toolu_demo_1"));
+    let rendered = draw_frame(120, 60, &state);
+    assert!(rendered.contains("mcp_http_handler"));
+    assert!(!rendered.contains("24 passed; 0 failed"));
+
+    // Click the Thought block -> Thought expands.
+    let thought_row = find_row(&state, &ChatRowTarget::ThoughtBlock(2));
+    handle_mouse(left_click(chat_area.x + 4, thought_row), &mut state, None).await;
+    assert!(state.is_thought_expanded(2));
+    let rendered_thought = draw_frame(120, 60, &state);
+    assert!(rendered_thought.contains("Checking workspace test results first"));
+
+    // Click Edit again -> collapses back.
+    let edit_row_2 = find_row(
+        &state,
+        &ChatRowTarget::ToolCard("toolu_demo_edit".to_owned()),
+    );
+    handle_mouse(left_click(chat_area.x + 4, edit_row_2), &mut state, None).await;
+    assert!(!state.is_tool_expanded("toolu_demo_edit"));
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn clicking_empty_chat_quick_action_opens_target_modal() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let sid = state.selected_session_id.unwrap();
+    state.events_by_session.insert(sid, Vec::new());
+    state.pending_permissions.remove(&sid);
+
+    draw_frame(110, 32, &state);
+    let chat_area = state.last_chat_area.get();
+    let mem_idx = state
+        .last_chat_hit_rows
+        .borrow()
+        .iter()
+        .position(|hit| *hit == Some(ChatRowTarget::EmptyAction(EmptyChatAction::OpenMemory)))
+        .unwrap();
+
+    handle_mouse(
+        left_click(chat_area.x + 4, chat_area.y + (mem_idx as u16)),
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Memory { .. }));
+}
+
+#[tokio::test]
+async fn slash_popup_supports_navigation_tab_complete_enter_esc_and_claude_commands() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    // Typing `/` opens the live popup; Down/Up moves selection and Tab completes into composer.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.slash_popup_active());
+    assert_eq!(state.slash_selected, 0);
+
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.slash_selected, 1);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.composer, "/effort");
+    assert!(!state.slash_popup_active());
+    assert_eq!(state.focus, Focus::Composer);
+
+    // Live SessionInit Claude command executes directly via SendMessage on Enter.
+    state.engine_slash_commands = vec![SlashCommandInfo {
+        name: "compact".to_owned(),
+        description: "Compact context".to_owned(),
+        argument_hint: String::new(),
+    }];
+    state.composer_set("/comp");
+    state.slash_popup_dismissed = false;
+    assert!(state.slash_popup_active());
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage { ref text, .. }) if text == "/compact"
+    ));
+
+    // Typing `/wo` filters to `/worktree`.
+    state.composer_clear();
+    for ch in ['/', 'w', 'o'] {
+        handle_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
+    assert_eq!(
+        state
+            .slash_popup_matches()
+            .iter()
+            .map(|c| c.name.clone())
+            .collect::<Vec<_>>(),
+        vec!["/worktree".to_owned()]
+    );
+
+    // Enter inserts argument prefix `/worktree ` without sending.
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.composer, "/worktree ");
+    assert!(!state.slash_popup_active());
+
+    // Esc closes popup cleanly without losing composer text.
+    state.composer_set("/ho");
+    assert!(state.slash_popup_active());
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(!state.slash_popup_active());
+    assert_eq!(state.composer, "/ho");
+
+    // Enter on no-arg command `/quota` opens Quota modal immediately.
+    state.composer_set("/qu");
+    state.slash_popup_dismissed = false;
+    assert!(state.slash_popup_active());
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::Quota);
+}
+
+#[tokio::test]
+async fn hosts_modal_add_host_and_send_remote_message_emit_frames() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    state.modal = Modal::Hosts {
+        selected: 0,
+        mode: HostsModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Hosts {
+            mode: HostsModalMode::SendMessage { .. },
+            ..
+        }
+    ));
+    handle_paste("run benchmarks", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendRemoteMessage {
+            ref host_name,
+            ref bot_name,
+            ref text,
+        }) if host_name == "studio-m4" && bot_name == "builder" && text == "run benchmarks"
+    ));
+}
+
+#[tokio::test]
+async fn onboarding_two_step_flow_creates_bot_and_lands_in_chat() {
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    state.open_onboarding();
+    assert!(matches!(state.modal, Modal::Onboarding { step: 0, .. }));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Onboarding { step: 1, .. }));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+
+    assert_eq!(state.modal, Modal::None);
+    assert_eq!(state.focus, Focus::Composer);
+    assert_eq!(state.bots.len(), 1);
+    assert_eq!(state.bots[0].name, "main");
+    assert_eq!(state.bots[0].engine, hespa_proto::EngineKind::Codex);
+    assert!(state.selected_session_id.is_some());
+}
+
+#[tokio::test]
+async fn attach_worktree_and_fork_send_v02_client_frames() {
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    state.open_onboarding();
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    state.composer_set("/worktree parallel-fix");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CreateThread {
+            worktree: true,
+            ref title,
+            ..
+        }) if title == "parallel-fix"
+    ));
+
+    state.composer_set("/fork experiment");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ForkSession { ref title, .. }) if title == "experiment"
+    ));
+
+    state.composer_set("/attach /tmp/ui.png");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.pending_attachments.len(), 1);
+
+    state.composer_set("Inspect this screenshot");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.pending_attachments.is_empty());
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage { ref attachments, .. }) if attachments.len() == 1
+    ));
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn mouse_click_in_sidebar_selects_thread_and_bot() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    draw_frame(120, 40, &state);
+
+    let area = state.last_sidebar_agents_area.get();
+    assert!(area.width > 0);
+    handle_mouse(left_click(area.x + 4, area.y + 2), &mut state, None).await;
+    assert_eq!(
+        state.active_session().map(|s| s.title.as_str()),
+        Some("sqlite-fts5-bench")
+    );
+
+    handle_mouse(left_click(area.x + 4, area.y + 3), &mut state, None).await;
+    assert_eq!(state.active_bot().map(|b| b.name.as_str()), Some("ops"));
+}
+
+#[tokio::test]
+async fn postfach_approval_and_jobs_toggle_work_via_modal_keys() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    assert_eq!(state.unread_inbox_count(), 3);
+
+    state.modal = Modal::Postfach { selected: 0 };
+    // First entry is pending pairing code; approve it, then approve proposal.
+    let quit = handle_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(!quit);
+    assert_eq!(state.unread_inbox_count(), 2);
+
+    let quit = handle_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(!quit);
+    assert_eq!(state.unread_inbox_count(), 1);
+
+    state.modal = Modal::Jobs {
+        selected: 0,
+        mode: crate::app::JobsModalMode::Browse,
+    };
+    assert!(state.active_bot_jobs()[0].enabled);
+    let _ = handle_key(
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(!state.active_bot_jobs()[0].enabled);
+
+    let before_count = state.active_bot_jobs().len();
+    let _ = handle_key(
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(state.active_bot_jobs().len(), before_count - 1);
+}
+
+#[tokio::test]
+async fn memory_modal_confirm_invalidate_history_recall_and_remember_emit_v4_frames() {
+    let mut demo = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    assert_eq!(demo.memory_stats.active_facts, 3);
+    assert_eq!(demo.memory_stats.inferred_facts, 1);
+    assert_eq!(demo.memory_stats.invalidated_facts, 1);
+
+    demo.modal = Modal::Memory {
+        query: String::new(),
+        selected: 2,
+        include_invalidated: false,
+        mode: MemoryModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        &mut demo,
+        None,
+    )
+    .await;
+    assert_eq!(demo.memory_stats.confirmed_facts, 3);
+    assert_eq!(demo.memory_stats.inferred_facts, 0);
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        &mut demo,
+        None,
+    )
+    .await;
+    assert_eq!(demo.memory_stats.active_facts, 2);
+    assert_eq!(demo.memory_stats.invalidated_facts, 2);
+
+    let mut live = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    live.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(32);
+
+    live.modal = Modal::Memory {
+        query: String::new(),
+        selected: 0,
+        include_invalidated: false,
+        mode: MemoryModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ConfirmMemory { .. })
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::InvalidateMemory { .. })
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::MemoryHistory { .. })
+    ));
+    assert!(matches!(
+        live.modal,
+        Modal::Memory {
+            mode: MemoryModalMode::History { .. },
+            ..
+        }
+    ));
+    // Close history drawer with Esc back to Browse, then toggle all-invalidated with `i`.
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListMemory {
+            include_invalidated: true,
+            ..
+        })
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("user", &mut live);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("editor", &mut live);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Zed", &mut live);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RememberMemory { ref spec })
+            if spec.subject == "user" && spec.predicate == "editor" && spec.object == "Zed"
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+        &mut live,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RecallMemory { ref query, .. }) if query == "v"
+    ));
+}
+
+#[tokio::test]
+async fn rooms_modal_creates_room_with_selected_bots_and_sends_mentions() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    state.modal = Modal::Rooms {
+        selected: 0,
+        input: String::new(),
+        mode: RoomsModalMode::Chat,
+    };
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("perf-warroom", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CreateRoom { ref name, ref bot_ids })
+            if name == "perf-warroom" && bot_ids.len() == 2
+    ));
+
+    handle_paste("@architect check latency", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendRoomMessage { ref text, .. })
+            if text == "@architect check latency"
+    ));
+}
+
+#[tokio::test]
+async fn rewind_diff_create_job_and_library_starters_emit_v4_frames() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(32);
+
+    state.composer_set("/rewind");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Checkpoints { .. }));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListCheckpoints { .. })
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RewindCheckpoint { .. })
+    ));
+
+    state.composer_set("/diff");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::WorktreeDiffFiles { .. })
+    ));
+    let sid = state.selected_session_id.unwrap_or_else(Uuid::new_v4);
+    state.apply_server_frame(ServerFrame::WorktreeActionResult {
+        session_id: sid,
+        action: WorktreeActionKind::Diff,
+        output: "+added line\n-removed line".to_owned(),
+    });
+    assert!(matches!(state.modal, Modal::DiffView { .. }));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::WorktreeAction {
+            action: WorktreeActionKind::Merge,
+            ..
+        })
+    ));
+
+    state.modal = Modal::Jobs {
+        selected: 0,
+        mode: crate::app::JobsModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::CreateJob { .. }));
+    handle_paste("ci-watch", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("900", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("git diff --quiet", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Check CI failures", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CreateJob { ref spec })
+            if spec.name == "ci-watch"
+                && spec.kind == hespa_proto::JobKind::Heartbeat
+                && spec.pre_check_cmd.as_deref() == Some("git diff --quiet")
+    ));
+
+    state.modal = Modal::Library {
+        selected: 0,
+        mode: LibraryModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::AssignLibraryItem {
+            assigned: false,
+            ..
+        })
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CreateLibraryItem { ref spec }) if spec.name == "playwright"
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CreateLibraryItem { ref spec }) if spec.name == "github"
+    ));
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn live_remote_streaming_routes_messages_interrupt_permissions_and_returns_to_local() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(32);
+
+    state.modal = Modal::Hosts {
+        selected: 0,
+        mode: HostsModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+    assert!(state.active_remote.is_some());
+    let (host, bot, remote_sid) = state
+        .active_remote
+        .clone()
+        .unwrap_or_else(|| (String::new(), String::new(), Uuid::nil()));
+    assert_eq!(host, "studio-m4");
+    assert_eq!(bot, "builder");
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RemoteListSessions { ref host_name, .. }) if host_name == "studio-m4"
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RemoteSubscribe { ref host_name, session_id, .. })
+            if host_name == "studio-m4" && session_id == remote_sid
+    ));
+
+    state.composer_set("run cargo bench");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RemoteSendMessage { ref host_name, session_id, ref text, .. })
+            if host_name == "studio-m4" && session_id == remote_sid && text == "run cargo bench"
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RemoteInterrupt { ref host_name, session_id })
+            if host_name == "studio-m4" && session_id == remote_sid
+    ));
+
+    // Remote permission prompt + plain `n` on empty composer opens Reject-with-Reason
+    state.apply_server_frame(ServerFrame::RemoteReplay {
+        host_name: "studio-m4".to_owned(),
+        session_id: remote_sid,
+        events: Vec::new(),
+        pending_permissions: vec![hespa_proto::PendingPermission {
+            request_id: "rem_perm_1".to_owned(),
+            session_id: remote_sid,
+            tool_use_id: None,
+            tool_name: "Bash".to_owned(),
+            description: Some("rm -rf target".to_owned()),
+            input: serde_json::json!({}),
+            created_at: chrono::Utc::now(),
+        }],
+    });
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.permission_reject.is_some());
+    handle_paste("keep build cache", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.permission_reject.is_none());
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RemoteRespondPermission {
+            ref host_name,
+            session_id,
+            ref request_id,
+            behavior: PermissionBehavior::Reject { reason: Some(ref r) },
+        }) if host_name == "studio-m4"
+            && session_id == remote_sid
+            && request_id == "rem_perm_1"
+            && r == "keep build cache"
+    ));
+
+    // Clicking local bot in sidebar switches cleanly back to local mode
+    draw_frame(120, 40, &state);
+    let area = state.last_sidebar_agents_area.get();
+    handle_mouse(left_click(area.x + 4, area.y), &mut state, Some(&tx)).await;
+    assert!(state.active_remote.is_none());
+}
+
+#[tokio::test]
+async fn reject_with_reason_empty_enter_copy_code_and_ctrl_m_work() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    // Local plain `n` on empty composer then empty Enter sends Reject { reason: None }
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.permission_reject.is_some());
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RespondPermission {
+            behavior: PermissionBehavior::Reject { reason: None },
+            ..
+        })
+    ));
+
+    let extracted = state.latest_assistant_code_block();
+    assert!(
+        extracted
+            .as_deref()
+            .is_some_and(|c| c.contains("let store = Store::open(&data_dir)?;"))
+    );
+
+    assert!(state.mouse_capture_enabled);
+    handle_key(
+        KeyEvent::new(KeyCode::Char('m'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(!state.mouse_capture_enabled);
+    handle_key(
+        KeyEvent::new(KeyCode::Char('m'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.mouse_capture_enabled);
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn model_effort_mode_pickers_slash_args_and_shift_tab_emit_update_bot_and_render() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(32);
+
+    state.composer_set("/model opus");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. })
+            if spec.model == Some(Some("opus".to_owned()))
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Model → opus"));
+    assert_eq!(
+        state.active_bot().and_then(|b| b.model.as_deref()),
+        Some("opus")
+    );
+
+    state.composer_set("/effort high");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. })
+            if spec.effort == Some(ReasoningEffort::High)
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Effort → high"));
+
+    state.composer_set("/mode plan");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. })
+            if spec.permissions == Some(PermissionMode::Plan)
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Mode → plan"));
+
+    let strip = draw_frame(120, 34, &state);
+    assert!(strip.contains("opus"));
+    assert!(strip.contains("effort: high"));
+    assert!(strip.contains("plan"));
+
+    // Ctrl+L opens Modal::ModelPicker; Down selects `sonnet` (index 2 after `opus` index 1); Enter applies
+    handle_key(
+        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::ModelPicker { selected: 1, .. }
+    ));
+    assert!(draw_frame(120, 34, &state).contains("Switch Model"));
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. })
+            if spec.model == Some(Some("sonnet".to_owned()))
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Model → sonnet"));
+
+    // Custom model typing inside Modal::ModelPicker
+    handle_key(
+        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("claude-opus-4-6", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. })
+            if spec.model == Some(Some("claude-opus-4-6".to_owned()))
+    ));
+
+    // Direct `/model default` clears model back to None
+    state.composer_set("/model default");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. }) if spec.model == Some(None)
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Model → default"));
+
+    // Ctrl+G opens Modal::EffortPicker (pre-selected on High = index 3); Down x2 -> Max; Enter applies
+    handle_key(
+        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::EffortPicker { selected: 3 }));
+    assert!(draw_frame(120, 34, &state).contains("Reasoning Effort"));
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. })
+            if spec.effort == Some(ReasoningEffort::Max)
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Effort → max"));
+
+    // Shift+Tab in Composer cycles: Plan -> Manual -> BypassPermissions -> AcceptEdits -> Plan
+    for expected in [
+        PermissionMode::Manual,
+        PermissionMode::BypassPermissions,
+        PermissionMode::AcceptEdits,
+        PermissionMode::Plan,
+    ] {
+        handle_key(
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+        assert_eq!(state.focus, Focus::Composer);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ClientFrame::UpdateBot { ref spec, .. }) if spec.permissions == Some(expected)
+        ));
+        assert_eq!(state.active_bot().map(|b| b.permissions), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn v5_power_commands_kanban_hooks_and_at_ref_popup_emit_protocol_v5_frames() {
+    use hespa_proto::{
+        ContextRefSuggestion, ExportFormat, GoalActionKind, HandoffTarget, HookAction,
+        KanbanStatus, KanbanWorkspaceMode, LoopActionKind,
+    };
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(64);
+
+    // /goal set + /goal pause
+    state.composer_set("/goal Ship v0.4 verify: cargo test --workspace");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SetGoal { ref objective, ref contract, .. })
+            if objective == "Ship v0.4"
+                && contract.verification.as_deref() == Some("cargo test --workspace")
+    ));
+
+    state.composer_set("/goal pause");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::GoalAction {
+            action: GoalActionKind::Pause,
+            ..
+        })
+    ));
+
+    // /loop set + /loop stop
+    state.composer_set("/loop 5m Check build status --times 6");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SetLoop {
+            ref prompt,
+            interval_secs: Some(300),
+            max_ticks: 6,
+            ..
+        }) if prompt == "Check build status"
+    ));
+
+    state.composer_set("/loop stop");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::LoopAction {
+            action: LoopActionKind::Stop,
+            ..
+        })
+    ));
+
+    // /btw emits AskBtw, receives BtwReply, Esc dismisses overlay without interrupting
+    state.composer_set("/btw what port?");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::AskBtw { ref question, .. }) if question == "what port?"
+    ));
+    let sid = state.active_session_id().unwrap();
+    state.apply_server_frame(ServerFrame::BtwReply {
+        session_id: sid,
+        question: "what port?".to_owned(),
+        answer: "7420".to_owned(),
+        error: None,
+    });
+    assert!(state.btw_overlay.is_some());
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.btw_overlay.is_none());
+    assert!(rx.try_recv().is_err());
+
+    // /bg emits RunBackground
+    state.composer_set("/bg run long benchmark");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RunBackground { ref prompt, .. }) if prompt == "run long benchmark"
+    ));
+
+    // /handoff telegram emits HandoffSession
+    state.composer_set("/handoff telegram");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::HandoffSession {
+            target: HandoffTarget::Telegram,
+            ..
+        })
+    ));
+
+    // /save json <tmp> emits ExportSession { redact_secrets: true } and writes SessionExported
+    let out_path = std::env::temp_dir().join(format!("hespa-export-{}.json", Uuid::new_v4()));
+    let out_str = out_path.to_string_lossy().into_owned();
+    state.composer_set(&format!("/save json {out_str}"));
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ExportSession {
+            format: ExportFormat::Json,
+            redact_secrets: true,
+            ..
+        })
+    ));
+    state.apply_server_frame(ServerFrame::SessionExported {
+        session_id: sid,
+        format: ExportFormat::Json,
+        filename: "default.json".to_owned(),
+        content: r#"{"ok":true}"#.to_owned(),
+        redacted_count: 2,
+    });
+    assert_eq!(
+        std::fs::read_to_string(&out_path).unwrap(),
+        r#"{"ok":true}"#
+    );
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("2 secrets redacted"))
+    );
+    let _ = std::fs::remove_file(&out_path);
+
+    // Inline @-ContextRef autocomplete popup requests CompleteContextRef and Tab completes
+    state.composer_clear();
+    handle_key(
+        KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.context_ref_popup_active());
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CompleteContextRef { ref prefix, .. }) if prefix == "@"
+    ));
+    state.apply_server_frame(ServerFrame::ContextRefCompletions {
+        prefix: "@".to_owned(),
+        items: vec![ContextRefSuggestion {
+            token: "@file:Cargo.toml".to_owned(),
+            label: "Cargo.toml".to_owned(),
+            kind: "file".to_owned(),
+        }],
+    });
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.composer, "@diff ");
+    assert!(!state.context_ref_popup_active());
+
+    // Kanban modal: create task with worktree + goal + quality gate, then dispatch
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: crate::app::KanbanModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Harden auth", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Add strict tests", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("cargo test", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CreateKanbanTask {
+            ref title,
+            workspace_mode: KanbanWorkspaceMode::Worktree,
+            goal_mode: true,
+            ref quality_gate_cmd,
+            ..
+        }) if title == "Harden auth" && quality_gate_cmd.as_deref() == Some("cargo test")
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::DispatchKanban { .. })
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateKanbanTask {
+            status: Some(KanbanStatus::Review),
+            ..
+        })
+    ));
+
+    // Hooks modal: Space toggles enabled, `t` tests hook, `n` creates Shell hook
+    state.modal = Modal::Hooks {
+        selected: 0,
+        mode: crate::app::HooksModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpsertHook { ref hook }) if !hook.enabled
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::TestHook { ref id }) if id == "guard-rm"
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Lint Gate", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("cargo clippy", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpsertHook { ref hook })
+            if hook.name == "Lint Gate"
+                && matches!(hook.action, HookAction::Shell { ref command, .. } if command == "cargo clippy")
+    ));
+}
+
+#[tokio::test]
+async fn composer_long_single_line_wraps_scrolls_5_line_viewport_and_moves_up_down_across_visual_lines()
+ {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.focus = Focus::Composer;
+    state.last_composer_inner_width.set(24);
+
+    // Seed one history entry so we can verify Up falls back to history only from visual row 0.
+    state.composer_push_history("previous command in history");
+
+    // 8 distinct segments, no newlines: wraps cleanly across >6 visual lines at width 24.
+    let long_line = (1..=8)
+        .map(|i| format!("chunk{i:02}_abcdefghijkl"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    handle_paste(&long_line, &mut state);
+
+    let layout = crate::app::layout_composer(&state.composer, state.composer_cursor, 24);
+    assert!(
+        layout.lines.len() >= 7,
+        "expected >= 7 wrapped visual lines, got {}",
+        layout.lines.len()
+    );
+    assert_eq!(layout.cursor_row, layout.lines.len() - 1);
+    let expected_initial_scroll = layout.lines.len() - crate::app::COMPOSER_MAX_VISIBLE_LINES;
+    assert_eq!(state.composer_scroll, expected_initial_scroll);
+
+    // Move Up across every wrapped visual line down to row 0; scroll must follow all the way to 0.
+    let mut prev_row = layout.cursor_row;
+    while prev_row > 0 {
+        handle_key(
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            &mut state,
+            None,
+        )
+        .await;
+        let next = crate::app::layout_composer(&state.composer, state.composer_cursor, 24);
+        assert_eq!(next.cursor_row, prev_row - 1);
+        assert!(
+            next.cursor_row >= state.composer_scroll
+                && next.cursor_row < state.composer_scroll + crate::app::COMPOSER_MAX_VISIBLE_LINES,
+            "cursor row {} must stay within viewport {}..{}",
+            next.cursor_row,
+            state.composer_scroll,
+            state.composer_scroll + crate::app::COMPOSER_MAX_VISIBLE_LINES
+        );
+        prev_row = next.cursor_row;
+    }
+    assert_eq!(state.composer_scroll, 0);
+
+    // Move Down across wrapped visual lines back to the bottom; scroll must advance back up.
+    for expected_row in 1..layout.lines.len() {
+        handle_key(
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &mut state,
+            None,
+        )
+        .await;
+        let next = crate::app::layout_composer(&state.composer, state.composer_cursor, 24);
+        assert_eq!(next.cursor_row, expected_row);
+        assert!(
+            next.cursor_row >= state.composer_scroll
+                && next.cursor_row < state.composer_scroll + crate::app::COMPOSER_MAX_VISIBLE_LINES
+        );
+    }
+    assert_eq!(state.composer_scroll, expected_initial_scroll);
+
+    // Move back to visual row 0 and press Up one more time -> recalls history entry.
+    for _ in 0..layout.lines.len() {
+        handle_key(
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            &mut state,
+            None,
+        )
+        .await;
+    }
+    assert_eq!(state.composer, "previous command in history");
+    assert_eq!(state.composer_scroll, 0);
+
+    // Pressing Down on the single-row history entry restores the draft.
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(state.composer, long_line);
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn universal_attachments_drag_drop_chip_remove_backspace_and_empty_text_send() {
+    let dir = std::env::temp_dir().join(format!("hespa-tui-attach-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("Mockup 1.png");
+    let pdf = dir.join("Design Spec.pdf");
+    let csv = dir.join("metrics.csv");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nxxxx").unwrap();
+    std::fs::write(&pdf, vec![b'A'; 2048]).unwrap();
+    std::fs::write(&csv, b"a,b\n1,2\n").unwrap();
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    // 1. Finder drag-and-drop via bracketed paste auto-attaches files instead of inserting raw paths
+    let drop_payload = format!(
+        "{} {}",
+        png.to_string_lossy().replace(' ', "\\ "),
+        pdf.to_string_lossy().replace(' ', "\\ ")
+    );
+    handle_paste(&drop_payload, &mut state);
+    assert!(
+        state.composer.is_empty(),
+        "drag-and-drop file paths should not dump raw paths into composer"
+    );
+    assert_eq!(state.pending_attachments.len(), 2);
+    assert!(state.pending_attachments[0].is_image());
+    assert!(!state.pending_attachments[1].is_image());
+    assert_eq!(state.pending_attachments[1].media_type(), "application/pdf");
+
+    // 2. Render frame and click `[×]` on the first chip -> removes only the PNG
+    draw_frame(124, 34, &state);
+    let att_strip = state.last_attachment_strip_area.get();
+    let (close_s, close_e, idx) = state.last_attachment_remove_bounds.borrow()[0];
+    assert_eq!(idx, 0);
+    assert!(close_e > close_s);
+    handle_mouse(
+        left_click(att_strip.x + close_s, att_strip.y),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.pending_attachments.len(), 1);
+    assert_eq!(state.pending_attachments[0].filename(), "Design Spec.pdf");
+
+    // 3. `/attach <quoted path>` adds CSV, then Backspace on empty composer pops the last chip
+    state.composer_set(&format!("/attach '{}'", csv.to_string_lossy()));
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.pending_attachments.len(), 2);
+    assert_eq!(state.pending_attachments[1].filename(), "metrics.csv");
+
+    handle_key(
+        KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.pending_attachments.len(), 1);
+    assert_eq!(state.pending_attachments[0].filename(), "Design Spec.pdf");
+
+    // 4. Sending with EMPTY text when attachments are queued emits SendMessage with Attachment::File
+    assert!(state.composer.is_empty());
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.pending_attachments.is_empty());
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage { ref text, ref attachments, .. })
+            if text.is_empty()
+                && attachments.len() == 1
+                && matches!(
+                    &attachments[0],
+                    hespa_proto::Attachment::File { filename, media_type, size_bytes, .. }
+                        if filename == "Design Spec.pdf"
+                            && media_type == "application/pdf"
+                            && *size_bytes == 2048
+                )
+    ));
+
+    // 5. `/clear-attachments` empties queued chips
+    state.attach_path(&csv.to_string_lossy()).unwrap();
+    assert_eq!(state.pending_attachments.len(), 1);
+    state.composer_set("/clear-attachments");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.pending_attachments.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn playbooks_epic_and_diff_review_emit_protocol_v5_frames() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel(64);
+
+    // 1. `/playbooks` opens Playbooks modal & requests ListPlaybooks + GetPlaybook
+    state.composer_set("/playbooks");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Playbooks { .. }));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListPlaybooks)));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::GetPlaybook { .. })));
+
+    // 2. Inside Playbooks modal: `s` synthesizes, `i` + target + Enter ingests, `/` + query + Enter searches
+    handle_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SynthesizePlaybook { ref playbook, .. }) if playbook == "rust"
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("https://example.com/guide.pdf", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::IngestPlaybookSource { ref target, .. }) if target == "https://example.com/guide.pdf"
+    ));
+
+    // Close Playbooks modal
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+
+    // 3. `/epic <spec>` emits ClientFrame::PlanEpic
+    state.composer_set("/epic Build OAuth2 PKCE login");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::PlanEpic { ref spec, .. }) if spec == "Build OAuth2 PKCE login"
+    ));
+
+    // 4. DiffView modal supports inline review comments (`c` -> Enter -> `x`), Open PR (`p`), Rebase & Merge (`r`)
+    let sid = state.selected_session_id.unwrap();
+    state.diff_files = vec![hespa_proto::WorktreeDiffFile {
+        path: "src/lib.rs".to_owned(),
+        status: "M".to_owned(),
+        additions: 2,
+        deletions: 1,
+        patch: "+pub fn ok() {}".to_owned(),
+    }];
+    state.modal = Modal::DiffView {
+        session_id: sid,
+        task_id: None,
+        title: "Diff".to_owned(),
+        diff: "+pub fn ok() {}".to_owned(),
+        scroll: 0,
+        selected_file: 0,
+        review_comments: Vec::new(),
+        typing_comment: false,
+        comment_input: String::new(),
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::OpenWorktreePr { session_id, .. }) if session_id == sid
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Handle error explicitly", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SubmitReviewComments { ref comments, .. })
+            if comments.len() == 1 && comments[0].file == "src/lib.rs"
+    ));
+}
+
+#[tokio::test]
+async fn slash_intro_starts_animation_and_any_key_skips_immediately() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    assert!(state.motion.intro.is_none());
+
+    state.composer_set("/intro");
+    let quit = handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(!quit);
+    assert!(state.motion.intro.is_some());
+    assert!(state.needs_high_fps());
+
+    // Any keypress immediately skips the intro straight into the workspace.
+    let quit = handle_key(
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(!quit);
+    assert!(state.motion.intro.is_none());
+}
+
+#[tokio::test]
+async fn kanban_five_column_navigation_filter_keys_epic_and_inline_edit() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::{KanbanStatus, KanbanTask, KanbanWorkspaceMode};
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let now = chrono::Utc::now();
+    let mk = |title: &str, status: KanbanStatus| KanbanTask {
+        id: Uuid::new_v4(),
+        board: state.kanban_board.clone(),
+        title: title.to_owned(),
+        body: "details".to_owned(),
+        status,
+        assignee_bot_id: None,
+        reviewer_bot_id: None,
+        workspace_mode: KanbanWorkspaceMode::BotCwd,
+        worktree_path: None,
+        session_id: None,
+        pr_url: None,
+        goal_mode: false,
+        quality_gate_cmd: None,
+        parent_ids: Vec::new(),
+        artifacts: Vec::new(),
+        retries: 0,
+        max_retries: 3,
+        last_error: None,
+        created_at: now,
+        updated_at: now,
+    };
+    state.kanban_tasks = vec![
+        mk("Todo A", KanbanStatus::Todo),
+        mk("Todo B", KanbanStatus::Todo),
+        mk("Ready A", KanbanStatus::Ready),
+        mk("Running A", KanbanStatus::Running),
+        mk("Review A", KanbanStatus::Review),
+        mk("Done A", KanbanStatus::Done),
+    ];
+
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(32);
+    // Start in 5-column All mode on Todo A.
+    let todo_a_idx = state
+        .visible_kanban_tasks(None)
+        .iter()
+        .position(|t| t.title == "Todo A")
+        .unwrap();
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: todo_a_idx,
+        mode: KanbanModalMode::Browse,
+    };
+
+    // Down stays inside Todo column -> moves from Todo A to Todo B!
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    let cur_title = |st: &AppState| -> String {
+        if let Modal::Kanban {
+            status_filter,
+            selected,
+            ..
+        } = st.modal
+        {
+            st.visible_kanban_tasks(status_filter)[selected]
+                .title
+                .clone()
+        } else {
+            String::new()
+        }
+    };
+    assert_eq!(cur_title(&state), "Todo B");
+
+    // Right moves across columns: Todo -> Ready -> Running -> Review -> Done.
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(cur_title(&state), "Ready A");
+    handle_key(
+        KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(cur_title(&state), "Running A");
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(cur_title(&state), "Review A");
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(cur_title(&state), "Done A");
+
+    // Left moves back to Review.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(cur_title(&state), "Review A");
+
+    // `1..7` jumps directly to status filters; `1` returns to All.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            status_filter: Some(KanbanStatus::Todo),
+            ..
+        }
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            status_filter: None,
+            ..
+        }
+    ));
+
+    // Uppercase `'E'` opens PlanEpic just like lowercase `'e'`.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('E'), KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::PlanEpic { .. },
+            ..
+        }
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+
+    // Inline Edit/Reassign via `'a'` emits `ClientFrame::UpdateKanbanTask`.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Edit { .. },
+            ..
+        }
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateKanbanTask {
+            assignee_bot_id: Some(Some(_)),
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn mouse_wheel_and_clicks_route_across_views_permission_jump_pill_and_scrim() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::{KanbanStatus, PendingPermission, PermissionBehavior, WorktreeDiffFile};
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let backend = ratatui::backend::TestBackend::new(130, 34);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+
+    // 1. DiffView mouse wheel scrolls diff (NOT hidden chat) & clicking file tree switches file.
+    state.diff_files = vec![
+        WorktreeDiffFile {
+            path: "src/a.rs".to_owned(),
+            status: "M".to_owned(),
+            additions: 2,
+            deletions: 0,
+            patch: (0..40)
+                .map(|i| format!("+line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        },
+        WorktreeDiffFile {
+            path: "src/b.rs".to_owned(),
+            status: "A".to_owned(),
+            additions: 1,
+            deletions: 0,
+            patch: "+fn b() {}".to_owned(),
+        },
+    ];
+    state.modal = Modal::DiffView {
+        session_id: state.selected_session_id.unwrap(),
+        task_id: None,
+        title: "Diff".to_owned(),
+        diff: String::new(),
+        scroll: 0,
+        selected_file: 0,
+        review_comments: Vec::new(),
+        typing_comment: false,
+        comment_input: String::new(),
+    };
+    terminal.draw(|f| crate::ui::draw(f, &state)).unwrap();
+    let prev_chat_scroll = state.scroll_offset;
+    handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 90,
+            row: 12,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(
+        state.scroll_offset, prev_chat_scroll,
+        "hidden chat must not scroll"
+    );
+    assert!(matches!(state.modal, Modal::DiffView { scroll: 3, .. }));
+
+    // Click second file in DiffView file tree.
+    let second_file_rect = state.last_diff_file_hits.borrow()[1].0;
+    handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: second_file_rect.x + 1,
+            row: second_file_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::DiffView {
+            selected_file: 1,
+            scroll: 0,
+            ..
+        }
+    ));
+
+    // 2. Playbooks left rail & 1-5 tab clicks.
+    state.modal = Modal::Playbooks {
+        tab: crate::app::PlaybookModalTab::Handbook,
+        selected_row: 0,
+        scroll: 0,
+        mode: crate::app::PlaybookModalMode::Browse,
+    };
+    terminal.draw(|f| crate::ui::draw(f, &state)).unwrap();
+    let guides_tab_rect = state
+        .last_playbook_tab_hits
+        .borrow()
+        .iter()
+        .find(|(_, tb)| *tb == crate::app::PlaybookModalTab::Guides)
+        .unwrap()
+        .0;
+    handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: guides_tab_rect.x + 1,
+            row: guides_tab_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Playbooks {
+            tab: crate::app::PlaybookModalTab::Guides,
+            ..
+        }
+    ));
+
+    // 3. Kanban filter tab click & card click.
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    terminal.draw(|f| crate::ui::draw(f, &state)).unwrap();
+    let done_filter_rect = state
+        .last_kanban_filter_hits
+        .borrow()
+        .iter()
+        .find(|(_, st)| *st == Some(KanbanStatus::Done))
+        .unwrap()
+        .0;
+    handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: done_filter_rect.x + 1,
+            row: done_filter_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            status_filter: Some(KanbanStatus::Done),
+            ..
+        }
+    ));
+
+    // 4. Floating dialog scrim click dismisses CommandPalette.
+    state.modal = Modal::CommandPalette {
+        query: String::new(),
+        selected: 0,
+    };
+    terminal.draw(|f| crate::ui::draw(f, &state)).unwrap();
+    handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+
+    // 5. Chat jump-to-bottom pill click & Permission bar `[y]` click.
+    let sid = state.selected_session_id.unwrap();
+    state.pending_permissions.insert(
+        sid,
+        vec![PendingPermission {
+            session_id: sid,
+            request_id: "perm-click-1".to_owned(),
+            tool_use_id: Some("tu-1".to_owned()),
+            tool_name: "Bash".to_owned(),
+            input: serde_json::json!({"command": "cargo test"}),
+            description: Some("Run tests".to_owned()),
+            created_at: chrono::Utc::now(),
+        }],
+    );
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    state.scroll_offset = 5;
+    terminal.draw(|f| crate::ui::draw(f, &state)).unwrap();
+
+    let jump_rect = state.last_chat_jump_pill_rect.get();
+    if jump_rect.width > 0 {
+        handle_mouse(
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: jump_rect.x + 1,
+                row: jump_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+        assert_eq!(state.scroll_offset, 0);
+    }
+
+    let allow_once_rect = state.last_permission_action_rects.get()[0];
+    assert!(allow_once_rect.width > 0);
+    handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: allow_once_rect.x + 1,
+            row: allow_once_rect.y,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RespondPermission {
+            request_id,
+            behavior: PermissionBehavior::AllowOnce,
+            ..
+        }) if request_id == "perm-click-1"
+    ));
+}
+
+#[tokio::test]
+async fn global_shortcuts_in_full_canvas_narrow_bot_switcher_unsubscribe_rooms_delete_and_knowledge_save()
+ {
+    use crate::app::KanbanModalMode;
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(32);
+
+    // 1. Global shortcuts work in Full-Canvas Views (Kanban Browse), ignored during text input.
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(!state.sidebar_visible);
+    handle_key(
+        KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.sidebar_visible);
+    handle_key(
+        KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::Help);
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+
+    // 2. Narrow `<88` Bot Switcher via `Ctrl+T` switches bot & sends `Unsubscribe` for old session!
+    let old_sid = state.selected_session_id.unwrap();
+    let second_bot_name = state.bots[1].name.clone();
+    handle_key(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::BotSwitcher { .. }));
+    // Filter for second local bot and press Enter.
+    handle_paste(&second_bot_name, &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+    assert_eq!(state.active_bot().unwrap().name, second_bot_name);
+    let mut saw_unsub = false;
+    let mut saw_sub = false;
+    while let Ok(frame) = rx.try_recv() {
+        match frame {
+            ClientFrame::Unsubscribe { session_id } if session_id == old_sid => saw_unsub = true,
+            ClientFrame::Subscribe { .. } => saw_sub = true,
+            _ => {}
+        }
+    }
+    assert!(
+        saw_unsub,
+        "switching session must emit ClientFrame::Unsubscribe"
+    );
+    assert!(
+        saw_sub,
+        "switching session must emit ClientFrame::Subscribe"
+    );
+
+    // 3. Rooms `d` deletes room (`ClientFrame::DeleteRoom`).
+    let room_id = state.rooms[0].id;
+    state.modal = Modal::Rooms {
+        selected: 0,
+        input: String::new(),
+        mode: RoomsModalMode::Chat,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::DeleteRoom { room_id: rid }) if rid == room_id
+    ));
+
+    // 4. Knowledge `n` creates & saves note (`ClientFrame::SaveKnowledge`).
+    state.modal = Modal::Knowledge {
+        query: String::new(),
+        selected: 0,
+        scroll: 0,
+        mode: crate::app::KnowledgeModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("runbook", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("# Runbook\nDeploy steps", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SaveKnowledge { ref name, ref content })
+            if name == "runbook.md" && content.contains("Deploy steps")
+    ));
+}
+
+#[tokio::test]
+async fn v04_parity_inputs_emit_exact_protocol_frames_and_update_state() {
+    use hespa_proto::SandboxMode;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(64);
+
+    // 1. `/sandbox podman net:off` + EditBot Sandbox & Network selectors
+    state.composer_set("/sandbox podman net:off");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SetBotSandbox {
+            mode: SandboxMode::Podman,
+            network_none: true,
+            ..
+        })
+    ));
+
+    assert!(state.open_edit_bot_modal());
+    // Move to field 5 (Sandbox: Podman -> Docker via Left) & field 6 (Network toggle)
+    for _ in 0..5 {
+        handle_key(
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
+    handle_key(
+        KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::UpdateBot { .. })));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SetBotSandbox {
+            mode: SandboxMode::Docker,
+            network_none: false,
+            ..
+        })
+    ));
+
+    // 2. `/pairing` opens Inbox + `[a]` approves / `[r]` rejects pairing code
+    state.composer_set("/pairing");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Postfach { .. }));
+    while rx.try_recv().is_ok() {}
+    handle_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ApprovePairingCode { ref code }) if code == "HESPA7K2"
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RejectPairingCode { ref code }) if code == "HESPA7K2"
+    ));
+
+    // 3. Library `[p]` pin toggle, `[x]` archive toggle, `[i]` install from URL + SHA
+    state.modal = Modal::Library {
+        selected: 0,
+        mode: LibraryModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CurateLibraryItem {
+            pinned: Some(false),
+            archived: None,
+            ..
+        })
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CurateLibraryItem {
+            pinned: None,
+            archived: Some(true),
+            ..
+        })
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("https://agentskills.io/skills/test/SKILL.md", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("deadbeef", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::InstallLibrarySkill {
+            ref source_url,
+            ref pinned_sha,
+        }) if source_url == "https://agentskills.io/skills/test/SKILL.md"
+            && pinned_sha.as_deref() == Some("deadbeef")
+    ));
+
+    // 4. Kanban Detail `[g]` sets CI Completion Contract
+    let task_id = state.kanban_tasks[0].id;
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: crate::app::KanbanModalMode::Detail {
+            task_id,
+            comment_input: String::new(),
+            input_mode: crate::app::KanbanDetailInputMode::None,
+            scroll: 0,
+        },
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: crate::app::KanbanModalMode::Contract { .. },
+            ..
+        }
+    ));
+    handle_paste("-v2", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SetKanbanContract {
+            task_id: tid,
+            completion_contract: Some(ref repo),
+        }) if tid == task_id && repo == "acme/hespa-harness-v2"
+    ));
+
+    // 5. Jobs `[s]` opens Scratchpad (emits GetJobScratch) and saves via UpdateJobScratch
+    let job_id = state.jobs[0].id;
+    state.modal = Modal::Jobs {
+        selected: 0,
+        mode: crate::app::JobsModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::GetJobScratch { job_id: jid }) if jid == job_id
+    ));
+    handle_paste("\nchecked-v2", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateJobScratch {
+            job_id: jid,
+            ref scratch,
+        }) if jid == job_id && scratch.contains("checked-v2")
+    ));
+
+    // 6. Hosts `[t]` sets Remote Host Auth Env (SetHostAuth)
+    let host_id = state.hosts[0].id;
+    state.modal = Modal::Hosts {
+        selected: 0,
+        mode: HostsModalMode::Browse,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Hosts {
+            mode: HostsModalMode::SetAuth { .. },
+            ..
+        }
+    ));
+    handle_paste("_NEW", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SetHostAuth {
+            host_id: hid,
+            auth_token_env: Some(ref env_var),
+        }) if hid == host_id && env_var == "HESPA_STUDIO_TOKEN_NEW"
+    ));
+}
+
+#[tokio::test]
+async fn remember_slash_command_emits_remember_memory_frame_and_works_in_demo() {
+    // Live mode: structured triple + natural note
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let active_bot_id = state.active_bot().map(|b| b.id);
+    let (tx, mut rx) = mpsc::channel(16);
+
+    state.composer = "/remember rust | prefers | cargo nextest".to_owned();
+    state.composer_cursor = state.composer.len();
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RememberMemory { ref spec })
+            if spec.bot_id == active_bot_id
+                && spec.subject == "rust"
+                && spec.predicate == "prefers"
+                && spec.object == "cargo nextest"
+                && spec.base_salience == Some(0.9)
+                && spec.valid_from.is_none()
+    ));
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("Saving memory: rust prefers"))
+    );
+
+    state.composer = "/remember Always keep functions small".to_owned();
+    state.composer_cursor = state.composer.len();
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RememberMemory { ref spec })
+            if spec.bot_id == active_bot_id
+                && spec.subject == "user"
+                && spec.predicate == "note"
+                && spec.object == "Always keep functions small"
+                && spec.base_salience == Some(0.9)
+    ));
+
+    // Demo mode updates local facts directly
+    let mut demo = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    demo.focus = Focus::Composer;
+    let before = demo.memory_facts.len();
+    demo.composer = "/remember Prefer Linear Neutral dark".to_owned();
+    demo.composer_cursor = demo.composer.len();
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut demo,
+        None,
+    )
+    .await;
+    assert_eq!(demo.memory_facts.len(), before + 1);
+    assert_eq!(demo.memory_facts[0].subject, "user");
+    assert_eq!(demo.memory_facts[0].predicate, "note");
+    assert_eq!(demo.memory_facts[0].object, "Prefer Linear Neutral dark");
+    assert_eq!(demo.status_banner.as_deref(), Some("Remembered: user note"));
+}
+
+#[tokio::test]
+async fn switching_engine_in_new_bot_and_edit_bot_resets_model_idx_to_default() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel(16);
+
+    // 1. NewBot modal: select a Claude model (model_idx > 0), then cycle engine -> resets model_idx to 0
+    state.open_create_bot_modal();
+    if let Modal::CreateBot {
+        engine_idx,
+        model_idx,
+        field,
+        ..
+    } = &mut state.modal
+    {
+        *engine_idx = 0; // ClaudeCode
+        *model_idx = 2; // sonnet
+        *field = 2; // Engine selector
+    }
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::CreateBot {
+            engine_idx: 1,
+            model_idx: 0,
+            ..
+        }
+    ));
+
+    // 2. EditBot modal: bot on ClaudeCode with custom model -> preserves custom model on open,
+    //    then cycling engine_idx resets model_idx = 0 and sends model: Some(None) on save.
+    state.modal = Modal::None;
+    state.bots[0].model = Some("claude-custom-override".to_owned());
+    assert!(state.open_edit_bot_modal());
+    let custom_choices_len = state
+        .models_for_edit_bot(
+            EngineKind::ClaudeCode,
+            EngineKind::ClaudeCode,
+            Some("claude-custom-override"),
+        )
+        .len();
+    assert!(matches!(
+        state.modal,
+        Modal::EditBot {
+            engine_idx: 0,
+            model_idx,
+            model_touched: false,
+            ..
+        } if model_idx == custom_choices_len - 1
+    ));
+
+    // Cycle engine from ClaudeCode (0) -> Left wraps to Antigravity (2), resetting model_idx to 0
+    handle_key(
+        KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::EditBot {
+            engine_idx: 2,
+            model_idx: 0,
+            model_touched: true,
+            ..
+        }
+    ));
+
+    // Saving EditBot emits UpdateBot with Antigravity + model reset to None (default)
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. })
+            if spec.engine == Some(EngineKind::Antigravity) && spec.model == Some(None)
+    ));
+}
+
+#[tokio::test]
+async fn slash_clear_emits_clear_session_and_updates_demo_notice() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let active_sid = state.active_session_id().expect("demo session present");
+    let (tx, mut rx) = mpsc::channel(16);
+
+    state.composer_set("/clear");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ClearSession { session_id }) if session_id == active_sid
+    ));
+    assert!(state.composer.is_empty());
+    assert!(state.pending_attachments.is_empty());
+    assert_eq!(state.status_banner.as_deref(), Some("Context cleared"));
+
+    // Demo mode appends SystemNotice and shows toast
+    let mut demo = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    demo.focus = Focus::Composer;
+    let demo_sid = demo.active_session_id().expect("demo session present");
+    let before = demo.events_by_session.get(&demo_sid).map_or(0, Vec::len);
+    demo.composer_set("/clear");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut demo,
+        None,
+    )
+    .await;
+    let events = demo.events_by_session.get(&demo_sid).expect("demo events");
+    assert_eq!(events.len(), before + 1);
+    assert!(matches!(
+        events.last().map(|e| &e.payload),
+        Some(EventPayload::SystemNotice { message })
+            if message == "Context cleared — next message starts a fresh session."
+    ));
+    assert_eq!(demo.status_banner.as_deref(), Some("Context cleared"));
+}
+
+#[tokio::test]
+async fn slash_evolve_opens_evolution_modal_and_dispatches_all_actions() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let bot_id = state.bots[0].id;
+    let cand_id = state.evolution_candidates[0].id;
+    let camp_id = state.evolution_campaigns[0].id;
+    let var_id = state.evolution_variants[0].id;
+    let (tx, mut rx) = mpsc::channel(32);
+
+    // `/evolve` opens Modal::Evolution and sends ListEvolution + GetAutoConfirm
+    state.composer_set("/evolve");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Evolution {
+            tab: crate::app::EvolutionTab::Skills,
+            creating: false,
+            ..
+        }
+    ));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListEvolution)));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::GetAutoConfirm)));
+
+    // `m` -> MineFriction, `e` -> EvolveBot, `a` -> Promote, `x` -> Reject, `r` -> Rollback
+    for (ch, check) in [
+        ('m', "mine"),
+        ('e', "evolve"),
+        ('a', "promote"),
+        ('x', "reject"),
+        ('r', "rollback"),
+    ] {
+        handle_key(
+            KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+        match (check, rx.try_recv()) {
+            ("mine", Ok(ClientFrame::MineFriction { bot_id: None })) => {}
+            ("evolve", Ok(ClientFrame::EvolveBot { bot_id: bid })) if bid == bot_id => {}
+            ("promote", Ok(ClientFrame::PromoteEvolutionCandidate { candidate_id }))
+                if candidate_id == cand_id => {}
+            ("reject", Ok(ClientFrame::RejectEvolutionCandidate { candidate_id }))
+                if candidate_id == cand_id => {}
+            ("rollback", Ok(ClientFrame::RollbackEvolutionCandidate { candidate_id }))
+                if candidate_id == cand_id => {}
+            other => panic!("unexpected frame for {check}: {other:?}"),
+        }
+    }
+
+    // Switch to Archive tab (`2`), step campaign (`s`), move to variant (`Down`) and discard (`d`)
+    handle_key(
+        KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Evolution {
+            tab: crate::app::EvolutionTab::Archive,
+            ..
+        }
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::StepEvolutionCampaign { campaign_id }) if campaign_id == camp_id
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::DiscardEvolutionVariant { variant_id }) if variant_id == var_id
+    ));
+
+    // `n` opens inline New Campaign form; `Esc` cancels form without closing modal
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Evolution { creating: true, .. }
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Evolution {
+            creating: false,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn routines_modal_run_now_edit_presets_toggle_and_run_history_loading() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel(32);
+
+    let bot_jobs: Vec<_> = state.active_bot_jobs().into_iter().cloned().collect();
+    assert!(bot_jobs.len() >= 2);
+    let first_id = bot_jobs[0].id;
+    let second_id = bot_jobs[1].id;
+
+    // 1. `/routines` alias opens Modal::Jobs and emits ListJobs + ListJobRuns
+    state.composer = "/routines".to_owned();
+    state.composer_cursor = state.composer.len();
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Jobs { selected: 0, .. }));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListJobs { bot_id: None })
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListJobRuns { job_id: Some(jid), limit: 20 }) if jid == first_id
+    ));
+
+    // 2. Pressing `r` triggers RunJobNow + immediate toast
+    handle_key(
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RunJobNow { job_id }) if job_id == first_id
+    ));
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("Running routine"))
+    );
+
+    // 3. Pressing `Down` moves selection and loads ListJobRuns for the newly selected routine
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListJobRuns { job_id: Some(jid), limit: 20 }) if jid == second_id
+    ));
+
+    // 4. Pressing `t` toggles enabled/paused
+    handle_key(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ToggleJob { job_id, .. }) if job_id == second_id
+    ));
+
+    // 5. Pressing `e` opens Modal::CreateJob pre-filled with editing_job_id, Enter sends UpdateJob
+    handle_key(
+        KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::CreateJob {
+            editing_job_id: Some(jid),
+            ..
+        } if jid == second_id
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateJob { job_id, .. }) if job_id == second_id
+    ));
+
+    // 6. Pressing `n` then `1` (Nightly Skill Evolution) then `3` (Daily Auto-Backup) creates System Action without prompt
+    handle_key(
+        KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        &state.modal,
+        Modal::CreateJob { name, action_idx: 1, .. } if name == "nightly-skill-evolution"
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        &state.modal,
+        Modal::CreateJob { name, action_idx: 3, .. } if name == "daily-auto-backup"
+    ));
+    // Tab to Timezone (field 7) and toggle to UTC
+    for _ in 0..7 {
+        handle_key(
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
+    handle_key(
+        KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CreateJob { ref spec })
+            if spec.name == "daily-auto-backup"
+                && matches!(spec.action, hespa_proto::JobAction::Backup { keep_last: Some(7), .. })
+                && spec.prompt.is_empty()
+                && !spec.use_local_tz
+    ));
+}
+
+#[tokio::test]
+async fn auto_confirm_settings_frame_and_modal_toggles_emit_set_auto_confirm() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    assert!(state.auto_confirm_memory);
+    assert!(state.auto_confirm_evolution);
+
+    // ServerFrame::AutoConfirmSettings updates AppState cleanly.
+    state.apply_server_frame(ServerFrame::AutoConfirmSettings {
+        memory: false,
+        evolution: true,
+    });
+    assert!(!state.auto_confirm_memory);
+    assert!(state.auto_confirm_evolution);
+
+    let (tx, mut rx) = mpsc::channel(16);
+
+    // Opening `/memory` requests ListMemory + GetAutoConfirm.
+    state.focus = Focus::Composer;
+    state.composer_set("/memory");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListMemory { .. })));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::GetAutoConfirm)));
+
+    // Pressing `t` in Modal::Memory toggles auto_confirm_memory and sends SetAutoConfirm.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.auto_confirm_memory);
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Memory auto-confirm: ON")
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SetAutoConfirm {
+            memory: true,
+            evolution: true
+        })
+    ));
+
+    // Pressing `c` in Modal::Evolution toggles auto_confirm_evolution and sends SetAutoConfirm.
+    state.modal = Modal::Evolution {
+        tab: crate::app::EvolutionTab::Skills,
+        selected: 0,
+        creating: false,
+        name: String::new(),
+        objective: String::new(),
+        eval_cmd: String::new(),
+        protected_paths: String::new(),
+        focus: 0,
+    };
+    handle_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(!state.auto_confirm_evolution);
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Evolution auto-confirm: OFF")
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SetAutoConfirm {
+            memory: true,
+            evolution: false
+        })
+    ));
+}
+
+#[tokio::test]
+async fn open_kanban_and_refresh_fetch_all_boards_and_b_cycles_board_filter() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::{KanbanStatus, KanbanTask, KanbanWorkspaceMode};
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let now = chrono::Utc::now();
+    state.kanban_tasks = vec![
+        KanbanTask {
+            id: Uuid::new_v4(),
+            board: "default".to_owned(),
+            title: "Default task".to_owned(),
+            body: String::new(),
+            status: KanbanStatus::Todo,
+            assignee_bot_id: None,
+            reviewer_bot_id: None,
+            workspace_mode: KanbanWorkspaceMode::BotCwd,
+            worktree_path: None,
+            session_id: None,
+            pr_url: None,
+            goal_mode: false,
+            quality_gate_cmd: None,
+            parent_ids: Vec::new(),
+            artifacts: Vec::new(),
+            retries: 0,
+            max_retries: 3,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+        },
+        KanbanTask {
+            id: Uuid::new_v4(),
+            board: "project-x".to_owned(),
+            title: "Custom board task".to_owned(),
+            body: String::new(),
+            status: KanbanStatus::Ready,
+            assignee_bot_id: None,
+            reviewer_bot_id: None,
+            workspace_mode: KanbanWorkspaceMode::BotCwd,
+            worktree_path: None,
+            session_id: None,
+            pr_url: None,
+            goal_mode: false,
+            quality_gate_cmd: None,
+            parent_ids: Vec::new(),
+            artifacts: Vec::new(),
+            retries: 0,
+            max_retries: 3,
+            last_error: None,
+            created_at: now,
+            updated_at: now,
+        },
+    ];
+
+    let (tx, mut rx) = mpsc::channel(16);
+
+    // Opening `/kanban` sends ListKanban { board: None } so all boards load immediately.
+    state.composer_set("/kanban");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Browse,
+            ..
+        }
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListKanban { board: None })
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListKanbanContracts)
+    ));
+    assert_eq!(state.kanban_board_filter, None);
+    assert_eq!(state.visible_kanban_tasks(None).len(), 2);
+
+    // `r` refresh also sends ListKanban { board: None }.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListKanban { board: None })
+    ));
+
+    // `b` cycles None -> "default" -> "project-x" -> None.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.kanban_board_filter.as_deref(), Some("default"));
+    assert_eq!(state.visible_kanban_tasks(None).len(), 1);
+    assert_eq!(state.visible_kanban_tasks(None)[0].title, "Default task");
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.kanban_board_filter.as_deref(), Some("project-x"));
+    assert_eq!(state.active_kanban_target_board(), "project-x");
+    assert_eq!(state.visible_kanban_tasks(None).len(), 1);
+    assert_eq!(
+        state.visible_kanban_tasks(None)[0].title,
+        "Custom board task"
+    );
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.kanban_board_filter, None);
+    assert_eq!(state.active_kanban_target_board(), "default");
+    assert_eq!(state.visible_kanban_tasks(None).len(), 2);
+}
+
+#[tokio::test]
+async fn kanban_detail_reply_and_resume_paste_and_scroll() {
+    use crate::app::{KanbanDetailInputMode, KanbanModalMode};
+
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/hespa/bots"));
+    let (tx, mut rx) = mpsc::channel(16);
+    let task_id = Uuid::new_v4();
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Detail {
+            task_id,
+            comment_input: String::new(),
+            input_mode: KanbanDetailInputMode::None,
+            scroll: 0,
+        },
+    };
+
+    // Scrolling with Down / PageDown / Up / PageUp / mouse wheel.
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Detail { scroll: 11, .. },
+            ..
+        }
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Detail { scroll: 10, .. },
+            ..
+        }
+    ));
+    handle_mouse(
+        MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 40,
+            row: 10,
+            modifiers: KeyModifiers::NONE,
+        },
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Detail { scroll: 13, .. },
+            ..
+        }
+    ));
+
+    // Press `r` -> enters ReplyAndResume mode, supports bracketed paste, Enter sends ReplyKanbanTask.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Detail {
+                input_mode: KanbanDetailInputMode::ReplyAndResume,
+                scroll: 13,
+                ..
+            },
+            ..
+        }
+    ));
+    assert!(state.modal.is_text_input_submode());
+
+    handle_paste("Approved: use WAL mode", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ReplyKanbanTask {
+            task_id: tid,
+            ref message,
+            resume: true,
+        }) if tid == task_id && message == "Approved: use WAL mode"
+    ));
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Sent decision & resumed task")
+    );
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Detail {
+                input_mode: KanbanDetailInputMode::None,
+                ..
+            },
+            ..
+        }
+    ));
+
+    // Esc while in ReplyAndResume cancels input cleanly without leaving Detail.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("draft", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Detail {
+                input_mode: KanbanDetailInputMode::None,
+                ref comment_input,
+                ..
+            },
+            ..
+        } if comment_input.is_empty()
+    ));
+
+    // Shift+Enter, Ctrl+J, and multi-line paste insert newlines without submitting in ReplyAndResume & Comment.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("First line\r\nSecond line", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Third line", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Fourth line", &mut state);
+    assert!(rx.try_recv().is_err(), "newlines must not submit early");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ReplyKanbanTask {
+            task_id: tid,
+            ref message,
+            resume: true,
+        }) if tid == task_id && message == "First line\nSecond line\nThird line\nFourth line"
+    ));
+
+    // Comment mode also supports Shift+Enter / Ctrl+J / multi-line paste and submits AddKanbanComment.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Note A\nNote B", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("Note C", &mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::AddKanbanComment {
+            task_id: tid,
+            ref body,
+            ..
+        }) if tid == task_id && body == "Note A\nNote B\nNote C"
+    ));
+}

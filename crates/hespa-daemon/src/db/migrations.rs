@@ -1,0 +1,618 @@
+//! Forward-only SQLite schema migrations with pre-upgrade timestamped backups.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use chrono::Utc;
+use rusqlite::Connection;
+
+use super::DbError;
+
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 11;
+
+pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
+    let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+
+    if user_version > CURRENT_SCHEMA_VERSION {
+        return Err(DbError::SchemaTooNew {
+            found: user_version,
+            supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
+
+    // Create a consistent online backup before applying any schema upgrade.
+    if user_version > 0 && user_version < CURRENT_SCHEMA_VERSION && db_path.exists() {
+        let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+        let backup_path = db_path.with_extension(format!("db.bak.{ts}"));
+        let vacuum_ok = backup_path
+            .to_str()
+            .is_some_and(|p| conn.execute("VACUUM INTO ?1", rusqlite::params![p]).is_ok());
+        if !vacuum_ok {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+            let _ = fs::copy(db_path, backup_path);
+        }
+    }
+
+    if user_version < 1 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            CREATE TABLE IF NOT EXISTS bots (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                engine TEXT NOT NULL,
+                model TEXT,
+                auth_mode_json TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                persona TEXT NOT NULL,
+                permissions TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                engine_session_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                parent_id TEXT,
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                engine_started INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_bot ON sessions(bot_id);
+
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                ts TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                UNIQUE(session_id, seq)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+                session_id UNINDEXED,
+                bot_id UNINDEXED,
+                seq UNINDEXED,
+                ts UNINDEXED,
+                content
+            );
+
+            CREATE TABLE IF NOT EXISTS inbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                delivery_id TEXT NOT NULL UNIQUE,
+                text TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_inbox_pending ON inbox(session_id, status, id);
+
+            PRAGMA user_version = 1;
+            COMMIT;
+            ",
+        )?;
+        user_version = 1;
+    }
+
+    if user_version < 2 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            CREATE TABLE IF NOT EXISTS jobs (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                spec TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                target TEXT NOT NULL,
+                active_hours TEXT,
+                idle_only INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                webhook_secret TEXT,
+                next_run_at TEXT,
+                last_run_at TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_jobs_bot ON jobs(bot_id);
+            CREATE INDEX IF NOT EXISTS idx_jobs_due ON jobs(enabled, next_run_at);
+
+            CREATE TABLE IF NOT EXISTS postfach (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_postfach_created ON postfach(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS user_core_proposals (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                proposed_text TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_proposals_created ON user_core_proposals(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS library_items (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(kind, name)
+            );
+
+            CREATE TABLE IF NOT EXISTS bot_library (
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                item_id TEXT NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+                assigned_at TEXT NOT NULL,
+                PRIMARY KEY (bot_id, item_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS hosts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                ws_url TEXT NOT NULL,
+                tailscale_name TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            PRAGMA user_version = 2;
+            COMMIT;
+            ",
+        )?;
+        user_version = 2;
+    }
+
+    if user_version < 3 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
+            ALTER TABLE sessions ADD COLUMN fork_from_engine_session_id TEXT;
+            ALTER TABLE jobs ADD COLUMN pre_check_cmd TEXT;
+            ALTER TABLE jobs ADD COLUMN quota_policy TEXT NOT NULL DEFAULT 'skip_when_high';
+            ALTER TABLE inbox ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
+
+            PRAGMA user_version = 3;
+            COMMIT;
+            ",
+        )?;
+        user_version = 3;
+    }
+
+    if user_version < 4 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            CREATE TABLE IF NOT EXISTS rooms (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                bot_ids_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS room_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                sender TEXT NOT NULL,
+                sender_bot_id TEXT,
+                text TEXT NOT NULL,
+                ts TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_room_messages_room
+                ON room_messages(room_id, id);
+
+            CREATE TABLE IF NOT EXISTS checkpoints (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                git_head TEXT NOT NULL,
+                stash_ref TEXT,
+                label TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_checkpoints_session
+                ON checkpoints(session_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                bot_id TEXT,
+                session_id TEXT,
+                kind TEXT NOT NULL,
+                summary TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC);
+            CREATE INDEX IF NOT EXISTS idx_audit_bot_ts ON audit_log(bot_id, ts DESC);
+
+            PRAGMA user_version = 4;
+            COMMIT;
+            ",
+        )?;
+        user_version = 4;
+    }
+
+    if user_version < 5 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            ALTER TABLE bots ADD COLUMN effort TEXT NOT NULL DEFAULT 'default';
+
+            PRAGMA user_version = 5;
+            COMMIT;
+            ",
+        )?;
+        user_version = 5;
+    }
+
+    if user_version < 6 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            CREATE TABLE IF NOT EXISTS session_goals (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+                objective TEXT NOT NULL,
+                contract_json TEXT NOT NULL DEFAULT '{}',
+                subgoals_json TEXT NOT NULL DEFAULT '[]',
+                quality_gates_json TEXT NOT NULL DEFAULT '[]',
+                max_turns INTEGER NOT NULL DEFAULT 20,
+                turns_used INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                last_gate_summary TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_session_goals_status
+                ON session_goals(status, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS session_loops (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+                prompt TEXT NOT NULL,
+                interval_secs INTEGER,
+                current_delay_secs INTEGER NOT NULL DEFAULT 60,
+                max_ticks INTEGER NOT NULL DEFAULT 50,
+                ticks_fired INTEGER NOT NULL DEFAULT 0,
+                next_run_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                last_reply_hash TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_session_loops_due
+                ON session_loops(status, next_run_at ASC);
+
+            CREATE TABLE IF NOT EXISTS kanban_tasks (
+                id TEXT PRIMARY KEY,
+                board TEXT NOT NULL DEFAULT 'default',
+                title TEXT NOT NULL,
+                body TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'todo',
+                assignee_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+                workspace_mode_json TEXT NOT NULL DEFAULT '{\"kind\":\"bot_cwd\"}',
+                worktree_path TEXT,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                goal_mode INTEGER NOT NULL DEFAULT 0,
+                quality_gate_cmd TEXT,
+                artifacts_json TEXT NOT NULL DEFAULT '[]',
+                retries INTEGER NOT NULL DEFAULT 0,
+                max_retries INTEGER NOT NULL DEFAULT 2,
+                last_error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_kanban_board_status
+                ON kanban_tasks(board, status, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_kanban_session
+                ON kanban_tasks(session_id);
+
+            CREATE TABLE IF NOT EXISTS kanban_links (
+                task_id TEXT NOT NULL REFERENCES kanban_tasks(id) ON DELETE CASCADE,
+                parent_id TEXT NOT NULL REFERENCES kanban_tasks(id) ON DELETE CASCADE,
+                PRIMARY KEY (task_id, parent_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS kanban_comments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL REFERENCES kanban_tasks(id) ON DELETE CASCADE,
+                author TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_kanban_comments_task
+                ON kanban_comments(task_id, id ASC);
+
+            CREATE TABLE IF NOT EXISTS hooks (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                events_json TEXT NOT NULL DEFAULT '[]',
+                action_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS deliverables (
+                id TEXT PRIMARY KEY,
+                session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+                path TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_deliverables_session
+                ON deliverables(session_id, created_at DESC);
+
+            PRAGMA user_version = 6;
+            COMMIT;
+            ",
+        )?;
+        user_version = 6;
+    }
+
+    if user_version < 7 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            ALTER TABLE kanban_tasks ADD COLUMN reviewer_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL;
+            ALTER TABLE kanban_tasks ADD COLUMN pr_url TEXT;
+
+            PRAGMA user_version = 7;
+            COMMIT;
+            ",
+        )?;
+        user_version = 7;
+    }
+
+    if user_version < 8 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            ALTER TABLE events ADD COLUMN event_kind TEXT NOT NULL DEFAULT '';
+            UPDATE events
+               SET event_kind = COALESCE(json_extract(payload_json, '$.kind'), '')
+             WHERE event_kind = '';
+            CREATE INDEX IF NOT EXISTS idx_events_kind ON events(event_kind);
+
+            PRAGMA user_version = 8;
+            COMMIT;
+            ",
+        )?;
+        user_version = 8;
+    }
+
+    if user_version < 9 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            ALTER TABLE hosts ADD COLUMN auth_token_env TEXT;
+            ALTER TABLE bots ADD COLUMN sandbox_mode TEXT NOT NULL DEFAULT 'off';
+            ALTER TABLE bots ADD COLUMN sandbox_image TEXT;
+            ALTER TABLE bots ADD COLUMN sandbox_network_none INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE jobs ADD COLUMN scratch TEXT NOT NULL DEFAULT '';
+            ALTER TABLE kanban_tasks ADD COLUMN completion_contract TEXT;
+
+            CREATE TABLE IF NOT EXISTS library_item_meta (
+                item_id TEXT PRIMARY KEY REFERENCES library_items(id) ON DELETE CASCADE,
+                source_url TEXT,
+                pinned_sha TEXT,
+                requires_bins_json TEXT NOT NULL DEFAULT '[]',
+                requires_env_json TEXT NOT NULL DEFAULT '[]',
+                requires_os_json TEXT NOT NULL DEFAULT '[]',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                use_count INTEGER NOT NULL DEFAULT 0,
+                last_used_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS channel_pairing_codes (
+                code TEXT PRIMARY KEY,
+                channel TEXT NOT NULL,
+                external_id TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_pairing_expires
+                ON channel_pairing_codes(expires_at);
+
+            PRAGMA user_version = 9;
+            COMMIT;
+            ",
+        )?;
+        user_version = 9;
+    }
+
+    if user_version < 10 {
+        conn.execute_batch(
+            "
+            BEGIN IMMEDIATE;
+
+            CREATE TABLE IF NOT EXISTS evolution_episodes (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                tool_name TEXT,
+                error_summary TEXT NOT NULL,
+                recovery_summary TEXT NOT NULL DEFAULT '',
+                occurrences INTEGER NOT NULL DEFAULT 1,
+                mined_at TEXT NOT NULL,
+                consumed INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(session_id, fingerprint)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_evolution_episodes_bot_consumed
+                ON evolution_episodes(bot_id, consumed, mined_at DESC);
+
+            CREATE TABLE IF NOT EXISTS evolution_candidates (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                parent_candidate_id TEXT REFERENCES evolution_candidates(id) ON DELETE SET NULL,
+                artifact_kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                hypothesis TEXT NOT NULL,
+                evidence_summary TEXT NOT NULL,
+                source_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                status TEXT NOT NULL DEFAULT 'candidate',
+                pareto_status TEXT NOT NULL DEFAULT 'unmeasured',
+                library_item_id TEXT REFERENCES library_items(id) ON DELETE SET NULL,
+                uses INTEGER NOT NULL DEFAULT 0,
+                clean_turns INTEGER NOT NULL DEFAULT 0,
+                error_turns INTEGER NOT NULL DEFAULT 0,
+                avg_retries REAL NOT NULL DEFAULT 0.0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_evolution_candidates_bot_status
+                ON evolution_candidates(bot_id, status, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS evolution_campaigns (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                repo_path TEXT NOT NULL,
+                objective TEXT NOT NULL,
+                eval_cmd TEXT NOT NULL,
+                protected_paths_json TEXT NOT NULL DEFAULT '[]',
+                max_generations INTEGER NOT NULL DEFAULT 8,
+                current_generation INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'idle',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_evolution_campaigns_bot
+                ON evolution_campaigns(bot_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS evolution_variants (
+                id TEXT PRIMARY KEY,
+                campaign_id TEXT NOT NULL REFERENCES evolution_campaigns(id) ON DELETE CASCADE,
+                parent_variant_id TEXT REFERENCES evolution_variants(id) ON DELETE SET NULL,
+                generation INTEGER NOT NULL,
+                branch_name TEXT NOT NULL,
+                worktree_path TEXT NOT NULL,
+                commit_sha TEXT,
+                hypothesis TEXT NOT NULL,
+                diff_summary TEXT NOT NULL DEFAULT '',
+                eval_passed INTEGER NOT NULL DEFAULT 0,
+                score REAL NOT NULL DEFAULT 0.0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                pareto_frontier INTEGER NOT NULL DEFAULT 0,
+                cmp_score REAL NOT NULL DEFAULT 0.0,
+                status TEXT NOT NULL DEFAULT 'pending',
+                eval_output TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_evolution_variants_campaign_gen
+                ON evolution_variants(campaign_id, generation DESC, created_at DESC);
+
+            PRAGMA user_version = 10;
+            COMMIT;
+            ",
+        )?;
+        user_version = 10;
+    }
+
+    if user_version < 11 {
+        let existing_cols = table_columns(conn, "jobs")?;
+        let mut sql = String::from("BEGIN IMMEDIATE;\n");
+        if !existing_cols.contains("action_json") {
+            sql.push_str(
+                "ALTER TABLE jobs ADD COLUMN action_json TEXT NOT NULL DEFAULT '{\"kind\":\"bot_prompt\"}';\n",
+            );
+        }
+        if !existing_cols.contains("delivery") {
+            sql.push_str(
+                "ALTER TABLE jobs ADD COLUMN delivery TEXT NOT NULL DEFAULT 'inbox_on_output';\n",
+            );
+        }
+        if !existing_cols.contains("use_local_tz") {
+            sql.push_str("ALTER TABLE jobs ADD COLUMN use_local_tz INTEGER NOT NULL DEFAULT 1;\n");
+        }
+        sql.push_str(
+            "
+            CREATE TABLE IF NOT EXISTS job_runs (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                bot_id TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                outcome TEXT NOT NULL,
+                session_id TEXT,
+                summary TEXT NOT NULL DEFAULT '',
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                duration_ms INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_job_runs_job_started
+                ON job_runs(job_id, started_at DESC);
+
+            PRAGMA user_version = 11;
+            COMMIT;
+            ",
+        );
+        conn.execute_batch(&sql)?;
+    }
+
+    Ok(())
+}
+
+fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, DbError> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    let mut cols = HashSet::new();
+    for row in rows {
+        cols.insert(row?);
+    }
+    Ok(cols)
+}

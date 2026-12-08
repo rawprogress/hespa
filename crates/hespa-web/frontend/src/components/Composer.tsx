@@ -1,0 +1,917 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowUp,
+  Loader2,
+  Paperclip,
+  Pause,
+  Play,
+  Repeat,
+  Square,
+  Target,
+  X,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  buildAuthHeaders,
+  fileKindBadge,
+  formatBytes,
+  formatCountdown,
+  formatModelOption,
+  modelsForEngine,
+  shortEngine,
+  uuidv4,
+} from "@/lib/format";
+import { HESPA_SLASH_COMMANDS, useHespa, type BuiltinSlashCommand } from "@/lib/store";
+import type {
+  Attachment,
+  PendingAttachment,
+  PermissionMode,
+  ReasoningEffort,
+} from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const PASTE_COLLAPSE_MIN_LINES = 4;
+const PASTE_COLLAPSE_MIN_CHARS = 300;
+
+interface PastedTextBlock {
+  id: number;
+  token: string;
+  text: string;
+  lines: number;
+  chars: number;
+}
+
+export function Composer({
+  prefill,
+  onPrefillConsumed,
+}: {
+  prefill: string | null;
+  onPrefillConsumed: () => void;
+}) {
+  const {
+    bots,
+    engines,
+    sessionsByBot,
+    activeBotId,
+    activeSessionId,
+    activeRoomId,
+    rooms,
+    activeRemote,
+    isStreaming,
+    slashCommands,
+    inboxMode,
+    setInboxMode,
+    goalsBySession,
+    loopsBySession,
+    contextRefItems,
+    setContextRefItems,
+    sendFrame,
+    sendChatInput,
+    interruptActive,
+    updateActiveBot,
+    showToast,
+  } = useHespa();
+
+  const [text, setText] = useState("");
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [pastedBlocks, setPastedBlocks] = useState<PastedTextBlock[]>([]);
+  const [previewPasteId, setPreviewPasteId] = useState<number | null>(null);
+  const nextPasteIdRef = useRef(1);
+  const [slashIdx, setSlashIdx] = useState(0);
+  const [atRefIdx, setAtRefIdx] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const atRefTimerRef = useRef<number | null>(null);
+  const previewUrlsRef = useRef<Set<string>>(new Set());
+
+  const revokePreviewUrl = (url?: string) => {
+    if (!url) return;
+    if (previewUrlsRef.current.has(url)) {
+      URL.revokeObjectURL(url);
+      previewUrlsRef.current.delete(url);
+    }
+  };
+
+  useEffect(() => {
+    const urls = previewUrlsRef.current;
+    return () => {
+      for (const u of urls) URL.revokeObjectURL(u);
+      urls.clear();
+    };
+  }, []);
+
+  const activeRoom = activeRoomId ? rooms.find((r) => r.id === activeRoomId) || null : null;
+  const activeBot = !activeRoom && !activeRemote ? bots.find((b) => b.id === activeBotId) || null : null;
+  const activeBotModels = useMemo(
+    () => (activeBot ? modelsForEngine(engines, activeBot.engine) : []),
+    [engines, activeBot]
+  );
+  const activeSession =
+    activeBot && activeSessionId
+      ? (sessionsByBot[activeBot.id] || []).find((s) => s.id === activeSessionId) || null
+      : null;
+
+  const hasTarget = Boolean(activeSessionId || activeRemote || activeRoom);
+  const isLocalRunning = activeSession?.status === "running";
+  const isRemoteRunning = Boolean(
+    activeRemote?.sessionId && (activeRemote.status === "running" || isStreaming)
+  );
+  const isRunning = isLocalRunning || isRemoteRunning;
+
+  const activeGoal =
+    activeSessionId && !activeRoom && !activeRemote ? goalsBySession[activeSessionId] || null : null;
+  const showGoal = activeGoal && (activeGoal.status === "active" || activeGoal.status === "paused");
+
+  const activeLoop =
+    activeSessionId && !activeRoom && !activeRemote ? loopsBySession[activeSessionId] || null : null;
+  const showLoop = activeLoop && (activeLoop.status === "active" || activeLoop.status === "paused");
+
+  useEffect(() => {
+    if (!showLoop || activeLoop?.status !== "active") return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [showLoop, activeLoop?.status]);
+
+  useEffect(() => {
+    if (prefill !== null) {
+      setText(prefill);
+      onPrefillConsumed();
+      window.setTimeout(() => textareaRef.current?.focus(), 0);
+    }
+  }, [prefill, onPrefillConsumed]);
+
+  // Auto-resize textarea
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [text]);
+
+  // Slash popup matching
+  const slashMatches = useMemo<BuiltinSlashCommand[]>(() => {
+    if (!text.startsWith("/") || text.includes("\n") || text.includes(" ")) return [];
+    const needle = text.slice(1).toLowerCase();
+    const combined: BuiltinSlashCommand[] = [
+      ...HESPA_SLASH_COMMANDS,
+      ...slashCommands
+        .filter((sc) => !HESPA_SLASH_COMMANDS.some((b) => b.name === `/${sc.name}`))
+        .map((sc) => ({
+          name: `/${sc.name}`,
+          hint: sc.argument_hint || "",
+          desc: sc.description || "Engine command",
+          fromEngine: true,
+        })),
+    ];
+    return combined
+      .filter(
+        (c) =>
+          !needle ||
+          c.name.slice(1).toLowerCase().includes(needle) ||
+          c.desc.toLowerCase().includes(needle)
+      )
+      .slice(0, 10);
+  }, [text, slashCommands]);
+
+  // `@` ContextRef prefix detection
+  const atTokenMatch = useMemo(() => {
+    if (!activeSessionId || activeRoom || activeRemote) return null;
+    const m = text.match(/(?:^|\s)(@[^\s]*)$/);
+    return m ? m[1] : null;
+  }, [text, activeSessionId, activeRoom, activeRemote]);
+
+  useEffect(() => {
+    if (atRefTimerRef.current) window.clearTimeout(atRefTimerRef.current);
+    if (!atTokenMatch || !activeSessionId) {
+      setContextRefItems([]);
+      return;
+    }
+    atRefTimerRef.current = window.setTimeout(() => {
+      sendFrame(
+        {
+          type: "complete_context_ref",
+          session_id: activeSessionId,
+          prefix: atTokenMatch,
+        },
+        { silent: true }
+      );
+    }, 90);
+    return () => {
+      if (atRefTimerRef.current) window.clearTimeout(atRefTimerRef.current);
+    };
+  }, [atTokenMatch, activeSessionId, sendFrame, setContextRefItems]);
+
+  const showSlashPopup = slashMatches.length > 0;
+  const showAtRefPopup = !showSlashPopup && Boolean(atTokenMatch) && contextRefItems.length > 0;
+
+  const uploadFiles = async (fileList: FileList | File[]) => {
+    if (!activeSessionId) {
+      showToast("Select a local session to attach files", false);
+      return;
+    }
+    const files = Array.from(fileList);
+    for (const file of files) {
+      if (file.size > MAX_UPLOAD_BYTES) {
+        showToast(`${file.name} exceeds 50 MiB limit`, false);
+        continue;
+      }
+      const id = uuidv4();
+      const isImg = /^image\/(png|jpeg|webp|gif)$/.test(file.type);
+      let previewUrl: string | undefined;
+      if (isImg) {
+        previewUrl = URL.createObjectURL(file);
+        previewUrlsRef.current.add(previewUrl);
+      }
+      setAttachments((prev) => [
+        ...prev,
+        {
+          id,
+          name: file.name || "attachment",
+          media_type: file.type || "application/octet-stream",
+          size_bytes: file.size,
+          kind: isImg ? "image" : "file",
+          previewUrl,
+          uploading: true,
+        },
+      ]);
+
+      try {
+        const res = await fetch("/upload", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: buildAuthHeaders({
+            "Content-Type": file.type || "application/octet-stream",
+            "X-Filename": encodeURIComponent(file.name || "attachment"),
+          }),
+          body: file,
+        });
+        if (!res.ok) {
+          throw new Error(`Upload failed (${res.status})`);
+        }
+        const data = (await res.json()) as {
+          path: string;
+          filename?: string;
+          media_type?: string;
+          size_bytes?: number;
+          kind?: "image" | "file";
+        };
+        setAttachments((prev) =>
+          prev.map((a) =>
+            a.id === id
+              ? {
+                  ...a,
+                  path: data.path,
+                  name: data.filename || a.name,
+                  media_type: data.media_type || a.media_type,
+                  size_bytes: data.size_bytes ?? a.size_bytes,
+                  kind: data.kind || a.kind,
+                  uploading: false,
+                }
+              : a
+          )
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Upload failed", false);
+        revokePreviewUrl(previewUrl);
+        setAttachments((prev) => prev.filter((a) => a.id !== id));
+      }
+    }
+  };
+
+  const acceptSlash = (idx: number, runNow: boolean) => {
+    const item = slashMatches[idx];
+    if (!item) return;
+    if (!item.hint && runNow) {
+      setText("");
+      sendChatInput(item.name, []);
+    } else {
+      setText(`${item.name} `);
+      textareaRef.current?.focus();
+    }
+    setSlashIdx(0);
+  };
+
+  const acceptAtRef = (idx: number) => {
+    const item = contextRefItems[idx];
+    if (!item || !atTokenMatch) return;
+    const replaced = text.slice(0, text.length - atTokenMatch.length) + item.token + " ";
+    setText(replaced);
+    setContextRefItems([]);
+    setAtRefIdx(0);
+    textareaRef.current?.focus();
+  };
+
+  const handleSend = () => {
+    if (!hasTarget) return;
+    if (attachments.some((a) => a.uploading)) {
+      showToast("Wait for uploads to finish", false);
+      return;
+    }
+    const readyAtts: Attachment[] = attachments
+      .filter((a) => Boolean(a.path))
+      .map((a) =>
+        a.kind === "image"
+          ? {
+              kind: "image",
+              path: a.path!,
+              media_type: a.media_type,
+              filename: a.name,
+              size_bytes: a.size_bytes,
+            }
+          : {
+              kind: "file",
+              path: a.path!,
+              filename: a.name,
+              media_type: a.media_type,
+              size_bytes: a.size_bytes,
+            }
+      );
+    const expandedText = pastedBlocks.reduce(
+      (acc, block) => (acc.includes(block.token) ? acc.split(block.token).join(block.text) : acc),
+      text
+    );
+    if (!expandedText.trim() && readyAtts.length === 0) return;
+    sendChatInput(expandedText, readyAtts);
+    for (const att of attachments) revokePreviewUrl(att.previewUrl);
+    setText("");
+    setAttachments([]);
+    setPastedBlocks([]);
+    setPreviewPasteId(null);
+    nextPasteIdRef.current = 1;
+    setContextRefItems([]);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (showAtRefPopup) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setAtRefIdx((i) => (i + 1) % contextRefItems.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setAtRefIdx((i) => (i - 1 + contextRefItems.length) % contextRefItems.length);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        acceptAtRef(atRefIdx);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setContextRefItems([]);
+        return;
+      }
+    }
+
+    if (showSlashPopup) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSlashIdx((i) => (i + 1) % slashMatches.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        acceptSlash(slashIdx, false);
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        acceptSlash(slashIdx, true);
+        return;
+      }
+    }
+
+    if (e.key === "Backspace" && pastedBlocks.length > 0) {
+      const el = textareaRef.current;
+      if (el && el.selectionStart === el.selectionEnd) {
+        const pos = el.selectionStart;
+        const prefix = text.slice(0, pos);
+        const hit = pastedBlocks.find((b) => prefix.endsWith(b.token));
+        if (hit) {
+          e.preventDefault();
+          const nextStart = pos - hit.token.length;
+          const nextText = text.slice(0, nextStart) + text.slice(pos);
+          setText(nextText);
+          setPastedBlocks((prev) => prev.filter((b) => b.id !== hit.id));
+          if (previewPasteId === hit.id) setPreviewPasteId(null);
+          window.requestAnimationFrame(() => {
+            el.setSelectionRange(nextStart, nextStart);
+          });
+          return;
+        }
+      }
+    }
+
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      handleSend();
+    } else if (e.key === "Escape" && isRunning) {
+      e.preventDefault();
+      interruptActive();
+    }
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files: File[] = [];
+    if (e.clipboardData?.files?.length) {
+      for (const f of Array.from(e.clipboardData.files)) files.push(f);
+    }
+    if (files.length) {
+      e.preventDefault();
+      void uploadFiles(files);
+      return;
+    }
+
+    const rawText = e.clipboardData?.getData("text/plain");
+    if (!rawText) return;
+    const normalized = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const lines = Math.max(1, normalized.split("\n").length);
+    const chars = normalized.length;
+    if (lines >= PASTE_COLLAPSE_MIN_LINES || chars >= PASTE_COLLAPSE_MIN_CHARS) {
+      e.preventDefault();
+      const id = nextPasteIdRef.current;
+      nextPasteIdRef.current += 1;
+      const token =
+        lines > 1
+          ? `[Pasted text #${id} +${lines} lines]`
+          : `[Pasted text #${id} · ${chars} chars]`;
+      setPastedBlocks((prev) => [...prev, { id, token, text: normalized, lines, chars }]);
+
+      const el = textareaRef.current;
+      const start = el ? el.selectionStart : text.length;
+      const end = el ? el.selectionEnd : text.length;
+      const nextText = text.slice(0, start) + token + text.slice(end);
+      setText(nextText);
+      const nextPos = start + token.length;
+      window.requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          textareaRef.current.setSelectionRange(nextPos, nextPos);
+        }
+      });
+    }
+  };
+
+  const isReady = hasTarget && (text.trim().length > 0 || attachments.some((a) => !a.uploading));
+  const placeholder = activeRoom
+    ? `Message #${activeRoom.name} (@bot to mention)…`
+    : activeRemote
+      ? `Message ${activeRemote.hostName}/${activeRemote.botName}…`
+      : activeBot
+        ? `Message ${activeBot.name} or type / for commands…`
+        : "Select a thread…";
+  const activeEngineBadge = shortEngine(activeBot?.engine || "claude_code");
+
+  return (
+    <div className="safe-bottom shrink-0 bg-background px-3 pb-3 pt-1 sm:px-6">
+      <div className="relative mx-auto w-full max-w-[780px] space-y-2">
+        {/* Live Goal & Loop Dock */}
+        {(showGoal || showLoop) && activeSessionId && (
+          <div className="flex flex-col gap-1.5">
+            {showGoal && activeGoal && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Badge variant={activeGoal.status === "paused" ? "warning" : "info"}>
+                    <Target className="h-3 w-3" />
+                    GOAL {activeGoal.turns_used}/{activeGoal.max_turns}
+                  </Badge>
+                  <span className="truncate font-medium text-foreground">
+                    {activeGoal.objective}
+                  </span>
+                  {activeGoal.quality_gates.length > 0 && (
+                    <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
+                      · {activeGoal.quality_gates.length} gates
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() =>
+                      sendFrame({
+                        type: "goal_action",
+                        session_id: activeSessionId,
+                        action: { kind: activeGoal.status === "paused" ? "resume" : "pause" },
+                      })
+                    }
+                  >
+                    {activeGoal.status === "paused" ? (
+                      <Play className="h-3 w-3" />
+                    ) : (
+                      <Pause className="h-3 w-3" />
+                    )}
+                    {activeGoal.status === "paused" ? "Resume" : "Pause"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() =>
+                      sendFrame({
+                        type: "goal_action",
+                        session_id: activeSessionId,
+                        action: { kind: "clear" },
+                      })
+                    }
+                  >
+                    Clear
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {showLoop && activeLoop && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Badge variant={activeLoop.status === "paused" ? "warning" : "secondary"}>
+                    <Repeat className="h-3 w-3" />
+                    LOOP {activeLoop.ticks_fired}/{activeLoop.max_ticks || "∞"}
+                  </Badge>
+                  <span className="truncate text-foreground">{activeLoop.prompt}</span>
+                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    {activeLoop.status === "paused"
+                      ? "paused"
+                      : `in ${formatCountdown((new Date(activeLoop.next_run_at).getTime() - nowMs) / 1000)}`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() =>
+                      sendFrame({
+                        type: "loop_action",
+                        session_id: activeSessionId,
+                        action: activeLoop.status === "paused" ? "resume" : "pause",
+                      })
+                    }
+                  >
+                    {activeLoop.status === "paused" ? "Resume" : "Pause"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    onClick={() =>
+                      sendFrame({
+                        type: "loop_action",
+                        session_id: activeSessionId,
+                        action: "stop",
+                      })
+                    }
+                  >
+                    Stop
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Slash Autocomplete Popup */}
+        {showSlashPopup && (
+          <div className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-border bg-popover shadow-xl">
+            <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+              <span>Commands</span>
+              <span className="font-mono">{slashMatches.length}</span>
+            </div>
+            <div className="max-h-64 overflow-y-auto p-1">
+              {slashMatches.map((cmd, idx) => (
+                <button
+                  key={cmd.name}
+                  type="button"
+                  onClick={() => acceptSlash(idx, true)}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs cursor-pointer sm:py-1.5",
+                    idx === slashIdx ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
+                  )}
+                >
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="font-mono font-semibold text-foreground">{cmd.name}</span>
+                    {cmd.hint && (
+                      <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
+                        {cmd.hint}
+                      </span>
+                    )}
+                    <span className="truncate text-muted-foreground">{cmd.desc}</span>
+                  </span>
+                  {cmd.fromEngine && <Badge variant="warning">{activeEngineBadge}</Badge>}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* @-ContextRef Popup */}
+        {showAtRefPopup && (
+          <div className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-border bg-popover shadow-xl">
+            <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+              <span>Context References</span>
+              <span className="font-mono">{contextRefItems.length}</span>
+            </div>
+            <div className="max-h-60 overflow-y-auto p-1">
+              {contextRefItems.map((item, idx) => (
+                <button
+                  key={item.token}
+                  type="button"
+                  onClick={() => acceptAtRef(idx)}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-xs cursor-pointer sm:py-1.5",
+                    idx === atRefIdx ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
+                  )}
+                >
+                  <span className="flex min-w-0 items-baseline gap-2">
+                    <span className="font-mono font-semibold text-foreground">{item.token}</span>
+                    <span className="truncate text-muted-foreground">{item.label}</span>
+                  </span>
+                  <Badge variant="outline">{item.kind}</Badge>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Main Composer Box */}
+        <div
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            if (e.dataTransfer.files?.length) {
+              e.preventDefault();
+              void uploadFiles(e.dataTransfer.files);
+            }
+          }}
+          className="rounded-xl border border-input bg-card p-2.5 shadow-sm transition-colors focus-within:border-ring/60"
+        >
+          {/* Pending Attachment & Pasted Text Tray */}
+          {(attachments.length > 0 || pastedBlocks.length > 0) && (
+            <div className="mb-2 space-y-2 border-b border-border pb-2">
+              <div className="flex flex-wrap gap-2">
+                {pastedBlocks.map((block) => (
+                  <div
+                    key={block.id}
+                    className="flex items-center gap-1.5 rounded-lg border border-border bg-background px-2 py-1 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewPasteId((cur) => (cur === block.id ? null : block.id))
+                      }
+                      className="flex items-center gap-1.5 text-left cursor-pointer"
+                      title="Click to preview pasted text"
+                    >
+                      <Badge variant="info" className="text-[10px]">
+                        PASTE #{block.id}
+                      </Badge>
+                      <span className="font-mono text-[11px] text-foreground">
+                        {block.lines > 1 ? `+${block.lines} lines` : `${block.chars} chars`}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPastedBlocks((prev) => prev.filter((b) => b.id !== block.id));
+                        setText((prev) => prev.split(block.token).join(""));
+                        if (previewPasteId === block.id) setPreviewPasteId(null);
+                      }}
+                      className="rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive cursor-pointer"
+                      aria-label={`Remove pasted text #${block.id}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+                {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className={cn(
+                    "flex items-center gap-2 rounded-lg border border-border bg-background px-2 py-1 text-xs",
+                    att.uploading && "opacity-70 border-dashed"
+                  )}
+                >
+                  {att.previewUrl ? (
+                    <img
+                      src={att.previewUrl}
+                      alt={att.name}
+                      className="h-7 w-7 rounded object-cover"
+                    />
+                  ) : (
+                    <Badge variant="info" className="text-[10px]">
+                      {fileKindBadge(att.name, att.media_type)}
+                    </Badge>
+                  )}
+                  <div className="max-w-[140px]">
+                    <div className="truncate text-[11.5px] font-medium text-foreground">
+                      {att.name}
+                    </div>
+                    <div className="font-mono text-[10px] text-muted-foreground">
+                      {att.uploading ? "uploading…" : formatBytes(att.size_bytes)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      revokePreviewUrl(att.previewUrl);
+                      setAttachments((p) => p.filter((x) => x.id !== att.id));
+                    }}
+                    className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive cursor-pointer"
+                    aria-label="Remove attachment"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+              </div>
+              {previewPasteId !== null &&
+                (() => {
+                  const active = pastedBlocks.find((b) => b.id === previewPasteId);
+                  if (!active) return null;
+                  return (
+                    <pre className="max-h-36 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-[11px] whitespace-pre-wrap break-words text-muted-foreground">
+                      {active.text}
+                    </pre>
+                  );
+                })()}
+            </div>
+          )}
+
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={text}
+            disabled={!hasTarget}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              setText(nextVal);
+              setPastedBlocks((prev) => {
+                if (prev.length === 0) return prev;
+                const kept = prev.filter((b) => nextVal.includes(b.token));
+                return kept.length === prev.length ? prev : kept;
+              });
+              setSlashIdx(0);
+              setAtRefIdx(0);
+            }}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            placeholder={placeholder}
+            className="block max-h-[132px] min-h-[28px] w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
+          />
+
+          {/* Single-row footer bar — never wraps Send onto a second row */}
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    void uploadFiles(e.target.files);
+                    e.target.value = "";
+                  }
+                }}
+              />
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={!activeSessionId}
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach files or images (or drag & drop / paste)"
+                aria-label="Attach files"
+                className="min-h-10 min-w-10 sm:min-h-0 sm:min-w-0 sm:h-7 sm:w-7"
+              >
+                <Paperclip className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              </Button>
+
+              {activeBot && (
+                <>
+                  <select
+                    aria-label="Model"
+                    value={activeBot.model || ""}
+                    onChange={(e) => {
+                      const nextId = e.target.value || null;
+                      const found = nextId ? activeBotModels.find((m) => m.id === nextId) : null;
+                      const label = found ? formatModelOption(found) : nextId || "default";
+                      updateActiveBot({ model: nextId }, `Model → ${label}`);
+                    }}
+                    className="h-8 max-w-[200px] shrink-0 truncate appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none cursor-pointer sm:h-7"
+                  >
+                    <option value="">model: default</option>
+                    {activeBotModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {formatModelOption(m)}
+                      </option>
+                    ))}
+                    {activeBot.model &&
+                      !activeBotModels.some((m) => m.id === activeBot.model) && (
+                        <option value={activeBot.model}>{activeBot.model}</option>
+                      )}
+                  </select>
+
+                  <select
+                    aria-label="Reasoning effort"
+                    value={activeBot.effort || "default"}
+                    onChange={(e) =>
+                      updateActiveBot(
+                        { effort: e.target.value as ReasoningEffort },
+                        `Effort → ${e.target.value}`
+                      )
+                    }
+                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none cursor-pointer sm:h-7"
+                  >
+                    <option value="default">effort: default</option>
+                    <option value="low">effort: low</option>
+                    <option value="medium">effort: medium</option>
+                    <option value="high">effort: high</option>
+                    <option value="xhigh">effort: xhigh</option>
+                    <option value="max">effort: max</option>
+                  </select>
+
+                  <select
+                    aria-label="Permission mode"
+                    value={activeBot.permissions || "bypassPermissions"}
+                    onChange={(e) =>
+                      updateActiveBot(
+                        { permissions: e.target.value as PermissionMode },
+                        `Mode → ${e.target.value}`
+                      )
+                    }
+                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none cursor-pointer sm:h-7"
+                  >
+                    <option value="bypassPermissions">mode: bypass</option>
+                    <option value="acceptEdits">mode: acceptEdits</option>
+                    <option value="plan">mode: plan</option>
+                    <option value="manual">mode: manual</option>
+                    <option value="dontAsk">mode: dontAsk</option>
+                  </select>
+                </>
+              )}
+
+              {isLocalRunning && (
+                <button
+                  type="button"
+                  onClick={() => setInboxMode(inboxMode === "queue" ? "steer" : "queue")}
+                  title="Delivery mode while bot is running"
+                  className={cn(
+                    "h-8 shrink-0 rounded-full border px-2.5 font-mono text-[11px] cursor-pointer sm:h-7",
+                    inboxMode === "steer"
+                      ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
+                      : "border-border bg-background text-muted-foreground"
+                  )}
+                >
+                  {inboxMode}
+                </button>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {isRunning && (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  onClick={interruptActive}
+                  className="min-h-10 sm:min-h-0"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                  Stop
+                </Button>
+              )}
+              <Button
+                variant={isReady ? "default" : "secondary"}
+                size="sm"
+                disabled={!hasTarget || attachments.some((a) => a.uploading)}
+                onClick={handleSend}
+                className="min-h-10 font-medium sm:min-h-0"
+              >
+                {attachments.some((a) => a.uploading) ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <>
+                    <span>Send</span>
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        {/* Quiet desktop-only shortcut row */}
+        <div className="hidden items-center justify-end px-1 text-[11px] text-muted-foreground sm:flex">
+          Enter send · Shift+Enter newline · / commands · @ context · ⌘K palette
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,87 @@
+# Contributing to Hespa
+
+Thank you for your interest in contributing to Hespa. Hespa is deliberately lean and opinionated; please read the architectural invariants below before opening a PR.
+
+---
+
+## Core Architectural Invariants
+
+1. **Never touch or replace an engine CLI's system prompt or native tools.**
+   Hespa works *around* the official CLIs (`claude`, `codex`, `gemini`), never *inside* them. Do not pass `--system-prompt`, do not disable native Bash/Read/Edit tools, and do not re-implement an agent loop, tool suite, or context compactor. New capabilities belong in official extension points: Loopback Harness-MCP tools, generated project files (`CLAUDE.md`, `.claude/skills/`, `.mcp.json`), `--permission-prompt-tool stdio`, or hooks.
+2. **Respect the 8-crate workspace boundaries.**
+   Keep the dependency graph clean and acyclic:
+   - `hespa-proto` — Wire protocol frames (`ClientFrame`, `ServerFrame`, `PROTOCOL_VERSION = 5`), domain types (bots, sessions, memory, goals, loops, Kanban, Playbooks, hooks, deliverables), and `HespaConfig`. Pure data types; no I/O or async runtime.
+   - `hespa-memory` — Bi-temporal ACT-R cognitive memory engine (`memory.db`, FTS5, power-law activation decay, 1-hop entity spreading, scope-safe non-destructive invalidation).
+   - `hespa-engine` — `EngineFactory` / `EngineHandle` traits, untouched `claude`, `codex`, and `gemini` CLI adapters (including `.gemini/settings.json` loopback MCP injection and fail-closed `docker`/`podman` container sandboxing), persistent cross-restart session resume + pre-resume transcript guards, version pinning, stream parser, and offline replay engine.
+   - `hespa-channels` — Telegram long-polling, Discord Gateway v10, and Slack Socket Mode bridges. Talks strictly to the daemon over `/ws` (with Bearer auth when configured); enforces fail-closed allowlists + 8-char DM pairing codes, interactive permission buttons (inline keyboards, ActionRows, Block Kit `block_actions`), durable JSONL `OutboundQueue` retries, `CollectDebouncer` burst coalescing, HTTP 429 retries, token redaction, deliverable file uploads, and chat slash commands.
+   - `hespa-web` — Embedded mobile/desktop Web PWA built with React + TypeScript + Vite + Tailwind CSS v4 + shadcn/ui in `crates/hespa-web/frontend/` and compiled statically into `crates/hespa-web/assets/` so it ships inside the single `hespa` binary.
+   - `hespa-daemon` — Single-owner SQLite + FTS5 store (`hespa.db`, `daemon.lock`, atomic `VACUUM INTO` backup), daemon auth token & CSWSH Origin protection, OpenAI-compatible HTTP API (`/v1/models`, `/v1/chat/completions`, `/v1/runs`), durable inbox, `SessionManager`, Native Multi-Media AI Playbooks, Coding Autopilot (`.hespa.toml`, `hespa epic`, cross-engine review, GitHub CI completion contracts, fail-closed `/hooks/github`), portable `agentskills.io` library curation & Inbox-gated `skill_propose`, per-job 64 KiB scratchpads, DM pairing store, Ralph-loop goals & quality gates, recurring loops, multi-agent Kanban board, `@`-ContextRef expansion, session ops (`/btw`, `/bg`, `/handoff`, `/save`), workspace-jailed deliverable registry (`/deliverables/{id}`), event-hooks & signed webhooks, Git worktrees, War-Rooms, scheduler/webhooks/file-watch, live audit trail, notifications, Bearer-authenticated Tailscale mesh, loopback `/mcp` server, and Axum WebSocket server.
+   - `hespa-tui` — 60 FPS Ratatui TUI, Sidebar Workspace Dock, startup intro animation, markdown & diff renderer, macOS-native keybindings (Ctrl / Shift+Tab / mouse wheel & click hit-testing), full-canvas Kanban/Playbooks/DiffView/Hooks/Memory/Inbox/Jobs/Library/Hosts views with full v0.4.0 parity, TOML themes, and `--demo` mode. Never opens SQLite directly; talks only over WebSocket frames.
+   - `hespa-cli` — Single `hespa` binary combining daemon lifecycle (with graceful `SIGTERM`/`SIGINT` shutdown), OS service installer (`launchd`/`systemd`), unified TUI launcher, stdio Editor ACP server (`hespa acp`), `hespa onboard` wizard, `hespa pairing`, `hespa backup`/`restore`, 5-file config backup ring + `secret_cmd` hydration, diagnostics (`doctor`), and CLI subcommands (`bot`, `session`, `send`, `kanban`, `playbook`, `epic`, `hook`, `goal`, `loop`, `export`, `btw`, `handoff`, `memory`, `room`, `audit`, `quota`, `job`, `inbox`, `knowledge`, `library`, `host`).
+3. **Strict Rust safety and lint discipline.**
+   The workspace `Cargo.toml` enforces:
+   - `unsafe_code = "forbid"` — zero `unsafe` blocks anywhere.
+   - `clippy::unwrap_used = "deny"` and `clippy::expect_used = "deny"` — zero `.unwrap()` or `.expect()` in non-test code; propagate errors with `thiserror` / `anyhow`.
+   - `clippy::await_holding_lock = "deny"` — never hold a synchronous `std::sync::Mutex` / `RwLock` guard across an `.await`.
+   - `clippy::dbg_macro = "deny"`, `clippy::todo = "deny"`, `clippy::unimplemented = "deny"`.
+4. **Single-owner SQLite & single-artifact versioning.**
+   Only the daemon opens `hespa.db` and `memory.db`. Any wire-protocol change must preserve compatibility with `MIN_PROTOCOL_VERSION` or bump `PROTOCOL_VERSION` intentionally.
+5. **No silent magic.**
+   No telemetry, no phone-home update checks, no silent model/provider fallbacks, no unsolicited LLM memory injection, and no hidden auxiliary LLM calls.
+6. **General-purpose open-source design.**
+   Never hardcode personal paths, personal projects, machine-specific hardware/RAM guards, local start scripts, specific local model names, or single-domain assumptions. Optional external tools (`yt-dlp`, `ffmpeg`, `whisper-cli`, `gh`, `tailscale`, etc.) must be auto-detected gracefully at runtime, and optional local LLM integrations must use generic OpenAI-compatible configuration.
+7. **Full TUI ↔ Web PWA ↔ CLI feature parity.**
+   Every user-facing capability added to the Web PWA must also be implemented natively in the Ratatui TUI (modals/views, slash commands, command menu, demo mode) and CLI. Never leave the TUI behind the Web PWA.
+
+---
+
+## Local Development Checks
+
+Hespa targets **Rust 1.89+** (Edition 2024). Before submitting a pull request, run the exact checks enforced by CI:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+For Web PWA changes (`crates/hespa-web/frontend/`), also run typecheck and rebuild the embedded assets (CI verifies `crates/hespa-web/assets/` is up to date):
+
+```bash
+pnpm --dir crates/hespa-web/frontend typecheck
+pnpm --dir crates/hespa-web/frontend build
+```
+
+For TUI changes, also verify offline demo rendering interactively:
+
+```bash
+cargo run -p hespa-cli -- --demo
+```
+
+---
+
+## Replay-Fixture Policy for Claude CLI Version Bumps
+
+Because Hespa relies on Claude Code's `stream-json` wire format and interactive control messages (`initialize`, `can_use_tool`, `rate_limit_event`, `background_tasks_changed`, `result`), **any change to the supported or pinned Claude Code CLI version requires a recorded replay fixture**:
+
+1. **Record a real session transcript** against the target `claude --version` in `stream-json` mode and save it under `crates/hespa-engine/tests/fixtures/` using the naming convention:
+   ```text
+   crates/hespa-engine/tests/fixtures/claude_<major>_<minor>_<patch>_turn.jsonl
+   ```
+   (See `crates/hespa-engine/tests/fixtures/claude_2_1_336_turn.jsonl` for an example.)
+2. **Sanitize the fixture before committing:** Strip all personal paths, usernames, emails, organization IDs, API keys, Bearer tokens, and private repository contents.
+3. **Verify full parser & replay coverage:** Ensure `hespa-engine` tests exercise `system/init` (model, version, permission mode, auth source, MCP server status, slash commands), partial text/thinking deltas, native tool calls and results, interactive permission prompts (`can_use_tool`), `rate_limit_event`, `background_tasks_changed`, and `TurnComplete` usage metrics against the new fixture.
+4. **Keep context budgets bounded:** Verify that generated `CLAUDE.md` boilerplate and Harness-MCP tool schemas stay concise and pass existing budget assertions.
+5. **Gate version bumps on green CI:** Never update a recommended or pinned Claude Code version until all replay and workspace tests pass on both Linux and macOS.
+
+---
+
+## Submitting Pull Requests
+
+- Keep PRs focused and scoped to a single feature, bug fix, or fixture update.
+- Include unit or integration tests for new behavior (use `hespa-engine`'s replay engine for deterministic daemon/session tests without spawning a live `claude` process).
+- Never commit personal email addresses, credentials, or internal/private paths in code, fixtures, or documentation.
+
+## License
+
+By contributing to Hespa, you agree that your contributions will be licensed under the MIT License ([LICENSE](LICENSE)).

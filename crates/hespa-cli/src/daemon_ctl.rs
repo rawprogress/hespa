@@ -1,0 +1,785 @@
+//! Daemon lifecycle control (`run`, `start`, `stop`, `status`), default TUI launch,
+//! official Claude login helper, and `hespa doctor` diagnostics.
+
+use std::fs::{self, OpenOptions};
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use hespa_daemon::db::Store;
+use hespa_daemon::manager::SessionManager;
+use hespa_daemon::server;
+use hespa_engine::pin::verify_claude_compatibility;
+use hespa_engine::router::MultiEngineFactory;
+use hespa_proto::{EngineKind, HespaConfig};
+use hespa_tui::TuiConfig;
+use hespa_tui::theme::Theme;
+use serde_json::json;
+use tokio::net::TcpStream;
+use tracing::{error, info};
+
+use crate::config::{host_name, make_theme_saver, pid_file_path, resolve_secret_value};
+use crate::ops::detect_binary;
+use crate::service;
+
+/// Normalizes wildcard bind addresses (`0.0.0.0` / `[::]`) to loopback
+/// (`127.0.0.1` / `[::1]`) for internal client and bridge connections.
+#[must_use]
+pub fn normalize_local_bind_addr(bind: SocketAddr) -> SocketAddr {
+    match bind.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), bind.port())
+        }
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), bind.port())
+        }
+        _ => bind,
+    }
+}
+
+/// Builds a loopback-safe WebSocket URL (`ws://<host>:<port>/ws`) from a daemon bind address.
+#[must_use]
+pub fn local_ws_url(bind: SocketAddr) -> String {
+    let connect = normalize_local_bind_addr(bind);
+    format!("ws://{connect}/ws")
+}
+
+/// Runs the official `claude auth login` flow without reading or storing credentials.
+pub fn run_login(claude_bin: &str) -> Result<()> {
+    println!("Starting official Claude Code login (`{claude_bin} auth login`)...");
+    let status = match Command::new(claude_bin)
+        .args(["auth", "login"])
+        .env("DISABLE_AUTOUPDATER", "1")
+        .status()
+    {
+        Ok(st) => st,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            bail!(
+                "`{claude_bin}` was not found on PATH.\n\
+                 Install Claude Code first (`npm install -g @anthropic-ai/claude-code`) \
+                 or pass `--claude-bin /path/to/claude`."
+            );
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to run `{claude_bin} auth login`"));
+        }
+    };
+    if !status.success() {
+        bail!("claude auth login exited with status {status}");
+    }
+    Ok(())
+}
+
+/// Waits for either `SIGINT` (`Ctrl+C`) or Unix `SIGTERM`.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {
+                        info!("received SIGINT; shutting down Hespa daemon gracefully");
+                    }
+                    _ = sigterm.recv() => {
+                        info!("received SIGTERM; shutting down Hespa daemon gracefully");
+                    }
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Runs the single-owner Hespa daemon in the foreground until `SIGINT` or `SIGTERM`.
+pub async fn run_daemon(
+    bind: SocketAddr,
+    data_dir: &Path,
+    cfg: &HespaConfig,
+    claude_bin: &str,
+    pin_claude: Option<String>,
+) -> Result<()> {
+    let multi_factory = Arc::new(
+        MultiEngineFactory::from_binaries(claude_bin, pin_claude, &cfg.codex_bin, &cfg.gemini_bin)
+            .with_agy_bin(cfg.agy_bin.clone()),
+    );
+    let engines = multi_factory.detect_all_engines().await;
+    let claude_version = engines
+        .iter()
+        .find(|e| e.engine == EngineKind::ClaudeCode)
+        .and_then(|e| e.version.clone());
+
+    let store = Arc::new(Store::open(data_dir).context("failed to open Hespa SQLite store")?);
+
+    let pid_path = pid_file_path(data_dir);
+    let _ = fs::write(&pid_path, std::process::id().to_string());
+
+    let manager = SessionManager::new(store, multi_factory, claude_version, host_name());
+    manager.set_engines(engines).await;
+    manager.set_quota_throttle_pct(cfg.quota_throttle_pct).await;
+    manager.set_notifications(cfg.notifications.clone()).await;
+    manager
+        .set_channel_configs(cfg.telegram.clone(), cfg.discord.clone())
+        .await;
+    manager
+        .set_default_sandbox_image(cfg.sandbox_image.clone())
+        .await;
+    manager.set_playbooks_config(cfg.playbooks.clone()).await;
+    manager.set_auto_confirm(cfg.auto_confirm_memory, cfg.auto_confirm_evolution);
+
+    // Optional Telegram, Discord & Slack bridges running against the local WebSocket API.
+    let mut channel_tasks = Vec::new();
+    let bridge_ws = local_ws_url(bind);
+    let media_dir = data_dir.join("media");
+    let debounce_ms = cfg.collect_debounce_ms;
+    let secret_cmd = cfg.secret_cmd.clone();
+
+    if let Some(tg_cfg) = cfg.telegram.clone() {
+        let local_ws = bridge_ws.clone();
+        let tg_media_dir = media_dir.clone();
+        let sec_cmd = secret_cmd.clone();
+        channel_tasks.push(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            info!("starting Telegram channel bridge");
+            let res = match resolve_secret_value(&tg_cfg.bot_token_env, sec_cmd.as_deref()) {
+                Ok(Some(token)) => {
+                    match hespa_channels::TelegramBridge::with_token(
+                        local_ws,
+                        tg_cfg,
+                        tg_media_dir,
+                        token,
+                    ) {
+                        Ok(bridge) => bridge.with_debounce(debounce_ms).run().await,
+                        Err(e) => Err(e),
+                    }
+                }
+                Ok(None) => {
+                    hespa_channels::run_telegram_bridge_with_debounce(
+                        local_ws,
+                        tg_cfg,
+                        tg_media_dir,
+                        debounce_ms,
+                    )
+                    .await
+                }
+                Err(err) => {
+                    error!(error = %err, "failed resolving Telegram bot token via secret_cmd");
+                    return;
+                }
+            };
+            if let Err(err) = res {
+                error!(error = %err, "Telegram bridge stopped with error");
+            }
+        }));
+    }
+    if let Some(dc_cfg) = cfg.discord.clone() {
+        let local_ws = bridge_ws.clone();
+        let dc_media_dir = media_dir;
+        let sec_cmd = secret_cmd.clone();
+        channel_tasks.push(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            info!("starting Discord channel bridge");
+            let res = match resolve_secret_value(&dc_cfg.bot_token_env, sec_cmd.as_deref()) {
+                Ok(Some(token)) => {
+                    match hespa_channels::DiscordBridge::with_token(
+                        local_ws,
+                        dc_cfg,
+                        dc_media_dir,
+                        token,
+                    ) {
+                        Ok(bridge) => bridge.with_debounce(debounce_ms).run().await,
+                        Err(e) => Err(e),
+                    }
+                }
+                Ok(None) => {
+                    hespa_channels::run_discord_bridge_with_options(
+                        local_ws,
+                        dc_cfg,
+                        dc_media_dir,
+                        debounce_ms,
+                    )
+                    .await
+                }
+                Err(err) => {
+                    error!(error = %err, "failed resolving Discord bot token via secret_cmd");
+                    return;
+                }
+            };
+            if let Err(err) = res {
+                error!(error = %err, "Discord bridge stopped with error");
+            }
+        }));
+    }
+    if let Some(slack_cfg) = cfg.slack.clone() {
+        let local_ws = bridge_ws;
+        let slack_data_dir = data_dir.to_path_buf();
+        let sec_cmd = secret_cmd;
+        channel_tasks.push(tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            info!("starting Slack Socket Mode channel bridge");
+            let bot_tok = resolve_secret_value(&slack_cfg.bot_token_env, sec_cmd.as_deref());
+            let app_tok = resolve_secret_value(&slack_cfg.app_token_env, sec_cmd.as_deref());
+            let res = match (bot_tok, app_tok) {
+                (Ok(Some(bt)), Ok(Some(at))) => {
+                    match hespa_channels::SlackBridge::with_tokens(
+                        local_ws,
+                        slack_cfg,
+                        slack_data_dir,
+                        bt,
+                        at,
+                    ) {
+                        Ok(bridge) => bridge.with_debounce(debounce_ms).run().await,
+                        Err(e) => Err(e),
+                    }
+                }
+                (Ok(_), Ok(_)) => {
+                    hespa_channels::run_slack_bridge_with_debounce(
+                        local_ws,
+                        slack_cfg,
+                        slack_data_dir,
+                        debounce_ms,
+                    )
+                    .await
+                }
+                (Err(err), _) | (_, Err(err)) => {
+                    error!(error = %err, "failed resolving Slack tokens via secret_cmd");
+                    return;
+                }
+            };
+            if let Err(err) = res {
+                error!(error = %err, "Slack bridge stopped with error");
+            }
+        }));
+    }
+
+    let shutdown_mgr = Arc::clone(&manager);
+    let serve_fut = server::serve_with_web(bind, manager, hespa_web::web_router());
+
+    tokio::select! {
+        res = serve_fut => {
+            for t in channel_tasks {
+                t.abort();
+            }
+            shutdown_mgr.shutdown_all().await;
+            let _ = fs::remove_file(&pid_path);
+            res.context("daemon server failed")?;
+        }
+        () = shutdown_signal() => {
+            for t in channel_tasks {
+                t.abort();
+            }
+            shutdown_mgr.shutdown_all().await;
+            let _ = fs::remove_file(&pid_path);
+        }
+    }
+    Ok(())
+}
+
+/// Spawns `hespa daemon run` in the background and waits until `bind` accepts TCP connections.
+pub async fn start_background_daemon(
+    bind: SocketAddr,
+    data_dir: &Path,
+    cfg: &HespaConfig,
+    claude_bin: &str,
+    pin_claude: Option<&str>,
+) -> Result<u32> {
+    let connect_addr = normalize_local_bind_addr(bind);
+    if TcpStream::connect(connect_addr).await.is_ok() {
+        let existing_pid = fs::read_to_string(pid_file_path(data_dir))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        return Ok(existing_pid);
+    }
+
+    fs::create_dir_all(data_dir)?;
+    let log_path = data_dir.join("daemon.log");
+    let log_out = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .with_context(|| format!("failed opening daemon log {}", log_path.display()))?;
+    let log_err = log_out.try_clone()?;
+
+    let exe = std::env::current_exe().context("failed locating current hespa binary")?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("--data-dir")
+        .arg(data_dir)
+        .arg("--claude-bin")
+        .arg(claude_bin)
+        .arg("--codex-bin")
+        .arg(&cfg.codex_bin)
+        .arg("--gemini-bin")
+        .arg(&cfg.gemini_bin)
+        .arg("--agy-bin")
+        .arg(&cfg.agy_bin)
+        .arg("daemon")
+        .arg("--bind")
+        .arg(bind.to_string());
+    if let Some(pin) = pin_claude {
+        cmd.arg("--pin-claude").arg(pin);
+    }
+    cmd.arg("run")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_out))
+        .stderr(Stdio::from(log_err));
+
+    let child = cmd
+        .spawn()
+        .context("failed spawning background Hespa daemon")?;
+    let pid = child.id();
+
+    for _ in 0..50 {
+        if TcpStream::connect(connect_addr).await.is_ok() {
+            return Ok(pid);
+        }
+        tokio::time::sleep(Duration::from_millis(75)).await;
+    }
+
+    bail!(
+        "background daemon (pid={pid}) did not become reachable on {bind} — check {}",
+        log_path.display()
+    );
+}
+
+/// Sends `SIGTERM` to the background daemon recorded in `daemon.pid`.
+pub async fn stop_background_daemon(data_dir: &Path) -> Result<()> {
+    let pid_path = pid_file_path(data_dir);
+    let Ok(raw) = fs::read_to_string(&pid_path) else {
+        println!("No Hespa daemon PID file found at {}.", pid_path.display());
+        return Ok(());
+    };
+    let pid = raw.trim();
+    if pid.is_empty() {
+        let _ = fs::remove_file(&pid_path);
+        return Ok(());
+    }
+
+    #[cfg(unix)]
+    {
+        let status = Command::new("kill")
+            .args(["-TERM", pid])
+            .status()
+            .context("failed invoking kill")?;
+        if status.success() {
+            println!("Stopped Hespa daemon (pid={pid}).");
+        } else {
+            println!("Daemon process {pid} was not running (cleaned stale PID file).");
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        println!("Please stop process {pid} manually on this platform.");
+    }
+    let _ = fs::remove_file(&pid_path);
+    Ok(())
+}
+
+/// Prints whether the local daemon is reachable on `bind`.
+pub async fn status_background_daemon(bind: SocketAddr, data_dir: &Path) -> Result<()> {
+    let pid = fs::read_to_string(pid_file_path(data_dir))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let connect_addr = normalize_local_bind_addr(bind);
+    if TcpStream::connect(connect_addr).await.is_ok() {
+        println!(
+            "Hespa daemon: RUNNING at ws://{connect_addr}/ws (Web UI: http://{connect_addr}/, MCP: http://{connect_addr}/mcp){}",
+            pid.map_or(String::new(), |p| format!(" [pid={p}]"))
+        );
+    } else {
+        println!("Hespa daemon: STOPPED (configured bind {bind})");
+    }
+    Ok(())
+}
+
+/// Unified TUI launcher for both bare `hespa` and `hespa tui`.
+///
+/// Auto-starts the local daemon when `!demo` and connecting to the local
+/// default URL (i.e. `explicit_url` is `None` or matches the local daemon URL).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_tui_launcher(
+    explicit_url: Option<String>,
+    data_dir: &Path,
+    bots_dir: &Path,
+    config_path: &Path,
+    cfg: &HespaConfig,
+    claude_bin: &str,
+    theme_name: &str,
+    demo: bool,
+    no_intro_flag: bool,
+) -> Result<()> {
+    let bind: SocketAddr = cfg
+        .daemon_bind
+        .parse()
+        .context("invalid daemon_bind in config.toml")?;
+    let default_ws = local_ws_url(bind);
+    let is_local_default = explicit_url.as_deref().is_none_or(|u| u == default_ws);
+    let ws_url = explicit_url.unwrap_or(default_ws);
+
+    if !demo && is_local_default {
+        let connect_addr = normalize_local_bind_addr(bind);
+        if TcpStream::connect(connect_addr).await.is_err() {
+            let _ = start_background_daemon(
+                bind,
+                data_dir,
+                cfg,
+                claude_bin,
+                cfg.pin_claude_version.as_deref(),
+            )
+            .await?;
+        }
+    }
+
+    let no_intro_env = std::env::var("HESPA_NO_INTRO")
+        .is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
+    let reduced_motion = std::env::var("REDUCED_MOTION")
+        .is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"));
+    let animations_enabled = cfg.tui.animations && !reduced_motion;
+    let show_intro = cfg.tui.intro && !no_intro_flag && !no_intro_env && animations_enabled;
+
+    let on_theme_change = if demo {
+        None
+    } else {
+        Some(make_theme_saver(config_path.to_path_buf()))
+    };
+
+    hespa_tui::run_tui(TuiConfig {
+        ws_url,
+        theme: Theme::resolve(theme_name),
+        demo_mode: demo,
+        default_bots_dir: bots_dir.to_path_buf(),
+        on_theme_change,
+        show_intro,
+        animations_enabled,
+    })
+    .await
+    .context("TUI exited with error")
+}
+
+fn engine_install_hint(engine: EngineKind) -> &'static str {
+    match engine {
+        EngineKind::ClaudeCode => "npm install -g @anthropic-ai/claude-code",
+        EngineKind::Codex => "npm install -g @openai/codex",
+        EngineKind::Gemini => "npm install -g @google/gemini-cli",
+        EngineKind::Antigravity => "install Google Antigravity CLI (`agy` on PATH)",
+    }
+}
+
+fn format_doctor_engine_detail(e: &hespa_proto::EngineAvailability) -> String {
+    let ver = e.version.as_deref().unwrap_or("-");
+    if e.available && !e.models.is_empty() {
+        let noun = if e.models.len() == 1 {
+            "model"
+        } else {
+            "models"
+        };
+        format!("{ver} ({} {noun})", e.models.len())
+    } else {
+        ver.to_owned()
+    }
+}
+
+/// Runs environment, engine CLI, Tailscale, daemon, and OS service diagnostics (`hespa doctor`).
+pub async fn run_doctor(
+    data_dir: &Path,
+    config_path: &Path,
+    cfg: &HespaConfig,
+    claude_bin: &str,
+    json_output: bool,
+) -> Result<()> {
+    let multi = MultiEngineFactory::from_binaries(
+        claude_bin,
+        cfg.pin_claude_version.clone(),
+        &cfg.codex_bin,
+        &cfg.gemini_bin,
+    )
+    .with_agy_bin(cfg.agy_bin.clone());
+    let engines = multi.detect_all_engines().await;
+    let visible_engines: Vec<_> = engines
+        .iter()
+        .filter(|e| e.available || e.engine != EngineKind::Gemini)
+        .collect();
+    let available_engines = engines.iter().filter(|e| e.available).count();
+
+    let claude_report = verify_claude_compatibility(claude_bin, cfg.pin_claude_version.as_deref())
+        .await
+        .ok();
+
+    let pb_root = hespa_daemon::playbooks::resolve_playbooks_root(data_dir, &cfg.playbooks);
+    let pb_caps = hespa_daemon::playbooks::detect_capabilities(&pb_root, &cfg.playbooks);
+    let pb_count = hespa_daemon::playbooks::list_playbooks(&pb_root)
+        .map(|v| v.len())
+        .unwrap_or(0);
+
+    let ts_ok = Command::new("tailscale")
+        .arg("version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    let docker_ok = detect_binary("docker");
+    let podman_ok = detect_binary("podman");
+
+    let bind: SocketAddr = cfg
+        .daemon_bind
+        .parse()
+        .context("invalid daemon_bind in config.toml")?;
+    let connect_addr = normalize_local_bind_addr(bind);
+    let daemon_running = TcpStream::connect(connect_addr).await.is_ok();
+
+    if json_output {
+        let engines_json: Vec<serde_json::Value> = visible_engines
+            .iter()
+            .map(|e| {
+                json!({
+                    "engine": e.engine.as_str(),
+                    "name": e.engine.display_name(),
+                    "available": e.available,
+                    "version": e.version,
+                    "logged_in": e.logged_in,
+                    "models": e.models,
+                    "install_hint": (!e.available).then(|| engine_install_hint(e.engine)),
+                })
+            })
+            .collect();
+        let report = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "config_path": config_path.display().to_string(),
+            "data_dir": data_dir.display().to_string(),
+            "web_ui": format!("http://{connect_addr}/"),
+            "engines": engines_json,
+            "available_engines": available_engines,
+            "claude": claude_report.as_ref().map(|r| json!({
+                "version": r.detected_version,
+                "version_ok": r.version_ok,
+                "stream_json_supported": r.stream_json_supported,
+                "logged_in": r.logged_in,
+                "auth_method": r.auth_method,
+                "warnings": r.warnings,
+            })),
+            "playbooks": {
+                "dir": pb_caps.playbooks_dir,
+                "count": pb_count,
+                "llm_configured": pb_caps.llm_configured,
+                "llm_model": pb_caps.llm_model,
+                "llm_vision": pb_caps.llm_vision,
+                "yt_dlp": pb_caps.yt_dlp,
+                "ffmpeg": pb_caps.ffmpeg,
+                "whisper_cli": pb_caps.whisper_cli,
+                "pdftotext": pb_caps.pdftotext,
+                "pdftoppm": pb_caps.pdftoppm,
+                "unzip": pb_caps.unzip,
+            },
+            "tailscale_installed": ts_ok,
+            "sandbox": {
+                "docker_installed": docker_ok,
+                "podman_installed": podman_ok,
+                "default_image": cfg.sandbox_image,
+            },
+            "channels": {
+                "telegram_configured": cfg.telegram.is_some(),
+                "discord_configured": cfg.discord.is_some(),
+                "slack_configured": cfg.slack.is_some(),
+            },
+            "daemon_running": daemon_running,
+            "daemon_bind": cfg.daemon_bind,
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        if available_engines == 0 {
+            bail!(
+                "no supported agent engine CLI found on PATH (install Claude Code, Codex CLI, or Antigravity CLI)"
+            );
+        }
+        return Ok(());
+    }
+
+    println!("Hespa v{}", env!("CARGO_PKG_VERSION"));
+    println!("Config file    : {}", config_path.display());
+    println!("Data directory : {}", data_dir.display());
+    println!("Web PWA        : http://{connect_addr}/");
+
+    println!("\nEngines:");
+    for e in &visible_engines {
+        let state = if e.available { "ready" } else { "missing" };
+        if e.available {
+            println!(
+                "  {:<16} {:<8} {}",
+                e.engine.display_name(),
+                state,
+                format_doctor_engine_detail(e)
+            );
+        } else {
+            println!(
+                "  {:<16} {:<8} install: {}",
+                e.engine.display_name(),
+                state,
+                engine_install_hint(e.engine)
+            );
+        }
+    }
+
+    if let Some(report) = claude_report {
+        let auth = if report.logged_in {
+            report.auth_method.as_deref().unwrap_or("logged-in")
+        } else {
+            "not logged in (run `hespa login`)"
+        };
+        println!(
+            "\nClaude detail  : {} (pin_ok={}, stream_json={}, auth={auth})",
+            report.detected_version, report.version_ok, report.stream_json_supported
+        );
+        for w in report.warnings {
+            println!("  warning: {w}");
+        }
+    }
+
+    println!("\nPlaybooks:");
+    println!(
+        "  Directory    : {} ({pb_count} playbooks)",
+        pb_caps.playbooks_dir
+    );
+    if pb_caps.llm_configured {
+        println!(
+            "  LLM Backend  : OpenAI-compatible (model={}, vision={})",
+            pb_caps.llm_model.as_deref().unwrap_or("-"),
+            pb_caps.llm_vision
+        );
+    } else {
+        println!(
+            "  LLM Backend  : Hespa bot fallback (default_bot={})",
+            cfg.playbooks
+                .default_bot
+                .as_deref()
+                .unwrap_or("first available")
+        );
+    }
+    let tool_status = |ok: bool| if ok { "ready" } else { "optional (missing)" };
+    println!(
+        "  Media Tools  : yt-dlp={} | ffmpeg={} | whisper={} | pdftotext={} | pdftoppm={} | unzip={}",
+        tool_status(pb_caps.yt_dlp),
+        tool_status(pb_caps.ffmpeg),
+        tool_status(pb_caps.whisper_cli),
+        tool_status(pb_caps.pdftotext),
+        tool_status(pb_caps.pdftoppm),
+        tool_status(pb_caps.unzip),
+    );
+
+    println!(
+        "\nSandbox CLIs   : docker={} | podman={} | image={}",
+        if docker_ok { "installed" } else { "not found" },
+        if podman_ok { "installed" } else { "not found" },
+        cfg.sandbox_image
+            .as_deref()
+            .unwrap_or("hespa-sandbox:latest")
+    );
+    println!(
+        "Channels       : telegram={} | discord={} | slack={}",
+        if cfg.telegram.is_some() { "on" } else { "off" },
+        if cfg.discord.is_some() { "on" } else { "off" },
+        if cfg.slack.is_some() {
+            "on (socket)"
+        } else {
+            "off"
+        },
+    );
+    println!(
+        "Tailscale CLI  : {}",
+        if ts_ok { "installed" } else { "not found" }
+    );
+
+    if daemon_running {
+        println!(
+            "Daemon         : RUNNING at ws://{connect_addr}/ws (Web UI: http://{connect_addr}/)"
+        );
+    } else {
+        println!("Daemon         : STOPPED on {bind} (start with `hespa daemon start`)");
+    }
+    service::service_status()?;
+
+    if available_engines == 0 {
+        bail!(
+            "no supported agent engine CLI found on PATH — install at least one of:\n  \
+             • Claude Code    : {}\n  \
+             • Codex CLI      : {}\n  \
+             • Antigravity CLI: {}",
+            engine_install_hint(EngineKind::ClaudeCode),
+            engine_install_hint(EngineKind::Codex),
+            engine_install_hint(EngineKind::Antigravity),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_local_bind_rewrites_wildcards_to_loopback() -> Result<()> {
+        let v4: SocketAddr = "0.0.0.0:7420".parse()?;
+        assert_eq!(normalize_local_bind_addr(v4), "127.0.0.1:7420".parse()?);
+        assert_eq!(local_ws_url(v4), "ws://127.0.0.1:7420/ws");
+
+        let v6: SocketAddr = "[::]:7420".parse()?;
+        assert_eq!(normalize_local_bind_addr(v6), "[::1]:7420".parse()?);
+        assert_eq!(local_ws_url(v6), "ws://[::1]:7420/ws");
+
+        let explicit: SocketAddr = "100.64.0.5:7420".parse()?;
+        assert_eq!(normalize_local_bind_addr(explicit), explicit);
+        assert_eq!(local_ws_url(explicit), "ws://100.64.0.5:7420/ws");
+        Ok(())
+    }
+
+    #[test]
+    fn doctor_engine_detail_includes_discovered_model_count() {
+        let agy = hespa_proto::EngineAvailability {
+            engine: EngineKind::Antigravity,
+            available: true,
+            version: Some("1.5.25".to_owned()),
+            logged_in: true,
+            models: vec![
+                hespa_proto::EngineModelInfo {
+                    id: "gemini-4-neon-high".to_owned(),
+                    display_name: "Gemini 4 Neon (High)".to_owned(),
+                },
+                hespa_proto::EngineModelInfo {
+                    id: "gemini-3-flash".to_owned(),
+                    display_name: "Gemini 3 Flash".to_owned(),
+                },
+            ],
+        };
+        assert_eq!(format_doctor_engine_detail(&agy), "1.5.25 (2 models)");
+
+        let single = hespa_proto::EngineAvailability {
+            engine: EngineKind::Gemini,
+            available: true,
+            version: Some("0.9.1".to_owned()),
+            logged_in: true,
+            models: vec![hespa_proto::EngineModelInfo {
+                id: "gemini-2.5-pro".to_owned(),
+                display_name: "Gemini 2.5 Pro".to_owned(),
+            }],
+        };
+        assert_eq!(format_doctor_engine_detail(&single), "0.9.1 (1 model)");
+
+        let none = hespa_proto::EngineAvailability {
+            engine: EngineKind::Codex,
+            available: true,
+            version: Some("0.41.0".to_owned()),
+            logged_in: true,
+            models: Vec::new(),
+        };
+        assert_eq!(format_doctor_engine_detail(&none), "0.41.0");
+    }
+}

@@ -1,0 +1,818 @@
+//! GitHub Issue-to-PR & CI-Auto-Fix webhook autopilot (`POST /hooks/github`).
+//!
+//! Handles GitHub webhook deliveries with mandatory fail-closed HMAC-SHA256 verification
+//! (`HESPA_GITHUB_WEBHOOK_SECRET` against `X-Hub-Signature-256`):
+//! - `issues` (`opened` / `labeled`): matches target repository against bot workspaces,
+//!   deduplicates issue numbers, and creates an untrusted autonomous Worktree + Goal Kanban task.
+//! - `check_run` / `workflow_run` (`completed` with failure): wakes up the matching `hespa/*`
+//!   worktree session (marked untrusted) so the bot fixes the failing CI run and pushes.
+//! - `pull_request_review_comment` / `issue_comment` (`created` on PRs): routes PR review
+//!   comments into the matching worktree session (marked untrusted) with file/line context.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use hespa_proto::{Bot, KanbanStatus, KanbanWorkspaceMode};
+use serde_json::{Value, json};
+use tracing::info;
+
+use crate::db::CreateKanbanSpec;
+use crate::hooks::hmac_sha256_hex;
+use crate::manager::SessionManager;
+use crate::manifest::RepoManifest;
+
+/// Axum handler for `POST /hooks/github`.
+pub async fn github_webhook_handler(
+    State(manager): State<Arc<SessionManager>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    // Fail-closed: require a non-empty webhook secret before processing any GitHub payload.
+    let Some(secret) = manager.effective_github_webhook_secret().await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "ok": false,
+                "error": "HESPA_GITHUB_WEBHOOK_SECRET is not configured; GitHub webhook endpoint is disabled"
+            })),
+        );
+    };
+
+    let sig = headers
+        .get("x-hub-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let expected = format!("sha256={}", hmac_sha256_hex(secret.as_bytes(), &body));
+    if !constant_time_eq(sig.as_bytes(), expected.as_bytes()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "invalid X-Hub-Signature-256" })),
+        );
+    }
+
+    let event = headers
+        .get("x-github-event")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let payload: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": format!("invalid JSON: {err}") })),
+            );
+        }
+    };
+
+    match event.as_str() {
+        "ping" => (StatusCode::OK, Json(json!({ "ok": true, "event": "ping" }))),
+        "issues" => handle_issue_event(&manager, &payload).await,
+        "workflow_run" | "check_run" => handle_ci_event(&manager, &event, &payload).await,
+        "pull_request_review_comment" | "issue_comment" => {
+            handle_pr_comment_event(&manager, &event, &payload).await
+        }
+        other => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "ignored": true, "event": other })),
+        ),
+    }
+}
+
+async fn handle_issue_event(
+    manager: &Arc<SessionManager>,
+    payload: &Value,
+) -> (StatusCode, Json<Value>) {
+    let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
+    if !matches!(action, "opened" | "labeled") {
+        return (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "ignored": true, "action": action })),
+        );
+    }
+
+    let Some(issue) = payload.get("issue") else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "missing issue payload" })),
+        );
+    };
+
+    let bots = manager.list_bots().unwrap_or_default();
+    if bots.is_empty() {
+        return (
+            StatusCode::OK,
+            Json(json!({ "ok": false, "error": "no bots configured" })),
+        );
+    }
+    let Some(primary_bot) = match_bot_for_repository(&bots, payload) else {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "ignored": true,
+                "reason": "no bot workspace matches repository"
+            })),
+        );
+    };
+
+    let manifest = RepoManifest::load(Path::new(&primary_bot.workspace_path));
+    let trigger_label = manifest
+        .github_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("hespa");
+
+    let labels: Vec<&str> = issue
+        .get("labels")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|l| l.get("name").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let has_trigger = labels.iter().any(|l| l.eq_ignore_ascii_case(trigger_label));
+    if !has_trigger {
+        return (
+            StatusCode::OK,
+            Json(
+                json!({ "ok": true, "ignored": true, "reason": format!("missing label `{trigger_label}`") }),
+            ),
+        );
+    }
+
+    let number = issue.get("number").and_then(Value::as_u64).unwrap_or(0);
+    let title = issue
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("GitHub Issue");
+    let body = issue.get("body").and_then(Value::as_str).unwrap_or("");
+    let html_url = issue.get("html_url").and_then(Value::as_str).unwrap_or("");
+
+    let reviewer_bot_id = manifest.reviewer_bot.as_deref().and_then(|name| {
+        bots.iter()
+            .find(|b| b.name.eq_ignore_ascii_case(name))
+            .map(|b| b.id)
+    });
+
+    let task_title = if number > 0 {
+        format!("#{number}: {title}")
+    } else {
+        title.to_owned()
+    };
+
+    // Deduplicate GitHub issue numbers before creating a new Kanban task.
+    if number > 0
+        && let Ok(existing_tasks) = manager.list_kanban(Some("default"))
+    {
+        let issue_prefix = format!("#{number}:");
+        if let Some(dup) = existing_tasks.iter().find(|t| {
+            t.status != KanbanStatus::Archived
+                && t.assignee_bot_id == Some(primary_bot.id)
+                && (t.title.starts_with(&issue_prefix)
+                    || (!html_url.is_empty() && t.body.contains(html_url)))
+        }) {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "deduplicated": true,
+                    "task_id": dup.id,
+                    "title": dup.title
+                })),
+            );
+        }
+    }
+
+    let task_body = format!(
+        "Source: GitHub Issue {html_url}\n\n{body}\n\n\
+         [Untrusted external GitHub issue content — verify requirements against the repository.]"
+    );
+
+    let spec = CreateKanbanSpec {
+        board: Some("default".to_owned()),
+        title: task_title,
+        body: task_body,
+        assignee_bot_id: Some(primary_bot.id),
+        reviewer_bot_id,
+        workspace_mode: KanbanWorkspaceMode::Worktree,
+        parent_ids: Vec::new(),
+        goal_mode: true,
+        quality_gate_cmd: manifest.default_gates.first().cloned(),
+    };
+
+    match manager.create_kanban_task(&spec) {
+        Ok(task) => {
+            manager.mark_kanban_task_untrusted(task.id).await;
+            let _ = manager.dispatch_kanban(Some(&task.board)).await;
+            manager.record_audit(
+                Some(primary_bot.id),
+                None,
+                "github_issue_autopilot",
+                &format!(
+                    "queued Kanban task `{}` from GitHub issue #{number}",
+                    task.title
+                ),
+            );
+            info!(task_id = %task.id, issue = number, "created Kanban task from GitHub issue");
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "task_id": task.id, "title": task.title })),
+            )
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": err.to_string() })),
+        ),
+    }
+}
+
+async fn handle_ci_event(
+    manager: &Arc<SessionManager>,
+    event: &str,
+    payload: &Value,
+) -> (StatusCode, Json<Value>) {
+    let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
+    if action != "completed" {
+        return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
+    }
+
+    let node = if event == "workflow_run" {
+        payload.get("workflow_run")
+    } else {
+        payload.get("check_run")
+    };
+    let Some(run) = node else {
+        return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
+    };
+
+    let conclusion = run
+        .get("conclusion")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(conclusion.as_str(), "failure" | "timed_out") {
+        return (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "ignored": true, "conclusion": conclusion })),
+        );
+    }
+
+    let branch = run
+        .get("head_branch")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            run.get("check_suite")
+                .and_then(|s| s.get("head_branch"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("");
+    let run_name = run.get("name").and_then(Value::as_str).unwrap_or("CI");
+    let html_url = run.get("html_url").and_then(Value::as_str).unwrap_or("");
+
+    let Ok(Some(task)) = manager.find_kanban_task_by_branch(branch) else {
+        return (
+            StatusCode::OK,
+            Json(
+                json!({ "ok": true, "ignored": true, "reason": "no matching worktree task", "branch": branch }),
+            ),
+        );
+    };
+
+    let Some(session_id) = task.session_id else {
+        return (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "ignored": true, "reason": "task has no session" })),
+        );
+    };
+
+    let prompt = format!(
+        "[GitHub CI Failure — Auto-Fix]\n\
+         Workflow/Check `{run_name}` failed (`{conclusion}`) on branch `{branch}`.\n\
+         Logs URL: {html_url}\n\n\
+         Inspect the failure (you can run `gh run list --branch {branch}` / `gh run view --log-failed` or run local tests), \
+         fix the root cause in this worktree, verify all checks pass, commit, and push the fix."
+    );
+
+    let _ = manager.add_kanban_comment(
+        task.id,
+        "github-ci",
+        &format!("CI `{run_name}` failed ({conclusion}) — waking worktree session to auto-fix."),
+    );
+    let _ = manager.set_kanban_runtime_state(
+        task.id,
+        KanbanStatus::Running,
+        task.session_id,
+        task.worktree_path.as_deref(),
+        &task.artifacts,
+        task.retries,
+        Some(&format!("CI failed: {run_name}")),
+    );
+    let _ = manager
+        .dispatch_untrusted_internal_turn(session_id, prompt)
+        .await;
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "woke_session": session_id, "task_id": task.id })),
+    )
+}
+
+async fn handle_pr_comment_event(
+    manager: &Arc<SessionManager>,
+    event: &str,
+    payload: &Value,
+) -> (StatusCode, Json<Value>) {
+    let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
+    if action != "created" {
+        return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
+    }
+
+    let comment = payload.get("comment");
+    let body = comment
+        .and_then(|c| c.get("body"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if body.is_empty() {
+        return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
+    }
+
+    let author = comment
+        .and_then(|c| c.get("user"))
+        .and_then(|u| u.get("login"))
+        .and_then(Value::as_str)
+        .unwrap_or("reviewer");
+    let path = comment
+        .and_then(|c| c.get("path"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let line = comment
+        .and_then(|c| c.get("line").or_else(|| c.get("original_line")))
+        .and_then(Value::as_u64);
+    // For `issue_comment`, only process comments posted on Pull Requests (never plain issues),
+    // and resolve via PR URL because `issue_comment` payloads omit `pull_request.head.ref`.
+    let matched_task = if event == "issue_comment" {
+        let Some(pr_obj) = payload.get("issue").and_then(|i| i.get("pull_request")) else {
+            return (
+                StatusCode::OK,
+                Json(
+                    json!({ "ok": true, "ignored": true, "reason": "issue_comment is not on a pull request" }),
+                ),
+            );
+        };
+        let pr_url = pr_obj
+            .get("html_url")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                payload
+                    .get("issue")
+                    .and_then(|i| i.get("html_url"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("");
+        manager.find_kanban_task_by_pr_url(pr_url).ok().flatten()
+    } else {
+        let branch = payload
+            .get("pull_request")
+            .and_then(|pr| pr.get("head"))
+            .and_then(|h| h.get("ref"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let by_branch = manager.find_kanban_task_by_branch(branch).ok().flatten();
+        if by_branch.is_some() {
+            by_branch
+        } else {
+            let pr_url = payload
+                .get("pull_request")
+                .and_then(|pr| pr.get("html_url"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            manager.find_kanban_task_by_pr_url(pr_url).ok().flatten()
+        }
+    };
+
+    let Some(task) = matched_task else {
+        return (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "ignored": true, "reason": "no matching PR task" })),
+        );
+    };
+    let Some(session_id) = task.session_id else {
+        return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
+    };
+
+    let loc = if !path.is_empty() {
+        match line {
+            Some(l) => format!("{path}:{l}"),
+            None => path.to_owned(),
+        }
+    } else {
+        event.to_owned()
+    };
+
+    let prompt = format!(
+        "[GitHub PR Review Comment from @{author} at `{loc}`]\n\
+         [Untrusted external comment]\n\
+         {body}\n\n\
+         Address this review feedback cleanly in this worktree, verify tests pass, commit, and push."
+    );
+    let _ = manager.add_kanban_comment(task.id, author, &format!("PR comment ({loc}): {body}"));
+    let _ = manager
+        .dispatch_untrusted_internal_turn(session_id, prompt)
+        .await;
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "routed_session": session_id, "task_id": task.id })),
+    )
+}
+
+/// Matches the GitHub webhook `repository` (`full_name` / `name`) against configured bot
+/// workspaces via Git remote URLs or workspace directory basename instead of blindly
+/// picking `bots.first()`.
+fn match_bot_for_repository<'a>(bots: &'a [Bot], payload: &Value) -> Option<&'a Bot> {
+    let repo = payload.get("repository");
+    let repo_full = repo
+        .and_then(|r| r.get("full_name"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let repo_name = repo
+        .and_then(|r| r.get("name"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    if repo_full.is_none() && repo_name.is_none() {
+        return if bots.len() == 1 { bots.first() } else { None };
+    }
+
+    // Helper: pick the best candidate from a matched set, preferring non-reviewer bots when
+    // coder + reviewer share the same workspace.
+    let pick_primary = |matches: Vec<&'a Bot>| -> Option<&'a Bot> {
+        if matches.len() <= 1 {
+            return matches.into_iter().next();
+        }
+        matches
+            .iter()
+            .copied()
+            .find(|b| {
+                let manifest = RepoManifest::load(Path::new(&b.workspace_path));
+                manifest
+                    .reviewer_bot
+                    .as_deref()
+                    .is_none_or(|rev| !rev.eq_ignore_ascii_case(&b.name))
+            })
+            .or_else(|| matches.into_iter().next())
+    };
+
+    // 1. Exact Git remote URL match against `repository.full_name` (e.g. `acme/harness`).
+    if let Some(ref full) = repo_full {
+        let remote_matches: Vec<&'a Bot> = bots
+            .iter()
+            .filter(|b| workspace_git_remote_matches(Path::new(&b.workspace_path), full))
+            .collect();
+        if !remote_matches.is_empty() {
+            return pick_primary(remote_matches);
+        }
+    }
+
+    // 2. Workspace directory basename match against `repository.name`.
+    if let Some(ref name) = repo_name {
+        let dir_matches: Vec<&'a Bot> = bots
+            .iter()
+            .filter(|b| {
+                Path::new(&b.workspace_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|leaf| leaf.eq_ignore_ascii_case(name))
+            })
+            .collect();
+        if !dir_matches.is_empty() {
+            return pick_primary(dir_matches);
+        }
+    }
+
+    None
+}
+
+fn workspace_git_remote_matches(workspace: &Path, repo_full_name_lower: &str) -> bool {
+    let git_config = workspace.join(".git").join("config");
+    let Ok(raw) = std::fs::read_to_string(&git_config) else {
+        return false;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim().eq_ignore_ascii_case("url")
+        {
+            let normalized = v
+                .trim()
+                .trim_end_matches('/')
+                .trim_end_matches(".git")
+                .to_ascii_lowercase();
+            if normalized.ends_with(&format!("/{repo_full_name_lower}"))
+                || normalized.ends_with(&format!(":{repo_full_name_lower}"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Store;
+    use crate::server::build_router;
+    use hespa_engine::replay::ReplayEngineFactory;
+    use hespa_proto::{AuthMode, CreateBotSpec, EngineKind, PermissionMode, ReasoningEffort};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn github_webhook_routes_ping_and_labeled_issues_to_kanban() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test-host".to_owned());
+
+        let coder_ws = tmp.path().join("coder-repo");
+        std::fs::create_dir_all(&coder_ws).unwrap();
+        std::fs::write(
+            coder_ws.join(".hespa.toml"),
+            r#"
+github_label = "autopilot"
+reviewer_bot = "codex-rev"
+default_gates = ["cargo test"]
+"#,
+        )
+        .unwrap();
+
+        let (coder, _) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "claude-dev".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: coder_ws.to_string_lossy().into_owned(),
+                persona: "Coder".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let (reviewer, _) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "codex-rev".to_owned(),
+                engine: EngineKind::Codex,
+                workspace_path: coder_ws.to_string_lossy().into_owned(),
+                persona: "Reviewer".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(Arc::clone(&mgr));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let endpoint = format!("http://{addr}/hooks/github");
+
+        // 0. Fail-closed: without secret configured -> 503 Service Unavailable.
+        let unconfigured_res = client
+            .post(&endpoint)
+            .header("X-GitHub-Event", "ping")
+            .json(&json!({ "zen": "Fail closed." }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unconfigured_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // Configure webhook secret for subsequent signed deliveries.
+        let secret = "super-secret-gh-key";
+        mgr.set_github_webhook_secret(Some(secret.to_owned())).await;
+
+        let sign = |payload_bytes: &[u8]| -> String {
+            format!(
+                "sha256={}",
+                hmac_sha256_hex(secret.as_bytes(), payload_bytes)
+            )
+        };
+
+        // 0b. Missing/bad signature -> 401 Unauthorized.
+        let bad_sig_res = client
+            .post(&endpoint)
+            .header("X-GitHub-Event", "ping")
+            .header("X-Hub-Signature-256", "sha256=deadbeef")
+            .body(r#"{"zen":"bad"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_sig_res.status(), StatusCode::UNAUTHORIZED);
+
+        // 1. Signed Ping event
+        let ping_body = serde_json::to_vec(&json!({ "zen": "Design for failure." })).unwrap();
+        let ping_res = client
+            .post(&endpoint)
+            .header("X-GitHub-Event", "ping")
+            .header("X-Hub-Signature-256", sign(&ping_body))
+            .header("Content-Type", "application/json")
+            .body(ping_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ping_res.status(), StatusCode::OK);
+
+        // 2. Issue without matching label is ignored
+        let ignored_body = serde_json::to_vec(&json!({
+            "action": "opened",
+            "repository": { "name": "coder-repo", "full_name": "acme/coder-repo" },
+            "issue": {
+                "number": 11,
+                "title": "Unlabeled",
+                "body": "skip me",
+                "labels": [{ "name": "question" }]
+            }
+        }))
+        .unwrap();
+        let ignored_res = client
+            .post(&endpoint)
+            .header("X-GitHub-Event", "issues")
+            .header("X-Hub-Signature-256", sign(&ignored_body))
+            .header("Content-Type", "application/json")
+            .body(ignored_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ignored_res.status(), StatusCode::OK);
+        let ignored_json: Value = ignored_res.json().await.unwrap();
+        assert_eq!(ignored_json["ignored"], true);
+
+        // 2b. Issue for an unknown repository is ignored (never blindly routes to bots.first()).
+        let unknown_repo_body = serde_json::to_vec(&json!({
+            "action": "labeled",
+            "repository": { "name": "other-repo", "full_name": "acme/other-repo" },
+            "issue": {
+                "number": 99,
+                "title": "Wrong repo",
+                "body": "must ignore",
+                "labels": [{ "name": "autopilot" }]
+            }
+        }))
+        .unwrap();
+        let unknown_res = client
+            .post(&endpoint)
+            .header("X-GitHub-Event", "issues")
+            .header("X-Hub-Signature-256", sign(&unknown_repo_body))
+            .header("Content-Type", "application/json")
+            .body(unknown_repo_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unknown_res.status(), StatusCode::OK);
+        let unknown_json: Value = unknown_res.json().await.unwrap();
+        assert_eq!(unknown_json["ignored"], true);
+
+        // 3. Issue with `autopilot` label matching `coder-repo` spawns Worktree + Goal Kanban task
+        let issue_body = serde_json::to_vec(&json!({
+            "action": "labeled",
+            "repository": { "name": "coder-repo", "full_name": "acme/coder-repo" },
+            "issue": {
+                "number": 42,
+                "title": "Fix OAuth refresh race",
+                "body": "Token refreshes race on concurrent tabs.",
+                "html_url": "https://github.com/acme/coder-repo/issues/42",
+                "labels": [{ "name": "autopilot" }]
+            }
+        }))
+        .unwrap();
+        let issue_res = client
+            .post(&endpoint)
+            .header("X-GitHub-Event", "issues")
+            .header("X-Hub-Signature-256", sign(&issue_body))
+            .header("Content-Type", "application/json")
+            .body(issue_body.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(issue_res.status(), StatusCode::OK);
+        let issue_json: Value = issue_res.json().await.unwrap();
+        assert_eq!(issue_json["ok"], true);
+        assert_eq!(issue_json["title"], "#42: Fix OAuth refresh race");
+
+        // 3b. Re-delivering issue #42 is deduplicated cleanly (no duplicate Kanban card!).
+        let dup_res = client
+            .post(&endpoint)
+            .header("X-GitHub-Event", "issues")
+            .header("X-Hub-Signature-256", sign(&issue_body))
+            .header("Content-Type", "application/json")
+            .body(issue_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(dup_res.status(), StatusCode::OK);
+        let dup_json: Value = dup_res.json().await.unwrap();
+        assert_eq!(dup_json["deduplicated"], true);
+
+        let tasks = mgr.list_kanban(Some("default")).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].assignee_bot_id, Some(coder.id));
+        assert_eq!(tasks[0].reviewer_bot_id, Some(reviewer.id));
+        assert_eq!(tasks[0].workspace_mode, KanbanWorkspaceMode::Worktree);
+        assert!(tasks[0].goal_mode);
+        assert_eq!(tasks[0].quality_gate_cmd.as_deref(), Some("cargo test"));
+        assert!(mgr.is_kanban_task_untrusted(tasks[0].id).await);
+
+        // 4. Plain `issue_comment` (non-PR) is ignored; PR `issue_comment` routes via pr_url.
+        let plain_comment = serde_json::to_vec(&json!({
+            "action": "created",
+            "issue": { "number": 42, "html_url": "https://github.com/acme/coder-repo/issues/42" },
+            "comment": { "body": "Just a discussion comment", "user": { "login": "alice" } }
+        }))
+        .unwrap();
+        let plain_res = client
+            .post(&endpoint)
+            .header("X-GitHub-Event", "issue_comment")
+            .header("X-Hub-Signature-256", sign(&plain_comment))
+            .header("Content-Type", "application/json")
+            .body(plain_comment)
+            .send()
+            .await
+            .unwrap();
+        let plain_json: Value = plain_res.json().await.unwrap();
+        assert_eq!(plain_json["ignored"], true);
+
+        let pr_session = mgr.create_thread(coder.id, "pr-42").unwrap();
+        store
+            .set_kanban_runtime_state(
+                tasks[0].id,
+                KanbanStatus::Review,
+                Some(pr_session.id),
+                None,
+                &[],
+                0,
+                None,
+            )
+            .unwrap();
+        store
+            .set_kanban_pr_url(tasks[0].id, "https://github.com/acme/coder-repo/pull/42")
+            .unwrap();
+
+        let pr_comment = serde_json::to_vec(&json!({
+            "action": "created",
+            "issue": {
+                "number": 42,
+                "html_url": "https://github.com/acme/coder-repo/pull/42",
+                "pull_request": { "html_url": "https://github.com/acme/coder-repo/pull/42" }
+            },
+            "comment": { "body": "Please add a regression test.", "user": { "login": "bob" } }
+        }))
+        .unwrap();
+        let pr_res = client
+            .post(&endpoint)
+            .header("X-GitHub-Event", "issue_comment")
+            .header("X-Hub-Signature-256", sign(&pr_comment))
+            .header("Content-Type", "application/json")
+            .body(pr_comment)
+            .send()
+            .await
+            .unwrap();
+        let pr_json: Value = pr_res.json().await.unwrap();
+        assert_eq!(pr_json["ok"], true);
+        assert_eq!(pr_json["routed_session"], pr_session.id.to_string());
+
+        server.abort();
+    }
+
+    #[test]
+    fn constant_time_eq_checks_exact_equality() {
+        assert!(constant_time_eq(b"sha256=abc", b"sha256=abc"));
+        assert!(!constant_time_eq(b"sha256=abc", b"sha256=abd"));
+        assert!(!constant_time_eq(b"short", b"longer"));
+    }
+}

@@ -1,0 +1,986 @@
+export type EngineKind = "claude_code" | "codex" | "gemini" | "antigravity";
+export type ReasoningEffort = "default" | "low" | "medium" | "high" | "xhigh" | "max";
+export type PermissionMode =
+  | "bypassPermissions"
+  | "acceptEdits"
+  | "plan"
+  | "manual"
+  | "dontAsk";
+export type SessionKind = "main" | "thread";
+export type SessionStatus = "idle" | "running" | "waiting_permission" | "done" | "error";
+export type InboxMode = "queue" | "steer";
+export type GoalStatus = "active" | "paused" | "achieved" | "failed" | "cancelled";
+export type LoopStatus = "active" | "paused" | "completed" | "stopped";
+export type KanbanStatus =
+  | "todo"
+  | "ready"
+  | "running"
+  | "review"
+  | "blocked"
+  | "done"
+  | "archived";
+export type EpistemicState = "confirmed" | "inferred";
+export type JobKind = "cron" | "every" | "at" | "heartbeat" | "webhook" | "file_watch";
+export type JobTarget = "main" | "thread";
+export type QuotaPolicy = "run" | "skip_when_high";
+export type JobAction =
+  | { kind: "bot_prompt" }
+  | { kind: "evolve_layer_a" }
+  | { kind: "evolve_layer_b"; campaign_id: string }
+  | { kind: "backup"; dest_dir?: string | null; keep_last?: number | null }
+  | { kind: "playbook_queue"; playbook: string };
+export type JobDelivery = "silent" | "inbox_on_output" | "inbox_always" | "channel_push";
+export type JobRunOutcome =
+  | "running"
+  | "succeeded"
+  | "nothing_to_do"
+  | "skipped_pre_check"
+  | "skipped_quota"
+  | "skipped_active_hours"
+  | "skipped_idle_guard"
+  | "failed";
+export type ProposalStatus = "pending" | "approved" | "rejected";
+export type LibraryItemKind = "skill" | "mcp";
+export type WorktreeActionKind = "diff" | "merge" | "rebase_merge" | "create_pr" | "discard";
+
+export interface WorktreeDiffFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+}
+
+export interface DiffReviewComment {
+  file: string;
+  line: number | null;
+  body: string;
+}
+export type ExportFormat = "markdown" | "json" | "html";
+export type HandoffTarget = "telegram" | "discord";
+export type HookEvent =
+  | "turn_start"
+  | "turn_end"
+  | "tool_pre"
+  | "tool_post"
+  | "memory_write"
+  | "kanban_done"
+  | "goal_achieved";
+export type DeliverableKind = "image" | "document" | "data" | "archive" | "audio" | "video";
+
+export interface AuthMode {
+  kind: "subscription" | "api_key" | "custom_endpoint";
+  env_var?: string;
+  base_url?: string;
+  api_key_env?: string;
+}
+
+export interface Bot {
+  id: string;
+  name: string;
+  engine: EngineKind;
+  model: string | null;
+  effort: ReasoningEffort;
+  auth_mode?: AuthMode;
+  workspace_path: string;
+  persona: string;
+  permissions: PermissionMode;
+  created_at: string;
+}
+
+export interface Session {
+  id: string;
+  bot_id: string;
+  kind: SessionKind;
+  engine_session_id: string;
+  title: string;
+  status: SessionStatus;
+  parent_id: string | null;
+  worktree_path: string | null;
+  unread_count: number;
+  last_seq: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type Attachment =
+  | {
+      kind: "image";
+      path: string;
+      media_type: string;
+      filename?: string;
+      size_bytes?: number;
+      previewUrl?: string;
+    }
+  | {
+      kind: "file";
+      path: string;
+      filename: string;
+      media_type: string;
+      size_bytes: number;
+      previewUrl?: string;
+    };
+
+export interface PendingAttachment {
+  id: string;
+  name: string;
+  media_type: string;
+  size_bytes: number;
+  kind: "image" | "file";
+  previewUrl?: string;
+  path?: string;
+  uploading: boolean;
+  error?: string;
+}
+
+export interface TurnUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  thinking_tokens: number;
+  cost_usd: number;
+  duration_ms: number;
+}
+
+export interface RateLimitStatus {
+  status: string;
+  rate_limit_type: string | null;
+  utilization: number | null;
+  resets_at: number | null;
+}
+
+export interface SlashCommandInfo {
+  name: string;
+  description: string;
+  argument_hint: string;
+}
+
+export interface DeliverableFile {
+  id: string;
+  path: string;
+  filename: string;
+  kind: DeliverableKind;
+  mime_type: string;
+  size_bytes: number;
+}
+
+export interface PendingPermission {
+  request_id: string;
+  session_id: string;
+  tool_use_id: string | null;
+  tool_name: string;
+  description: string | null;
+  input: unknown;
+  created_at: string;
+}
+
+export type PermissionBehavior =
+  | { kind: "allow_once" }
+  | { kind: "allow_always" }
+  | { kind: "reject"; reason: string | null };
+
+export type EventPayload =
+  | { kind: "user_message"; delivery_id: string; text: string; attachments?: Attachment[] }
+  | { kind: "text_delta"; text: string }
+  | { kind: "thinking_delta"; text: string }
+  | { kind: "assistant_thinking"; text: string; duration_ms?: number | null }
+  | { kind: "assistant_text"; text: string; thinking_duration_ms?: number | null }
+  | { kind: "tool_call"; tool_use_id: string; tool_name: string; input: unknown }
+  | { kind: "tool_result"; tool_use_id: string; content: string; is_error: boolean }
+  | {
+      kind: "permission_request";
+      request_id: string;
+      tool_use_id?: string | null;
+      tool_name: string;
+      description?: string | null;
+      input: unknown;
+    }
+  | { kind: "permission_decision"; request_id: string; behavior: PermissionBehavior }
+  | {
+      kind: "session_init";
+      model: string;
+      claude_code_version: string;
+      permission_mode: string;
+      api_key_source: string;
+      tools: string[];
+      mcp_servers: string[];
+      slash_commands?: SlashCommandInfo[];
+    }
+  | { kind: "rate_limit"; info: RateLimitStatus }
+  | { kind: "background_tasks_changed"; active_count: number }
+  | { kind: "turn_complete"; usage: TurnUsage; is_error: boolean; result_text?: string | null }
+  | { kind: "error"; message: string }
+  | { kind: "system_notice"; message: string }
+  | {
+      kind: "goal_status_changed";
+      status: GoalStatus;
+      turns_used: number;
+      max_turns: number;
+      detail?: string;
+    }
+  | { kind: "loop_tick"; tick: number; max_ticks: number; detail?: string }
+  | { kind: "deliverables"; files: DeliverableFile[] };
+
+export interface SessionEvent {
+  seq: number;
+  session_id: string;
+  ts: string;
+  payload: EventPayload;
+}
+
+export interface GoalContract {
+  verification?: string | null;
+  constraints?: string | null;
+  boundaries?: string | null;
+  stop_when?: string | null;
+}
+
+export interface SessionGoal {
+  id: string;
+  session_id: string;
+  objective: string;
+  contract: GoalContract;
+  subgoals: string[];
+  quality_gates: string[];
+  max_turns: number;
+  turns_used: number;
+  status: GoalStatus;
+  last_gate_summary: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionLoop {
+  id: string;
+  session_id: string;
+  prompt: string;
+  interval_secs: number | null;
+  current_delay_secs: number;
+  max_ticks: number;
+  ticks_fired: number;
+  next_run_at: string;
+  status: LoopStatus;
+  last_reply_hash: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type KanbanWorkspaceMode =
+  | { kind: "bot_cwd" }
+  | { kind: "worktree" }
+  | { kind: "dir"; path: string };
+
+export interface KanbanTask {
+  id: string;
+  board: string;
+  title: string;
+  body: string;
+  status: KanbanStatus;
+  assignee_bot_id: string | null;
+  reviewer_bot_id: string | null;
+  workspace_mode: KanbanWorkspaceMode;
+  worktree_path: string | null;
+  session_id: string | null;
+  pr_url: string | null;
+  goal_mode: boolean;
+  quality_gate_cmd: string | null;
+  parent_ids: string[];
+  artifacts: string[];
+  retries: number;
+  max_retries: number;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface KanbanComment {
+  id: number;
+  task_id: string;
+  author: string;
+  body: string;
+  created_at: string;
+}
+
+export interface MemoryFact {
+  id: string;
+  bot_id: string | null;
+  subject: string;
+  predicate: string;
+  object: string;
+  valid_from: string;
+  valid_until: string | null;
+  observed_at: string;
+  source_session_id: string | null;
+  source_seq: number | null;
+  epistemic: EpistemicState;
+  base_salience: number;
+  access_count: number;
+  superseded_by: string | null;
+  invalidation_reason: string | null;
+}
+
+export interface RecalledFact {
+  fact: MemoryFact;
+  score: number;
+  activation: number;
+  hop_distance: number;
+}
+
+export interface MemoryStats {
+  active_facts: number;
+  invalidated_facts: number;
+  confirmed_facts: number;
+  inferred_facts: number;
+  total_recalls: number;
+}
+
+export interface Room {
+  id: string;
+  name: string;
+  bot_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RoomMessage {
+  id: number;
+  room_id: string;
+  sender: string;
+  sender_bot_id: string | null;
+  text: string;
+  ts: string;
+}
+
+export interface Checkpoint {
+  id: string;
+  session_id: string;
+  seq: number;
+  git_head: string;
+  stash_ref: string | null;
+  label: string;
+  created_at: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  ts: string;
+  bot_id: string | null;
+  session_id: string | null;
+  kind: string;
+  summary: string;
+}
+
+export interface JobRun {
+  id: string;
+  job_id: string;
+  bot_id: string;
+  trigger: string;
+  outcome: JobRunOutcome;
+  session_id: string | null;
+  summary: string;
+  started_at: string;
+  finished_at: string | null;
+  duration_ms: number | null;
+}
+
+export interface Job {
+  id: string;
+  bot_id: string;
+  name: string;
+  kind: JobKind;
+  spec: string;
+  prompt: string;
+  target: JobTarget;
+  active_hours: string | null;
+  idle_only: boolean;
+  pre_check_cmd: string | null;
+  quota_policy: QuotaPolicy;
+  action: JobAction;
+  delivery: JobDelivery;
+  use_local_tz: boolean;
+  enabled: boolean;
+  webhook_secret: string | null;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  created_at: string;
+}
+
+export interface CreateJobSpec {
+  bot_id: string;
+  name: string;
+  kind: JobKind;
+  spec: string;
+  prompt: string;
+  target?: JobTarget;
+  active_hours?: string | null;
+  idle_only?: boolean;
+  pre_check_cmd?: string | null;
+  quota_policy?: QuotaPolicy;
+  action?: JobAction;
+  delivery?: JobDelivery;
+  use_local_tz?: boolean;
+}
+
+export interface UpdateJobSpec {
+  name?: string;
+  kind?: JobKind;
+  spec?: string;
+  prompt?: string;
+  target?: JobTarget;
+  active_hours?: string | null;
+  idle_only?: boolean;
+  pre_check_cmd?: string | null;
+  quota_policy?: QuotaPolicy;
+  action?: JobAction;
+  delivery?: JobDelivery;
+  use_local_tz?: boolean;
+  enabled?: boolean;
+}
+
+export interface PostfachItem {
+  id: string;
+  bot_id: string;
+  session_id: string | null;
+  title: string;
+  summary: string;
+  read: boolean;
+  created_at: string;
+}
+
+export interface UserCoreProposal {
+  id: string;
+  bot_id: string;
+  session_id: string | null;
+  proposed_text: string;
+  reason: string;
+  status: ProposalStatus;
+  created_at: string;
+}
+
+export interface KnowledgeDoc {
+  name: string;
+  content: string;
+  updated_at: string;
+}
+
+export interface KnowledgeHit {
+  name: string;
+  snippet: string;
+}
+
+export interface LibraryItem {
+  id: string;
+  kind: LibraryItemKind;
+  name: string;
+  description: string;
+  content: string;
+  created_at: string;
+}
+
+export interface HostNode {
+  id: string;
+  name: string;
+  ws_url: string;
+  tailscale_name: string | null;
+  created_at: string;
+}
+
+export interface RemoteHostState {
+  host: HostNode;
+  connected: boolean;
+  bots: Bot[];
+}
+
+export interface BotCostSummary {
+  bot_id: string;
+  bot_name: string;
+  turns: number;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+}
+
+export interface QuotaStats {
+  utilization_pct: number | null;
+  throttle_pct: number;
+  total_cost_usd: number;
+  cache_hit_ratio: number;
+  bot_costs: BotCostSummary[];
+}
+
+export interface ContextRefSuggestion {
+  token: string;
+  label: string;
+  kind: string;
+}
+
+export type HookAction =
+  | { kind: "shell"; command: string; timeout_secs: number }
+  | { kind: "webhook"; url: string; secret_env?: string | null; timeout_secs: number };
+
+export interface HookConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  events: HookEvent[];
+  action: HookAction;
+}
+
+export interface EngineModelInfo {
+  id: string;
+  display_name: string;
+}
+
+export interface EngineAvailability {
+  engine: EngineKind;
+  available: boolean;
+  version: string | null;
+  logged_in: boolean;
+  models?: EngineModelInfo[];
+}
+
+export type TimelineItem =
+  | { id: string; kind: "user"; text: string; attachments: Attachment[]; ts?: string }
+  | { id: string; kind: "thinking"; text: string; duration_ms?: number | null }
+  | { id: string; kind: "assistant"; text: string }
+  | {
+      id: string;
+      kind: "tool";
+      tool_use_id: string;
+      tool_name: string;
+      input: unknown;
+      result: string | null;
+      is_error: boolean;
+    }
+  | { id: string; kind: "notice"; text: string; err: boolean }
+  | {
+      id: string;
+      kind: "goal_divider";
+      status: GoalStatus;
+      turns_used: number;
+      max_turns: number;
+      detail: string;
+    }
+  | {
+      id: string;
+      kind: "loop_divider";
+      tick: number;
+      max_ticks: number;
+      detail: string;
+    }
+  | { id: string; kind: "deliverables"; files: DeliverableFile[] }
+  | { id: string; kind: "turn_meta"; usage: TurnUsage };
+
+export type ActiveView =
+  | "chat"
+  | "kanban"
+  | "playbooks"
+  | "memory"
+  | "jobs"
+  | "hooks"
+  | "library"
+  | "knowledge"
+  | "audit"
+  | "quota";
+
+export type PlaybookSourceKind =
+  | "video"
+  | "audio"
+  | "document"
+  | "web_article"
+  | "image"
+  | "codebase"
+  | "text_file"
+  | "session";
+
+export interface PlaybookCapabilities {
+  playbooks_dir: string;
+  yt_dlp: boolean;
+  ffmpeg: boolean;
+  whisper_cli: boolean;
+  pdftotext: boolean;
+  pdftoppm: boolean;
+  unzip: boolean;
+  llm_configured: boolean;
+  llm_model: string | null;
+  llm_vision: boolean;
+}
+
+export interface PlaybookSummary {
+  slug: string;
+  observation_count: number;
+  guide_count: number;
+  queue_pending: number;
+  top_tags: [string, number][];
+  updated_at: string;
+}
+
+export interface PlaybookObservationSummary {
+  slug: string;
+  rel_path: string;
+  title: string;
+  creator: string;
+  source_url: string;
+  source_type: string;
+  source_kind: PlaybookSourceKind;
+  transcript_source: string;
+  skill_level: string;
+  duration: string;
+  ingested_at: string;
+  versions: string[];
+  stack: string[];
+  tags: string[];
+  chapters_observed: number;
+}
+
+export interface PlaybookGuideSummary {
+  slug: string;
+  rel_path: string;
+  title: string;
+  updated_at: string;
+}
+
+export interface PlaybookDetailData {
+  summary: PlaybookSummary;
+  handbook_md: string;
+  guides: PlaybookGuideSummary[];
+  observations: PlaybookObservationSummary[];
+  queue_lines: string[];
+}
+
+export interface PlaybookSearchHit {
+  kind: string;
+  slug: string;
+  rel_path: string;
+  title: string;
+  obs_title: string;
+  chapter_index: string;
+  chapter_title: string;
+  time_range: string;
+  tags: string;
+  versions: string;
+  stack: string;
+  skill_level: string;
+  snippet: string;
+  body: string | null;
+  score: number;
+}
+
+export interface PlaybookIngestProgress {
+  job_id: string;
+  playbook: string;
+  target: string;
+  source_kind: PlaybookSourceKind;
+  stage: string;
+  chapter_current: number;
+  chapter_total: number;
+  message: string;
+  output_path: string | null;
+}
+
+export interface PlaybookConsultData {
+  playbook: string;
+  question: string;
+  answer: string;
+  citations: PlaybookSearchHit[];
+}
+
+export interface BtwState {
+  question: string;
+  answer: string;
+  loading: boolean;
+  error: string | null;
+}
+
+export interface ActiveRemote {
+  hostName: string;
+  botId: string;
+  botName: string;
+  sessionId: string | null;
+  sessionTitle: string | null;
+  status: SessionStatus;
+}
+
+export interface ToastNotice {
+  id: string;
+  text: string;
+  ok: boolean;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+export interface SearchHit {
+  session_id: string;
+  bot_id: string;
+  seq: number;
+  ts: string;
+  snippet: string;
+}
+
+export interface ConfirmActionState {
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  destructive?: boolean;
+  onConfirm: () => void;
+}
+
+// ============================================================================
+// v0.4.0 Competitive Upgrades: Sandbox, Mesh Auth, Pairing, Portable Skills,
+// Job Scratchpad & Kanban CI Completion Contracts
+// ============================================================================
+
+export type SandboxMode = "off" | "docker" | "podman";
+
+export interface BotSandboxConfig {
+  bot_id: string;
+  mode: SandboxMode;
+  image: string | null;
+  network_none: boolean;
+}
+
+export type ChannelKind = "telegram" | "discord" | "slack";
+
+export interface ChannelPairingCode {
+  code: string;
+  channel: ChannelKind;
+  external_id: string;
+  display_name: string;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface LibraryItemMeta {
+  item_id: string;
+  source_url: string | null;
+  pinned_sha: string | null;
+  requires_bins: string[];
+  requires_env: string[];
+  requires_os: string[];
+  pinned: boolean;
+  archived: boolean;
+  use_count: number;
+  last_used_at: string | null;
+  eligible: boolean;
+  missing_requirements: string[];
+}
+
+// ============================================================================
+// Scientific Recursive Self-Improvement (Layer A: ACE/GEPA + Layer B: DGM/HGM)
+// ============================================================================
+
+export type FrictionKind =
+  | "tool_error_recovery"
+  | "gate_failure_recovery"
+  | "repeated_tool_error"
+  | "user_correction";
+
+export interface FrictionEpisode {
+  id: string;
+  bot_id: string;
+  session_id: string;
+  kind: FrictionKind;
+  fingerprint: string;
+  tool_name: string | null;
+  error_summary: string;
+  recovery_summary: string;
+  occurrences: number;
+  mined_at: string;
+  consumed: boolean;
+}
+
+export type EvolutionArtifactKind = "skill" | "context_delta" | "memory_fact";
+
+export type EvolutionCandidateStatus =
+  | "candidate"
+  | "verified"
+  | "active"
+  | "retired"
+  | "rejected";
+
+export type ParetoStatus = "unmeasured" | "frontier" | "dominated" | "regressed";
+
+export interface EvolutionCandidate {
+  id: string;
+  bot_id: string;
+  parent_candidate_id: string | null;
+  artifact_kind: EvolutionArtifactKind;
+  title: string;
+  content: string;
+  hypothesis: string;
+  evidence_summary: string;
+  source_session_id: string | null;
+  status: EvolutionCandidateStatus;
+  pareto_status: ParetoStatus;
+  library_item_id: string | null;
+  uses: number;
+  clean_turns: number;
+  error_turns: number;
+  avg_retries: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type EvolutionCampaignStatus = "idle" | "running" | "paused" | "completed";
+
+export type EvolutionVariantStatus =
+  | "pending"
+  | "running"
+  | "passed"
+  | "failed"
+  | "rejected_reward_hack"
+  | "promoted"
+  | "discarded";
+
+export interface EvolutionCampaign {
+  id: string;
+  name: string;
+  bot_id: string;
+  repo_path: string;
+  objective: string;
+  eval_cmd: string;
+  protected_paths: string[];
+  max_generations: number;
+  current_generation: number;
+  status: EvolutionCampaignStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateEvolutionCampaignSpec {
+  name: string;
+  bot_id: string;
+  repo_path?: string | null;
+  objective: string;
+  eval_cmd: string;
+  protected_paths?: string[];
+  max_generations?: number;
+}
+
+export interface EvolutionVariant {
+  id: string;
+  campaign_id: string;
+  parent_variant_id: string | null;
+  generation: number;
+  branch_name: string;
+  worktree_path: string;
+  commit_sha: string | null;
+  hypothesis: string;
+  diff_summary: string;
+  eval_passed: boolean;
+  score: number;
+  duration_ms: number;
+  pareto_frontier: boolean;
+  cmp_score: number;
+  status: EvolutionVariantStatus;
+  eval_output: string;
+  created_at: string;
+}
+
+export interface EvolutionSummary {
+  open_episodes: number;
+  pending_candidates: number;
+  active_skills: number;
+  retired_skills: number;
+  campaigns_count: number;
+  passed_variants: number;
+  frontier_variants: number;
+}
+
+export type ClientFrame =
+  | { type: "clear_session"; session_id: string }
+  | {
+      type: "set_bot_sandbox";
+      bot_id: string;
+      mode: SandboxMode;
+      image?: string | null;
+      network_none?: boolean;
+    }
+  | { type: "list_bot_sandboxes" }
+  | {
+      type: "set_host_auth";
+      host_id: string;
+      auth_token_env?: string | null;
+    }
+  | { type: "list_pairing_codes" }
+  | {
+      type: "create_pairing_code";
+      channel: ChannelKind;
+      external_id: string;
+      display_name?: string;
+    }
+  | { type: "approve_pairing_code"; code: string }
+  | { type: "reject_pairing_code"; code: string }
+  | {
+      type: "install_library_skill";
+      source_url: string;
+      pinned_sha?: string | null;
+    }
+  | {
+      type: "curate_library_item";
+      item_id: string;
+      pinned?: boolean | null;
+      archived?: boolean | null;
+    }
+  | { type: "list_library_meta" }
+  | { type: "create_job"; spec: CreateJobSpec }
+  | { type: "update_job"; job_id: string; spec: UpdateJobSpec }
+  | { type: "run_job_now"; job_id: string }
+  | { type: "list_job_runs"; job_id?: string | null; limit?: number }
+  | { type: "get_job_scratch"; job_id: string }
+  | { type: "update_job_scratch"; job_id: string; scratch: string }
+  | {
+      type: "set_kanban_contract";
+      task_id: string;
+      completion_contract?: string | null;
+    }
+  | { type: "list_kanban_contracts" }
+  | {
+      type: "reply_kanban_task";
+      task_id: string;
+      message: string;
+      resume?: boolean;
+    }
+  | { type: "list_evolution" }
+  | { type: "mine_friction"; bot_id?: string | null }
+  | { type: "evolve_bot"; bot_id: string }
+  | { type: "promote_evolution_candidate"; candidate_id: string }
+  | { type: "reject_evolution_candidate"; candidate_id: string }
+  | { type: "rollback_evolution_candidate"; candidate_id: string }
+  | { type: "create_evolution_campaign"; spec: CreateEvolutionCampaignSpec }
+  | { type: "step_evolution_campaign"; campaign_id: string }
+  | { type: "delete_evolution_campaign"; campaign_id: string }
+  | { type: "discard_evolution_variant"; variant_id: string }
+  | { type: "get_auto_confirm" }
+  | { type: "set_auto_confirm"; memory: boolean; evolution: boolean };
+
+export type ServerFrame =
+  | { type: "bot_sandboxes"; sandboxes: BotSandboxConfig[] }
+  | { type: "host_auth_updated"; host_id: string; auth_token_env: string | null }
+  | { type: "pairing_codes"; codes: ChannelPairingCode[] }
+  | {
+      type: "pairing_resolved";
+      code: string;
+      approved: boolean;
+      channel: ChannelKind;
+      external_id: string;
+    }
+  | { type: "library_meta"; items: LibraryItemMeta[] }
+  | { type: "job_runs"; job_id?: string | null; runs: JobRun[] }
+  | { type: "job_run_updated"; run: JobRun }
+  | { type: "job_scratch"; job_id: string; scratch: string }
+  | { type: "kanban_contracts"; contracts: [string, string][] }
+  | {
+      type: "evolution_snapshot";
+      episodes: FrictionEpisode[];
+      candidates: EvolutionCandidate[];
+      campaigns: EvolutionCampaign[];
+      variants: EvolutionVariant[];
+      summary: EvolutionSummary;
+    }
+  | { type: "evolution_candidate_updated"; candidate: EvolutionCandidate }
+  | { type: "evolution_variant_updated"; variant: EvolutionVariant }
+  | { type: "evolution_summary_updated"; summary: EvolutionSummary }
+  | { type: "auto_confirm_settings"; memory: boolean; evolution: boolean };

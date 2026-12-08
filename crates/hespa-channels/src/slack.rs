@@ -1,0 +1,3535 @@
+//! First-class Slack Socket Mode + Web API bridge for Hespa.
+//!
+//! Connects simultaneously to Slack Socket Mode (`apps.connections.open` using
+//! `app_token_env` `xapp-...`) and the local Hespa daemon over WebSocket (`/ws`)
+//! speaking the exact same `ClientFrame` / `ServerFrame` v5 wire protocol as
+//! `hespa-tui`, `TelegramBridge`, and `DiscordBridge`.
+//!
+//! Features:
+//! - Socket Mode WebSocket envelope acks (`{"envelope_id": "..."}`) and automatic reconnect
+//! - `events_api` `message` & `app_mention` routing with thread replies (`thread_ts`)
+//! - Interactive Block Kit permission buttons (`block_actions` -> `RespondPermission` + `chat.update` clearing buttons)
+//! - Strict `allowed_channel_ids` allowlist + fail-closed DM pairing UX
+//! - Full Hespa slash commands (`/bots`, `/threads`, `/thread`, `/main`, `/stop`, `/model`,
+//!   `/effort`, `/mode`, `/memory`, `/goal`, `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/status`, `/help`)
+//! - HTTP 429 `Retry-After` retry loop, durable disk-backed `OutboundQueue`, `CollectDebouncer`,
+//!   deliverable uploads, `ServerFrame::Replay` missed-reply delivery, and Bearer daemon WS auth.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use hespa_proto::{
+    Attachment, Bot, ChannelKind, ClientFrame, DeliverableFile, EngineAvailability, EventPayload,
+    InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION, PermissionBehavior, PostfachItem,
+    ServerFrame, Session, SessionEvent, SessionKind, SlackConfig, UpdateBotSpec,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{debug, error, info, warn};
+use uuid::Uuid;
+
+use crate::ChannelError;
+use crate::common::{
+    BotUpdateKind, CollectDebouncer, MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT,
+    OUTBOUND_RETRY_TICK, OutboundQueue, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
+    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE, check_upload_size,
+    clamp_retry_after_secs, connect_daemon_ws, export_mime_type, format_bot_updated,
+    format_btw_reply, format_deliverable_fallback, format_export_caption,
+    format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
+    format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
+    format_permission_prompt, format_recalled_memory, now_epoch_secs, parse_effort_arg,
+    parse_export_format_arg, parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg,
+    parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token,
+    sanitize_filename,
+};
+
+/// Slack Web API base URL.
+const SLACK_API_BASE: &str = "https://slack.com/api";
+
+/// Safe per-message character limit below Slack's ~4,000-char block/section guidance.
+pub const SLACK_CHUNK_LIMIT: usize = 3_800;
+
+/// Maximum upload size for Slack deliverables (20 MiB).
+pub const SLACK_MAX_UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
+
+/// HTTP client timeout for Slack Web API calls.
+const HTTP_TIMEOUT_SECS: u64 = 30;
+
+/// Local daemon WebSocket heartbeat interval.
+const WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Exponential backoff ladder for local daemon WebSocket reconnects (milliseconds).
+const WS_BACKOFF_MS: &[u64] = &[500, 1_000, 2_000, 5_000, 10_000];
+
+/// Exponential backoff ladder for Slack Socket Mode reconnects (seconds).
+const SOCKET_BACKOFF_SECS: &[u64] = &[1, 2, 5, 10, 30];
+
+/// Maximum number of seen permission IDs tracked to avoid duplicate Block Kit prompts.
+const MAX_SEEN_PERMISSIONS: usize = 1_024;
+
+// ============================================================================
+// Secret Token Wrapper
+// ============================================================================
+
+/// In-memory Slack token wrapper (`xoxb-...` or `xapp-...`) that always redacts in `Debug`.
+#[derive(Clone)]
+struct SlackToken(String);
+
+impl SlackToken {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SlackToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+// ============================================================================
+// Pure Helpers (Auth, Mention Stripping, Routing, Chunking, Commands, Block Kit)
+// ============================================================================
+
+/// Returns `true` only when `channel_id` is explicitly present in `allowed_channel_ids`.
+///
+/// An empty allowlist rejects every incoming channel (fail-closed until paired).
+#[must_use]
+pub fn is_channel_authorized(allowed_channel_ids: &[String], channel_id: &str) -> bool {
+    let trimmed = channel_id.trim();
+    if trimmed.is_empty() || allowed_channel_ids.is_empty() {
+        return false;
+    }
+    allowed_channel_ids
+        .iter()
+        .any(|allowed| allowed.trim() == trimmed)
+}
+
+/// Strips leading Slack `<@U...>` / `<@W...>` user mentions from `app_mention` messages
+/// so `@bot` routing and `/commands` work cleanly when the Slack app is mentioned.
+#[must_use]
+pub fn strip_slack_mentions(text: &str) -> &str {
+    let mut rest = text.trim();
+    while let Some(after_open) = rest.strip_prefix("<@") {
+        let Some(close_idx) = after_open.find('>') else {
+            break;
+        };
+        let inner = &after_open[..close_idx];
+        if inner.is_empty()
+            || !inner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '|' || c == '-')
+        {
+            break;
+        }
+        rest = after_open[close_idx + 1..].trim_start_matches([':', ',', ' ', '\t']);
+    }
+    rest
+}
+
+/// Parses an optional `@botname` prefix from an incoming Slack message (after stripping
+/// Slack `<@U...>` mentions).
+#[must_use]
+pub fn parse_bot_routing<'a>(text: &'a str, default_bot: &'a str) -> (&'a str, &'a str) {
+    crate::common::parse_bot_routing(strip_slack_mentions(text), default_bot)
+}
+
+/// Splits `text` into UTF-8 safe chunks preserving fenced code blocks across boundaries.
+#[must_use]
+pub fn split_slack_message(text: &str, max_chars: usize) -> Vec<String> {
+    crate::common::split_message(text, max_chars)
+}
+
+/// Interactive permission action encoded in Slack Block Kit button `value`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlackPermAction {
+    Once,
+    Always,
+    Deny,
+}
+
+impl SlackPermAction {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Always => "always",
+            Self::Deny => "deny",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "once" => Some(Self::Once),
+            "always" => Some(Self::Always),
+            "deny" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn to_behavior(self) -> PermissionBehavior {
+        match self {
+            Self::Once => PermissionBehavior::AllowOnce,
+            Self::Always => PermissionBehavior::AllowAlways,
+            Self::Deny => PermissionBehavior::Reject {
+                reason: Some("Denied via Slack".to_owned()),
+            },
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Once => "Allowed once",
+            Self::Always => "Allowed for session",
+            Self::Deny => "Denied",
+        }
+    }
+}
+
+/// Decoded permission button payload from a Slack `block_actions` interaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackPermPayload {
+    pub action: SlackPermAction,
+    pub session_id: Uuid,
+    pub request_id: String,
+}
+
+/// Encodes a Slack Block Kit button value as `perm:<action>:<sid>:<req_id>`.
+#[must_use]
+pub fn encode_perm_value(action: SlackPermAction, session_id: Uuid, request_id: &str) -> String {
+    format!(
+        "perm:{}:{}:{request_id}",
+        action.as_str(),
+        session_id.simple()
+    )
+}
+
+/// Decodes a Slack Block Kit button value `perm:<action>:<sid>:<req_id>`.
+#[must_use]
+pub fn decode_perm_value(value: &str) -> Option<SlackPermPayload> {
+    let mut parts = value.splitn(4, ':');
+    if parts.next()? != "perm" {
+        return None;
+    }
+    let action = SlackPermAction::parse_str(parts.next()?)?;
+    let sid = Uuid::parse_str(parts.next()?).ok()?;
+    let request_id = parts.next()?;
+    if request_id.is_empty() {
+        return None;
+    }
+    Some(SlackPermPayload {
+        action,
+        session_id: sid,
+        request_id: request_id.to_owned(),
+    })
+}
+
+/// Builds Slack Block Kit blocks for an interactive permission prompt (section + 3 buttons).
+#[must_use]
+pub fn build_permission_blocks(prompt_text: &str, session_id: Uuid, request_id: &str) -> Value {
+    let section_text = crate::common::truncate_chars(prompt_text, 2_900);
+    json!([
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": section_text
+            }
+        },
+        {
+            "type": "actions",
+            "block_id": format!("hespa_perm_{}", session_id.simple()),
+            "elements": [
+                {
+                    "type": "button",
+                    "text": { "type": "plain_text", "text": "Allow Once" },
+                    "style": "primary",
+                    "action_id": "hespa_perm_once",
+                    "value": encode_perm_value(SlackPermAction::Once, session_id, request_id)
+                },
+                {
+                    "type": "button",
+                    "text": { "type": "plain_text", "text": "Always" },
+                    "action_id": "hespa_perm_always",
+                    "value": encode_perm_value(SlackPermAction::Always, session_id, request_id)
+                },
+                {
+                    "type": "button",
+                    "text": { "type": "plain_text", "text": "Deny" },
+                    "style": "danger",
+                    "action_id": "hespa_perm_deny",
+                    "value": encode_perm_value(SlackPermAction::Deny, session_id, request_id)
+                }
+            ]
+        }
+    ])
+}
+
+/// Builds a resolved Block Kit message payload with all interactive buttons removed.
+#[must_use]
+pub fn build_resolved_permission_blocks(base_text: &str, decision_label: &str) -> Value {
+    let summary = format!(
+        "{}\n\n*Decision:* {decision_label}",
+        crate::common::truncate_chars(base_text.trim(), 2_700)
+    );
+    json!([
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": summary
+            }
+        }
+    ])
+}
+
+/// Builds the mandatory Socket Mode envelope acknowledgment JSON payload.
+#[must_use]
+pub fn build_envelope_ack(envelope_id: &str) -> String {
+    json!({ "envelope_id": envelope_id }).to_string()
+}
+
+/// Built-in Slack slash-style commands handled directly by the bridge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlackCommand {
+    Bots,
+    Threads { bot_name: Option<String> },
+    Thread { title: String },
+    Main,
+    Stop { target_bot: Option<String> },
+    Model { arg: String },
+    Effort { arg: String },
+    Mode { arg: String },
+    Memory { query: String },
+    Goal { arg: String },
+    Loop { arg: String },
+    Btw { question: String },
+    Bg { prompt: String },
+    Kanban { arg: String },
+    Save { arg: String },
+    Status,
+    Help,
+}
+
+/// Parses a built-in Hespa slash command (after stripping any leading Slack `<@U...>` mention).
+#[must_use]
+pub fn parse_command(text: &str) -> Option<SlackCommand> {
+    let trimmed = strip_slack_mentions(text);
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+
+    let split_idx = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let cmd = &trimmed[..split_idx];
+    let arg = trimmed[split_idx..].trim();
+
+    match cmd.to_ascii_lowercase().as_str() {
+        "/bots" => Some(SlackCommand::Bots),
+        "/threads" => {
+            let bot_name = if arg.is_empty() {
+                None
+            } else {
+                Some(arg.trim_start_matches('@').to_owned())
+            };
+            Some(SlackCommand::Threads { bot_name })
+        }
+        "/thread" => Some(SlackCommand::Thread {
+            title: arg.to_owned(),
+        }),
+        "/main" => Some(SlackCommand::Main),
+        "/stop" | "/cancel" => {
+            let target_bot = if arg.is_empty() {
+                None
+            } else {
+                Some(arg.trim_start_matches('@').to_owned())
+            };
+            Some(SlackCommand::Stop { target_bot })
+        }
+        "/model" => Some(SlackCommand::Model {
+            arg: arg.to_owned(),
+        }),
+        "/effort" => Some(SlackCommand::Effort {
+            arg: arg.to_owned(),
+        }),
+        "/mode" => Some(SlackCommand::Mode {
+            arg: arg.to_owned(),
+        }),
+        "/memory" => Some(SlackCommand::Memory {
+            query: arg.to_owned(),
+        }),
+        "/goal" => Some(SlackCommand::Goal {
+            arg: arg.to_owned(),
+        }),
+        "/loop" => Some(SlackCommand::Loop {
+            arg: arg.to_owned(),
+        }),
+        "/btw" => Some(SlackCommand::Btw {
+            question: arg.to_owned(),
+        }),
+        "/bg" => Some(SlackCommand::Bg {
+            prompt: arg.to_owned(),
+        }),
+        "/kanban" => Some(SlackCommand::Kanban {
+            arg: arg.to_owned(),
+        }),
+        "/save" => Some(SlackCommand::Save {
+            arg: arg.to_owned(),
+        }),
+        "/status" => Some(SlackCommand::Status),
+        "/help" => Some(SlackCommand::Help),
+        _ => None,
+    }
+}
+
+/// Formats a Postfach / Inbox item as a compact Slack digest.
+#[must_use]
+pub fn format_postfach_digest(item: &PostfachItem, bot_name: Option<&str>) -> String {
+    let source = bot_name.map(|n| format!(" [@{n}]")).unwrap_or_default();
+    let summary = item.summary.trim();
+    if summary.is_empty() {
+        format!("*Inbox{source}:* {}", item.title)
+    } else {
+        format!("*Inbox{source}:* {}\n{summary}", item.title)
+    }
+}
+
+// ============================================================================
+// Socket Mode Envelope Parsing
+// ============================================================================
+
+/// Parsed Slack Socket Mode envelope delivered over WebSocket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlackSocketEvent {
+    /// Inbound user message (`events_api` `message` or `app_mention`).
+    Message(SlackInboundMessage),
+    /// Block Kit permission button click (`interactive` `block_actions`).
+    BlockAction(SlackBlockAction),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackInboundMessage {
+    pub channel_id: String,
+    pub channel_type: Option<String>,
+    pub user_id: String,
+    pub text: String,
+    pub ts: String,
+    pub thread_ts: Option<String>,
+}
+
+impl SlackInboundMessage {
+    /// Returns `true` when this message arrived in a direct message (`im` / `D...`).
+    #[must_use]
+    pub fn is_dm(&self) -> bool {
+        self.channel_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("im"))
+            || self.channel_id.starts_with('D')
+    }
+
+    /// Thread timestamp to reply under (existing thread or parent message ts for mentions in channels).
+    #[must_use]
+    pub fn reply_thread_ts(&self) -> Option<String> {
+        if let Some(ref thread) = self.thread_ts {
+            return Some(thread.clone());
+        }
+        if !self.is_dm() && !self.ts.is_empty() {
+            return Some(self.ts.clone());
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackBlockAction {
+    pub channel_id: String,
+    pub message_ts: Option<String>,
+    pub message_text: Option<String>,
+    pub user_id: String,
+    pub action_id: String,
+    pub value: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSocketEnvelope {
+    #[serde(default)]
+    envelope_id: Option<String>,
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    payload: Value,
+}
+
+/// Parses a raw Slack Socket Mode WebSocket JSON frame into `(optional envelope_id, optional event, should_reconnect)`.
+#[must_use]
+pub fn parse_socket_envelope(raw: &str) -> (Option<String>, Option<SlackSocketEvent>, bool) {
+    let Ok(env) = serde_json::from_str::<RawSocketEnvelope>(raw) else {
+        return (None, None, false);
+    };
+    let envelope_id = env.envelope_id.filter(|id| !id.is_empty());
+
+    match env.kind.as_str() {
+        "disconnect" => (envelope_id, None, true),
+        "hello" => (envelope_id, None, false),
+        "events_api" => {
+            let parsed = parse_events_api_payload(&env.payload);
+            (envelope_id, parsed.map(SlackSocketEvent::Message), false)
+        }
+        "interactive" => {
+            let parsed = parse_interactive_payload(&env.payload);
+            (
+                envelope_id,
+                parsed.map(SlackSocketEvent::BlockAction),
+                false,
+            )
+        }
+        _ => (envelope_id, None, false),
+    }
+}
+
+fn parse_events_api_payload(payload: &Value) -> Option<SlackInboundMessage> {
+    let event = payload.get("event")?;
+    let event_type = event.get("type")?.as_str()?;
+    if event_type != "message" && event_type != "app_mention" {
+        return None;
+    }
+
+    // Ignore bot/system messages to prevent echo loops.
+    if event.get("bot_id").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    if let Some(subtype) = event.get("subtype").and_then(Value::as_str)
+        && subtype != "file_share"
+    {
+        return None;
+    }
+
+    let channel_id = event.get("channel")?.as_str()?.trim().to_owned();
+    if channel_id.is_empty() {
+        return None;
+    }
+    let user_id = event
+        .get("user")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned();
+    let text = event
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let ts = event
+        .get("ts")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let thread_ts = event
+        .get("thread_ts")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let channel_type = event
+        .get("channel_type")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    Some(SlackInboundMessage {
+        channel_id,
+        channel_type,
+        user_id,
+        text,
+        ts,
+        thread_ts,
+    })
+}
+
+fn parse_interactive_payload(payload: &Value) -> Option<SlackBlockAction> {
+    if payload.get("type").and_then(Value::as_str) != Some("block_actions") {
+        return None;
+    }
+    let channel_id = payload
+        .get("channel")
+        .and_then(|c| c.get("id"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_owned();
+    if channel_id.is_empty() {
+        return None;
+    }
+    let user_id = payload
+        .get("user")
+        .and_then(|u| u.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned();
+    let message_ts = payload
+        .get("message")
+        .and_then(|m| m.get("ts"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let message_text = payload
+        .get("message")
+        .and_then(|m| m.get("text"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    let first_action = payload.get("actions")?.as_array()?.first()?;
+    let action_id = first_action
+        .get("action_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let value = first_action
+        .get("value")
+        .and_then(Value::as_str)?
+        .to_owned();
+
+    Some(SlackBlockAction {
+        channel_id,
+        message_ts,
+        message_text,
+        user_id,
+        action_id,
+        value,
+    })
+}
+
+// ============================================================================
+// Slack Web API Client (with HTTP 429 Retry-After handling)
+// ============================================================================
+
+#[derive(Clone)]
+struct SlackApi {
+    http: reqwest::Client,
+    base_url: String,
+    bot_token: SlackToken,
+    app_token: SlackToken,
+}
+
+impl fmt::Debug for SlackApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SlackApi")
+            .field("base_url", &self.base_url)
+            .field("bot_token", &self.bot_token)
+            .field("app_token", &self.app_token)
+            .finish()
+    }
+}
+
+impl SlackApi {
+    fn new(bot_token: SlackToken, app_token: SlackToken) -> Result<Self, ChannelError> {
+        Self::with_base_url(bot_token, app_token, SLACK_API_BASE.to_owned())
+    }
+
+    fn with_base_url(
+        bot_token: SlackToken,
+        app_token: SlackToken,
+        base_url: String,
+    ) -> Result<Self, ChannelError> {
+        let mut builder =
+            reqwest::Client::builder().timeout(Duration::from_secs(HTTP_TIMEOUT_SECS));
+        if base_url.starts_with("http://127.0.0.1") || base_url.starts_with("http://localhost") {
+            builder = builder.no_proxy();
+        }
+        let http = builder
+            .build()
+            .map_err(|e| ChannelError::Http(e.to_string()))?;
+        Ok(Self {
+            http,
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            bot_token,
+            app_token,
+        })
+    }
+
+    async fn post_json(
+        &self,
+        method: &str,
+        token: &SlackToken,
+        body: &Value,
+    ) -> Result<Value, ChannelError> {
+        let url = format!("{}/{method}", self.base_url);
+        for attempt in 0..MAX_RATE_LIMIT_ATTEMPTS {
+            let resp = self
+                .http
+                .post(&url)
+                .bearer_auth(token.as_str())
+                .json(body)
+                .send()
+                .await
+                .map_err(|e| ChannelError::Http(e.to_string()))?;
+
+            let status = resp.status();
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.trim().parse::<f64>().ok());
+                if attempt + 1 < MAX_RATE_LIMIT_ATTEMPTS {
+                    tokio::time::sleep(clamp_retry_after_secs(retry_after)).await;
+                    continue;
+                }
+                return Err(ChannelError::SlackApi {
+                    description: format!("HTTP 429 rate limited on `{method}` after retries"),
+                });
+            }
+
+            let text = resp
+                .text()
+                .await
+                .map_err(|e| ChannelError::Http(e.to_string()))?;
+            if !status.is_success() {
+                return Err(ChannelError::SlackApi {
+                    description: format!("HTTP {status} calling `{method}`: {text}"),
+                });
+            }
+            let parsed: Value =
+                serde_json::from_str(&text).map_err(|e| ChannelError::SlackApi {
+                    description: format!("invalid JSON from `{method}`: {e}"),
+                })?;
+            if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+                let err_code = parsed
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown_error");
+                return Err(ChannelError::SlackApi {
+                    description: format!("Slack `{method}` error: {err_code}"),
+                });
+            }
+            return Ok(parsed);
+        }
+        Err(ChannelError::SlackApi {
+            description: format!("Slack `{method}` exhausted retry attempts"),
+        })
+    }
+
+    /// Calls `apps.connections.open` using the `xapp-...` App-Level token to obtain a
+    /// fresh Socket Mode `wss://...` URL.
+    async fn open_socket_connection(&self) -> Result<String, ChannelError> {
+        let resp = self
+            .post_json("apps.connections.open", &self.app_token, &json!({}))
+            .await?;
+        let url = resp
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ChannelError::SlackApi {
+                description: "apps.connections.open response missing `url`".to_owned(),
+            })?;
+        Ok(url.to_owned())
+    }
+
+    /// Sends a text message (automatically chunked) via `chat.postMessage`.
+    async fn post_message(
+        &self,
+        channel: &str,
+        thread_ts: Option<&str>,
+        text: &str,
+    ) -> Result<Option<String>, ChannelError> {
+        let chunks = split_slack_message(text, SLACK_CHUNK_LIMIT);
+        let mut last_ts = None;
+        for chunk in chunks {
+            let mut body = json!({
+                "channel": channel,
+                "text": chunk,
+                "mrkdwn": true,
+            });
+            if let Some(ts) = thread_ts.filter(|s| !s.is_empty()) {
+                body["thread_ts"] = json!(ts);
+            }
+            let resp = self
+                .post_json("chat.postMessage", &self.bot_token, &body)
+                .await?;
+            last_ts = resp.get("ts").and_then(Value::as_str).map(str::to_owned);
+        }
+        Ok(last_ts)
+    }
+
+    /// Sends an interactive Block Kit message via `chat.postMessage` and returns its `ts`.
+    async fn post_blocks(
+        &self,
+        channel: &str,
+        thread_ts: Option<&str>,
+        fallback_text: &str,
+        blocks: &Value,
+    ) -> Result<Option<String>, ChannelError> {
+        let mut body = json!({
+            "channel": channel,
+            "text": fallback_text,
+            "blocks": blocks,
+        });
+        if let Some(ts) = thread_ts.filter(|s| !s.is_empty()) {
+            body["thread_ts"] = json!(ts);
+        }
+        let resp = self
+            .post_json("chat.postMessage", &self.bot_token, &body)
+            .await?;
+        Ok(resp.get("ts").and_then(Value::as_str).map(str::to_owned))
+    }
+
+    /// Updates an existing Slack message via `chat.update` (used to clear permission buttons).
+    async fn update_message(
+        &self,
+        channel: &str,
+        ts: &str,
+        text: &str,
+        blocks: &Value,
+    ) -> Result<(), ChannelError> {
+        let body = json!({
+            "channel": channel,
+            "ts": ts,
+            "text": text,
+            "blocks": blocks,
+        });
+        let _ = self
+            .post_json("chat.update", &self.bot_token, &body)
+            .await?;
+        Ok(())
+    }
+
+    /// Uploads a file using Slack's modern 3-step external upload API
+    /// (`files.getUploadURLExternal` -> raw POST -> `files.completeUploadExternal`).
+    async fn upload_file_bytes(
+        &self,
+        channel: &str,
+        thread_ts: Option<&str>,
+        filename: &str,
+        mime_type: &str,
+        bytes: &[u8],
+        initial_comment: Option<&str>,
+    ) -> Result<(), ChannelError> {
+        let safe_name = sanitize_filename(filename);
+        let init_resp = self
+            .post_json(
+                "files.getUploadURLExternal",
+                &self.bot_token,
+                &json!({
+                    "filename": safe_name,
+                    "length": bytes.len(),
+                }),
+            )
+            .await?;
+        let upload_url = init_resp
+            .get("upload_url")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ChannelError::SlackApi {
+                description: "files.getUploadURLExternal missing upload_url".to_owned(),
+            })?;
+        let file_id = init_resp
+            .get("file_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ChannelError::SlackApi {
+                description: "files.getUploadURLExternal missing file_id".to_owned(),
+            })?;
+
+        let put_resp = self
+            .http
+            .post(upload_url)
+            .header(reqwest::header::CONTENT_TYPE, mime_type)
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .map_err(|e| ChannelError::Http(e.to_string()))?;
+        if !put_resp.status().is_success() {
+            return Err(ChannelError::SlackApi {
+                description: format!("file upload PUT returned HTTP {}", put_resp.status()),
+            });
+        }
+
+        let mut complete_body = json!({
+            "files": [{ "id": file_id, "title": safe_name }],
+            "channel_id": channel,
+        });
+        if let Some(ts) = thread_ts.filter(|s| !s.is_empty()) {
+            complete_body["thread_ts"] = json!(ts);
+        }
+        if let Some(comment) = initial_comment.filter(|s| !s.is_empty()) {
+            complete_body["initial_comment"] = json!(comment);
+        }
+        let _ = self
+            .post_json(
+                "files.completeUploadExternal",
+                &self.bot_token,
+                &complete_body,
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Bridge Coordination Types
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SlackTarget {
+    channel_id: String,
+    thread_ts: Option<String>,
+}
+
+impl SlackTarget {
+    fn channel_only(channel_id: impl Into<String>) -> Self {
+        Self {
+            channel_id: channel_id.into(),
+            thread_ts: None,
+        }
+    }
+
+    fn new(channel_id: impl Into<String>, thread_ts: Option<String>) -> Self {
+        Self {
+            channel_id: channel_id.into(),
+            thread_ts,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum WsBridgeEvent {
+    Connected,
+    Disconnected,
+    Frame(Box<ServerFrame>),
+}
+
+#[derive(Debug)]
+enum SlackOutbound {
+    Message {
+        channel_id: String,
+        thread_ts: Option<String>,
+        text: String,
+    },
+    PermissionPrompt {
+        channel_id: String,
+        thread_ts: Option<String>,
+        request_id: String,
+        fallback_text: String,
+        blocks: Value,
+    },
+    UpdateMessage {
+        channel_id: String,
+        ts: String,
+        text: String,
+        blocks: Value,
+    },
+    File {
+        channel_id: String,
+        thread_ts: Option<String>,
+        filename: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+        caption: Option<String>,
+    },
+    Deliverables {
+        channel_id: String,
+        thread_ts: Option<String>,
+        files: Vec<DeliverableFile>,
+    },
+}
+
+#[derive(Debug)]
+enum SlackInternal {
+    PermissionMessageSent {
+        request_id: String,
+        channel_id: String,
+        ts: String,
+        prompt_text: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct PendingDispatch {
+    target: SlackTarget,
+    bot_name: String,
+    text: String,
+    attachments: Vec<Attachment>,
+}
+
+#[derive(Debug, Clone)]
+struct DaemonInfo {
+    daemon_version: String,
+    host_name: String,
+    engines: Vec<EngineAvailability>,
+    active_goals: usize,
+    active_loops: usize,
+    kanban_open_count: usize,
+    hooks_count: usize,
+}
+
+// ============================================================================
+// SlackBridge Public Runner
+// ============================================================================
+
+/// Slack Socket Mode + Web API bridge connected to a Hespa daemon over WebSocket.
+pub struct SlackBridge {
+    ws_url: String,
+    config: SlackConfig,
+    data_dir: PathBuf,
+    collect_debounce_ms: u64,
+    api: SlackApi,
+}
+
+impl fmt::Debug for SlackBridge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SlackBridge")
+            .field("ws_url", &self.ws_url)
+            .field("config", &self.config)
+            .field("data_dir", &self.data_dir)
+            .field("collect_debounce_ms", &self.collect_debounce_ms)
+            .field("api", &self.api)
+            .finish()
+    }
+}
+
+impl SlackBridge {
+    /// Creates a new `SlackBridge`, loading `bot_token_env` (`xoxb-...`) and
+    /// `app_token_env` (`xapp-...`) exclusively from environment variables.
+    pub fn new(
+        ws_url: String,
+        config: SlackConfig,
+        data_dir: PathBuf,
+    ) -> Result<Self, ChannelError> {
+        let bot_token = std::env::var(&config.bot_token_env)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| ChannelError::MissingBotToken {
+                env_var: config.bot_token_env.clone(),
+            })?;
+        let app_token = std::env::var(&config.app_token_env)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| ChannelError::MissingBotToken {
+                env_var: config.app_token_env.clone(),
+            })?;
+
+        let api = SlackApi::new(SlackToken(bot_token), SlackToken(app_token))?;
+        Ok(Self {
+            ws_url,
+            config,
+            data_dir,
+            collect_debounce_ms: 0,
+            api,
+        })
+    }
+
+    /// Creates a new `SlackBridge` using already-resolved tokens (e.g. from `secret_cmd`).
+    pub fn with_tokens(
+        ws_url: String,
+        config: SlackConfig,
+        data_dir: PathBuf,
+        bot_token: String,
+        app_token: String,
+    ) -> Result<Self, ChannelError> {
+        let bot_trimmed = bot_token.trim().to_owned();
+        if bot_trimmed.is_empty() {
+            return Err(ChannelError::MissingBotToken {
+                env_var: config.bot_token_env.clone(),
+            });
+        }
+        let app_trimmed = app_token.trim().to_owned();
+        if app_trimmed.is_empty() {
+            return Err(ChannelError::MissingBotToken {
+                env_var: config.app_token_env.clone(),
+            });
+        }
+        let api = SlackApi::new(SlackToken(bot_trimmed), SlackToken(app_trimmed))?;
+        Ok(Self {
+            ws_url,
+            config,
+            data_dir,
+            collect_debounce_ms: 0,
+            api,
+        })
+    }
+
+    /// Configures burst message coalescing (`collect_debounce_ms`).
+    #[must_use]
+    pub fn with_debounce(mut self, collect_debounce_ms: u64) -> Self {
+        self.collect_debounce_ms = collect_debounce_ms;
+        self
+    }
+
+    /// Runs the Slack Socket Mode bridge indefinitely until interrupted or shutdown.
+    pub async fn run(self) -> Result<(), ChannelError> {
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        self.run_until(shutdown_rx).await
+    }
+
+    /// Runs the Slack Socket Mode bridge until `shutdown_rx` transitions to `true`.
+    pub async fn run_until(
+        self,
+        mut shutdown_rx: watch::Receiver<bool>,
+    ) -> Result<(), ChannelError> {
+        if self.config.allowed_channel_ids.is_empty() {
+            warn!(
+                "Slack bridge started with empty allowed_channel_ids; all incoming channels will be rejected until paired"
+            );
+        } else {
+            info!(
+                allowed_channels = self.config.allowed_channel_ids.len(),
+                default_bot = %self.config.default_bot,
+                push_postfach = self.config.push_postfach,
+                "starting Slack Socket Mode bridge"
+            );
+        }
+
+        let (ws_out_tx, ws_out_rx) = mpsc::channel::<ClientFrame>(128);
+        let (ws_ev_tx, mut ws_ev_rx) = mpsc::channel::<WsBridgeEvent>(256);
+        let (slack_in_tx, mut slack_in_rx) = mpsc::channel::<SlackSocketEvent>(128);
+        let (slack_out_tx, slack_out_rx) = mpsc::channel::<SlackOutbound>(256);
+        let (internal_tx, mut internal_rx) = mpsc::channel::<SlackInternal>(64);
+
+        let auth_token = resolve_daemon_auth_token(Some(&self.data_dir));
+        let ws_task = spawn_ws_supervisor(
+            self.ws_url.clone(),
+            auth_token,
+            ws_out_rx,
+            ws_ev_tx,
+            shutdown_rx.clone(),
+        );
+        let socket_task =
+            spawn_slack_socket_mode(self.api.clone(), slack_in_tx, shutdown_rx.clone());
+        let send_task = spawn_slack_sender(
+            self.api.clone(),
+            self.data_dir.clone(),
+            slack_out_rx,
+            internal_tx.clone(),
+        );
+
+        let mut state = SlackBridgeState::new(self.config, ws_out_tx, slack_out_tx)
+            .with_debounce(self.collect_debounce_ms);
+
+        loop {
+            let debounce_sleep = async {
+                if let Some(deadline) = state.debouncer.next_deadline() {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                () = debounce_sleep => {
+                    state.flush_debounced(Instant::now()).await;
+                }
+                maybe_ws = ws_ev_rx.recv() => {
+                    match maybe_ws {
+                        Some(ev) => state.handle_ws_event(ev).await,
+                        None => break,
+                    }
+                }
+                maybe_ev = slack_in_rx.recv() => {
+                    match maybe_ev {
+                        Some(SlackSocketEvent::Message(msg)) => {
+                            state.handle_slack_message(msg).await;
+                        }
+                        Some(SlackSocketEvent::BlockAction(action)) => {
+                            state.handle_block_action(action).await;
+                        }
+                        None => break,
+                    }
+                }
+                maybe_internal = internal_rx.recv() => {
+                    if let Some(ev) = maybe_internal {
+                        state.handle_internal_event(ev);
+                    }
+                }
+            }
+        }
+
+        drop(state);
+        ws_task.abort();
+        socket_task.abort();
+        let _ = send_task.await;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// Pure State Machine (`SlackBridgeState` — fully testable offline!)
+// ============================================================================
+
+type PendingBotUpdateWaiters = HashMap<Uuid, Vec<(Instant, (SlackTarget, BotUpdateKind))>>;
+
+struct SlackBridgeState {
+    config: SlackConfig,
+    ws_out_tx: mpsc::Sender<ClientFrame>,
+    slack_out_tx: mpsc::Sender<SlackOutbound>,
+
+    connected: bool,
+    bots_loaded: bool,
+    daemon_info: Option<DaemonInfo>,
+    bots: Vec<Bot>,
+    sessions_by_bot: HashMap<Uuid, Vec<Session>>,
+    subscribed_sessions: HashSet<Uuid>,
+    session_last_seq: HashMap<Uuid, i64>,
+    session_origin_target: HashMap<Uuid, SlackTarget>,
+    channel_active_thread: HashMap<(String, Uuid), Uuid>,
+    sent_text_in_turn: HashSet<Uuid>,
+
+    pending_bot_dispatches: Vec<(Instant, PendingDispatch)>,
+    pending_session_dispatches: HashMap<Uuid, Vec<(Instant, PendingDispatch)>>,
+    pending_bots_cmd: Vec<(Instant, SlackTarget)>,
+    pending_threads_cmd: HashMap<Uuid, Vec<(Instant, SlackTarget)>>,
+    pending_thread_creates: HashMap<(Uuid, String), Vec<(Instant, SlackTarget)>>,
+    pending_bot_updates: PendingBotUpdateWaiters,
+    pending_memory_recalls: HashMap<String, Vec<(Instant, SlackTarget)>>,
+    pending_goal_cmds: HashMap<Uuid, Vec<(Instant, SlackTarget)>>,
+    pending_loop_cmds: HashMap<Uuid, Vec<(Instant, SlackTarget)>>,
+    pending_btw_cmds: HashMap<Uuid, Vec<(Instant, SlackTarget)>>,
+    pending_bg_starts: HashMap<Uuid, Vec<(Instant, SlackTarget)>>,
+    pending_kanban_list: Vec<(Instant, SlackTarget)>,
+    pending_kanban_create: Vec<(Instant, SlackTarget)>,
+    pending_exports: HashMap<Uuid, Vec<(Instant, SlackTarget)>>,
+    last_request_target: Option<(Instant, SlackTarget)>,
+
+    seen_permissions: HashSet<String>,
+    /// `request_id -> (channel_id, ts, prompt_text)` for clearing buttons on resolve.
+    perm_messages: HashMap<String, (String, String, String)>,
+
+    debouncer: CollectDebouncer<SlackTarget>,
+    pairing_requested_at: HashMap<String, Instant>,
+    pending_pairing_replies: HashSet<String>,
+}
+
+impl SlackBridgeState {
+    fn new(
+        config: SlackConfig,
+        ws_out_tx: mpsc::Sender<ClientFrame>,
+        slack_out_tx: mpsc::Sender<SlackOutbound>,
+    ) -> Self {
+        Self {
+            config,
+            ws_out_tx,
+            slack_out_tx,
+            connected: false,
+            bots_loaded: false,
+            daemon_info: None,
+            bots: Vec::new(),
+            sessions_by_bot: HashMap::new(),
+            subscribed_sessions: HashSet::new(),
+            session_last_seq: HashMap::new(),
+            session_origin_target: HashMap::new(),
+            channel_active_thread: HashMap::new(),
+            sent_text_in_turn: HashSet::new(),
+            pending_bot_dispatches: Vec::new(),
+            pending_session_dispatches: HashMap::new(),
+            pending_bots_cmd: Vec::new(),
+            pending_threads_cmd: HashMap::new(),
+            pending_thread_creates: HashMap::new(),
+            pending_bot_updates: HashMap::new(),
+            pending_memory_recalls: HashMap::new(),
+            pending_goal_cmds: HashMap::new(),
+            pending_loop_cmds: HashMap::new(),
+            pending_btw_cmds: HashMap::new(),
+            pending_bg_starts: HashMap::new(),
+            pending_kanban_list: Vec::new(),
+            pending_kanban_create: Vec::new(),
+            pending_exports: HashMap::new(),
+            last_request_target: None,
+            seen_permissions: HashSet::new(),
+            perm_messages: HashMap::new(),
+            debouncer: CollectDebouncer::new(0),
+            pairing_requested_at: HashMap::new(),
+            pending_pairing_replies: HashSet::new(),
+        }
+    }
+
+    fn with_debounce(mut self, debounce_ms: u64) -> Self {
+        self.debouncer = CollectDebouncer::new(debounce_ms);
+        self
+    }
+
+    fn note_request_target(&mut self, target: &SlackTarget) {
+        self.last_request_target = Some((Instant::now(), target.clone()));
+    }
+
+    fn prune_stale_waiters(&mut self) {
+        let now = Instant::now();
+        prune_waiter_vec(&mut self.pending_bot_dispatches, now);
+        prune_waiter_map(&mut self.pending_session_dispatches, now);
+        prune_waiter_vec(&mut self.pending_bots_cmd, now);
+        prune_waiter_map(&mut self.pending_threads_cmd, now);
+        prune_waiter_map(&mut self.pending_thread_creates, now);
+        prune_waiter_map(&mut self.pending_bot_updates, now);
+        prune_waiter_map(&mut self.pending_memory_recalls, now);
+        prune_waiter_map(&mut self.pending_goal_cmds, now);
+        prune_waiter_map(&mut self.pending_loop_cmds, now);
+        prune_waiter_map(&mut self.pending_btw_cmds, now);
+        prune_waiter_map(&mut self.pending_bg_starts, now);
+        prune_waiter_vec(&mut self.pending_kanban_list, now);
+        prune_waiter_vec(&mut self.pending_kanban_create, now);
+        prune_waiter_map(&mut self.pending_exports, now);
+        if self
+            .last_request_target
+            .as_ref()
+            .is_some_and(|(ts, _)| now.saturating_duration_since(*ts) > PENDING_WAITER_TTL)
+        {
+            self.last_request_target = None;
+        }
+    }
+
+    async fn send_ws(&self, frame: ClientFrame) {
+        if let Err(err) = self.ws_out_tx.send(frame).await {
+            warn!(error = %err, "failed to queue ClientFrame to daemon WS");
+        }
+    }
+
+    async fn reply(&self, target: &SlackTarget, text: impl Into<String>) {
+        let text = text.into();
+        if text.trim().is_empty() {
+            return;
+        }
+        let _ = self
+            .slack_out_tx
+            .send(SlackOutbound::Message {
+                channel_id: target.channel_id.clone(),
+                thread_ts: target.thread_ts.clone(),
+                text,
+            })
+            .await;
+    }
+
+    fn find_bot_by_name(&self, name: &str) -> Option<&Bot> {
+        self.bots.iter().find(|b| b.name.eq_ignore_ascii_case(name))
+    }
+
+    fn bot_name_by_id(&self, bot_id: Uuid) -> Option<&str> {
+        self.bots
+            .iter()
+            .find(|b| b.id == bot_id)
+            .map(|b| b.name.as_str())
+    }
+
+    fn resolve_target_session(
+        &self,
+        channel_id: &str,
+        bot_name: &str,
+    ) -> Result<(Bot, Session), String> {
+        let Some(bot) = self.find_bot_by_name(bot_name).cloned() else {
+            return Err(self.unknown_bot_hint(bot_name));
+        };
+        let Some(sessions) = self.sessions_by_bot.get(&bot.id) else {
+            return Err(format!("Sessions for @{} are still loading.", bot.name));
+        };
+        let active = self
+            .channel_active_thread
+            .get(&(channel_id.to_owned(), bot.id))
+            .and_then(|sid| sessions.iter().find(|s| s.id == *sid))
+            .or_else(|| sessions.iter().find(|s| s.kind == SessionKind::Main))
+            .or_else(|| sessions.first())
+            .cloned()
+            .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
+        Ok((bot, active))
+    }
+
+    fn unknown_bot_hint(&self, name: &str) -> String {
+        if self.bots.is_empty() {
+            format!("Bot @{name} not found (no bots configured on daemon).")
+        } else {
+            let names: Vec<String> = self.bots.iter().map(|b| format!("@{}", b.name)).collect();
+            format!("Bot @{name} not found. Available: {}", names.join(", "))
+        }
+    }
+
+    fn check_authorized(&self, channel_id: &str) -> bool {
+        if is_channel_authorized(&self.config.allowed_channel_ids, channel_id) {
+            return true;
+        }
+        if self.config.allowed_channel_ids.is_empty() {
+            warn!(
+                channel_id = %channel_id,
+                "Slack pairing required: allowed_channel_ids is empty"
+            );
+        } else {
+            warn!(
+                channel_id = %channel_id,
+                "rejected Slack message from unauthorized channel_id"
+            );
+        }
+        false
+    }
+
+    async fn request_dm_pairing(&mut self, msg: &SlackInboundMessage) {
+        if !msg.is_dm() {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(prev) = self.pairing_requested_at.get(&msg.channel_id)
+            && now.saturating_duration_since(*prev) < PAIRING_REQUEST_COOLDOWN
+        {
+            return;
+        }
+        self.pairing_requested_at
+            .insert(msg.channel_id.clone(), now);
+        self.pending_pairing_replies.insert(msg.channel_id.clone());
+        self.send_ws(ClientFrame::CreatePairingCode {
+            channel: ChannelKind::Slack,
+            external_id: msg.channel_id.clone(),
+            display_name: format!("slack:{}", msg.user_id),
+        })
+        .await;
+    }
+
+    async fn flush_debounced(&mut self, now: Instant) {
+        let ready = self.debouncer.drain_ready(now);
+        for (target, text, attachments) in ready {
+            self.dispatch_plain_text(&target, &text, attachments).await;
+        }
+    }
+
+    fn handle_internal_event(&mut self, ev: SlackInternal) {
+        match ev {
+            SlackInternal::PermissionMessageSent {
+                request_id,
+                channel_id,
+                ts,
+                prompt_text,
+            } => {
+                if self.perm_messages.len() >= MAX_SEEN_PERMISSIONS {
+                    self.perm_messages.clear();
+                }
+                self.perm_messages
+                    .insert(request_id, (channel_id, ts, prompt_text));
+            }
+        }
+    }
+
+    async fn handle_ws_event(&mut self, event: WsBridgeEvent) {
+        match event {
+            WsBridgeEvent::Connected => {
+                info!("Slack bridge connected to Hespa daemon WebSocket");
+                self.connected = true;
+                self.subscribed_sessions.clear();
+                let to_resubscribe: Vec<(Uuid, i64)> = self
+                    .session_origin_target
+                    .keys()
+                    .map(|&sid| {
+                        let after_seq = self.session_last_seq.get(&sid).copied().unwrap_or(0);
+                        (sid, after_seq)
+                    })
+                    .collect();
+                for (session_id, after_seq) in to_resubscribe {
+                    self.subscribed_sessions.insert(session_id);
+                    self.send_ws(ClientFrame::Subscribe {
+                        session_id,
+                        after_seq,
+                    })
+                    .await;
+                }
+            }
+            WsBridgeEvent::Disconnected => {
+                warn!("Slack bridge disconnected from Hespa daemon WebSocket; will reconnect");
+                self.connected = false;
+                self.subscribed_sessions.clear();
+            }
+            WsBridgeEvent::Frame(frame) => self.handle_server_frame(*frame).await,
+        }
+    }
+
+    async fn handle_server_frame(&mut self, frame: ServerFrame) {
+        self.prune_stale_waiters();
+        match frame {
+            ServerFrame::HelloAck {
+                daemon_version,
+                host_name,
+                engines,
+                active_goals,
+                active_loops,
+                kanban_open_count,
+                hooks_count,
+                ..
+            } => {
+                self.daemon_info = Some(DaemonInfo {
+                    daemon_version,
+                    host_name,
+                    engines,
+                    active_goals: active_goals.len(),
+                    active_loops: active_loops.len(),
+                    kanban_open_count,
+                    hooks_count,
+                });
+                self.send_ws(ClientFrame::ListBots).await;
+            }
+            ServerFrame::Bots { bots } => {
+                self.bots = bots;
+                self.bots_loaded = true;
+                let bot_ids: Vec<Uuid> = self.bots.iter().map(|b| b.id).collect();
+                for bot_id in bot_ids {
+                    self.send_ws(ClientFrame::ListSessions { bot_id }).await;
+                }
+                let waiters = std::mem::take(&mut self.pending_bots_cmd);
+                if !waiters.is_empty() {
+                    let msg = self.format_bots_list();
+                    for (_, target) in waiters {
+                        self.reply(&target, msg.clone()).await;
+                    }
+                }
+                let pending = std::mem::take(&mut self.pending_bot_dispatches);
+                for (_, dispatch) in pending {
+                    self.dispatch_to_bot(
+                        &dispatch.target,
+                        &dispatch.bot_name,
+                        dispatch.text,
+                        dispatch.attachments,
+                    )
+                    .await;
+                }
+            }
+            ServerFrame::BotCreated { bot, main_session } => {
+                let bot_id = bot.id;
+                self.bots.retain(|b| b.id != bot_id);
+                self.bots.push(bot);
+                self.sessions_by_bot.insert(bot_id, vec![main_session]);
+            }
+            ServerFrame::BotUpdated { bot } => {
+                let bot_id = bot.id;
+                if let Some(existing) = self.bots.iter_mut().find(|b| b.id == bot_id) {
+                    *existing = bot.clone();
+                } else {
+                    self.bots.push(bot.clone());
+                }
+                if let Some(waiters) = self.pending_bot_updates.remove(&bot_id) {
+                    for (_, (target, kind)) in waiters {
+                        self.reply(&target, format_bot_updated(&bot, kind)).await;
+                    }
+                }
+            }
+            ServerFrame::BotDeleted { bot_id } => {
+                self.bots.retain(|b| b.id != bot_id);
+                self.sessions_by_bot.remove(&bot_id);
+            }
+            ServerFrame::Sessions { bot_id, sessions } => {
+                self.sessions_by_bot.insert(bot_id, sessions.clone());
+                if let Some(waiters) = self.pending_threads_cmd.remove(&bot_id) {
+                    let bot_name = self.bot_name_by_id(bot_id).unwrap_or("bot").to_owned();
+                    let text = format_threads_list(&bot_name, &sessions);
+                    for (_, target) in waiters {
+                        self.reply(&target, text.clone()).await;
+                    }
+                }
+                if let Some(dispatches) = self.pending_session_dispatches.remove(&bot_id) {
+                    for (_, dispatch) in dispatches {
+                        self.dispatch_to_bot(
+                            &dispatch.target,
+                            &dispatch.bot_name,
+                            dispatch.text,
+                            dispatch.attachments,
+                        )
+                        .await;
+                    }
+                }
+            }
+            ServerFrame::SessionUpdated { session } => {
+                let bot_id = session.bot_id;
+                let entry = self.sessions_by_bot.entry(bot_id).or_default();
+                if let Some(existing) = entry.iter_mut().find(|s| s.id == session.id) {
+                    *existing = session.clone();
+                } else {
+                    entry.push(session.clone());
+                }
+                let key = (bot_id, session.title.clone());
+                if let Some(waiters) = self.pending_thread_creates.remove(&key) {
+                    for (_, target) in waiters {
+                        self.channel_active_thread
+                            .insert((target.channel_id.clone(), bot_id), session.id);
+                        self.reply(
+                            &target,
+                            format!("Switched to thread *{}* (`{}`).", session.title, session.id),
+                        )
+                        .await;
+                    }
+                }
+            }
+            ServerFrame::Replay {
+                session_id,
+                events,
+                pending_permissions,
+            } => {
+                let had_prior_seq = self.session_last_seq.contains_key(&session_id);
+                let prev_seq = self.session_last_seq.get(&session_id).copied().unwrap_or(0);
+                let mut max_seq = prev_seq;
+                for ev in &events {
+                    if ev.seq > max_seq {
+                        max_seq = ev.seq;
+                    }
+                }
+                if max_seq > 0 {
+                    self.session_last_seq.insert(session_id, max_seq);
+                }
+                if let Some(target) = self.session_origin_target.get(&session_id).cloned() {
+                    if had_prior_seq {
+                        for ev in &events {
+                            if ev.seq <= prev_seq {
+                                continue;
+                            }
+                            match &ev.payload {
+                                EventPayload::AssistantText { text, .. }
+                                    if !text.trim().is_empty() =>
+                                {
+                                    self.sent_text_in_turn.insert(session_id);
+                                    self.reply(&target, text.clone()).await;
+                                }
+                                EventPayload::Deliverables { files } if !files.is_empty() => {
+                                    let _ = self
+                                        .slack_out_tx
+                                        .send(SlackOutbound::Deliverables {
+                                            channel_id: target.channel_id.clone(),
+                                            thread_ts: target.thread_ts.clone(),
+                                            files: files.clone(),
+                                        })
+                                        .await;
+                                }
+                                EventPayload::TurnComplete {
+                                    result_text: Some(text),
+                                    ..
+                                } if !text.trim().is_empty()
+                                    && !self.sent_text_in_turn.remove(&session_id) =>
+                                {
+                                    self.reply(&target, text.clone()).await;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    for perm in pending_permissions {
+                        self.forward_permission_request(
+                            &target,
+                            session_id,
+                            &perm.request_id,
+                            &perm.tool_name,
+                            perm.description.as_deref(),
+                            &perm.input,
+                        )
+                        .await;
+                    }
+                }
+            }
+            ServerFrame::Event { event } => self.handle_session_event(event).await,
+            ServerFrame::MemoryRecalled { query, hits } => {
+                if let Some(waiters) = self.pending_memory_recalls.remove(&query) {
+                    let msg = format_recalled_memory(&query, &hits, true);
+                    for (_, target) in waiters {
+                        self.reply(&target, msg.clone()).await;
+                    }
+                }
+            }
+            ServerFrame::GoalUpdated { session_id, goal } => {
+                if let Some(waiters) = self.pending_goal_cmds.remove(&session_id) {
+                    let msg = format_goal_updated(goal.as_ref(), true);
+                    for (_, target) in waiters {
+                        self.reply(&target, msg.clone()).await;
+                    }
+                }
+            }
+            ServerFrame::LoopUpdated {
+                session_id,
+                session_loop,
+            } => {
+                if let Some(waiters) = self.pending_loop_cmds.remove(&session_id) {
+                    let msg = format_loop_updated(session_loop.as_ref(), true);
+                    for (_, target) in waiters {
+                        self.reply(&target, msg.clone()).await;
+                    }
+                }
+            }
+            ServerFrame::KanbanBoard { board, tasks } => {
+                let waiters = std::mem::take(&mut self.pending_kanban_list);
+                if !waiters.is_empty() {
+                    let msg = format_kanban_board(&board, &tasks, &self.bots, true);
+                    for (_, target) in waiters {
+                        self.reply(&target, msg.clone()).await;
+                    }
+                }
+            }
+            ServerFrame::KanbanTaskUpdated { task } => {
+                let waiters = std::mem::take(&mut self.pending_kanban_create);
+                if !waiters.is_empty() {
+                    let msg = format_kanban_task_updated(&task, true);
+                    for (_, target) in waiters {
+                        self.reply(&target, msg.clone()).await;
+                    }
+                }
+            }
+            ServerFrame::BtwReply {
+                session_id,
+                question,
+                answer,
+                error,
+            } => {
+                if let Some(waiters) = self.pending_btw_cmds.remove(&session_id) {
+                    let msg = format_btw_reply(&question, &answer, error.as_deref(), true);
+                    for (_, target) in waiters {
+                        self.reply(&target, msg.clone()).await;
+                    }
+                }
+            }
+            ServerFrame::BackgroundStarted { session } => {
+                let bot_id = session.bot_id;
+                let entry = self.sessions_by_bot.entry(bot_id).or_default();
+                if let Some(existing) = entry.iter_mut().find(|s| s.id == session.id) {
+                    *existing = session.clone();
+                } else {
+                    entry.push(session.clone());
+                }
+                if let Some(waiters) = self.pending_bg_starts.remove(&bot_id) {
+                    let bot_name = self.bot_name_by_id(bot_id).unwrap_or("bot").to_owned();
+                    for (_, target) in waiters {
+                        self.session_origin_target
+                            .insert(session.id, target.clone());
+                        if self.subscribed_sessions.insert(session.id) {
+                            self.send_ws(ClientFrame::Subscribe {
+                                session_id: session.id,
+                                after_seq: 0,
+                            })
+                            .await;
+                        }
+                        self.reply(
+                            &target,
+                            format!(
+                                "Started background task on @{bot_name}: *{}* (`{}`).",
+                                session.title, session.id
+                            ),
+                        )
+                        .await;
+                    }
+                }
+            }
+            ServerFrame::HandoffResult {
+                session_id,
+                target: handoff_target,
+                ok,
+                detail,
+            } => {
+                if let Some(target) = self.session_origin_target.get(&session_id).cloned() {
+                    self.reply(&target, format_handoff_result(handoff_target, ok, &detail))
+                        .await;
+                }
+            }
+            ServerFrame::SessionExported {
+                session_id,
+                format,
+                filename,
+                content,
+                redacted_count,
+            } => {
+                if let Some(waiters) = self.pending_exports.remove(&session_id) {
+                    let caption = format_export_caption(format, redacted_count);
+                    let mime = export_mime_type(format).to_owned();
+                    let bytes = content.into_bytes();
+                    for (_, target) in waiters {
+                        let _ = self
+                            .slack_out_tx
+                            .send(SlackOutbound::File {
+                                channel_id: target.channel_id,
+                                thread_ts: target.thread_ts,
+                                filename: filename.clone(),
+                                mime_type: mime.clone(),
+                                bytes: bytes.clone(),
+                                caption: Some(caption.clone()),
+                            })
+                            .await;
+                    }
+                }
+            }
+            ServerFrame::PostfachAdded { item } => {
+                if self.config.push_postfach
+                    && let Some(first_channel) = self
+                        .config
+                        .allowed_channel_ids
+                        .first()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                {
+                    let bot_name = self.bot_name_by_id(item.bot_id);
+                    let digest = format_postfach_digest(&item, bot_name);
+                    self.reply(&SlackTarget::channel_only(first_channel), digest)
+                        .await;
+                }
+            }
+            ServerFrame::PairingCodes { codes } => {
+                for item in codes {
+                    if item.channel != ChannelKind::Slack {
+                        continue;
+                    }
+                    let ext = item.external_id.trim().to_owned();
+                    if self.pending_pairing_replies.remove(&ext) {
+                        self.reply(
+                            &SlackTarget::channel_only(ext),
+                            format_pairing_reply(ChannelKind::Slack, &item.code),
+                        )
+                        .await;
+                    }
+                }
+            }
+            ServerFrame::PairingResolved {
+                approved,
+                channel,
+                external_id,
+                ..
+            } => {
+                if approved && channel == ChannelKind::Slack {
+                    let ext = external_id.trim().to_owned();
+                    self.pending_pairing_replies.remove(&ext);
+                    self.pairing_requested_at.remove(&ext);
+                    if !ext.is_empty()
+                        && !self
+                            .config
+                            .allowed_channel_ids
+                            .iter()
+                            .any(|c| c.trim() == ext)
+                    {
+                        self.config.allowed_channel_ids.push(ext.clone());
+                        info!(channel_id = %ext, "added paired Slack channel_id to live allowlist");
+                    }
+                    self.reply(
+                        &SlackTarget::channel_only(ext),
+                        "Pairing approved! You can now chat with Hespa bots.",
+                    )
+                    .await;
+                }
+            }
+            ServerFrame::Error { code, message } => {
+                warn!(%code, %message, "daemon returned error frame to Slack bridge");
+                if let Some((_, target)) = self.last_request_target.take() {
+                    self.reply(&target, format!("Daemon error (`{code}`): {message}"))
+                        .await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn handle_session_event(&mut self, event: SessionEvent) {
+        if event.seq > 0 {
+            self.session_last_seq
+                .entry(event.session_id)
+                .and_modify(|s| *s = (*s).max(event.seq))
+                .or_insert(event.seq);
+        }
+
+        let Some(target) = self.session_origin_target.get(&event.session_id).cloned() else {
+            return;
+        };
+
+        match event.payload {
+            EventPayload::UserMessage { .. } => {
+                self.sent_text_in_turn.remove(&event.session_id);
+            }
+            EventPayload::AssistantText { text, .. } => {
+                if !text.trim().is_empty() {
+                    self.sent_text_in_turn.insert(event.session_id);
+                    self.reply(&target, text).await;
+                }
+            }
+            EventPayload::PermissionRequest {
+                request_id,
+                tool_name,
+                description,
+                input,
+                ..
+            } => {
+                self.forward_permission_request(
+                    &target,
+                    event.session_id,
+                    &request_id,
+                    &tool_name,
+                    description.as_deref(),
+                    &input,
+                )
+                .await;
+            }
+            EventPayload::PermissionDecision {
+                request_id,
+                behavior,
+            } => {
+                if let Some((channel_id, ts, prompt_text)) = self.perm_messages.remove(&request_id)
+                {
+                    let label = match behavior {
+                        PermissionBehavior::AllowOnce => "Allowed once",
+                        PermissionBehavior::AllowAlways => "Allowed for session",
+                        PermissionBehavior::Reject { .. } => "Denied",
+                    };
+                    let blocks = build_resolved_permission_blocks(&prompt_text, label);
+                    let _ = self
+                        .slack_out_tx
+                        .send(SlackOutbound::UpdateMessage {
+                            channel_id,
+                            ts,
+                            text: format!("{prompt_text}\nDecision: {label}"),
+                            blocks,
+                        })
+                        .await;
+                }
+            }
+            EventPayload::GoalStatusChanged {
+                status,
+                turns_used,
+                max_turns,
+                detail,
+            } => {
+                self.reply(
+                    &target,
+                    format_goal_status_changed(status, turns_used, max_turns, &detail, true),
+                )
+                .await;
+            }
+            EventPayload::LoopTick {
+                tick,
+                max_ticks,
+                detail,
+            } => {
+                self.reply(&target, format_loop_tick(tick, max_ticks, &detail, true))
+                    .await;
+            }
+            EventPayload::Deliverables { files } => {
+                if !files.is_empty() {
+                    let _ = self
+                        .slack_out_tx
+                        .send(SlackOutbound::Deliverables {
+                            channel_id: target.channel_id,
+                            thread_ts: target.thread_ts,
+                            files,
+                        })
+                        .await;
+                }
+            }
+            EventPayload::TurnComplete {
+                is_error,
+                result_text,
+                ..
+            } => {
+                let already_sent = self.sent_text_in_turn.remove(&event.session_id);
+                if let Some(text) = result_text
+                    && !text.trim().is_empty()
+                    && !already_sent
+                {
+                    let formatted = if is_error {
+                        format!("*Error:* {text}")
+                    } else {
+                        text
+                    };
+                    self.reply(&target, formatted).await;
+                }
+            }
+            EventPayload::Error { message } => {
+                self.sent_text_in_turn.remove(&event.session_id);
+                if !message.trim().is_empty() {
+                    self.reply(&target, format!("*Engine error:* {message}"))
+                        .await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn forward_permission_request(
+        &mut self,
+        target: &SlackTarget,
+        session_id: Uuid,
+        request_id: &str,
+        tool_name: &str,
+        description: Option<&str>,
+        input: &Value,
+    ) {
+        if self.seen_permissions.len() >= MAX_SEEN_PERMISSIONS {
+            self.seen_permissions.clear();
+        }
+        if !self.seen_permissions.insert(request_id.to_owned()) {
+            return;
+        }
+        let prompt = format_permission_prompt(tool_name, description, input, true);
+        let blocks = build_permission_blocks(&prompt, session_id, request_id);
+        let _ = self
+            .slack_out_tx
+            .send(SlackOutbound::PermissionPrompt {
+                channel_id: target.channel_id.clone(),
+                thread_ts: target.thread_ts.clone(),
+                request_id: request_id.to_owned(),
+                fallback_text: prompt,
+                blocks,
+            })
+            .await;
+    }
+
+    async fn handle_block_action(&mut self, action: SlackBlockAction) {
+        if !self.check_authorized(&action.channel_id) {
+            return;
+        }
+        let Some(parsed) = decode_perm_value(&action.value) else {
+            debug!(
+                action_id = %action.action_id,
+                "ignoring non-permission Slack block_action"
+            );
+            return;
+        };
+
+        let cached = self.perm_messages.remove(&parsed.request_id);
+        self.send_ws(ClientFrame::RespondPermission {
+            session_id: parsed.session_id,
+            request_id: parsed.request_id,
+            behavior: parsed.action.to_behavior(),
+        })
+        .await;
+
+        let ts = action
+            .message_ts
+            .or_else(|| cached.as_ref().map(|(_, ts, _)| ts.clone()));
+        let base_text = cached
+            .map(|(_, _, p)| p)
+            .or(action.message_text)
+            .unwrap_or_else(|| "Permission request".to_owned());
+
+        if let Some(ts) = ts {
+            let label = parsed.action.label();
+            let blocks = build_resolved_permission_blocks(&base_text, label);
+            let _ = self
+                .slack_out_tx
+                .send(SlackOutbound::UpdateMessage {
+                    channel_id: action.channel_id,
+                    ts,
+                    text: format!("{base_text}\nDecision: {label}"),
+                    blocks,
+                })
+                .await;
+        }
+    }
+
+    async fn handle_slack_message(&mut self, msg: SlackInboundMessage) {
+        if !self.check_authorized(&msg.channel_id) {
+            self.request_dm_pairing(&msg).await;
+            return;
+        }
+
+        let target = SlackTarget::new(msg.channel_id.clone(), msg.reply_thread_ts());
+        let cleaned = strip_slack_mentions(&msg.text);
+        if cleaned.is_empty() {
+            return;
+        }
+
+        if let Some(cmd) = parse_command(cleaned) {
+            if let Some((buffered, attachments)) = self.debouncer.flush_key(&target) {
+                self.dispatch_plain_text(&target, &buffered, attachments)
+                    .await;
+            }
+            self.handle_command(&target, cmd).await;
+            return;
+        }
+
+        if self.debouncer.is_enabled() {
+            self.debouncer
+                .push(target, cleaned.to_owned(), Vec::new(), Instant::now());
+            return;
+        }
+
+        self.dispatch_plain_text(&target, cleaned, Vec::new()).await;
+    }
+
+    async fn dispatch_plain_text(
+        &mut self,
+        target: &SlackTarget,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) {
+        let (target_bot, body) = parse_bot_routing(text, &self.config.default_bot);
+        if body.is_empty() && attachments.is_empty() {
+            self.reply(
+                target,
+                format!("Please include a message after @{target_bot}."),
+            )
+            .await;
+            return;
+        }
+        let bot_owned = target_bot.to_owned();
+        let body_owned = body.to_owned();
+        self.dispatch_to_bot(target, &bot_owned, body_owned, attachments)
+            .await;
+    }
+
+    async fn dispatch_to_bot(
+        &mut self,
+        target: &SlackTarget,
+        bot_name: &str,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) {
+        if !self.connected {
+            self.reply(target, "Hespa daemon is currently disconnected.")
+                .await;
+            return;
+        }
+        let now = Instant::now();
+        if !self.bots_loaded {
+            self.pending_bot_dispatches.push((
+                now,
+                PendingDispatch {
+                    target: target.clone(),
+                    bot_name: bot_name.to_owned(),
+                    text,
+                    attachments,
+                },
+            ));
+            self.send_ws(ClientFrame::ListBots).await;
+            return;
+        }
+        let Some(bot) = self.find_bot_by_name(bot_name).cloned() else {
+            self.reply(target, self.unknown_bot_hint(bot_name)).await;
+            return;
+        };
+        let Some(sessions) = self.sessions_by_bot.get(&bot.id) else {
+            self.pending_session_dispatches
+                .entry(bot.id)
+                .or_default()
+                .push((
+                    now,
+                    PendingDispatch {
+                        target: target.clone(),
+                        bot_name: bot_name.to_owned(),
+                        text,
+                        attachments,
+                    },
+                ));
+            self.send_ws(ClientFrame::ListSessions { bot_id: bot.id })
+                .await;
+            return;
+        };
+        let Some(session) = self
+            .channel_active_thread
+            .get(&(target.channel_id.clone(), bot.id))
+            .and_then(|sid| sessions.iter().find(|s| s.id == *sid))
+            .or_else(|| sessions.iter().find(|s| s.kind == SessionKind::Main))
+            .or_else(|| sessions.first())
+            .cloned()
+        else {
+            self.reply(target, format!("Bot @{} has no active session.", bot.name))
+                .await;
+            return;
+        };
+
+        self.note_request_target(target);
+        self.session_origin_target
+            .insert(session.id, target.clone());
+        if self.subscribed_sessions.insert(session.id) {
+            let after_seq = self.session_last_seq.get(&session.id).copied().unwrap_or(0);
+            self.send_ws(ClientFrame::Subscribe {
+                session_id: session.id,
+                after_seq,
+            })
+            .await;
+        }
+        self.send_ws(ClientFrame::SendMessage {
+            session_id: session.id,
+            delivery_id: Uuid::new_v4(),
+            text,
+            mode: InboxMode::Queue,
+            attachments,
+        })
+        .await;
+    }
+
+    async fn handle_command(&mut self, target: &SlackTarget, cmd: SlackCommand) {
+        self.prune_stale_waiters();
+        let now = Instant::now();
+        match cmd {
+            SlackCommand::Help => {
+                self.reply(
+                    target,
+                    format!(
+                        "*Hespa* · default: `@{}`\n\n\
+                         `/bots` · `/threads [bot]` · `/thread <title>` · `/main` · `/stop [bot]`\n\
+                         `/model <name|default>` · `/effort <level>` · `/mode <mode>`\n\
+                         `/goal <text> | status|pause|resume|clear|gate add <cmd>|gate clear`\n\
+                         `/loop [interval] <prompt> [--times N|--forever] | status|pause|resume|stop`\n\
+                         `/btw <question>` · `/bg <prompt>` · `/save [md|json|html]`\n\
+                         `/kanban [list|create <title>|dispatch]`\n\
+                         `/memory <query>` · `/status`\n\n\
+                         Prefix with `@bot` to target another bot.",
+                        self.config.default_bot
+                    ),
+                )
+                .await;
+            }
+            SlackCommand::Status => {
+                let text = self.format_status();
+                self.reply(target, text).await;
+            }
+            SlackCommand::Bots => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                self.note_request_target(target);
+                self.pending_bots_cmd.push((now, target.clone()));
+                self.send_ws(ClientFrame::ListBots).await;
+            }
+            SlackCommand::Threads { bot_name } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let bot_target = bot_name.as_deref().unwrap_or(&self.config.default_bot);
+                let Some(bot) = self.find_bot_by_name(bot_target).cloned() else {
+                    self.reply(target, self.unknown_bot_hint(bot_target)).await;
+                    return;
+                };
+                self.note_request_target(target);
+                self.pending_threads_cmd
+                    .entry(bot.id)
+                    .or_default()
+                    .push((now, target.clone()));
+                self.send_ws(ClientFrame::ListSessions { bot_id: bot.id })
+                    .await;
+            }
+            SlackCommand::Thread { title } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let (bot_name, clean_title) = parse_bot_routing(&title, &self.config.default_bot);
+                let clean_title = clean_title.to_owned();
+                if clean_title.is_empty() {
+                    self.reply(target, "Usage: `/thread <title>`").await;
+                    return;
+                }
+                let Some(bot) = self.find_bot_by_name(bot_name).cloned() else {
+                    let hint = self.unknown_bot_hint(bot_name);
+                    self.reply(target, hint).await;
+                    return;
+                };
+                self.note_request_target(target);
+                self.pending_thread_creates
+                    .entry((bot.id, clean_title.clone()))
+                    .or_default()
+                    .push((now, target.clone()));
+                self.send_ws(ClientFrame::CreateThread {
+                    bot_id: bot.id,
+                    title: clean_title,
+                    worktree: false,
+                })
+                .await;
+            }
+            SlackCommand::Main => {
+                let default_name = self.config.default_bot.clone();
+                if let Some(bot) = self.find_bot_by_name(&default_name) {
+                    self.channel_active_thread
+                        .remove(&(target.channel_id.clone(), bot.id));
+                }
+                self.reply(
+                    target,
+                    format!("Switched back to @{default_name} Main session."),
+                )
+                .await;
+            }
+            SlackCommand::Stop { target_bot } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let name = target_bot
+                    .as_deref()
+                    .unwrap_or(&self.config.default_bot)
+                    .to_owned();
+                match self.resolve_target_session(&target.channel_id, &name) {
+                    Ok((bot, session)) => {
+                        self.note_request_target(target);
+                        self.send_ws(ClientFrame::Interrupt {
+                            session_id: session.id,
+                        })
+                        .await;
+                        self.reply(
+                            target,
+                            format!("Sent interrupt to @{} ({}).", bot.name, session.title),
+                        )
+                        .await;
+                    }
+                    Err(msg) => self.reply(target, msg).await,
+                }
+            }
+            SlackCommand::Model { arg } => {
+                self.handle_bot_setting(target, &arg, BotUpdateKind::Model)
+                    .await;
+            }
+            SlackCommand::Effort { arg } => {
+                self.handle_bot_setting(target, &arg, BotUpdateKind::Effort)
+                    .await;
+            }
+            SlackCommand::Mode { arg } => {
+                self.handle_bot_setting(target, &arg, BotUpdateKind::Mode)
+                    .await;
+            }
+            SlackCommand::Memory { query } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let trimmed = query.trim();
+                if trimmed.is_empty() {
+                    self.reply(target, "Usage: `/memory <query>`").await;
+                    return;
+                }
+                let bot_id = self
+                    .find_bot_by_name(&self.config.default_bot)
+                    .map(|b| b.id);
+                self.note_request_target(target);
+                self.pending_memory_recalls
+                    .entry(trimmed.to_owned())
+                    .or_default()
+                    .push((now, target.clone()));
+                self.send_ws(ClientFrame::RecallMemory {
+                    query: trimmed.to_owned(),
+                    bot_id,
+                    as_of: None,
+                    limit: MEMORY_RECALL_LIMIT,
+                })
+                .await;
+            }
+            SlackCommand::Goal { arg } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let (bot_name, rest) = parse_bot_routing(&arg, &self.config.default_bot);
+                let parsed = match parse_goal_arg(rest) {
+                    Ok(p) => p,
+                    Err(usage) => {
+                        self.reply(target, usage).await;
+                        return;
+                    }
+                };
+                match self.resolve_target_session(&target.channel_id, bot_name) {
+                    Ok((_bot, session)) => {
+                        self.note_request_target(target);
+                        self.session_origin_target
+                            .insert(session.id, target.clone());
+                        self.pending_goal_cmds
+                            .entry(session.id)
+                            .or_default()
+                            .push((now, target.clone()));
+                        match parsed {
+                            ParsedGoalCmd::Action(action) => {
+                                self.send_ws(ClientFrame::GoalAction {
+                                    session_id: session.id,
+                                    action,
+                                })
+                                .await;
+                            }
+                            ParsedGoalCmd::Set {
+                                objective,
+                                contract,
+                                max_turns,
+                            } => {
+                                self.send_ws(ClientFrame::SetGoal {
+                                    session_id: session.id,
+                                    objective,
+                                    contract,
+                                    subgoals: Vec::new(),
+                                    quality_gates: Vec::new(),
+                                    max_turns,
+                                })
+                                .await;
+                            }
+                        }
+                    }
+                    Err(msg) => self.reply(target, msg).await,
+                }
+            }
+            SlackCommand::Loop { arg } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let (bot_name, rest) = parse_bot_routing(&arg, &self.config.default_bot);
+                let parsed = match parse_loop_arg(rest) {
+                    Ok(p) => p,
+                    Err(usage) => {
+                        self.reply(target, usage).await;
+                        return;
+                    }
+                };
+                match self.resolve_target_session(&target.channel_id, bot_name) {
+                    Ok((_bot, session)) => {
+                        self.note_request_target(target);
+                        self.session_origin_target
+                            .insert(session.id, target.clone());
+                        self.pending_loop_cmds
+                            .entry(session.id)
+                            .or_default()
+                            .push((now, target.clone()));
+                        match parsed {
+                            ParsedLoopCmd::Action(action) => {
+                                self.send_ws(ClientFrame::LoopAction {
+                                    session_id: session.id,
+                                    action,
+                                })
+                                .await;
+                            }
+                            ParsedLoopCmd::Set {
+                                prompt,
+                                interval_secs,
+                                max_ticks,
+                            } => {
+                                self.send_ws(ClientFrame::SetLoop {
+                                    session_id: session.id,
+                                    prompt,
+                                    interval_secs,
+                                    max_ticks,
+                                })
+                                .await;
+                            }
+                        }
+                    }
+                    Err(msg) => self.reply(target, msg).await,
+                }
+            }
+            SlackCommand::Btw { question } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let (bot_name, rest) = parse_bot_routing(&question, &self.config.default_bot);
+                let rest = rest.to_owned();
+                if rest.is_empty() {
+                    self.reply(target, "Usage: `/btw <question>`").await;
+                    return;
+                }
+                match self.resolve_target_session(&target.channel_id, bot_name) {
+                    Ok((_bot, session)) => {
+                        self.note_request_target(target);
+                        self.pending_btw_cmds
+                            .entry(session.id)
+                            .or_default()
+                            .push((now, target.clone()));
+                        self.send_ws(ClientFrame::AskBtw {
+                            session_id: session.id,
+                            question: rest,
+                        })
+                        .await;
+                    }
+                    Err(msg) => self.reply(target, msg).await,
+                }
+            }
+            SlackCommand::Bg { prompt } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let (bot_name, rest) = parse_bot_routing(&prompt, &self.config.default_bot);
+                let rest = rest.to_owned();
+                if rest.is_empty() {
+                    self.reply(target, "Usage: `/bg [@bot] <prompt>`").await;
+                    return;
+                }
+                let Some(bot) = self.find_bot_by_name(bot_name).cloned() else {
+                    let hint = self.unknown_bot_hint(bot_name);
+                    self.reply(target, hint).await;
+                    return;
+                };
+                self.note_request_target(target);
+                self.pending_bg_starts
+                    .entry(bot.id)
+                    .or_default()
+                    .push((now, target.clone()));
+                self.send_ws(ClientFrame::RunBackground {
+                    bot_id: bot.id,
+                    prompt: rest,
+                    title: None,
+                })
+                .await;
+            }
+            SlackCommand::Kanban { arg } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let parsed = match parse_kanban_arg(&arg) {
+                    Ok(p) => p,
+                    Err(usage) => {
+                        self.reply(target, usage).await;
+                        return;
+                    }
+                };
+                self.note_request_target(target);
+                match parsed {
+                    ParsedKanbanCmd::List { board } => {
+                        self.pending_kanban_list.push((now, target.clone()));
+                        self.send_ws(ClientFrame::ListKanban { board }).await;
+                    }
+                    ParsedKanbanCmd::Create {
+                        target_bot,
+                        title,
+                        body,
+                    } => {
+                        let assignee_bot_id = match target_bot {
+                            Some(ref name) => match self.find_bot_by_name(name) {
+                                Some(b) => Some(b.id),
+                                None => {
+                                    self.reply(target, self.unknown_bot_hint(name)).await;
+                                    return;
+                                }
+                            },
+                            None => self
+                                .find_bot_by_name(&self.config.default_bot)
+                                .map(|b| b.id),
+                        };
+                        self.pending_kanban_create.push((now, target.clone()));
+                        self.send_ws(ClientFrame::CreateKanbanTask {
+                            board: None,
+                            title,
+                            body,
+                            assignee_bot_id,
+                            reviewer_bot_id: None,
+                            workspace_mode: KanbanWorkspaceMode::default(),
+                            parent_ids: Vec::new(),
+                            goal_mode: false,
+                            quality_gate_cmd: None,
+                        })
+                        .await;
+                    }
+                    ParsedKanbanCmd::Dispatch { board } => {
+                        self.send_ws(ClientFrame::DispatchKanban { board }).await;
+                        self.reply(target, "Dispatched ready Kanban tasks.").await;
+                    }
+                }
+            }
+            SlackCommand::Save { arg } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                let (bot_name, fmt_str) = parse_bot_routing(&arg, &self.config.default_bot);
+                let Some(format) = parse_export_format_arg(fmt_str) else {
+                    self.reply(target, SAVE_USAGE).await;
+                    return;
+                };
+                match self.resolve_target_session(&target.channel_id, bot_name) {
+                    Ok((_bot, session)) => {
+                        self.note_request_target(target);
+                        self.pending_exports
+                            .entry(session.id)
+                            .or_default()
+                            .push((now, target.clone()));
+                        self.send_ws(ClientFrame::ExportSession {
+                            session_id: session.id,
+                            format,
+                            redact_secrets: true,
+                        })
+                        .await;
+                    }
+                    Err(msg) => self.reply(target, msg).await,
+                }
+            }
+        }
+    }
+
+    async fn handle_bot_setting(
+        &mut self,
+        target: &SlackTarget,
+        raw_arg: &str,
+        kind: BotUpdateKind,
+    ) {
+        if !self.connected {
+            self.reply(target, "Hespa daemon is currently disconnected.")
+                .await;
+            return;
+        }
+        let (bot_name, value) = parse_bot_routing(raw_arg, &self.config.default_bot);
+        let Some(bot) = self.find_bot_by_name(bot_name).cloned() else {
+            self.reply(target, self.unknown_bot_hint(bot_name)).await;
+            return;
+        };
+
+        let mut spec = UpdateBotSpec::default();
+        match kind {
+            BotUpdateKind::Model => match parse_model_arg(value) {
+                Some(model_opt) => spec.model = Some(model_opt),
+                None => {
+                    self.reply(target, "Usage: `/model [@bot] <name|default>`")
+                        .await;
+                    return;
+                }
+            },
+            BotUpdateKind::Effort => match parse_effort_arg(value) {
+                Some(eff) => spec.effort = Some(eff),
+                None => {
+                    self.reply(
+                        target,
+                        "Usage: `/effort [@bot] <default|low|medium|high|xhigh|max>`",
+                    )
+                    .await;
+                    return;
+                }
+            },
+            BotUpdateKind::Mode => match parse_permission_mode_arg(value) {
+                Some(mode) => spec.permissions = Some(mode),
+                None => {
+                    self.reply(
+                        target,
+                        "Usage: `/mode [@bot] <bypass|acceptEdits|plan|manual>`",
+                    )
+                    .await;
+                    return;
+                }
+            },
+        }
+
+        self.note_request_target(target);
+        self.pending_bot_updates
+            .entry(bot.id)
+            .or_default()
+            .push((Instant::now(), (target.clone(), kind)));
+        self.send_ws(ClientFrame::UpdateBot {
+            bot_id: bot.id,
+            spec,
+        })
+        .await;
+    }
+
+    fn format_bots_list(&self) -> String {
+        if self.bots.is_empty() {
+            return "No bots configured on Hespa daemon.".to_owned();
+        }
+        let mut lines = vec![format!("*Bots* ({}):", self.bots.len())];
+        for b in &self.bots {
+            let marker = if b.name.eq_ignore_ascii_case(&self.config.default_bot) {
+                " (default)"
+            } else {
+                ""
+            };
+            lines.push(format!(
+                "• `@{}`{marker} — {} · model: `{}` · mode: `{:?}`",
+                b.name,
+                b.engine.display_name(),
+                b.model.as_deref().unwrap_or("default"),
+                b.permissions,
+            ));
+        }
+        lines.join("\n")
+    }
+
+    fn format_status(&self) -> String {
+        let mut lines = vec![format!(
+            "*Hespa Slack Bridge* · {}",
+            if self.connected {
+                "connected"
+            } else {
+                "disconnected"
+            }
+        )];
+        if let Some(ref info) = self.daemon_info {
+            let ready: Vec<&str> = info
+                .engines
+                .iter()
+                .filter(|e| e.available)
+                .map(|e| e.engine.display_name())
+                .collect();
+            lines.push(format!(
+                "Daemon: v{} on `{}` · engines: {}",
+                info.daemon_version,
+                info.host_name,
+                if ready.is_empty() {
+                    "none".to_owned()
+                } else {
+                    ready.join(", ")
+                }
+            ));
+            lines.push(format!(
+                "Goals: {} · Loops: {} · Kanban open: {} · Hooks: {}",
+                info.active_goals, info.active_loops, info.kanban_open_count, info.hooks_count
+            ));
+        }
+        lines.push(format!(
+            "Default bot: `@{}` · Bots: {}",
+            self.config.default_bot,
+            self.bots.len()
+        ));
+        lines.join("\n")
+    }
+}
+
+fn format_threads_list(bot_name: &str, sessions: &[Session]) -> String {
+    if sessions.is_empty() {
+        return format!("No sessions for @{bot_name}.");
+    }
+    let mut lines = vec![format!("*Sessions for @{bot_name}* ({}):", sessions.len())];
+    for s in sessions.iter().take(15) {
+        let kind = if s.kind == SessionKind::Main {
+            "main"
+        } else {
+            "thread"
+        };
+        lines.push(format!("• [{kind}] *{}* (`{}`)", s.title, s.id));
+    }
+    lines.join("\n")
+}
+
+// ============================================================================
+// Background Supervisors (Daemon WS, Slack Socket Mode WS, Outbound Sender)
+// ============================================================================
+
+async fn sleep_or_shutdown(delay: Duration, shutdown_rx: &mut watch::Receiver<bool>) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(delay) => *shutdown_rx.borrow(),
+        res = shutdown_rx.changed() => res.is_err() || *shutdown_rx.borrow(),
+    }
+}
+
+fn spawn_ws_supervisor(
+    ws_url: String,
+    auth_token: Option<String>,
+    mut out_rx: mpsc::Receiver<ClientFrame>,
+    ev_tx: mpsc::Sender<WsBridgeEvent>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut backoff_idx = 0usize;
+        loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            match connect_daemon_ws(&ws_url, auth_token.as_deref()).await {
+                Ok((mut ws, _)) => {
+                    backoff_idx = 0;
+                    let hello = ClientFrame::Hello {
+                        protocol_version: PROTOCOL_VERSION,
+                        client_name: "hespa-slack".to_owned(),
+                        client_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    };
+                    if let Ok(txt) = serde_json::to_string(&hello)
+                        && ws.send(Message::Text(txt.into())).await.is_err()
+                    {
+                        continue;
+                    }
+                    let _ = ev_tx.send(WsBridgeEvent::Connected).await;
+                    let mut ping = tokio::time::interval(WS_HEARTBEAT_INTERVAL);
+                    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+                    loop {
+                        tokio::select! {
+                            changed = shutdown_rx.changed() => {
+                                if changed.is_err() || *shutdown_rx.borrow() {
+                                    let _ = ws.close(None).await;
+                                    return;
+                                }
+                            }
+                            _ = ping.tick() => {
+                                if let Ok(txt) = serde_json::to_string(&ClientFrame::Ping)
+                                    && ws.send(Message::Text(txt.into())).await.is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            maybe_out = out_rx.recv() => {
+                                match maybe_out {
+                                    Some(frame) => {
+                                        if let Ok(txt) = serde_json::to_string(&frame)
+                                            && ws.send(Message::Text(txt.into())).await.is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                    None => return,
+                                }
+                            }
+                            maybe_in = ws.next() => {
+                                match maybe_in {
+                                    Some(Ok(Message::Text(txt))) => {
+                                        match serde_json::from_str::<ServerFrame>(txt.as_str()) {
+                                            Ok(frame) => {
+                                                if ev_tx.send(WsBridgeEvent::Frame(Box::new(frame))).await.is_err() {
+                                                    return;
+                                                }
+                                            }
+                                            Err(err) => {
+                                                debug!(error = %err, "ignoring unrecognized ServerFrame in Slack bridge");
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(Message::Ping(payload))) => {
+                                        let _ = ws.send(Message::Pong(payload)).await;
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => break,
+                                    Some(Err(err)) => {
+                                        warn!(error = %err, "daemon WS read error in Slack bridge");
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    let _ = ev_tx.send(WsBridgeEvent::Disconnected).await;
+                }
+                Err(err) => {
+                    warn!(url = %ws_url, error = %err, "Slack bridge failed connecting to Hespa daemon");
+                }
+            }
+            let delay_ms = WS_BACKOFF_MS[backoff_idx.min(WS_BACKOFF_MS.len() - 1)];
+            backoff_idx = (backoff_idx + 1).min(WS_BACKOFF_MS.len() - 1);
+            if sleep_or_shutdown(Duration::from_millis(delay_ms), &mut shutdown_rx).await {
+                break;
+            }
+        }
+    })
+}
+
+fn spawn_slack_socket_mode(
+    api: SlackApi,
+    in_tx: mpsc::Sender<SlackSocketEvent>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut backoff_idx = 0usize;
+        loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            let wss_url = match api.open_socket_connection().await {
+                Ok(url) => url,
+                Err(err) => {
+                    error!(error = %err, "Slack apps.connections.open failed");
+                    let secs = SOCKET_BACKOFF_SECS[backoff_idx.min(SOCKET_BACKOFF_SECS.len() - 1)];
+                    backoff_idx = (backoff_idx + 1).min(SOCKET_BACKOFF_SECS.len() - 1);
+                    if sleep_or_shutdown(Duration::from_secs(secs), &mut shutdown_rx).await {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            match tokio_tungstenite::connect_async(&wss_url).await {
+                Ok((mut ws, _)) => {
+                    info!("connected to Slack Socket Mode WebSocket");
+                    backoff_idx = 0;
+
+                    loop {
+                        tokio::select! {
+                            changed = shutdown_rx.changed() => {
+                                if changed.is_err() || *shutdown_rx.borrow() {
+                                    let _ = ws.close(None).await;
+                                    return;
+                                }
+                            }
+                            maybe_msg = ws.next() => {
+                                match maybe_msg {
+                                    Some(Ok(Message::Text(txt))) => {
+                                        let (envelope_id, event, should_reconnect) = parse_socket_envelope(txt.as_str());
+                                        if let Some(env_id) = envelope_id {
+                                            let ack = build_envelope_ack(&env_id);
+                                            if ws.send(Message::Text(ack.into())).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        if let Some(ev) = event
+                                            && in_tx.send(ev).await.is_err()
+                                        {
+                                            return;
+                                        }
+                                        if should_reconnect {
+                                            info!("Slack Socket Mode requested disconnect; reconnecting cleanly");
+                                            break;
+                                        }
+                                    }
+                                    Some(Ok(Message::Ping(payload))) => {
+                                        let _ = ws.send(Message::Pong(payload)).await;
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => break,
+                                    Some(Err(err)) => {
+                                        warn!(error = %err, "Slack Socket Mode WS error");
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    warn!(error = %err, "Slack Socket Mode WS connect failed");
+                }
+            }
+
+            let secs = SOCKET_BACKOFF_SECS[backoff_idx.min(SOCKET_BACKOFF_SECS.len() - 1)];
+            backoff_idx = (backoff_idx + 1).min(SOCKET_BACKOFF_SECS.len() - 1);
+            if sleep_or_shutdown(Duration::from_secs(secs), &mut shutdown_rx).await {
+                break;
+            }
+        }
+    })
+}
+
+fn spawn_slack_sender(
+    api: SlackApi,
+    data_dir: PathBuf,
+    mut rx: mpsc::Receiver<SlackOutbound>,
+    internal_tx: mpsc::Sender<SlackInternal>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut outbound_queue = OutboundQueue::open(&data_dir, "slack");
+        let mut retry_ticker = tokio::time::interval(OUTBOUND_RETRY_TICK);
+        retry_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+        loop {
+            let job = tokio::select! {
+                maybe_job = rx.recv() => match maybe_job {
+                    Some(j) => j,
+                    None => break,
+                },
+                _ = retry_ticker.tick() => {
+                    let now = now_epoch_secs();
+                    for entry in outbound_queue.due_entries(now) {
+                        match api
+                            .post_message(&entry.target, entry.thread_ts.as_deref(), &entry.text)
+                            .await
+                        {
+                            Ok(_) => outbound_queue.mark_delivered(entry.id),
+                            Err(err) => {
+                                let kept = outbound_queue.mark_failed(entry.id, now_epoch_secs());
+                                warn!(
+                                    channel_id = %entry.target,
+                                    attempts = entry.attempts + 1,
+                                    kept,
+                                    error = %err,
+                                    "Slack queued outbound retry failed"
+                                );
+                            }
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            match job {
+                SlackOutbound::Message {
+                    channel_id,
+                    thread_ts,
+                    text,
+                } => {
+                    if let Err(err) = api
+                        .post_message(&channel_id, thread_ts.as_deref(), &text)
+                        .await
+                    {
+                        warn!(
+                            %channel_id,
+                            error = %err,
+                            "failed to send Slack message; enqueueing for retry"
+                        );
+                        outbound_queue.enqueue(channel_id, thread_ts, text, now_epoch_secs());
+                    }
+                }
+                SlackOutbound::PermissionPrompt {
+                    channel_id,
+                    thread_ts,
+                    request_id,
+                    fallback_text,
+                    blocks,
+                } => {
+                    match api
+                        .post_blocks(&channel_id, thread_ts.as_deref(), &fallback_text, &blocks)
+                        .await
+                    {
+                        Ok(Some(ts)) => {
+                            let _ = internal_tx
+                                .send(SlackInternal::PermissionMessageSent {
+                                    request_id,
+                                    channel_id,
+                                    ts,
+                                    prompt_text: fallback_text,
+                                })
+                                .await;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            warn!(%channel_id, error = %err, "failed to send Slack permission prompt");
+                        }
+                    }
+                }
+                SlackOutbound::UpdateMessage {
+                    channel_id,
+                    ts,
+                    text,
+                    blocks,
+                } => {
+                    if let Err(err) = api.update_message(&channel_id, &ts, &text, &blocks).await {
+                        debug!(%channel_id, %ts, error = %err, "failed to update Slack permission message");
+                    }
+                }
+                SlackOutbound::File {
+                    channel_id,
+                    thread_ts,
+                    filename,
+                    mime_type,
+                    bytes,
+                    caption,
+                } => {
+                    let check = check_upload_size(bytes.len() as u64, SLACK_MAX_UPLOAD_BYTES);
+                    let res = match check {
+                        Ok(()) => {
+                            api.upload_file_bytes(
+                                &channel_id,
+                                thread_ts.as_deref(),
+                                &filename,
+                                &mime_type,
+                                &bytes,
+                                caption.as_deref(),
+                            )
+                            .await
+                        }
+                        Err(reason) => Err(ChannelError::SlackApi {
+                            description: reason,
+                        }),
+                    };
+                    if let Err(err) = res {
+                        warn!(%channel_id, %filename, error = %err, "failed to upload Slack file");
+                        let _ = api
+                            .post_message(
+                                &channel_id,
+                                thread_ts.as_deref(),
+                                &format!("Failed to upload `{filename}`: {err}"),
+                            )
+                            .await;
+                    }
+                }
+                SlackOutbound::Deliverables {
+                    channel_id,
+                    thread_ts,
+                    files,
+                } => {
+                    for file in files {
+                        if let Err(reason) =
+                            check_upload_size(file.size_bytes, SLACK_MAX_UPLOAD_BYTES)
+                        {
+                            let _ = api
+                                .post_message(
+                                    &channel_id,
+                                    thread_ts.as_deref(),
+                                    &format_deliverable_fallback(&file, &reason),
+                                )
+                                .await;
+                            continue;
+                        }
+                        let bytes = match tokio::fs::read(&file.path).await {
+                            Ok(b) => b,
+                            Err(err) => {
+                                let _ = api
+                                    .post_message(
+                                        &channel_id,
+                                        thread_ts.as_deref(),
+                                        &format_deliverable_fallback(&file, &err.to_string()),
+                                    )
+                                    .await;
+                                continue;
+                            }
+                        };
+                        if let Err(err) = api
+                            .upload_file_bytes(
+                                &channel_id,
+                                thread_ts.as_deref(),
+                                &file.filename,
+                                &file.mime_type,
+                                &bytes,
+                                Some(&file.filename),
+                            )
+                            .await
+                        {
+                            warn!(
+                                %channel_id,
+                                filename = %file.filename,
+                                error = %err,
+                                "failed to upload Slack deliverable; sending fallback"
+                            );
+                            let _ = api
+                                .post_message(
+                                    &channel_id,
+                                    thread_ts.as_deref(),
+                                    &format_deliverable_fallback(&file, &err.to_string()),
+                                )
+                                .await;
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+// ============================================================================
+// Unit Tests (Pure, Offline, Deterministic)
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(allowed: Vec<&str>) -> SlackConfig {
+        SlackConfig {
+            bot_token_env: "HESPA_SLACK_BOT_TOKEN".to_owned(),
+            app_token_env: "HESPA_SLACK_APP_TOKEN".to_owned(),
+            allowed_channel_ids: allowed.into_iter().map(str::to_owned).collect(),
+            default_bot: "coder".to_owned(),
+            push_postfach: true,
+        }
+    }
+
+    fn seed_bot() -> (Bot, Session) {
+        let bot_id = Uuid::new_v4();
+        let sid = Uuid::new_v4();
+        let bot: Bot = serde_json::from_value(json!({
+            "id": bot_id,
+            "name": "coder",
+            "engine": "claude_code",
+            "model": null,
+            "effort": "default",
+            "auth_mode": { "kind": "subscription" },
+            "workspace_path": "/tmp/ws",
+            "persona": "",
+            "permissions": "manual",
+            "created_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("bot json");
+        let session: Session = serde_json::from_value(json!({
+            "id": sid,
+            "bot_id": bot_id,
+            "kind": "main",
+            "engine_session_id": Uuid::new_v4(),
+            "title": "Main",
+            "status": "idle",
+            "parent_id": null,
+            "worktree_path": null,
+            "unread_count": 0,
+            "last_seq": 0,
+            "created_at": "2026-12-06T00:00:00Z",
+            "updated_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("session json");
+        (bot, session)
+    }
+
+    #[test]
+    fn strip_slack_mentions_and_route_bots() {
+        assert_eq!(
+            strip_slack_mentions("<@U12345> @reviewer check PR"),
+            "@reviewer check PR"
+        );
+        assert_eq!(strip_slack_mentions("<@U12345>: /bots"), "/bots");
+        assert_eq!(
+            parse_bot_routing("<@U12345> @reviewer audit auth", "coder"),
+            ("reviewer", "audit auth")
+        );
+        assert_eq!(
+            parse_bot_routing("<@U12345> run tests", "coder"),
+            ("coder", "run tests")
+        );
+        assert_eq!(
+            parse_command("<@U12345> /goal status"),
+            Some(SlackCommand::Goal {
+                arg: "status".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn parse_socket_envelopes_for_events_interactive_and_disconnect() {
+        let events_json = json!({
+            "envelope_id": "env-1",
+            "type": "events_api",
+            "payload": {
+                "event": {
+                    "type": "app_mention",
+                    "channel": "C123",
+                    "user": "U42",
+                    "text": "<@UBOT> run cargo test",
+                    "ts": "1700000000.000100"
+                }
+            }
+        })
+        .to_string();
+        let (env_id, ev, reconnect) = parse_socket_envelope(&events_json);
+        assert_eq!(env_id.as_deref(), Some("env-1"));
+        assert!(!reconnect);
+        assert!(matches!(
+            ev,
+            Some(SlackSocketEvent::Message(ref m))
+                if m.channel_id == "C123" && m.ts == "1700000000.000100"
+        ));
+        assert_eq!(build_envelope_ack("env-1"), r#"{"envelope_id":"env-1"}"#);
+
+        // Bot messages are ignored to avoid loops.
+        let bot_echo = json!({
+            "envelope_id": "env-2",
+            "type": "events_api",
+            "payload": {
+                "event": {
+                    "type": "message",
+                    "channel": "C123",
+                    "bot_id": "B999",
+                    "text": "my own reply",
+                    "ts": "1700000001.000100"
+                }
+            }
+        })
+        .to_string();
+        let (env_id2, ev2, _) = parse_socket_envelope(&bot_echo);
+        assert_eq!(env_id2.as_deref(), Some("env-2"));
+        assert!(ev2.is_none());
+
+        // Interactive block_actions envelope.
+        let sid = Uuid::new_v4();
+        let val = encode_perm_value(SlackPermAction::Once, sid, "req-7");
+        let interactive_json = json!({
+            "envelope_id": "env-3",
+            "type": "interactive",
+            "payload": {
+                "type": "block_actions",
+                "channel": { "id": "C123" },
+                "user": { "id": "U42" },
+                "message": { "ts": "1700000002.000200", "text": "Permission requested: bash" },
+                "actions": [
+                    { "action_id": "hespa_perm_once", "value": val }
+                ]
+            }
+        })
+        .to_string();
+        let (env_id3, ev3, _) = parse_socket_envelope(&interactive_json);
+        assert_eq!(env_id3.as_deref(), Some("env-3"));
+        assert!(matches!(
+            ev3,
+            Some(SlackSocketEvent::BlockAction(ref a))
+                if a.channel_id == "C123" && a.message_ts.as_deref() == Some("1700000002.000200")
+        ));
+
+        // Disconnect envelope triggers clean reconnect.
+        let disc = json!({ "type": "disconnect", "reason": "refresh_requested" }).to_string();
+        let (_, _, should_reconnect) = parse_socket_envelope(&disc);
+        assert!(should_reconnect);
+    }
+
+    #[test]
+    fn permission_blocks_encode_and_decode_roundtrip() {
+        let sid = Uuid::new_v4();
+        let blocks = build_permission_blocks("Allow bash?", sid, "perm:42:x");
+        let elements = blocks[1]["elements"].as_array().expect("elements");
+        assert_eq!(elements.len(), 3);
+        let once_val = elements[0]["value"].as_str().expect("once value");
+        let decoded = decode_perm_value(once_val).expect("decode");
+        assert_eq!(decoded.action, SlackPermAction::Once);
+        assert_eq!(decoded.session_id, sid);
+        assert_eq!(decoded.request_id, "perm:42:x");
+    }
+
+    #[tokio::test]
+    async fn slack_permission_click_responds_and_clears_buttons() {
+        let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
+        let (slack_out_tx, mut slack_out_rx) = mpsc::channel(16);
+        let mut state = SlackBridgeState::new(test_config(vec!["C123"]), ws_out_tx, slack_out_tx);
+        state.connected = true;
+        let (bot, session) = seed_bot();
+        let sid = session.id;
+        state
+            .handle_server_frame(ServerFrame::BotCreated {
+                bot,
+                main_session: session,
+            })
+            .await;
+        state.bots_loaded = true;
+
+        // User sends message in channel C123 -> threaded reply target.
+        state
+            .handle_slack_message(SlackInboundMessage {
+                channel_id: "C123".to_owned(),
+                channel_type: Some("channel".to_owned()),
+                user_id: "U1".to_owned(),
+                text: "<@UBOT> run cargo test".to_owned(),
+                ts: "1700.001".to_owned(),
+                thread_ts: None,
+            })
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::Subscribe { session_id, .. }) if session_id == sid
+        ));
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::SendMessage { session_id, ref text, .. })
+                if session_id == sid && text == "run cargo test"
+        ));
+
+        // PermissionRequest emits Block Kit prompt in the thread.
+        let perm_ev: SessionEvent = serde_json::from_value(json!({
+            "session_id": sid,
+            "seq": 2,
+            "ts": "2026-12-06T00:00:01Z",
+            "payload": {
+                "kind": "permission_request",
+                "request_id": "req-9",
+                "tool_name": "Bash",
+                "tool_use_id": "tu-1",
+                "description": "Run cargo test",
+                "input": { "command": "cargo test" }
+            }
+        }))
+        .expect("perm event json");
+        state
+            .handle_server_frame(ServerFrame::Event { event: perm_ev })
+            .await;
+        assert!(matches!(
+            slack_out_rx.try_recv().ok(),
+            Some(SlackOutbound::PermissionPrompt {
+                ref channel_id,
+                ref thread_ts,
+                ref request_id,
+                ..
+            }) if channel_id == "C123"
+                && thread_ts.as_deref() == Some("1700.001")
+                && request_id == "req-9"
+        ));
+
+        // User clicks Allow Once button -> RespondPermission + UpdateMessage clearing buttons!
+        state
+            .handle_block_action(SlackBlockAction {
+                channel_id: "C123".to_owned(),
+                message_ts: Some("1700.002".to_owned()),
+                message_text: Some("Permission requested: Bash".to_owned()),
+                user_id: "U1".to_owned(),
+                action_id: "hespa_perm_once".to_owned(),
+                value: encode_perm_value(SlackPermAction::Once, sid, "req-9"),
+            })
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::RespondPermission {
+                session_id,
+                ref request_id,
+                behavior: PermissionBehavior::AllowOnce,
+            }) if session_id == sid && request_id == "req-9"
+        ));
+        assert!(matches!(
+            slack_out_rx.try_recv().ok(),
+            Some(SlackOutbound::UpdateMessage {
+                ref channel_id,
+                ref ts,
+                ref blocks,
+                ..
+            }) if channel_id == "C123"
+                && ts == "1700.002"
+                && blocks.as_array().is_some_and(|arr| arr.len() == 1 && arr[0]["type"] == "section")
+        ));
+    }
+
+    #[tokio::test]
+    async fn slack_dm_pairing_fail_closed_and_live_allowlist() {
+        let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
+        let (slack_out_tx, mut slack_out_rx) = mpsc::channel(16);
+        let mut state = SlackBridgeState::new(test_config(vec![]), ws_out_tx, slack_out_tx);
+        state.connected = true;
+        let (bot, session) = seed_bot();
+        let sid = session.id;
+        state
+            .handle_server_frame(ServerFrame::BotCreated {
+                bot,
+                main_session: session,
+            })
+            .await;
+        state.bots_loaded = true;
+
+        let dm = SlackInboundMessage {
+            channel_id: "D999".to_owned(),
+            channel_type: Some("im".to_owned()),
+            user_id: "U77".to_owned(),
+            text: "hi there".to_owned(),
+            ts: "1700.010".to_owned(),
+            thread_ts: None,
+        };
+
+        state.handle_slack_message(dm.clone()).await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::CreatePairingCode {
+                channel: ChannelKind::Slack,
+                ref external_id,
+                ..
+            }) if external_id == "D999"
+        ));
+        assert!(ws_out_rx.try_recv().is_err());
+
+        let code_entry: hespa_proto::ChannelPairingCode = serde_json::from_value(json!({
+            "code": "SLK45678",
+            "channel": "slack",
+            "external_id": "D999",
+            "display_name": "slack:U77",
+            "created_at": "2026-12-06T00:00:00Z",
+            "expires_at": "2026-12-06T01:00:00Z"
+        }))
+        .expect("pairing code json");
+        state
+            .handle_server_frame(ServerFrame::PairingCodes {
+                codes: vec![code_entry],
+            })
+            .await;
+        assert!(matches!(
+            slack_out_rx.try_recv().ok(),
+            Some(SlackOutbound::Message { ref channel_id, ref text, .. })
+                if channel_id == "D999" && text.contains("hespa pairing approve slack SLK45678")
+        ));
+
+        state
+            .handle_server_frame(ServerFrame::PairingResolved {
+                code: "SLK45678".to_owned(),
+                approved: true,
+                channel: ChannelKind::Slack,
+                external_id: "D999".to_owned(),
+            })
+            .await;
+        assert!(state.config.allowed_channel_ids.iter().any(|c| c == "D999"));
+        let _ = slack_out_rx.try_recv();
+
+        state.handle_slack_message(dm).await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::Subscribe { session_id, .. }) if session_id == sid
+        ));
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::SendMessage { session_id, ref text, .. })
+                if session_id == sid && text == "hi there"
+        ));
+    }
+
+    #[tokio::test]
+    async fn slack_api_retries_http_429_with_retry_after() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock slack server");
+        let addr = listener.local_addr().expect("addr");
+
+        let server = tokio::spawn(async move {
+            for attempt in 0..2usize {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = if attempt == 0 {
+                    let body = r#"{"ok":false,"error":"ratelimited"}"#;
+                    format!(
+                        "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0.05\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    let body = r#"{"ok":true,"ts":"1700.999"}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+        });
+
+        let api = SlackApi::with_base_url(
+            SlackToken("xoxb-test".to_owned()),
+            SlackToken("xapp-test".to_owned()),
+            format!("http://{addr}"),
+        )
+        .expect("api");
+        let ts = api
+            .post_message("C123", None, "hello slack")
+            .await
+            .expect("should succeed after 429 retry");
+        assert_eq!(ts.as_deref(), Some("1700.999"));
+        server.await.expect("server");
+    }
+
+    #[tokio::test]
+    async fn slack_formats_antigravity_bot_and_engine_availability() {
+        let (ws_out_tx, _ws_out_rx) = mpsc::channel(16);
+        let (slack_out_tx, _slack_out_rx) = mpsc::channel(16);
+        let mut state = SlackBridgeState::new(test_config(vec!["C123"]), ws_out_tx, slack_out_tx);
+        state.connected = true;
+
+        let bot_id = Uuid::new_v4();
+        let bot: Bot = serde_json::from_value(json!({
+            "id": bot_id,
+            "name": "scout",
+            "engine": "antigravity",
+            "model": null,
+            "effort": "default",
+            "auth_mode": { "kind": "subscription" },
+            "workspace_path": "/tmp/ws",
+            "persona": "",
+            "permissions": "manual",
+            "created_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("antigravity bot json");
+        let session: Session = serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "bot_id": bot_id,
+            "kind": "main",
+            "engine_session_id": Uuid::new_v4(),
+            "title": "Main",
+            "status": "idle",
+            "parent_id": null,
+            "worktree_path": null,
+            "unread_count": 0,
+            "last_seq": 0,
+            "created_at": "2026-12-06T00:00:00Z",
+            "updated_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("session json");
+
+        state
+            .handle_server_frame(ServerFrame::HelloAck {
+                protocol_version: hespa_proto::PROTOCOL_VERSION,
+                min_protocol_version: 1,
+                daemon_version: "0.4.0".to_owned(),
+                claude_version: None,
+                host_name: "devbox".to_owned(),
+                engines: vec![EngineAvailability {
+                    engine: hespa_proto::EngineKind::Antigravity,
+                    available: true,
+                    version: Some("1.5.25".to_owned()),
+                    logged_in: true,
+                    models: Vec::new(),
+                }],
+                active_goals: Vec::new(),
+                active_loops: Vec::new(),
+                kanban_open_count: 0,
+                hooks_count: 0,
+            })
+            .await;
+        state
+            .handle_server_frame(ServerFrame::BotCreated {
+                bot,
+                main_session: session,
+            })
+            .await;
+
+        assert!(state.format_bots_list().contains("Antigravity CLI"));
+        assert!(state.format_status().contains("Antigravity CLI"));
+    }
+}

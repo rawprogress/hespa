@@ -1,0 +1,132 @@
+# Security Policy
+
+## Trust Model
+
+Hespa follows an **honest single-operator trust model**:
+
+- **Single trusted operator:** Hespa is designed for one operator running bots across their own workstation(s), servers, and private Tailscale network (Tailnet). It is **not** a multi-tenant sandbox for untrusted users.
+- **OS user boundary, not regex theater:** Hespa avoids fragile command-string regex filters as a pretend security boundary. Because Hespa runs Claude Code, Codex CLI, and Gemini CLI completely untouched, in-session tool execution is governed by:
+  1. The OS user account and filesystem permissions under which the daemon runs.
+  2. Each CLI's native permission modes (`manual`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) and native hooks.
+  3. Interactive `can_use_tool` prompts surfaced directly in the TUI, Web PWA, CLI, Editor ACP (`hespa acp`), and Telegram/Discord/Slack bridges (`--permission-prompt-tool stdio`), plus optional fail-closed `tool_pre` shell hooks.
+  4. Optional per-bot **fail-closed Docker/Podman container sandboxing** (`--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 256`, `--memory 4g`, and optional `--network none`).
+
+When connecting external event sources (webhooks, GitHub events, Telegram/Discord/Slack bridges) or working with untrusted repositories, use restricted permission modes (`manual` or `acceptEdits`) and container sandboxing (`hespa bot sandbox <bot> docker --network-none`).
+
+---
+
+## Operational Security Controls
+
+### 1. Never Run the Daemon as `root`
+
+Always run `hespa daemon` as a normal, unprivileged OS user:
+
+- Claude Code itself refuses `bypassPermissions` when executed as `root`.
+- Running as an unprivileged user ensures OS permissions remain a real containment boundary for every bot workspace.
+
+### 2. Daemon Auth Token, OpenAI `/v1/*` API, Mesh Auth & CSWSH `Origin` Protection
+
+Even when bound to loopback, browser-based Cross-Site WebSocket Hijacking (CSWSH) and DNS rebinding attacks are actively mitigated:
+
+- **256-bit `0o600` daemon auth token:** On startup, the daemon ensures a cryptographically random 256-bit hex auth token exists at `<data_dir>/auth.token` with `0o600` permissions (overridable via `HESPA_AUTH_TOKEN`). CLI clients, channel bridges, Editor ACP, OpenAI `/v1/*` clients, and Tailscale mesh peers (`hespa host auth <host> --token-env <VAR>`) present this token via `Authorization: Bearer <token>` (or `?token=` / `Cookie: hespa_session=<token>` for browser endpoints).
+- **Strict `Origin` validation:** On `/ws`, `/mcp`, and `/v1/*`, whenever an HTTP `Origin` header is present, the daemon rejects any cross-origin request whose host/port does not match loopback or the request's `Host` header.
+- **Authenticated non-loopback access:** Non-loopback peers and cross-site requests must present a valid daemon auth token on `/ws`, `/v1/*`, and `/deliverables/{id}`.
+
+### 2b. Fail-Closed Container Sandbox (`docker` / `podman`)
+
+Per-bot container sandboxing (`hespa bot sandbox <bot> docker|podman [--network-none]`) wraps official CLI execution in an ephemeral container with hardened Linux isolation:
+
+- **Strict fail-closed behavior:** If `docker` or `podman` is missing from `PATH` or cannot launch, Hespa returns an explicit `EngineError::Spawn` error and **never** silently falls back to host execution.
+- **Hardened container runtime flags:** `--rm -i --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 4g`, binding only the bot workspace (`-v <workspace>:<workspace> -w <workspace>`) and read-only `:ro` MCP config if needed.
+- **Scoped env forwarding:** Passes only explicit `-e KEY` environment names (never raw secret values on argv, never leaking the full host environment), plus optional `--network none` for zero-egress execution.
+
+### 3. Loopback Harness-MCP Isolation (`/mcp`) & Untrusted-Turn Privilege Dropping
+
+Each spawned session connects back to the Hespa daemon's loopback MCP server (`POST /mcp`) using an ephemeral config file:
+
+- **Per-session random Bearer token:** Every session receives a unique random Bearer token (`hsp_...`) written to an ephemeral `0o600`-permissioned MCP config file and mapped in memory to its `(bot_id, session_id)`. Requests without a valid token receive `401 Unauthorized`, and tokens are revoked when the session terminates.
+- **Proxy bypass (`NO_PROXY` isolation):** Hespa appends `127.0.0.1,localhost,::1` to both `NO_PROXY` and `no_proxy` in every spawned subprocess so loopback MCP traffic and per-session Bearer tokens are never routed through system or corporate HTTP proxies.
+- **Bot ownership & non-escalation:** MCP mutating tools (`schedule_delete`, `memory_invalidate`, `kanban_complete`, `kanban_block`) enforce bot ownership; `bot_create` inherits the caller's `PermissionMode` (or defaults to `manual`, never silently escalating to `bypassPermissions`); `memory_remember` rejects LLM self-promotion to `Confirmed`.
+- **Untrusted-turn privilege blocking:** While a session handles an untrusted webhook or GitHub event turn, the daemon blocks state-mutating and lateral-movement MCP calls (`memory_remember`, `memory_invalidate`, `bot_create`, `schedule_create`, `kanban_create`, `bot_message`, `remote_bot_message`, `playbook_contribute`, `skill_propose`, `job_scratch_write`).
+- **Supply-chain-safe portable skills:** `hespa library install` validates remote HTTPS/Git URLs against SSRF ranges and verifies optional SHA-256 / Git commit pins; agent-authored skills via `skill_propose` are created `archived: true` and routed to the human Inbox so untrusted or unreviewed skills never auto-activate.
+- **Bot-to-bot wakeup budgets:** `bot_message` enforces a rolling rate limit (5 messages per 10 minutes per sender) to prevent infinite bot-to-bot loops.
+
+### 4. Inbound Webhooks (`POST /hooks/{job_id}` & `POST /hooks/github`)
+
+- **Per-job Bearer authentication (`POST /hooks/{job_id}`):** Every webhook job generates a random `webhook_secret`. Requests must present `Authorization: Bearer <webhook_secret>`.
+- **Fail-closed GitHub webhook (`POST /hooks/github`):** Requires a non-empty `HESPA_GITHUB_WEBHOOK_SECRET` and valid `X-Hub-Signature-256` HMAC-SHA256 verification. When the secret is unset, `/hooks/github` fails closed (`503`/`401`). All dispatched GitHub turns are marked untrusted.
+- **Untrusted payload tagging:** Inbound webhook bodies are wrapped and explicitly tagged as untrusted external input before delivery to a session.
+- **Network exposure:** Bind the daemon to `127.0.0.1` for local use or to your private Tailscale interface for multi-host access. Never expose `/ws`, `/`, `/deliverables/*`, or `/hooks/*` directly to the public internet without an authenticating TLS reverse proxy.
+
+### 5. Inline `@`-ContextRef Containment & Sensitive-Path Blocklist
+
+Inline context expansion (`@file:path[:start-end]`, `@folder:path`, `@diff`, `@staged`, `@git:N`) enforces strict local boundaries before injecting anything into a prompt:
+
+- **Workspace-root containment:** Every resolved path is canonicalized and verified to stay inside the active session's workspace or Git worktree root. Relative `..` traversals and symlinks escaping the workspace are rejected.
+- **Sensitive-path blocklist:** Expansion refuses sensitive locations and credential files including `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.claude`, `.codex`, `.gemini`, `.config/hespa`, `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519`, `credentials.json`, `auth.json`, `oauth_creds.json`, `.npmrc`, `.netrc`, `.zshrc`, and `.bashrc`.
+- **Payload bounds:** Binary files containing null bytes are rejected; folder listings cap at 200 entries, `@git:N` caps at 10 commits, and total expanded context is capped at 128 KiB.
+
+### 6. Event-Hooks & Signed Outbound Webhooks
+
+- **Fail-closed `tool_pre` Shell hooks:** Shell hooks receive event JSON on stdin under a bounded timeout (writing stdin concurrently to avoid pipe deadlocks). For `tool_pre`, a non-zero exit code, timeout, DB error, or stdout JSON `{"block": true, "reason": "..."}` fails closed and rejects the tool execution request before it runs.
+- **HMAC-SHA256 outbound webhooks (`X-Hespa-Signature-256`):** Outbound webhook hooks dispatch asynchronously and optionally compute an HMAC-SHA256 signature (`sha256=<hex>`) in `X-Hespa-Signature-256` using a signing secret read strictly from the configured `secret_env` environment variable. Raw secrets are never stored in `config.toml` or SQLite.
+
+### 7. Playbook Network & Ingestion Guards
+
+- **SSRF protection:** External Playbook HTTP/media URL fetches reject private, loopback, link-local, and cloud metadata IP ranges (`127.0.0.0/8`, `::1`, `169.254.0.0/16`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`, `fe80::/10`).
+- **Response byte caps:** Playbook downloads enforce hard streaming size caps to prevent memory exhaustion.
+
+### 8. Transcript Export (`/save`) Secret Redaction
+
+Session exports (`hespa export`, TUI/Web/channel `/save`) enable `redact_secrets: true` by default across Markdown, JSON, and HTML outputs:
+
+- Common credential patterns (`sk-ant-`, `sk-`, `ghp_`, `github_pat_`, `xoxb-`, `AIza`, `AKIA`, `Bearer ` tokens, and Telegram/Discord tokens) are replaced with redacted placeholders before writing or downloading, and the exact `redacted_count` is reported back to the caller.
+
+### 9. Deliverable Mode Workspace Jail (`GET /deliverables/{id}`)
+
+- **Workspace-jailed registration & UUID-only serving:** Deliverable auto-detection canonicalizes every candidate path and requires `canonical.starts_with(&canon_workspace)` so files outside the bot's workspace or worktree can never be registered or served. `GET /deliverables/{id}` serves only registered UUIDs and requires auth for non-loopback/cross-site requests.
+- **Allowlisted extensions & sandbox headers:** Auto-detection ignores fenced code blocks and inline backticks, allows only safe deliverable formats, excludes source code and sensitive paths, and serves responses with `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, and `Content-Disposition: attachment` for non-raster/SVG files.
+
+### 10. Chat Bridges (Telegram, Discord & Slack Socket Mode), DM Pairing & `secret_cmd`
+
+All `hespa-channels` bridges connect to the local daemon over `/ws` (passing `Authorization: Bearer` when `<data_dir>/auth.token` or `HESPA_AUTH_TOKEN` is set) with defense-in-depth defaults:
+
+- **Strict fail-closed allowlists & DM pairing:** Telegram enforces `allowed_chat_ids` and Discord/Slack enforce `allowed_channel_ids`. Unauthorized group/guild channels are rejected silently; unauthorized DMs emit a rate-limited 8-char 1-hour TTL pairing code (`hespa pairing approve <channel> <CODE>`) and remain strictly fail-closed until explicitly approved by the operator.
+- **Environment-variable & external secret helper isolation (`secret_cmd`):** Bot/app tokens are never stored in `~/.config/hespa/config.toml`; config files store only an env var name or `secret:<ref>` pointer hydrated at startup via `secret_cmd` (`op`, `bws`, `pass`). `secret_cmd` is executed directly via argv (never `sh -c`), preventing shell metacharacter injection via secret references.
+- **Token redaction:** In-memory token wrappers redact their contents as `[REDACTED]` in `Debug` implementations so bot/app credentials are never leaked into logs or errors.
+- **Config backup ring:** Every `config.toml` write maintains a 5-file rolling backup (`config.toml.bak.1..5`) plus `config.toml.last-good`.
+
+### 11. Push Notifications (`ntfy` & Native Desktop)
+
+- **`ntfy` token env isolation:** Bearer tokens for authenticated/self-hosted `ntfy` endpoints are read exclusively from `notifications.ntfy_token_env` and are never written to `config.toml`.
+- **Header & script sanitization:** HTTP header values passed to `ntfy` strip `\r`, `\n`, and control characters. Native macOS AppleScript notifications escape quotes, backslashes, and control characters before invoking `osascript`.
+
+### 12. Environment Scrubbing & Subprocess Hygiene
+
+Every engine subprocess spawned by `hespa-engine` undergoes strict environment hygiene:
+
+- `DISABLE_AUTOUPDATER=1` is always set so pinned CLI versions cannot self-update underneath the daemon.
+- `CLAUDE_CODE_SIMPLE` is always removed.
+- **Subscription mode (`AuthMode::Subscription`):** `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` are explicitly stripped from the child process environment.
+- **API Key & Custom Endpoint modes:** Only the explicitly configured environment variable and optional base URL are passed through; missing variables fail fast instead of falling back silently.
+- **Model verification:** If a bot specifies an explicit `model`, any mismatch reported by Claude Code in `system/init` is emitted as an error rather than silently accepted.
+
+### 13. Zero Telemetry, Zero Credential Extraction & Database Isolation
+
+- **Zero telemetry:** Hespa sends no usage analytics, crash reports, remote catalogs, or background update checks.
+- **Zero keychain or token extraction:** Hespa never reads `~/.claude` auth files, never queries OS keychains, and never proxies or spoofs OAuth tokens.
+- **No global config bleed:** Claude Code is launched with `--setting-sources project,local` so personal global `~/.claude` settings, plugins, and MCP servers do not leak unexpectedly into isolated bot workspaces.
+- **Approval-gated shared memory (`shared/USER.md`):** Bots can read `shared/USER.md` via native `@` import, but cannot write to it directly. Changes must be submitted via `user_core_propose` and explicitly approved by the operator (`hespa inbox approve <id>` or TUI/Web Inbox).
+- **Single-owner SQLite stores:** Both `hespa.db` and `memory.db` run in `WAL` mode with `PRAGMA synchronous = FULL`, guarded by an exclusive OS file lock (`daemon.lock`), with WAL-checkpointed pre-migration backups and a live audit trail.
+
+---
+
+## Reporting a Vulnerability
+
+If you discover a security vulnerability in Hespa:
+
+1. **Do not open a public GitHub issue.**
+2. Report it privately via **GitHub Security Advisories** ("Report a vulnerability") on the `rawprogress/hespa` repository.
+3. Include a clear description of the issue, reproduction steps, affected version/commit, and any suggested mitigation.
+
+We aim to acknowledge reports within 72 hours and coordinate a fix and disclosure timeline with the reporter.

@@ -1,0 +1,2078 @@
+//! Hespa v0.4 — single binary containing the multi-engine daemon (Claude Code,
+//! Codex CLI, Gemini CLI, Antigravity CLI), bi-temporal ACT-R cognitive memory, Ralph-loop goals
+//! & recurring session loops, multi-agent Kanban board, event-hooks & outbound
+//! webhooks, War-Rooms, live audit trail, embedded Tailscale Web PWA, Telegram
+//! & Discord bridges, Ratatui TUI, OS service installer, and CLI commands.
+
+mod acp;
+mod client;
+mod commands;
+mod commands_evo;
+mod commands_v04;
+mod config;
+mod daemon_ctl;
+mod ops;
+mod service;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
+
+use crate::commands::{
+    BotAction, HostAction, InboxAction, JobAction, KnowledgeAction, LibraryAction, MemoryAction,
+    RoomAction, SessionAction,
+};
+use crate::commands_evo::EvolveAction;
+use crate::commands_v04::{
+    CliExportFormat, CliHandoffTarget, GoalActionCmd, HookActionCmd, KanbanAction, LoopActionCmd,
+    PlaybookAction,
+};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "hespa",
+    version,
+    about = "Open-source Rust agent harness around untouched Claude Code, Codex, Gemini, and Antigravity CLIs"
+)]
+struct Cli {
+    /// Override Hespa data directory (defaults to OS data dir).
+    #[arg(long, global = true, env = "HESPA_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+
+    /// Path to the official `claude` binary.
+    #[arg(long, global = true, env = "HESPA_CLAUDE_BIN")]
+    claude_bin: Option<String>,
+
+    /// Path to the official `codex` binary.
+    #[arg(long, global = true, env = "HESPA_CODEX_BIN")]
+    codex_bin: Option<String>,
+
+    /// Path to the official `gemini` binary.
+    #[arg(long, global = true, env = "HESPA_GEMINI_BIN")]
+    gemini_bin: Option<String>,
+
+    /// Path to the optional Antigravity `agy` binary.
+    #[arg(long, global = true, env = "HESPA_AGY_BIN")]
+    agy_bin: Option<String>,
+
+    /// Theme for the TUI (`neutral`, `light`, or path to a TOML file).
+    #[arg(long, global = true, env = "HESPA_THEME")]
+    theme: Option<String>,
+
+    /// Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`).
+    #[arg(long, global = true, env = "HESPA_URL")]
+    url: Option<String>,
+
+    /// Emit machine-readable JSON output where supported.
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// Run TUI offline with sample bots, worktrees, tool diffs, and Inbox items (bare `hespa`).
+    #[arg(long)]
+    demo: bool,
+
+    /// Skip the animated HESPA startup intro sequence (bare `hespa`).
+    #[arg(long, env = "HESPA_NO_INTRO")]
+    no_intro: bool,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Manage or run the single-owner Hespa daemon (SQLite + Multi-Engine + WebSocket + MCP + Web PWA).
+    Daemon {
+        #[arg(long, env = "HESPA_BIND")]
+        bind: Option<SocketAddr>,
+
+        /// Optional pinned Claude Code version prefix (e.g. "2.1.336").
+        #[arg(long, env = "HESPA_PIN_CLAUDE")]
+        pin_claude: Option<String>,
+
+        #[command(subcommand)]
+        action: Option<DaemonAction>,
+    },
+
+    /// Install or remove Hespa as a 24/7 OS background service (`launchd` on macOS, `systemd` on Linux).
+    Service {
+        #[arg(long, env = "HESPA_BIND")]
+        bind: Option<SocketAddr>,
+
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+
+    /// Launch the Ratatui TUI client (auto-starts local daemon unless `--demo` or remote `--url`).
+    Tui {
+        /// Run offline with sample bots, worktrees, tool diffs, and Inbox items.
+        #[arg(long)]
+        demo: bool,
+
+        /// Skip the animated HESPA startup intro sequence.
+        #[arg(long, env = "HESPA_NO_INTRO")]
+        no_intro: bool,
+    },
+
+    /// Manage bots through the running daemon.
+    Bot {
+        #[command(subcommand)]
+        action: BotAction,
+    },
+
+    /// Discover and manage bot sessions (list, create threads, fork, interrupt).
+    Session {
+        #[command(subcommand)]
+        action: SessionAction,
+    },
+
+    /// Send a message (and optional files/images) to a bot's Main session (or `--session`) and stream stdout.
+    Send {
+        /// Bot name or UUID.
+        bot: String,
+
+        /// Message text to send.
+        message: String,
+
+        /// Optional image or file paths to attach (repeatable).
+        #[arg(long = "image", short = 'i', visible_alias = "attach")]
+        images: Vec<PathBuf>,
+
+        /// Target a specific session UUID instead of the bot's Main session.
+        #[arg(long)]
+        session: Option<Uuid>,
+
+        /// Automatically approve interactive tool permission requests during this turn.
+        #[arg(long)]
+        auto_approve: bool,
+    },
+
+    /// Full-text search across persisted session history (SQLite FTS5).
+    Search {
+        query: String,
+
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+
+    /// Manage proactive routines, schedules, zero-token pre-checks, heartbeats, webhooks, and file watchers.
+    #[command(visible_alias = "routine")]
+    Job {
+        #[command(subcommand)]
+        action: JobAction,
+    },
+
+    /// View and manage Inbox digests and pending `shared/USER.md` proposals.
+    Inbox {
+        #[arg(long)]
+        unread: bool,
+
+        #[command(subcommand)]
+        action: Option<InboxAction>,
+    },
+
+    /// Manage shared Markdown knowledge notes (`shared/KNOWLEDGE/`).
+    Knowledge {
+        #[command(subcommand)]
+        action: KnowledgeAction,
+    },
+
+    /// Inspect and query bi-temporal ACT-R cognitive memory.
+    Memory {
+        #[command(subcommand)]
+        action: MemoryAction,
+    },
+
+    /// Manage multi-bot War-Rooms.
+    Room {
+        #[command(subcommand)]
+        action: RoomAction,
+    },
+
+    /// Manage multi-agent Kanban boards and autonomous task dispatch.
+    Kanban {
+        #[command(subcommand)]
+        action: KanbanAction,
+    },
+
+    /// Manage multi-media domain AI Playbooks (ingest, chapter FTS5 search, synthesize, consult).
+    Playbook {
+        #[command(subcommand)]
+        action: PlaybookAction,
+    },
+
+    /// Recursive Self-Improvement (Layer A: ACE/GEPA skills & friction + Layer B: DGM/HGM code archive).
+    Evolve {
+        #[command(subcommand)]
+        action: EvolveAction,
+    },
+
+    /// Break a high-level feature spec into a parallel Kanban DAG via an Architect bot.
+    Epic {
+        /// Architect bot name or UUID that decomposes the epic into Kanban tasks.
+        #[arg(long)]
+        bot: String,
+
+        /// High-level feature specification or architectural brief.
+        spec: String,
+
+        /// Default coder bot name or UUID for generated tasks.
+        #[arg(long)]
+        coder: Option<String>,
+
+        /// Optional cross-engine reviewer bot name or UUID for generated tasks.
+        #[arg(long)]
+        reviewer: Option<String>,
+
+        /// Target Kanban board name (defaults to `default`).
+        #[arg(long)]
+        board: Option<String>,
+    },
+
+    /// Manage Shell event hooks and signed outbound webhooks.
+    Hook {
+        #[command(subcommand)]
+        action: HookActionCmd,
+    },
+
+    /// Manage session Ralph-loop goals and shell quality gates.
+    Goal {
+        #[command(subcommand)]
+        action: GoalActionCmd,
+    },
+
+    /// Manage recurring session prompt loops (`/loop`).
+    Loop {
+        #[command(subcommand)]
+        action: LoopActionCmd,
+    },
+
+    /// Export a session transcript (`md`, `json`, or `html`) with automatic secret redaction.
+    Export {
+        session_id: Uuid,
+
+        #[arg(long, value_enum, default_value_t = CliExportFormat::Md)]
+        format: CliExportFormat,
+
+        /// Write export to a file instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+
+        /// Disable automatic secret redaction.
+        #[arg(long)]
+        no_redact: bool,
+    },
+
+    /// Ask an ephemeral read-only side question against a session without interrupting it.
+    Btw { session_id: Uuid, question: String },
+
+    /// Hand off a session summary directly to Telegram or Discord.
+    Handoff {
+        session_id: Uuid,
+
+        #[arg(value_enum)]
+        target: CliHandoffTarget,
+
+        /// Optional explicit target chat/channel ID override.
+        #[arg(long)]
+        chat_id: Option<String>,
+    },
+
+    /// View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes).
+    Audit {
+        #[arg(long)]
+        kind: Option<String>,
+
+        #[arg(long, default_value_t = 40)]
+        limit: u32,
+    },
+
+    /// View live quota utilization, cache-hit ratio, and per-bot cost stats.
+    Quota,
+
+    /// Manage the central Skill and MCP server library.
+    Library {
+        #[command(subcommand)]
+        action: LibraryAction,
+    },
+
+    /// Manage remote Hespa daemon hosts over Tailscale.
+    Host {
+        #[command(subcommand)]
+        action: HostAction,
+    },
+
+    /// Run the official `claude auth login` flow (Hespa never reads or stores credentials).
+    Login,
+
+    /// Run a stdio JSON-RPC 2.0 Agent Client Protocol (ACP) server for Zed, JetBrains, and Neovim.
+    Acp {
+        /// Optional default bot name or UUID to attach to new ACP sessions.
+        #[arg(long)]
+        bot: Option<String>,
+    },
+
+    /// Interactive first-run onboarding wizard (engine detection, config, first bot, OS service).
+    Onboard,
+
+    /// Manage pending channel DM pairing codes (Telegram, Discord, Slack).
+    Pairing {
+        #[command(subcommand)]
+        action: ops::PairingAction,
+    },
+
+    /// Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, and `playbooks/` to a directory or `.tar.gz`.
+    Backup {
+        /// Destination directory or `.tar.gz` archive path.
+        dest: PathBuf,
+    },
+
+    /// Restore a Hespa backup snapshot (creates an automatic pre-restore undo point first).
+    Restore {
+        /// Source backup directory or `.tar.gz` archive path.
+        src: PathBuf,
+    },
+
+    /// Show Hespa config, data directory, Web UI URL, and shared paths.
+    Config,
+
+    /// Check all engine CLIs (Claude Code, Codex, Gemini, Antigravity), auth status, Tailscale, and daemon health.
+    Doctor,
+}
+
+#[derive(Debug, Subcommand)]
+enum DaemonAction {
+    Run,
+    Start,
+    Stop,
+    Status,
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceAction {
+    Install,
+    Uninstall,
+    Status,
+}
+
+fn is_readonly_command(cli: &Cli) -> bool {
+    match &cli.command {
+        Some(Commands::Doctor | Commands::Config | Commands::Backup { .. }) => true,
+        Some(Commands::Tui { demo, .. }) => *demo,
+        None => cli.demo,
+        _ => false,
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    let is_tui = matches!(cli.command, None | Some(Commands::Tui { .. }));
+    if !is_tui {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            )
+            .with_writer(std::io::stderr)
+            .init();
+    }
+
+    let readonly = is_readonly_command(&cli);
+    let config_path = config::resolve_config_path()?;
+    let mut cfg = if readonly {
+        config::load_config_readonly(&config_path)?
+    } else {
+        config::load_or_create_config(&config_path)?
+    };
+    let data_dir = config::resolve_data_dir(cli.data_dir)?;
+    client::set_cli_data_dir(data_dir.clone());
+    let bots_dir = config::resolve_bots_dir(&cfg)?;
+
+    let claude_bin = cli.claude_bin.unwrap_or_else(|| cfg.claude_bin.clone());
+    cfg.claude_bin.clone_from(&claude_bin);
+    if let Some(codex_bin) = cli.codex_bin {
+        cfg.codex_bin = codex_bin;
+    }
+    if let Some(gemini_bin) = cli.gemini_bin {
+        cfg.gemini_bin = gemini_bin;
+    }
+    if let Some(agy_bin) = cli.agy_bin {
+        cfg.agy_bin = agy_bin;
+    }
+    let theme_name = cli.theme.unwrap_or_else(|| cfg.theme.clone());
+    let json_output = cli.json;
+    let default_ws_url = cfg
+        .daemon_bind
+        .parse::<SocketAddr>()
+        .map(daemon_ctl::local_ws_url)
+        .unwrap_or_else(|_| format!("ws://{}/ws", cfg.daemon_bind));
+    let ws_url = cli.url.clone().unwrap_or_else(|| default_ws_url.clone());
+
+    match cli.command {
+        None => {
+            daemon_ctl::run_tui_launcher(
+                cli.url,
+                &data_dir,
+                &bots_dir,
+                &config_path,
+                &cfg,
+                &claude_bin,
+                &theme_name,
+                cli.demo,
+                cli.no_intro,
+            )
+            .await
+        }
+        Some(Commands::Daemon {
+            bind,
+            pin_claude,
+            action,
+        }) => {
+            let bind_addr = match bind {
+                Some(b) => b,
+                None => cfg
+                    .daemon_bind
+                    .parse()
+                    .context("invalid daemon_bind in config.toml")?,
+            };
+            let pin = pin_claude.or_else(|| cfg.pin_claude_version.clone());
+            match action.unwrap_or(DaemonAction::Run) {
+                DaemonAction::Run => {
+                    daemon_ctl::run_daemon(bind_addr, &data_dir, &cfg, &claude_bin, pin).await
+                }
+                DaemonAction::Start => {
+                    let pid = daemon_ctl::start_background_daemon(
+                        bind_addr,
+                        &data_dir,
+                        &cfg,
+                        &claude_bin,
+                        pin.as_deref(),
+                    )
+                    .await?;
+                    let connect = daemon_ctl::normalize_local_bind_addr(bind_addr);
+                    println!(
+                        "Hespa daemon running at ws://{connect}/ws (Web UI: http://{connect}/, pid={pid})"
+                    );
+                    Ok(())
+                }
+                DaemonAction::Stop => daemon_ctl::stop_background_daemon(&data_dir).await,
+                DaemonAction::Status => {
+                    daemon_ctl::status_background_daemon(bind_addr, &data_dir).await
+                }
+            }
+        }
+        Some(Commands::Service { bind, action }) => {
+            let bind_str = bind.map_or_else(|| cfg.daemon_bind.clone(), |b| b.to_string());
+            match action {
+                ServiceAction::Install => {
+                    let path = service::install_service(&bind_str, &data_dir)?;
+                    println!("Installed background service: {}", path.display());
+                    Ok(())
+                }
+                ServiceAction::Uninstall => service::uninstall_service(),
+                ServiceAction::Status => service::service_status(),
+            }
+        }
+        Some(Commands::Tui { demo, no_intro }) => {
+            daemon_ctl::run_tui_launcher(
+                cli.url,
+                &data_dir,
+                &bots_dir,
+                &config_path,
+                &cfg,
+                &claude_bin,
+                &theme_name,
+                demo || cli.demo,
+                no_intro || cli.no_intro,
+            )
+            .await
+        }
+        Some(Commands::Bot { action }) => {
+            commands::run_bot_command(&ws_url, &bots_dir, action, json_output).await
+        }
+        Some(Commands::Session { action }) => {
+            commands::run_session_command(&ws_url, action, json_output).await
+        }
+        Some(Commands::Send {
+            bot,
+            message,
+            images,
+            session,
+            auto_approve,
+        }) => commands::run_send(&ws_url, &bot, &message, &images, session, auto_approve).await,
+        Some(Commands::Search { query, limit }) => {
+            commands::run_search(&ws_url, &query, limit, json_output).await
+        }
+        Some(Commands::Job { action }) => {
+            commands::run_job_command(&ws_url, action, json_output).await
+        }
+        Some(Commands::Inbox { unread, action }) => {
+            let resolved = action.unwrap_or(InboxAction::List { unread });
+            commands::run_inbox_command(&ws_url, resolved, json_output).await
+        }
+        Some(Commands::Knowledge { action }) => {
+            commands::run_knowledge_command(&ws_url, action).await
+        }
+        Some(Commands::Memory { action }) => {
+            commands::run_memory_command(&ws_url, action, json_output).await
+        }
+        Some(Commands::Room { action }) => commands::run_room_command(&ws_url, action).await,
+        Some(Commands::Kanban { action }) => {
+            commands_v04::run_kanban_command(&ws_url, action, json_output).await
+        }
+        Some(Commands::Playbook { action }) => {
+            commands_v04::run_playbook_command(&ws_url, action, json_output).await
+        }
+        Some(Commands::Evolve { action }) => {
+            commands_evo::run_evolve_command(&ws_url, action, json_output).await
+        }
+        Some(Commands::Epic {
+            bot,
+            spec,
+            coder,
+            reviewer,
+            board,
+        }) => commands_v04::run_epic_command(&ws_url, &bot, coder, reviewer, board, spec).await,
+        Some(Commands::Hook { action }) => commands_v04::run_hook_command(&ws_url, action).await,
+        Some(Commands::Goal { action }) => commands_v04::run_goal_command(&ws_url, action).await,
+        Some(Commands::Loop { action }) => commands_v04::run_loop_command(&ws_url, action).await,
+        Some(Commands::Export {
+            session_id,
+            format,
+            out,
+            no_redact,
+        }) => commands_v04::run_export_command(&ws_url, session_id, format, out, no_redact).await,
+        Some(Commands::Btw {
+            session_id,
+            question,
+        }) => commands_v04::run_btw_command(&ws_url, session_id, question).await,
+        Some(Commands::Handoff {
+            session_id,
+            target,
+            chat_id,
+        }) => commands_v04::run_handoff_command(&ws_url, session_id, target, chat_id).await,
+        Some(Commands::Audit { kind, limit }) => {
+            commands::run_audit_command(&ws_url, kind, limit, json_output).await
+        }
+        Some(Commands::Quota) => commands::run_quota_command(&ws_url, json_output).await,
+        Some(Commands::Library { action }) => commands::run_library_command(&ws_url, action).await,
+        Some(Commands::Host { action }) => commands::run_host_command(&ws_url, action).await,
+        Some(Commands::Login) => daemon_ctl::run_login(&claude_bin),
+        Some(Commands::Acp { bot }) => acp::run_acp_server(&ws_url, bot).await,
+        Some(Commands::Onboard) => {
+            ops::run_onboard_wizard(
+                &config_path,
+                &data_dir,
+                &bots_dir,
+                &ws_url,
+                &claude_bin,
+                &cfg.agy_bin,
+            )
+            .await
+        }
+        Some(Commands::Pairing { action }) => {
+            ops::run_pairing_command(&ws_url, &config_path, action, json_output).await
+        }
+        Some(Commands::Backup { dest }) => {
+            ops::run_backup(&data_dir, &config_path, &dest, json_output)
+        }
+        Some(Commands::Restore { src }) => {
+            ops::run_restore(&data_dir, &config_path, &src, json_output).map(|_| ())
+        }
+        Some(Commands::Config) => {
+            config::print_config(&config_path, &data_dir, &bots_dir, &cfg, json_output)
+        }
+        Some(Commands::Doctor) => {
+            daemon_ctl::run_doctor(&data_dir, &config_path, &cfg, &claude_bin, json_output).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_daemon_start_with_bind_and_pin() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "hespa",
+            "--data-dir",
+            "/tmp/hespa-test",
+            "daemon",
+            "--bind",
+            "127.0.0.1:17440",
+            "--pin-claude",
+            "2.1.336",
+            "start",
+        ])?;
+        assert_eq!(cli.data_dir, Some(PathBuf::from("/tmp/hespa-test")));
+        match cli.command {
+            Some(Commands::Daemon {
+                bind,
+                pin_claude,
+                action,
+            }) => {
+                assert_eq!(bind, Some("127.0.0.1:17440".parse()?));
+                assert_eq!(pin_claude.as_deref(), Some("2.1.336"));
+                assert!(matches!(action, Some(DaemonAction::Start)));
+            }
+            other => anyhow::bail!("expected Daemon command, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parses_bot_create_with_effort_and_engine() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "create",
+            "coder",
+            "--engine",
+            "claude",
+            "--effort",
+            "high",
+            "--permissions",
+            "accept-edits",
+        ])?;
+        match cli.command {
+            Some(Commands::Bot {
+                action: BotAction::Create { name, effort, .. },
+                ..
+            }) => {
+                assert_eq!(name, "coder");
+                assert_eq!(effort, "high");
+            }
+            other => anyhow::bail!("expected Bot Create, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parses_memory_and_room_and_audit_subcommands() -> Result<()> {
+        let mem = Cli::try_parse_from(["hespa", "memory", "recall", "deployment", "--limit", "5"])?;
+        assert!(matches!(
+            mem.command,
+            Some(Commands::Memory {
+                action: MemoryAction::Recall { limit: 5, .. },
+                ..
+            })
+        ));
+
+        let room = Cli::try_parse_from(["hespa", "room", "create", "ops", "--bots", "a,b"])?;
+        assert!(matches!(
+            room.command,
+            Some(Commands::Room {
+                action: RoomAction::Create { .. },
+                ..
+            })
+        ));
+
+        let audit = Cli::try_parse_from([
+            "hespa",
+            "audit",
+            "--kind",
+            "memory_remember",
+            "--limit",
+            "10",
+        ])?;
+        assert!(matches!(
+            audit.command,
+            Some(Commands::Audit { limit: 10, .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_kanban_subcommands() -> Result<()> {
+        let id = Uuid::new_v4();
+        let parent = Uuid::new_v4();
+        let id_str = id.to_string();
+        let parent_str = parent.to_string();
+
+        let list = Cli::try_parse_from(["hespa", "kanban", "list", "--board", "release"])?;
+        assert!(matches!(
+            list.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::List { board: Some(_) },
+                ..
+            })
+        ));
+
+        let show = Cli::try_parse_from(["hespa", "kanban", "show", &id_str])?;
+        assert!(matches!(
+            show.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Show { task_id },
+                ..
+            }) if task_id == id
+        ));
+
+        let create = Cli::try_parse_from([
+            "hespa",
+            "kanban",
+            "create",
+            "Ship v0.4",
+            "--body",
+            "Run full suite",
+            "--bot",
+            "coder",
+            "--worktree",
+            "--parent",
+            &parent_str,
+            "--goal",
+            "--gate",
+            "cargo test",
+            "--board",
+            "release",
+        ])?;
+        match create.command {
+            Some(Commands::Kanban {
+                action:
+                    KanbanAction::Create {
+                        title,
+                        worktree,
+                        parents,
+                        goal,
+                        gate,
+                        board,
+                        ..
+                    },
+                ..
+            }) => {
+                assert_eq!(title, "Ship v0.4");
+                assert!(worktree);
+                assert_eq!(parents, vec![parent]);
+                assert!(goal);
+                assert_eq!(gate.as_deref(), Some("cargo test"));
+                assert_eq!(board.as_deref(), Some("release"));
+            }
+            other => anyhow::bail!("expected Kanban Create, got {other:?}"),
+        }
+
+        let mv = Cli::try_parse_from([
+            "hespa",
+            "kanban",
+            "move",
+            &id_str,
+            "review",
+            "--comment",
+            "Ready for QA",
+        ])?;
+        assert!(matches!(
+            mv.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Move {
+                    status: crate::commands_v04::CliKanbanStatus::Review,
+                    comment: Some(_),
+                    ..
+                },
+                ..
+            })
+        ));
+
+        let comment = Cli::try_parse_from(["hespa", "kanban", "comment", &id_str, "Looks good"])?;
+        assert!(matches!(
+            comment.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Comment { .. },
+                ..
+            })
+        ));
+
+        let reply = Cli::try_parse_from(["hespa", "kanban", "reply", &id_str, "Use option A"])?;
+        assert!(matches!(
+            reply.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Reply {
+                    task_id,
+                    ref message,
+                    no_resume: false,
+                },
+                ..
+            }) if task_id == id && message == "Use option A"
+        ));
+
+        let reply_no_resume = Cli::try_parse_from([
+            "hespa",
+            "kanban",
+            "reply",
+            &id_str,
+            "Hold for now",
+            "--no-resume",
+        ])?;
+        assert!(matches!(
+            reply_no_resume.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Reply {
+                    task_id,
+                    ref message,
+                    no_resume: true,
+                },
+                ..
+            }) if task_id == id && message == "Hold for now"
+        ));
+
+        let dispatch = Cli::try_parse_from(["hespa", "kanban", "dispatch", "--board", "default"])?;
+        assert!(matches!(
+            dispatch.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Dispatch { board: Some(_) },
+                ..
+            })
+        ));
+
+        let del = Cli::try_parse_from(["hespa", "kanban", "delete", &id_str])?;
+        assert!(matches!(
+            del.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Delete { task_id },
+                ..
+            }) if task_id == id
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_hook_subcommands() -> Result<()> {
+        let list = Cli::try_parse_from(["hespa", "hook", "list"])?;
+        assert!(matches!(
+            list.command,
+            Some(Commands::Hook {
+                action: HookActionCmd::List,
+                ..
+            })
+        ));
+
+        let shell = Cli::try_parse_from([
+            "hespa",
+            "hook",
+            "add-shell",
+            "guard",
+            "--events",
+            "tool_pre,turn_end",
+            "--cmd",
+            "./scripts/guard.sh",
+            "--timeout",
+            "10",
+        ])?;
+        assert!(matches!(
+            shell.command,
+            Some(Commands::Hook {
+                action: HookActionCmd::AddShell { timeout: 10, .. },
+                ..
+            })
+        ));
+
+        let webhook = Cli::try_parse_from([
+            "hespa",
+            "hook",
+            "add-webhook",
+            "slack-notify",
+            "--events",
+            "goal_achieved,kanban_done",
+            "--url",
+            "https://example.test/hook",
+            "--secret-env",
+            "HESPA_HOOK_SECRET",
+            "--timeout",
+            "20",
+        ])?;
+        assert!(matches!(
+            webhook.command,
+            Some(Commands::Hook {
+                action: HookActionCmd::AddWebhook {
+                    secret_env: Some(_),
+                    timeout: 20,
+                    ..
+                },
+                ..
+            })
+        ));
+
+        let toggle =
+            Cli::try_parse_from(["hespa", "hook", "toggle", "hook-1", "--enabled", "false"])?;
+        assert!(matches!(
+            toggle.command,
+            Some(Commands::Hook {
+                action: HookActionCmd::Toggle { enabled: false, .. },
+                ..
+            })
+        ));
+
+        let test = Cli::try_parse_from(["hespa", "hook", "test", "hook-1"])?;
+        assert!(matches!(
+            test.command,
+            Some(Commands::Hook {
+                action: HookActionCmd::Test { .. },
+                ..
+            })
+        ));
+
+        let del = Cli::try_parse_from(["hespa", "hook", "delete", "hook-1"])?;
+        assert!(matches!(
+            del.command,
+            Some(Commands::Hook {
+                action: HookActionCmd::Delete { .. },
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_goal_and_loop_subcommands() -> Result<()> {
+        let sid = Uuid::new_v4();
+        let sid_str = sid.to_string();
+
+        let gset = Cli::try_parse_from([
+            "hespa",
+            "goal",
+            "set",
+            &sid_str,
+            "Make all tests pass",
+            "--verify",
+            "cargo test --workspace",
+            "--gate",
+            "cargo clippy --workspace",
+            "--gate",
+            "cargo test",
+            "--max-turns",
+            "12",
+        ])?;
+        match gset.command {
+            Some(Commands::Goal {
+                action:
+                    GoalActionCmd::Set {
+                        session_id,
+                        gates,
+                        max_turns,
+                        verify,
+                        ..
+                    },
+                ..
+            }) => {
+                assert_eq!(session_id, sid);
+                assert_eq!(gates.len(), 2);
+                assert_eq!(max_turns, 12);
+                assert_eq!(verify.as_deref(), Some("cargo test --workspace"));
+            }
+            other => anyhow::bail!("expected Goal Set, got {other:?}"),
+        }
+
+        for sub in ["status", "pause", "resume", "clear"] {
+            let parsed = Cli::try_parse_from(["hespa", "goal", sub, &sid_str])?;
+            assert!(matches!(parsed.command, Some(Commands::Goal { .. })));
+        }
+
+        let gadd =
+            Cli::try_parse_from(["hespa", "goal", "gate-add", &sid_str, "cargo fmt --check"])?;
+        assert!(matches!(
+            gadd.command,
+            Some(Commands::Goal {
+                action: GoalActionCmd::GateAdd { .. },
+                ..
+            })
+        ));
+
+        let lset = Cli::try_parse_from([
+            "hespa",
+            "loop",
+            "set",
+            &sid_str,
+            "Check CI status",
+            "--every",
+            "120",
+            "--times",
+            "10",
+        ])?;
+        assert!(matches!(
+            lset.command,
+            Some(Commands::Loop {
+                action: LoopActionCmd::Set {
+                    every: Some(120),
+                    times: Some(10),
+                    forever: false,
+                    ..
+                },
+                ..
+            })
+        ));
+
+        let lforever = Cli::try_parse_from([
+            "hespa",
+            "loop",
+            "set",
+            &sid_str,
+            "Monitor logs",
+            "--forever",
+        ])?;
+        assert!(matches!(
+            lforever.command,
+            Some(Commands::Loop {
+                action: LoopActionCmd::Set {
+                    every: None,
+                    forever: true,
+                    ..
+                },
+                ..
+            })
+        ));
+
+        for sub in ["status", "pause", "resume", "stop"] {
+            let parsed = Cli::try_parse_from(["hespa", "loop", sub, &sid_str])?;
+            assert!(matches!(parsed.command, Some(Commands::Loop { .. })));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parses_export_btw_and_handoff_subcommands() -> Result<()> {
+        let sid = Uuid::new_v4();
+        let sid_str = sid.to_string();
+
+        let exp = Cli::try_parse_from([
+            "hespa",
+            "export",
+            &sid_str,
+            "--format",
+            "html",
+            "--out",
+            "/tmp/out.html",
+            "--no-redact",
+        ])?;
+        assert!(matches!(
+            exp.command,
+            Some(Commands::Export {
+                session_id,
+                format: CliExportFormat::Html,
+                out: Some(_),
+                no_redact: true,
+                ..
+            }) if session_id == sid
+        ));
+
+        let btw = Cli::try_parse_from(["hespa", "btw", &sid_str, "Which file defines Store?"])?;
+        assert!(matches!(
+            btw.command,
+            Some(Commands::Btw { session_id, .. }) if session_id == sid
+        ));
+
+        let handoff = Cli::try_parse_from([
+            "hespa",
+            "handoff",
+            &sid_str,
+            "telegram",
+            "--chat-id",
+            "123456",
+        ])?;
+        assert!(matches!(
+            handoff.command,
+            Some(Commands::Handoff {
+                session_id,
+                target: CliHandoffTarget::Telegram,
+                chat_id: Some(_),
+                ..
+            }) if session_id == sid
+        ));
+
+        let send = Cli::try_parse_from([
+            "hespa",
+            "send",
+            "coder",
+            "Analyze these",
+            "--image",
+            "shot.png",
+            "--attach",
+            "report.pdf",
+        ])?;
+        assert!(matches!(
+            send.command,
+            Some(Commands::Send { images, .. }) if images.len() == 2
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_epic_and_kanban_reviewer_flags() -> Result<()> {
+        let epic = Cli::try_parse_from([
+            "hespa",
+            "epic",
+            "--bot",
+            "architect",
+            "--coder",
+            "claude-dev",
+            "--reviewer",
+            "codex-rev",
+            "--board",
+            "v1",
+            "Add OAuth2 login flow",
+        ])?;
+        assert!(matches!(
+            epic.command,
+            Some(Commands::Epic {
+                bot,
+                coder: Some(coder),
+                reviewer: Some(reviewer),
+                board: Some(board),
+                spec,
+                ..
+            }) if bot == "architect"
+                && coder == "claude-dev"
+                && reviewer == "codex-rev"
+                && board == "v1"
+                && spec == "Add OAuth2 login flow"
+        ));
+
+        let create = Cli::try_parse_from([
+            "hespa",
+            "kanban",
+            "create",
+            "Implement PKCE",
+            "--bot",
+            "claude-dev",
+            "--reviewer",
+            "codex-rev",
+            "--worktree",
+            "--goal",
+        ])?;
+        assert!(matches!(
+            create.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Create {
+                    reviewer: Some(ref r),
+                    worktree: true,
+                    goal: true,
+                    ..
+                },
+                ..
+            }) if r == "codex-rev"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_playbook_subcommands() -> Result<()> {
+        let init = Cli::try_parse_from(["hespa", "playbook", "init", "rust"])?;
+        assert!(matches!(
+            init.command,
+            Some(Commands::Playbook {
+                action: PlaybookAction::Init { ref name },
+                ..
+            }) if name == "rust"
+        ));
+
+        let search = Cli::try_parse_from([
+            "hespa",
+            "playbook",
+            "search",
+            "rust",
+            "async locks",
+            "--context",
+            "--limit",
+            "5",
+        ])?;
+        assert!(matches!(
+            search.command,
+            Some(Commands::Playbook {
+                action: PlaybookAction::Search {
+                    context: true,
+                    limit: 5,
+                    ..
+                },
+                ..
+            })
+        ));
+
+        let ingest = Cli::try_parse_from([
+            "hespa",
+            "playbook",
+            "ingest",
+            "rust",
+            "https://example.com/article",
+            "--bot",
+            "coder",
+            "--lang",
+            "en",
+            "--text-only",
+        ])?;
+        assert!(matches!(
+            ingest.command,
+            Some(Commands::Playbook {
+                action: PlaybookAction::Ingest {
+                    text_only: true,
+                    bot: Some(_),
+                    ..
+                },
+                ..
+            })
+        ));
+
+        let q = Cli::try_parse_from([
+            "hespa",
+            "playbook",
+            "queue",
+            "add",
+            "rust",
+            "https://example.com/1",
+            "./notes.pdf",
+        ])?;
+        assert!(matches!(
+            q.command,
+            Some(Commands::Playbook {
+                action: PlaybookAction::Queue { .. },
+                ..
+            })
+        ));
+
+        let synth = Cli::try_parse_from([
+            "hespa",
+            "playbook",
+            "synthesize",
+            "rust",
+            "--topic",
+            "async",
+        ])?;
+        assert!(matches!(
+            synth.command,
+            Some(Commands::Playbook {
+                action: PlaybookAction::Synthesize { topic: Some(_), .. },
+                ..
+            })
+        ));
+
+        let consult = Cli::try_parse_from([
+            "hespa",
+            "playbook",
+            "consult",
+            "rust",
+            "How do I avoid mutex deadlocks?",
+        ])?;
+        assert!(matches!(
+            consult.command,
+            Some(Commands::Playbook {
+                action: PlaybookAction::Consult { .. },
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_job_toggle_false_session_bot_update_inbox_and_global_flags() -> Result<()> {
+        let jid = Uuid::new_v4();
+        let jid_str = jid.to_string();
+
+        // Job toggle with explicit `--enabled false` (was previously broken without ArgAction::Set).
+        let toggle =
+            Cli::try_parse_from(["hespa", "job", "toggle", &jid_str, "--enabled", "false"])?;
+        assert!(matches!(
+            toggle.command,
+            Some(Commands::Job {
+                action: JobAction::Toggle { id, enabled: false }
+            }) if id == jid
+        ));
+
+        // Session subcommands.
+        let slist = Cli::try_parse_from(["hespa", "--json", "session", "list", "coder"])?;
+        assert!(slist.json);
+        assert!(matches!(
+            slist.command,
+            Some(Commands::Session {
+                action: SessionAction::List { ref bot }
+            }) if bot == "coder"
+        ));
+
+        let screate = Cli::try_parse_from([
+            "hespa",
+            "session",
+            "create",
+            "coder",
+            "Fix auth",
+            "--worktree",
+        ])?;
+        assert!(matches!(
+            screate.command,
+            Some(Commands::Session {
+                action: SessionAction::Create {
+                    ref bot,
+                    ref title,
+                    worktree: true
+                }
+            }) if bot == "coder" && title == "Fix auth"
+        ));
+
+        let sid = Uuid::new_v4();
+        let sid_str = sid.to_string();
+        let sfork = Cli::try_parse_from(["hespa", "session", "fork", &sid_str, "Branch B"])?;
+        assert!(matches!(
+            sfork.command,
+            Some(Commands::Session {
+                action: SessionAction::Fork { session_id, .. }
+            }) if session_id == sid
+        ));
+
+        let sint = Cli::try_parse_from(["hespa", "session", "interrupt", &sid_str])?;
+        assert!(matches!(
+            sint.command,
+            Some(Commands::Session {
+                action: SessionAction::Interrupt { session_id }
+            }) if session_id == sid
+        ));
+
+        // Bot update & bot create --base-url.
+        let bupdate = Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "update",
+            "coder",
+            "--model",
+            "sonnet",
+            "--effort",
+            "high",
+            "--permissions",
+            "manual",
+            "--persona",
+            "Rust reviewer",
+        ])?;
+        assert!(matches!(
+            bupdate.command,
+            Some(Commands::Bot {
+                action: BotAction::Update {
+                    ref name,
+                    model: Some(ref m),
+                    effort: Some(ref e),
+                    permissions: Some(_),
+                    persona: Some(ref p),
+                    ..
+                }
+            }) if name == "coder" && m == "sonnet" && e == "high" && p == "Rust reviewer"
+        ));
+
+        let bcreate = Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "create",
+            "local-llm",
+            "--api-key-env",
+            "OPENAI_API_KEY",
+            "--base-url",
+            "http://127.0.0.1:11434/v1",
+        ])?;
+        assert!(matches!(
+            bcreate.command,
+            Some(Commands::Bot {
+                action: BotAction::Create {
+                    base_url: Some(ref u),
+                    api_key_env: Some(ref k),
+                    ..
+                }
+            }) if u == "http://127.0.0.1:11434/v1" && k == "OPENAI_API_KEY"
+        ));
+
+        // Inbox subcommands & bare `--unread`.
+        let inbox_bare = Cli::try_parse_from(["hespa", "inbox", "--unread", "--json"])?;
+        assert!(inbox_bare.json);
+        assert!(matches!(
+            inbox_bare.command,
+            Some(Commands::Inbox {
+                unread: true,
+                action: None
+            })
+        ));
+        let inbox_approve = Cli::try_parse_from(["hespa", "inbox", "approve", &sid_str])?;
+        assert!(matches!(
+            inbox_approve.command,
+            Some(Commands::Inbox {
+                action: Some(InboxAction::Approve { id }),
+                ..
+            }) if id == sid
+        ));
+
+        // Global `--url` works before AND after subcommand.
+        let url_before = Cli::try_parse_from([
+            "hespa",
+            "--url",
+            "ws://10.0.0.2:7420/ws",
+            "bot",
+            "list",
+            "--json",
+        ])?;
+        assert_eq!(url_before.url.as_deref(), Some("ws://10.0.0.2:7420/ws"));
+        assert!(url_before.json);
+
+        let url_after =
+            Cli::try_parse_from(["hespa", "bot", "--url", "ws://10.0.0.2:7420/ws", "list"])?;
+        assert_eq!(url_after.url.as_deref(), Some("ws://10.0.0.2:7420/ws"));
+
+        // Bare `hespa --demo --no-intro` and `hespa send --session <id> --auto-approve`.
+        let bare_demo = Cli::try_parse_from(["hespa", "--demo", "--no-intro"])?;
+        assert!(bare_demo.command.is_none());
+        assert!(bare_demo.demo);
+        assert!(bare_demo.no_intro);
+        assert!(is_readonly_command(&bare_demo));
+
+        let send_opts = Cli::try_parse_from([
+            "hespa",
+            "send",
+            "coder",
+            "Run tests",
+            "--session",
+            &sid_str,
+            "--auto-approve",
+        ])?;
+        assert!(matches!(
+            send_opts.command,
+            Some(Commands::Send {
+                session: Some(s),
+                auto_approve: true,
+                ..
+            }) if s == sid
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_v04_interop_and_parity_subcommands() -> Result<()> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+
+        let acp = Cli::try_parse_from(["hespa", "acp", "--bot", "coder"])?;
+        assert!(matches!(
+            acp.command,
+            Some(Commands::Acp { bot: Some(ref b) }) if b == "coder"
+        ));
+
+        let onboard = Cli::try_parse_from(["hespa", "onboard"])?;
+        assert!(matches!(onboard.command, Some(Commands::Onboard)));
+
+        let pair_list = Cli::try_parse_from(["hespa", "pairing", "list"])?;
+        assert!(matches!(
+            pair_list.command,
+            Some(Commands::Pairing {
+                action: ops::PairingAction::List
+            })
+        ));
+
+        let pair_approve =
+            Cli::try_parse_from(["hespa", "pairing", "approve", "slack", "ABCD1234"])?;
+        assert!(matches!(
+            pair_approve.command,
+            Some(Commands::Pairing {
+                action: ops::PairingAction::Approve {
+                    ref first,
+                    second: Some(ref code),
+                }
+            }) if first == "slack" && code == "ABCD1234"
+        ));
+
+        let bak = Cli::try_parse_from(["hespa", "backup", "/tmp/hespa.tar.gz"])?;
+        assert!(is_readonly_command(&bak));
+        assert!(matches!(bak.command, Some(Commands::Backup { .. })));
+
+        let rest = Cli::try_parse_from(["hespa", "restore", "/tmp/hespa.tar.gz"])?;
+        assert!(matches!(rest.command, Some(Commands::Restore { .. })));
+
+        let sandbox = Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "sandbox",
+            "coder",
+            "docker",
+            "--image",
+            "hespa-sandbox:latest",
+            "--network-none",
+        ])?;
+        assert!(matches!(
+            sandbox.command,
+            Some(Commands::Bot {
+                action: BotAction::Sandbox {
+                    ref bot,
+                    mode: commands::CliSandboxMode::Docker,
+                    image: Some(ref img),
+                    network_none: true,
+                }
+            }) if bot == "coder" && img == "hespa-sandbox:latest"
+        ));
+
+        let host_auth = Cli::try_parse_from([
+            "hespa",
+            "host",
+            "auth",
+            "mac-studio",
+            "--token-env",
+            "REMOTE_HESPA_TOKEN",
+        ])?;
+        assert!(matches!(
+            host_auth.command,
+            Some(Commands::Host {
+                action: HostAction::Auth {
+                    ref host,
+                    token_env: Some(ref var),
+                    clear: false,
+                }
+            }) if host == "mac-studio" && var == "REMOTE_HESPA_TOKEN"
+        ));
+
+        let lib_install = Cli::try_parse_from([
+            "hespa",
+            "library",
+            "install",
+            "https://example.com/SKILL.md",
+            "--sha",
+            "deadbeef",
+        ])?;
+        assert!(matches!(
+            lib_install.command,
+            Some(Commands::Library {
+                action: LibraryAction::Install {
+                    ref url,
+                    sha: Some(ref sha),
+                }
+            }) if url == "https://example.com/SKILL.md" && sha == "deadbeef"
+        ));
+
+        let lib_curate = Cli::try_parse_from([
+            "hespa",
+            "library",
+            "curate",
+            &id_str,
+            "--pin",
+            "--unarchive",
+        ])?;
+        assert!(matches!(
+            lib_curate.command,
+            Some(Commands::Library {
+                action: LibraryAction::Curate {
+                    id: parsed_id,
+                    pin: true,
+                    unpin: false,
+                    archive: false,
+                    unarchive: true,
+                }
+            }) if parsed_id == id
+        ));
+
+        let kb_contract =
+            Cli::try_parse_from(["hespa", "kanban", "contract", &id_str, "hespa-dev/hespa"])?;
+        assert!(matches!(
+            kb_contract.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Contract {
+                    task_id,
+                    ref contract,
+                }
+            }) if task_id == id && contract == "hespa-dev/hespa"
+        ));
+
+        let job_scratch = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "scratch",
+            &id_str,
+            "--set",
+            "last checked commit abc123",
+        ])?;
+        assert!(matches!(
+            job_scratch.command,
+            Some(Commands::Job {
+                action: JobAction::Scratch {
+                    job_id,
+                    set: Some(ref text),
+                }
+            }) if job_id == id && text == "last checked commit abc123"
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn parses_antigravity_engine_agy_bin_and_memory_remember_forms() -> Result<()> {
+        let cli_agy = Cli::try_parse_from([
+            "hespa",
+            "--agy-bin",
+            "/usr/local/bin/agy",
+            "bot",
+            "create",
+            "scout",
+            "--engine",
+            "agy",
+        ])?;
+        assert_eq!(cli_agy.agy_bin.as_deref(), Some("/usr/local/bin/agy"));
+        assert!(matches!(
+            cli_agy.command,
+            Some(Commands::Bot {
+                action: BotAction::Create {
+                    ref name,
+                    engine: commands::CliEngineKind::Antigravity,
+                    ..
+                }
+            }) if name == "scout"
+        ));
+
+        let cli_full = Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "create",
+            "planner",
+            "--engine",
+            "antigravity",
+        ])?;
+        assert!(matches!(
+            cli_full.command,
+            Some(Commands::Bot {
+                action: BotAction::Create {
+                    engine: commands::CliEngineKind::Antigravity,
+                    ..
+                }
+            })
+        ));
+
+        let mem_note = Cli::try_parse_from(["hespa", "memory", "remember", "Always run clippy"])?;
+        assert!(matches!(
+            mem_note.command,
+            Some(Commands::Memory {
+                action: MemoryAction::Remember {
+                    ref subject,
+                    predicate: None,
+                    object: None,
+                    inferred: false,
+                }
+            }) if subject == "Always run clippy"
+        ));
+
+        let mem_triple = Cli::try_parse_from([
+            "hespa",
+            "memory",
+            "remember",
+            "deploy",
+            "region",
+            "eu-central-1",
+        ])?;
+        assert!(matches!(
+            mem_triple.command,
+            Some(Commands::Memory {
+                action: MemoryAction::Remember {
+                    ref subject,
+                    predicate: Some(ref pred),
+                    object: Some(ref obj),
+                    inferred: false,
+                }
+            }) if subject == "deploy" && pred == "region" && obj == "eu-central-1"
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn parses_evolve_subcommands() -> Result<()> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+
+        let status = Cli::try_parse_from(["hespa", "--json", "evolve", "status"])?;
+        assert!(status.json);
+        assert!(matches!(
+            status.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Status
+            })
+        ));
+
+        let mine = Cli::try_parse_from(["hespa", "evolve", "mine", "--bot", "architect"])?;
+        assert!(matches!(
+            mine.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Mine { bot: Some(ref b) }
+            }) if b == "architect"
+        ));
+
+        let mine_all = Cli::try_parse_from(["hespa", "evolve", "mine"])?;
+        assert!(matches!(
+            mine_all.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Mine { bot: None }
+            })
+        ));
+
+        let run = Cli::try_parse_from(["hespa", "evolve", "run", "--bot", "architect"])?;
+        assert!(matches!(
+            run.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Run { ref bot }
+            }) if bot == "architect"
+        ));
+
+        let approve = Cli::try_parse_from(["hespa", "evolve", "approve", &id_str])?;
+        assert!(matches!(
+            approve.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Approve { candidate_id }
+            }) if candidate_id == id
+        ));
+
+        let reject = Cli::try_parse_from(["hespa", "evolve", "reject", &id_str])?;
+        assert!(matches!(
+            reject.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Reject { candidate_id }
+            }) if candidate_id == id
+        ));
+
+        let rollback = Cli::try_parse_from(["hespa", "evolve", "rollback", &id_str])?;
+        assert!(matches!(
+            rollback.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Rollback { candidate_id }
+            }) if candidate_id == id
+        ));
+
+        let camp_list = Cli::try_parse_from(["hespa", "evolve", "campaign", "list"])?;
+        assert!(matches!(
+            camp_list.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Campaign {
+                    action: commands_evo::EvolveCampaignAction::List
+                }
+            })
+        ));
+
+        let camp_create = Cli::try_parse_from([
+            "hespa",
+            "evolve",
+            "campaign",
+            "create",
+            "--name",
+            "fts5-perf",
+            "--bot",
+            "architect",
+            "--objective",
+            "Minimize SQLite FTS5 p99 latency",
+            "--eval",
+            "cargo test --workspace",
+            "--repo",
+            "/tmp/repo",
+            "--protect",
+            "tests/",
+            "--protect",
+            "benches/",
+            "--max-generations",
+            "12",
+        ])?;
+        assert!(matches!(
+            camp_create.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Campaign {
+                    action: commands_evo::EvolveCampaignAction::Create {
+                        ref name,
+                        ref bot,
+                        ref objective,
+                        ref eval_cmd,
+                        repo_path: Some(ref repo),
+                        ref protected_paths,
+                        max_generations: 12,
+                    }
+                }
+            }) if name == "fts5-perf"
+                && bot == "architect"
+                && objective == "Minimize SQLite FTS5 p99 latency"
+                && eval_cmd == "cargo test --workspace"
+                && repo == "/tmp/repo"
+                && protected_paths == &vec!["tests/".to_owned(), "benches/".to_owned()]
+        ));
+
+        let camp_step = Cli::try_parse_from(["hespa", "evolve", "campaign", "step", &id_str])?;
+        assert!(matches!(
+            camp_step.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Campaign {
+                    action: commands_evo::EvolveCampaignAction::Step { campaign_id }
+                }
+            }) if campaign_id == id
+        ));
+
+        let camp_delete = Cli::try_parse_from(["hespa", "evolve", "campaign", "delete", &id_str])?;
+        assert!(matches!(
+            camp_delete.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Campaign {
+                    action: commands_evo::EvolveCampaignAction::Delete { campaign_id }
+                }
+            }) if campaign_id == id
+        ));
+
+        let var_discard = Cli::try_parse_from(["hespa", "evolve", "variant", "discard", &id_str])?;
+        assert!(matches!(
+            var_discard.command,
+            Some(Commands::Evolve {
+                action: EvolveAction::Variant {
+                    action: commands_evo::EvolveVariantAction::Discard { variant_id }
+                }
+            }) if variant_id == id
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn parses_routine_job_subcommands_and_system_actions() -> Result<()> {
+        let jid = Uuid::new_v4();
+        let jid_str = jid.to_string();
+        let cid = Uuid::new_v4();
+        let cid_str = cid.to_string();
+
+        // System action: Layer-A skill evolution with no --prompt required (defaults to empty string).
+        let evolve_a = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "create",
+            "--bot",
+            "coder",
+            "--name",
+            "nightly-evo",
+            "--kind",
+            "cron",
+            "--spec",
+            "0 3 * * *",
+            "--action",
+            "evolve-a",
+            "--delivery",
+            "inbox-on-output",
+        ])?;
+        assert!(matches!(
+            evolve_a.command,
+            Some(Commands::Job {
+                action: JobAction::Create {
+                    ref bot,
+                    ref name,
+                    kind: commands::CliJobKind::Cron,
+                    ref spec,
+                    ref prompt,
+                    action: commands::CliJobAction::EvolveA,
+                    delivery: commands::CliJobDelivery::InboxOnOutput,
+                    utc: false,
+                    ..
+                }
+            }) if bot == "coder"
+                && name == "nightly-evo"
+                && spec == "0 3 * * *"
+                && prompt.is_empty()
+        ));
+
+        // System action: Auto Backup with --backup-dir, --keep-last, --utc, --delivery silent.
+        let backup = Cli::try_parse_from([
+            "hespa",
+            "routine",
+            "create",
+            "--bot",
+            "coder",
+            "--name",
+            "daily-backup",
+            "--kind",
+            "cron",
+            "--spec",
+            "0 2 * * *",
+            "--action",
+            "backup",
+            "--backup-dir",
+            "/tmp/hespa-backups",
+            "--keep-last",
+            "14",
+            "--delivery",
+            "silent",
+            "--utc",
+        ])?;
+        assert!(matches!(
+            backup.command,
+            Some(Commands::Job {
+                action: JobAction::Create {
+                    ref name,
+                    action: commands::CliJobAction::Backup,
+                    backup_dir: Some(ref dir),
+                    keep_last: Some(14),
+                    delivery: commands::CliJobDelivery::Silent,
+                    utc: true,
+                    ref prompt,
+                    ..
+                }
+            }) if name == "daily-backup"
+                && dir == std::path::Path::new("/tmp/hespa-backups")
+                && prompt.is_empty()
+        ));
+
+        // System action: Layer-B code archive + Playbook queue.
+        let evolve_b = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "create",
+            "--bot",
+            "coder",
+            "--name",
+            "weekly-archive",
+            "--kind",
+            "cron",
+            "--spec",
+            "0 4 * * 0",
+            "--action",
+            "evolve-b",
+            "--campaign",
+            &cid_str,
+            "--delivery",
+            "channel-push",
+        ])?;
+        assert!(matches!(
+            evolve_b.command,
+            Some(Commands::Job {
+                action: JobAction::Create {
+                    action: commands::CliJobAction::EvolveB,
+                    campaign: Some(parsed_cid),
+                    delivery: commands::CliJobDelivery::ChannelPush,
+                    ..
+                }
+            }) if parsed_cid == cid
+        ));
+
+        let pb_queue = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "create",
+            "--bot",
+            "coder",
+            "--name",
+            "drain-rust-playbook",
+            "--kind",
+            "every",
+            "--spec",
+            "3600",
+            "--action",
+            "playbook-queue",
+            "--playbook",
+            "rust-systems",
+        ])?;
+        assert!(matches!(
+            pb_queue.command,
+            Some(Commands::Job {
+                action: JobAction::Create {
+                    action: commands::CliJobAction::PlaybookQueue,
+                    playbook: Some(ref pb),
+                    ..
+                }
+            }) if pb == "rust-systems"
+        ));
+
+        // `hespa job update` with partial fields, clear flags, enable/disable, and timezone toggle.
+        let update = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "update",
+            &jid_str,
+            "--name",
+            "ci-watcher-v2",
+            "--spec",
+            "900",
+            "--prompt",
+            "Check CI status",
+            "--clear-active-hours",
+            "--pre-check",
+            "git status --porcelain",
+            "--delivery",
+            "inbox-always",
+            "--disable",
+            "--utc",
+        ])?;
+        assert!(matches!(
+            update.command,
+            Some(Commands::Job {
+                action: JobAction::Update {
+                    job_id,
+                    name: Some(ref n),
+                    spec: Some(ref s),
+                    prompt: Some(ref p),
+                    active_hours: None,
+                    clear_active_hours: true,
+                    pre_check: Some(ref pc),
+                    clear_pre_check: false,
+                    delivery: Some(commands::CliJobDelivery::InboxAlways),
+                    enable: false,
+                    disable: true,
+                    utc: true,
+                    local_tz: false,
+                    ..
+                }
+            }) if job_id == jid
+                && n == "ci-watcher-v2"
+                && s == "900"
+                && p == "Check CI status"
+                && pc == "git status --porcelain"
+        ));
+
+        let update_local = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "update",
+            &jid_str,
+            "--active-hours",
+            "08:00-20:00",
+            "--clear-pre-check",
+            "--enable",
+            "--local-tz",
+        ])?;
+        assert!(matches!(
+            update_local.command,
+            Some(Commands::Job {
+                action: JobAction::Update {
+                    job_id,
+                    active_hours: Some(ref ah),
+                    clear_active_hours: false,
+                    pre_check: None,
+                    clear_pre_check: true,
+                    enable: true,
+                    disable: false,
+                    utc: false,
+                    local_tz: true,
+                    ..
+                }
+            }) if job_id == jid && ah == "08:00-20:00"
+        ));
+
+        // `hespa job run <job_id>` (with --json).
+        let run_now = Cli::try_parse_from(["hespa", "--json", "job", "run", &jid_str])?;
+        assert!(run_now.json);
+        assert!(matches!(
+            run_now.command,
+            Some(Commands::Job {
+                action: JobAction::Run { job_id }
+            }) if job_id == jid
+        ));
+
+        // `hespa job runs [job_id] [--limit 20]`.
+        let runs_all = Cli::try_parse_from(["hespa", "job", "runs", "--limit", "50"])?;
+        assert!(matches!(
+            runs_all.command,
+            Some(Commands::Job {
+                action: JobAction::Runs {
+                    job_id: None,
+                    limit: 50,
+                }
+            })
+        ));
+
+        let runs_one = Cli::try_parse_from(["hespa", "job", "runs", &jid_str, "--json"])?;
+        assert!(runs_one.json);
+        assert!(matches!(
+            runs_one.command,
+            Some(Commands::Job {
+                action: JobAction::Runs {
+                    job_id: Some(parsed),
+                    limit: 20,
+                }
+            }) if parsed == jid
+        ));
+
+        Ok(())
+    }
+}

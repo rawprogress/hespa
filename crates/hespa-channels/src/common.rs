@@ -1,0 +1,2168 @@
+//! Shared pure helpers for Hespa chat channel bridges (Telegram, Discord & Slack).
+
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use hespa_proto::{
+    Attachment, Bot, ChannelKind, DEFAULT_GOAL_MAX_TURNS, DEFAULT_LOOP_MAX_TICKS, DeliverableFile,
+    ExportFormat, GoalActionKind, GoalContract, GoalStatus, HandoffTarget, KanbanStatus,
+    KanbanTask, LoopActionKind, PermissionMode, ReasoningEffort, RecalledFact, SessionGoal,
+    SessionLoop,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use uuid::Uuid;
+
+/// Default maximum number of recalled memory facts displayed per `/memory` query.
+pub(crate) const MEMORY_RECALL_LIMIT: u32 = 8;
+
+/// Maximum byte size accepted when downloading inbound attachments from Telegram/Discord (50 MiB).
+pub const MAX_INBOUND_ATTACHMENT_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Telegram Bot API maximum upload size (50 MiB).
+pub const TELEGRAM_MAX_UPLOAD_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Telegram `sendPhoto` maximum image size (10 MiB); larger images fall back to `sendDocument`.
+pub const TELEGRAM_MAX_PHOTO_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Discord REST API v10 default maximum upload size (10 MiB).
+pub const DISCORD_MAX_UPLOAD_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Maximum files attached to a single Discord message (API v10 cap).
+pub(crate) const DISCORD_MAX_FILES_PER_MESSAGE: usize = 10;
+
+/// Maximum attempts for HTTP 429 rate-limit retries on channel REST APIs.
+pub(crate) const MAX_RATE_LIMIT_ATTEMPTS: usize = 4;
+
+/// Upper bound in seconds for honoring server-provided `retry_after` values.
+pub(crate) const MAX_RATE_LIMIT_WAIT_SECS: f64 = 60.0;
+
+/// Expiry duration for pending command waiters before they are pruned.
+pub(crate) const PENDING_WAITER_TTL: Duration = Duration::from_secs(120);
+
+/// Clamps a server-provided `retry_after` duration (in seconds) to `[0.25s, 60.0s]`,
+/// defaulting to `1.0s` when absent, non-finite, or non-positive.
+#[must_use]
+pub(crate) fn clamp_retry_after_secs(retry_after: Option<f64>) -> Duration {
+    let secs = match retry_after {
+        Some(v) if v.is_finite() && v > 0.0 => v.clamp(0.25, MAX_RATE_LIMIT_WAIT_SECS),
+        _ => 1.0,
+    };
+    Duration::from_secs_f64(secs)
+}
+
+/// Returns `true` when an image deliverable can be uploaded via Telegram `sendPhoto`.
+///
+/// SVGs and images larger than 10 MiB must fall back to `sendDocument`.
+#[must_use]
+pub(crate) fn should_send_telegram_as_photo(
+    filename: &str,
+    mime_type: &str,
+    size_bytes: u64,
+) -> bool {
+    if size_bytes > TELEGRAM_MAX_PHOTO_BYTES {
+        return false;
+    }
+    if mime_type.eq_ignore_ascii_case("image/svg+xml") {
+        return false;
+    }
+    if filename
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
+    {
+        return false;
+    }
+    true
+}
+
+/// Resolves the optional Hespa daemon Bearer auth token from `HESPA_AUTH_TOKEN`
+/// or `<data_dir>/auth.token`.
+#[must_use]
+pub(crate) fn resolve_daemon_auth_token(data_dir: Option<&Path>) -> Option<String> {
+    if let Ok(tok) = std::env::var("HESPA_AUTH_TOKEN") {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let dir = data_dir?;
+    let token_path = dir.join("auth.token");
+    std::fs::read_to_string(token_path)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// Connects to the Hespa daemon WebSocket endpoint, attaching `Authorization: Bearer`
+/// when `auth_token` is present.
+pub(crate) async fn connect_daemon_ws(
+    ws_url: &str,
+    auth_token: Option<&str>,
+) -> Result<
+    (
+        WebSocketStream<MaybeTlsStream<TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    let mut req = ws_url.into_client_request()?;
+    if let Some(tok) = auth_token.map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}"))
+    {
+        req.headers_mut().insert(
+            tokio_tungstenite::tungstenite::http::header::AUTHORIZATION,
+            val,
+        );
+    }
+    tokio_tungstenite::connect_async(req).await
+}
+
+/// Removes timestamped waiter entries older than `PENDING_WAITER_TTL`.
+pub(crate) fn prune_waiter_vec<T>(vec: &mut Vec<(Instant, T)>, now: Instant) {
+    vec.retain(|(ts, _)| now.saturating_duration_since(*ts) <= PENDING_WAITER_TTL);
+}
+
+/// Removes timestamped waiter entries older than `PENDING_WAITER_TTL` from a keyed map.
+pub(crate) fn prune_waiter_map<K, T>(map: &mut HashMap<K, Vec<(Instant, T)>>, now: Instant) {
+    map.retain(|_, list| {
+        list.retain(|(ts, _)| now.saturating_duration_since(*ts) <= PENDING_WAITER_TTL);
+        !list.is_empty()
+    });
+}
+
+/// Truncates a string safely on a char boundary to at most `max_chars` characters.
+#[must_use]
+pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if let Some((idx, _)) = text.char_indices().nth(max_chars) {
+        format!("{}...", &text[..idx])
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Builds a concise permission prompt message for chat bridges.
+#[must_use]
+pub(crate) fn format_permission_prompt(
+    tool_name: &str,
+    description: Option<&str>,
+    input: &Value,
+    markdown: bool,
+) -> String {
+    let title = if markdown {
+        format!("**Permission requested:** `{tool_name}`")
+    } else {
+        format!("Permission requested: {tool_name}")
+    };
+    let mut lines = vec![title];
+    if let Some(desc) = description.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(desc.to_owned());
+    }
+    if !input.is_null() {
+        let rendered = serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string());
+        let preview = truncate_chars(&rendered, 600);
+        if !preview.is_empty() && preview != "{}" {
+            if markdown {
+                lines.push(format!("```json\n{preview}\n```"));
+            } else {
+                lines.push(preview);
+            }
+        }
+    }
+    lines.join("\n\n")
+}
+
+/// Tracks which bot setting a user updated so `BotUpdated` replies concisely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BotUpdateKind {
+    Model,
+    Effort,
+    Mode,
+}
+
+// ============================================================================
+// Pure Routing & Chunking
+// ============================================================================
+
+/// Parses an optional `@botname` prefix from an incoming chat message.
+///
+/// If the trimmed message begins with `@<name>`, returns `(<name>, <rest>)`;
+/// otherwise routes the full trimmed message to `default_bot`.
+#[must_use]
+pub(crate) fn parse_bot_routing<'a>(text: &'a str, default_bot: &'a str) -> (&'a str, &'a str) {
+    let trimmed = text.trim();
+    if let Some(after_at) = trimmed.strip_prefix('@') {
+        let split_idx = after_at.find(char::is_whitespace).unwrap_or(after_at.len());
+        let raw_bot = &after_at[..split_idx];
+        let bot_name = raw_bot.trim_end_matches([':', ',']);
+        if !bot_name.is_empty() {
+            let rest = after_at[split_idx..].trim();
+            return (bot_name, rest);
+        }
+    }
+    (default_bot, trimmed)
+}
+
+/// State of an active Markdown fenced code block while scanning text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OpenFence {
+    marker_char: char,
+    marker_len: usize,
+    opener_line: String,
+}
+
+impl OpenFence {
+    fn close_marker(&self) -> String {
+        std::iter::repeat_n(self.marker_char, self.marker_len).collect()
+    }
+}
+
+/// Scans `text` line-by-line starting from `initial` fence state and returns the
+/// fence state at the end of `text`.
+fn scan_fence_state(text: &str, mut state: Option<OpenFence>) -> Option<OpenFence> {
+    for raw_line in text.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        let leading_spaces = line.chars().take_while(|&c| c == ' ').count();
+        if leading_spaces > 3 {
+            continue;
+        }
+        let rest = &line[leading_spaces..];
+        let mut chars = rest.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        if first != '`' && first != '~' {
+            continue;
+        }
+        let run_len = 1 + chars.take_while(|&c| c == first).count();
+        if run_len < 3 {
+            continue;
+        }
+        let after = &rest[run_len..];
+        match &state {
+            None => {
+                // Backtick info strings cannot contain backticks per CommonMark.
+                if first == '`' && after.contains('`') {
+                    continue;
+                }
+                let info = after.trim();
+                let marker: String = std::iter::repeat_n(first, run_len).collect();
+                let opener_line = if info.is_empty() {
+                    marker
+                } else {
+                    format!("{marker}{info}")
+                };
+                state = Some(OpenFence {
+                    marker_char: first,
+                    marker_len: run_len,
+                    opener_line,
+                });
+            }
+            Some(open) => {
+                if first == open.marker_char
+                    && run_len >= open.marker_len
+                    && after.trim().is_empty()
+                {
+                    state = None;
+                }
+            }
+        }
+    }
+    state
+}
+
+fn find_split_byte(remaining: &str, max_chars: usize) -> usize {
+    let Some((end_byte, _)) = remaining.char_indices().nth(max_chars) else {
+        return remaining.len();
+    };
+    let window = &remaining[..end_byte];
+    let half = end_byte / 2;
+    window
+        .rfind('\n')
+        .filter(|&pos| pos >= half)
+        .map(|pos| pos + 1)
+        .or_else(|| {
+            window
+                .rfind(' ')
+                .filter(|&pos| pos >= half)
+                .map(|pos| pos + 1)
+        })
+        .unwrap_or(end_byte)
+}
+
+/// Splits `text` into UTF-8 safe chunks each containing at most `max_chars`
+/// Unicode scalar values (defaulting to at least 1 if `max_chars == 0`).
+///
+/// Prefers breaking after a newline or space in the second half of a chunk for
+/// cleaner readability. Plain text without open Markdown code fences across
+/// boundaries remains completely lossless (`chunks.concat() == text`). When a
+/// split occurs inside a fenced code block (```` ``` ```` / `~~~`), the fence
+/// is cleanly closed at the end of the chunk and reopened with its original
+/// info string at the start of the next chunk.
+#[must_use]
+pub(crate) fn split_message(text: &str, max_chars: usize) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+
+    let limit = max_chars.max(1);
+    let mut chunks = Vec::new();
+    let mut remaining = text;
+    let mut open_fence: Option<OpenFence> = None;
+
+    while !remaining.is_empty() {
+        let prefix = match &open_fence {
+            Some(fence) => format!("{}\n", fence.opener_line),
+            None => String::new(),
+        };
+        let prefix_chars = prefix.chars().count();
+
+        // If the prefix itself leaves no room, disable fence reopening for tiny limits.
+        let (effective_prefix, effective_prefix_chars, initial_state) = if prefix_chars >= limit {
+            (String::new(), 0, None)
+        } else {
+            (prefix, prefix_chars, open_fence.clone())
+        };
+
+        let avail = limit - effective_prefix_chars;
+        if remaining.chars().count() <= avail {
+            chunks.push(format!("{effective_prefix}{remaining}"));
+            break;
+        }
+
+        let tentative_split = find_split_byte(remaining, avail);
+        let tentative_slice = &remaining[..tentative_split];
+        let state_after = scan_fence_state(tentative_slice, initial_state.clone());
+
+        if let Some(ref open_at_end) = state_after {
+            let close_marker = open_at_end.close_marker();
+            // Reserve space for optional `\n` + closing fence marker.
+            let close_overhead = close_marker.chars().count() + 1;
+            if avail > close_overhead {
+                let adj_avail = avail - close_overhead;
+                let adj_split = find_split_byte(remaining, adj_avail);
+                let adj_slice = &remaining[..adj_split];
+                let adj_state = scan_fence_state(adj_slice, initial_state);
+                if let Some(active_fence) = adj_state {
+                    let closing = active_fence.close_marker();
+                    let sep = if adj_slice.ends_with('\n') { "" } else { "\n" };
+                    let chunk = format!("{effective_prefix}{adj_slice}{sep}{closing}");
+                    chunks.push(chunk);
+                    open_fence = Some(active_fence);
+                    remaining = &remaining[adj_split..];
+                    continue;
+                }
+                chunks.push(format!("{effective_prefix}{adj_slice}"));
+                open_fence = None;
+                remaining = &remaining[adj_split..];
+                continue;
+            }
+        }
+
+        chunks.push(format!("{effective_prefix}{tentative_slice}"));
+        open_fence = None;
+        remaining = &remaining[tentative_split..];
+    }
+
+    chunks
+}
+
+// ============================================================================
+// Bot Settings Command Parsers (`/model`, `/effort`, `/mode`)
+// ============================================================================
+
+/// Parses the value argument for `/model <name|default>`.
+#[must_use]
+pub(crate) fn parse_model_arg(raw: &str) -> Option<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "default" | "reset" | "none" => Some(None),
+        _ => Some(Some(trimmed.to_owned())),
+    }
+}
+
+/// Strictly parses the value argument for `/effort <default|low|medium|high|xhigh|max>`.
+#[must_use]
+pub(crate) fn parse_effort_arg(raw: &str) -> Option<ReasoningEffort> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "default" => Some(ReasoningEffort::Default),
+        "low" => Some(ReasoningEffort::Low),
+        "medium" | "med" => Some(ReasoningEffort::Medium),
+        "high" => Some(ReasoningEffort::High),
+        "xhigh" | "extra" => Some(ReasoningEffort::XHigh),
+        "max" => Some(ReasoningEffort::Max),
+        _ => None,
+    }
+}
+
+/// Strictly parses the value argument for `/mode <bypass|acceptEdits|plan|manual>`.
+#[must_use]
+pub(crate) fn parse_permission_mode_arg(raw: &str) -> Option<PermissionMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "bypass" | "bypasspermissions" | "bypass_permissions" | "bypass-permissions" => {
+            Some(PermissionMode::BypassPermissions)
+        }
+        "acceptedits" | "accept_edits" | "accept-edits" => Some(PermissionMode::AcceptEdits),
+        "plan" => Some(PermissionMode::Plan),
+        "manual" => Some(PermissionMode::Manual),
+        "dontask" | "dont_ask" | "dont-ask" => Some(PermissionMode::DontAsk),
+        _ => None,
+    }
+}
+
+// ============================================================================
+// Protocol v5 Power Command Parsers (`/goal`, `/loop`, `/kanban`, `/save`)
+// ============================================================================
+
+/// Usage strings for power commands.
+pub(crate) const GOAL_USAGE: &str = "Usage: /goal <objective> [verify: ...] [constraints: ...] [boundaries: ...] [stop when: ...]\n\
+     Or: /goal status|pause|resume|clear|gate add <cmd>|gate clear";
+pub(crate) const LOOP_USAGE: &str =
+    "Usage: /loop [interval] <prompt> [--times N] [--forever]\nOr: /loop status|pause|resume|stop";
+pub(crate) const KANBAN_USAGE: &str = "Usage: /kanban [list|create <title>|dispatch]";
+pub(crate) const SAVE_USAGE: &str = "Usage: /save [md|json|html]";
+
+/// Parsed `/goal` command payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedGoalCmd {
+    Action(GoalActionKind),
+    Set {
+        objective: String,
+        contract: GoalContract,
+        max_turns: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClauseKind {
+    Verification,
+    Constraints,
+    Boundaries,
+    StopWhen,
+}
+
+const GOAL_MARKERS: &[(&str, ClauseKind)] = &[
+    ("verification:", ClauseKind::Verification),
+    ("verify:", ClauseKind::Verification),
+    ("constraints:", ClauseKind::Constraints),
+    ("boundaries:", ClauseKind::Boundaries),
+    ("stop when:", ClauseKind::StopWhen),
+    ("stop_when:", ClauseKind::StopWhen),
+];
+
+/// Parses `/goal` arguments into either a `GoalActionKind` or a structured `Set`
+/// payload with inline `verify:`, `constraints:`, `boundaries:`, and `stop when:` clauses.
+pub fn parse_goal_arg(raw: &str) -> Result<ParsedGoalCmd, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(ParsedGoalCmd::Action(GoalActionKind::Status));
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "status" => return Ok(ParsedGoalCmd::Action(GoalActionKind::Status)),
+        "pause" => return Ok(ParsedGoalCmd::Action(GoalActionKind::Pause)),
+        "resume" => return Ok(ParsedGoalCmd::Action(GoalActionKind::Resume)),
+        "clear" => return Ok(ParsedGoalCmd::Action(GoalActionKind::Clear)),
+        _ => {}
+    }
+
+    if let Some(rest) = strip_prefix_word_ci(trimmed, "gate") {
+        let rest_trimmed = rest.trim();
+        if rest_trimmed.eq_ignore_ascii_case("clear") {
+            return Ok(ParsedGoalCmd::Action(GoalActionKind::ClearGates));
+        }
+        if let Some(cmd_rest) = strip_prefix_word_ci(rest_trimmed, "add") {
+            let cmd = cmd_rest.trim();
+            if cmd.is_empty() {
+                return Err(GOAL_USAGE);
+            }
+            return Ok(ParsedGoalCmd::Action(GoalActionKind::AddGate {
+                command: cmd.to_owned(),
+            }));
+        }
+        return Err(GOAL_USAGE);
+    }
+
+    let (objective, contract) = parse_goal_clauses(trimmed);
+    if objective.is_empty() {
+        return Err(GOAL_USAGE);
+    }
+
+    Ok(ParsedGoalCmd::Set {
+        objective,
+        contract,
+        max_turns: DEFAULT_GOAL_MAX_TURNS,
+    })
+}
+
+fn strip_prefix_word_ci<'a>(input: &'a str, word: &str) -> Option<&'a str> {
+    let prefix = input.get(..word.len())?;
+    if !prefix.eq_ignore_ascii_case(word) {
+        return None;
+    }
+    let rest = &input[word.len()..];
+    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        Some(rest)
+    } else {
+        None
+    }
+}
+
+fn parse_goal_clauses(input: &str) -> (String, GoalContract) {
+    let mut hits: Vec<(usize, usize, ClauseKind)> = Vec::new();
+    let mut prev_char: Option<char> = None;
+
+    for (idx, ch) in input.char_indices() {
+        let boundary_ok = match prev_char {
+            None => true,
+            Some(c) => c.is_whitespace() || c == ';' || c == '|',
+        };
+        if boundary_ok {
+            for &(marker, kind) in GOAL_MARKERS {
+                if let Some(slice) = input.get(idx..idx + marker.len())
+                    && slice.eq_ignore_ascii_case(marker)
+                {
+                    let overlaps_prev = hits.last().is_some_and(|&(_, end, _)| idx < end);
+                    if !overlaps_prev {
+                        hits.push((idx, idx + marker.len(), kind));
+                    }
+                    break;
+                }
+            }
+        }
+        prev_char = Some(ch);
+    }
+
+    if hits.is_empty() {
+        return (clean_clause_text(input), GoalContract::default());
+    }
+
+    let objective = clean_clause_text(&input[..hits[0].0]);
+    let mut contract = GoalContract::default();
+
+    for i in 0..hits.len() {
+        let (_, val_start, kind) = hits[i];
+        let val_end = hits.get(i + 1).map_or(input.len(), |&(s, _, _)| s);
+        let value = clean_clause_text(&input[val_start..val_end]);
+        if value.is_empty() {
+            continue;
+        }
+        match kind {
+            ClauseKind::Verification => contract.verification = Some(value),
+            ClauseKind::Constraints => contract.constraints = Some(value),
+            ClauseKind::Boundaries => contract.boundaries = Some(value),
+            ClauseKind::StopWhen => contract.stop_when = Some(value),
+        }
+    }
+
+    (objective, contract)
+}
+
+fn clean_clause_text(raw: &str) -> String {
+    raw.trim()
+        .trim_end_matches([';', '|'])
+        .trim_start_matches([';', '|'])
+        .trim()
+        .to_owned()
+}
+
+/// Parsed `/loop` command payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedLoopCmd {
+    Action(LoopActionKind),
+    Set {
+        prompt: String,
+        interval_secs: Option<u64>,
+        max_ticks: u32,
+    },
+}
+
+/// Parses a compact duration token like `30s`, `5m`, `2h`, or `1d` into seconds.
+#[must_use]
+pub fn parse_duration_token(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.len() < 2 {
+        return None;
+    }
+    let (num_str, unit) = trimmed.split_at(trimmed.len() - 1);
+    let value: u64 = num_str.parse().ok()?;
+    if value == 0 {
+        return None;
+    }
+    let multiplier = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    value.checked_mul(multiplier)
+}
+
+/// Parses `/loop [interval] <prompt> [--times N] [--forever]` or `/loop status|pause|resume|stop`.
+pub fn parse_loop_arg(raw: &str) -> Result<ParsedLoopCmd, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(ParsedLoopCmd::Action(LoopActionKind::Status));
+    }
+
+    match trimmed.to_ascii_lowercase().as_str() {
+        "status" => return Ok(ParsedLoopCmd::Action(LoopActionKind::Status)),
+        "pause" => return Ok(ParsedLoopCmd::Action(LoopActionKind::Pause)),
+        "resume" => return Ok(ParsedLoopCmd::Action(LoopActionKind::Resume)),
+        "stop" => return Ok(ParsedLoopCmd::Action(LoopActionKind::Stop)),
+        _ => {}
+    }
+
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut idx = 0usize;
+    let mut interval_secs: Option<u64> = None;
+
+    if tokens
+        .first()
+        .is_some_and(|t| t.eq_ignore_ascii_case("every"))
+        && let Some(dur) = tokens.get(1).and_then(|t| parse_duration_token(t))
+    {
+        interval_secs = Some(dur);
+        idx = 2;
+    } else if let Some(dur) = tokens.first().and_then(|t| parse_duration_token(t)) {
+        interval_secs = Some(dur);
+        idx = 1;
+    }
+
+    let mut max_ticks: u32 = DEFAULT_LOOP_MAX_TICKS;
+    let mut prompt_parts: Vec<&str> = Vec::new();
+
+    while idx < tokens.len() {
+        let tok = tokens[idx];
+        if tok.eq_ignore_ascii_case("--forever") {
+            max_ticks = 0;
+            idx += 1;
+            continue;
+        }
+        if tok.eq_ignore_ascii_case("--times") {
+            let Some(val) = tokens.get(idx + 1) else {
+                return Err(LOOP_USAGE);
+            };
+            let parsed: u32 = val.parse().map_err(|_| LOOP_USAGE)?;
+            if parsed == 0 {
+                return Err(LOOP_USAGE);
+            }
+            max_ticks = parsed;
+            idx += 2;
+            continue;
+        }
+        if let Some(val) = tok
+            .strip_prefix("--times=")
+            .or_else(|| tok.strip_prefix("--TIMES="))
+        {
+            let parsed: u32 = val.parse().map_err(|_| LOOP_USAGE)?;
+            if parsed == 0 {
+                return Err(LOOP_USAGE);
+            }
+            max_ticks = parsed;
+            idx += 1;
+            continue;
+        }
+        prompt_parts.push(tok);
+        idx += 1;
+    }
+
+    let prompt = prompt_parts.join(" ");
+    if prompt.is_empty() {
+        return Err(LOOP_USAGE);
+    }
+
+    Ok(ParsedLoopCmd::Set {
+        prompt,
+        interval_secs,
+        max_ticks,
+    })
+}
+
+/// Parsed `/kanban` subcommand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParsedKanbanCmd {
+    List {
+        board: Option<String>,
+    },
+    Create {
+        target_bot: Option<String>,
+        title: String,
+        body: String,
+    },
+    Dispatch {
+        board: Option<String>,
+    },
+}
+
+/// Parses `/kanban [list [board]|create [@bot] <title>|dispatch [board]]`.
+pub fn parse_kanban_arg(raw: &str) -> Result<ParsedKanbanCmd, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(ParsedKanbanCmd::List { board: None });
+    }
+
+    if let Some(rest) = strip_prefix_word_ci(trimmed, "list") {
+        let board = rest.trim();
+        return Ok(ParsedKanbanCmd::List {
+            board: (!board.is_empty()).then(|| board.to_owned()),
+        });
+    }
+
+    if let Some(rest) = strip_prefix_word_ci(trimmed, "dispatch") {
+        let board = rest.trim();
+        return Ok(ParsedKanbanCmd::Dispatch {
+            board: (!board.is_empty()).then(|| board.to_owned()),
+        });
+    }
+
+    if let Some(rest) = strip_prefix_word_ci(trimmed, "create") {
+        let rest_trimmed = rest.trim();
+        if rest_trimmed.is_empty() {
+            return Err(KANBAN_USAGE);
+        }
+        let (target_bot, content) = if rest_trimmed.starts_with('@') {
+            let (bot, after) = parse_bot_routing(rest_trimmed, "");
+            if !bot.is_empty() && !after.is_empty() {
+                (Some(bot.to_owned()), after)
+            } else {
+                (None, rest_trimmed)
+            }
+        } else {
+            (None, rest_trimmed)
+        };
+
+        let (title, body) = if let Some((t, b)) = content.split_once('\n') {
+            (t.trim().to_owned(), b.trim().to_owned())
+        } else if let Some((t, b)) = content.split_once(" -- ") {
+            (t.trim().to_owned(), b.trim().to_owned())
+        } else {
+            (content.trim().to_owned(), String::new())
+        };
+
+        if title.is_empty() {
+            return Err(KANBAN_USAGE);
+        }
+
+        return Ok(ParsedKanbanCmd::Create {
+            target_bot,
+            title,
+            body,
+        });
+    }
+
+    Err(KANBAN_USAGE)
+}
+
+/// Strictly parses `/save [md|json|html]` (empty defaults to `Markdown`).
+#[must_use]
+pub fn parse_export_format_arg(raw: &str) -> Option<ExportFormat> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "md" | "markdown" => Some(ExportFormat::Markdown),
+        "json" => Some(ExportFormat::Json),
+        "html" | "htm" => Some(ExportFormat::Html),
+        _ => None,
+    }
+}
+
+/// Returns the MIME type for a session export format.
+#[must_use]
+pub(crate) const fn export_mime_type(format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::Markdown => "text/markdown; charset=utf-8",
+        ExportFormat::Json => "application/json; charset=utf-8",
+        ExportFormat::Html => "text/html; charset=utf-8",
+    }
+}
+
+// ============================================================================
+// RFC 7578 Multipart Form Builder & Deliverable Upload Helpers
+// ============================================================================
+
+/// Zero-dependency RFC 7578 `multipart/form-data` request body builder for
+/// Telegram `sendPhoto`/`sendDocument` and Discord `files[n]` + `payload_json`.
+#[derive(Debug, Clone)]
+pub struct MultipartBuilder {
+    boundary: String,
+    body: Vec<u8>,
+}
+
+impl Default for MultipartBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MultipartBuilder {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_boundary(format!("----HespaBoundary{}", Uuid::new_v4().simple()))
+    }
+
+    #[must_use]
+    pub fn with_boundary(boundary: impl Into<String>) -> Self {
+        Self {
+            boundary: boundary.into(),
+            body: Vec::new(),
+        }
+    }
+
+    /// Appends a plain UTF-8 text form field.
+    pub fn field(&mut self, name: &str, value: &str) -> &mut Self {
+        self.body.extend_from_slice(b"--");
+        self.body.extend_from_slice(self.boundary.as_bytes());
+        self.body
+            .extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"");
+        self.body.extend_from_slice(name.as_bytes());
+        self.body.extend_from_slice(b"\"\r\n\r\n");
+        self.body.extend_from_slice(value.as_bytes());
+        self.body.extend_from_slice(b"\r\n");
+        self
+    }
+
+    /// Appends a binary file form part with sanitized filename and MIME type.
+    pub fn file(
+        &mut self,
+        field_name: &str,
+        filename: &str,
+        content_type: &str,
+        bytes: &[u8],
+    ) -> &mut Self {
+        let safe_name = sanitize_filename(filename);
+        let safe_mime = sanitize_header_value(content_type, "application/octet-stream");
+        self.body.extend_from_slice(b"--");
+        self.body.extend_from_slice(self.boundary.as_bytes());
+        self.body
+            .extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"");
+        self.body.extend_from_slice(field_name.as_bytes());
+        self.body.extend_from_slice(b"\"; filename=\"");
+        self.body.extend_from_slice(safe_name.as_bytes());
+        self.body.extend_from_slice(b"\"\r\nContent-Type: ");
+        self.body.extend_from_slice(safe_mime.as_bytes());
+        self.body.extend_from_slice(b"\r\n\r\n");
+        self.body.extend_from_slice(bytes);
+        self.body.extend_from_slice(b"\r\n");
+        self
+    }
+
+    /// Finalizes the multipart body and returns `(Content-Type header value, body bytes)`.
+    #[must_use]
+    pub fn finish(mut self) -> (String, Vec<u8>) {
+        self.body.extend_from_slice(b"--");
+        self.body.extend_from_slice(self.boundary.as_bytes());
+        self.body.extend_from_slice(b"--\r\n");
+        let content_type = format!("multipart/form-data; boundary={}", self.boundary);
+        (content_type, self.body)
+    }
+}
+
+/// Sanitizes a filename for safe inclusion in a `Content-Disposition` header.
+#[must_use]
+pub fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|&c| !c.is_control())
+        .map(|c| match c {
+            '"' | '/' | '\\' => '_',
+            other => other,
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        "file.bin".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn sanitize_header_value(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw.chars().filter(|&c| !c.is_control()).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Formats a byte count into a concise human-readable string (`512 B`, `14.2 KB`, `3.1 MB`).
+#[must_use]
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", (bytes as f64) / KB)
+    } else {
+        format!("{:.1} MB", (bytes as f64) / MB)
+    }
+}
+
+/// Builds a collision-free local destination path for a downloaded inbound attachment
+/// while preserving its sanitized original filename (and extension for MIME detection).
+#[must_use]
+pub(crate) fn inbound_attachment_dest(
+    media_dir: &Path,
+    prefix: &str,
+    original_name: Option<&str>,
+    fallback_name: &str,
+) -> PathBuf {
+    let raw_name = original_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_name);
+    let safe_name = sanitize_filename(raw_name);
+    media_dir
+        .join(format!("{prefix}-{}", Uuid::new_v4()))
+        .join(safe_name)
+}
+
+/// Constructs an [`Attachment`] from a downloaded local file, refining unknown MIME
+/// types with the platform-reported `declared_mime` when available.
+#[must_use]
+pub(crate) fn build_attachment_from_download(
+    saved_path: &Path,
+    size_bytes: u64,
+    declared_mime: Option<&str>,
+) -> Attachment {
+    let mut attachment =
+        Attachment::from_path(saved_path.to_string_lossy().into_owned(), size_bytes);
+    if let Attachment::File {
+        ref mut media_type, ..
+    } = attachment
+        && media_type == "application/octet-stream"
+        && let Some(raw_mime) = declared_mime
+    {
+        let base_mime = raw_mime
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .filter(|&c| !c.is_control())
+            .collect::<String>();
+        if !base_mime.is_empty() && base_mime.contains('/') {
+            *media_type = base_mime;
+        }
+    }
+    attachment
+}
+
+/// Validates that an upload fits within the platform byte ceiling.
+pub fn check_upload_size(size_bytes: u64, limit_bytes: u64) -> Result<(), String> {
+    if size_bytes > limit_bytes {
+        Err(format!(
+            "file is {} (limit {})",
+            format_bytes(size_bytes),
+            format_bytes(limit_bytes)
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Formats a graceful text fallback message when a deliverable cannot be uploaded.
+#[must_use]
+pub fn format_deliverable_fallback(file: &DeliverableFile, reason: &str) -> String {
+    format!(
+        "Deliverable `{}` ({}, {}) could not be uploaded: {reason}\nPath: {}",
+        file.filename,
+        file.kind.as_str(),
+        format_bytes(file.size_bytes),
+        file.path
+    )
+}
+
+// ============================================================================
+// Chat Reply Formatters (Plain for Telegram, Markdown for Discord)
+// ============================================================================
+
+/// Formats a concise confirmation line after a `BotUpdated` frame completes.
+#[must_use]
+pub(crate) fn format_bot_updated(bot: &Bot, kind: BotUpdateKind) -> String {
+    match kind {
+        BotUpdateKind::Model => format!(
+            "Updated @{}: model = {}",
+            bot.name,
+            bot.model.as_deref().unwrap_or("default")
+        ),
+        BotUpdateKind::Effort => {
+            format!("Updated @{}: effort = {}", bot.name, bot.effort.as_str())
+        }
+        BotUpdateKind::Mode => format!(
+            "Updated @{}: mode = {}",
+            bot.name,
+            bot.permissions.as_cli_arg()
+        ),
+    }
+}
+
+/// Formats active recalled memory facts cleanly for chat replies.
+///
+/// Filters to currently active facts (`valid_until.is_none()`).
+#[must_use]
+pub(crate) fn format_recalled_memory(query: &str, hits: &[RecalledFact], markdown: bool) -> String {
+    let active: Vec<&RecalledFact> = hits
+        .iter()
+        .filter(|hit| hit.fact.valid_until.is_none())
+        .collect();
+
+    if active.is_empty() {
+        return format!("No active memory facts matched \"{query}\".");
+    }
+
+    let mut lines = Vec::with_capacity(active.len() + 1);
+    if markdown {
+        lines.push(format!("**Memory ({}) for `{query}`:**", active.len()));
+    } else {
+        lines.push(format!("Memory ({}) for \"{query}\":", active.len()));
+    }
+
+    for hit in active {
+        let f = &hit.fact;
+        let hop = if hit.hop_distance > 0 {
+            format!(" · {}-hop", hit.hop_distance)
+        } else {
+            String::new()
+        };
+        let tag = format!("{}{hop}", f.epistemic.as_str());
+        if markdown {
+            lines.push(format!(
+                "• **{}** {} {} *({tag})*",
+                f.subject, f.predicate, f.object
+            ));
+        } else {
+            lines.push(format!(
+                "• {} {} {} [{tag}]",
+                f.subject, f.predicate, f.object
+            ));
+        }
+    }
+
+    lines.join("\n")
+}
+
+/// Formats a `ServerFrame::GoalUpdated` reply concisely.
+#[must_use]
+pub(crate) fn format_goal_updated(goal: Option<&SessionGoal>, markdown: bool) -> String {
+    let Some(g) = goal else {
+        return "No active goal on this session.".to_owned();
+    };
+    let header = if markdown {
+        format!(
+            "**Goal [{}]** ({}/{} turns): {}",
+            g.status.as_str(),
+            g.turns_used,
+            g.max_turns,
+            g.objective
+        )
+    } else {
+        format!(
+            "Goal [{}] ({}/{} turns): {}",
+            g.status.as_str(),
+            g.turns_used,
+            g.max_turns,
+            g.objective
+        )
+    };
+    let mut lines = vec![header];
+    if let Some(v) = g.contract.verification.as_deref() {
+        lines.push(format!("Verify: {v}"));
+    }
+    if let Some(c) = g.contract.constraints.as_deref() {
+        lines.push(format!("Constraints: {c}"));
+    }
+    if let Some(b) = g.contract.boundaries.as_deref() {
+        lines.push(format!("Boundaries: {b}"));
+    }
+    if let Some(s) = g.contract.stop_when.as_deref() {
+        lines.push(format!("Stop when: {s}"));
+    }
+    if !g.quality_gates.is_empty() {
+        lines.push(format!(
+            "Gates ({}): {}",
+            g.quality_gates.len(),
+            g.quality_gates.join(" · ")
+        ));
+    }
+    if let Some(summary) = g
+        .last_gate_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("Last gate: {summary}"));
+    }
+    lines.join("\n")
+}
+
+/// Formats a `ServerFrame::LoopUpdated` reply concisely.
+#[must_use]
+pub(crate) fn format_loop_updated(session_loop: Option<&SessionLoop>, markdown: bool) -> String {
+    let Some(lp) = session_loop else {
+        return "No active loop on this session.".to_owned();
+    };
+    let cadence = match lp.interval_secs {
+        Some(secs) => format!("every {}", format_duration_compact(secs)),
+        None => format!(
+            "self-paced ({})",
+            format_duration_compact(lp.current_delay_secs.max(60))
+        ),
+    };
+    let ticks = if lp.max_ticks == 0 {
+        format!("{}/∞", lp.ticks_fired)
+    } else {
+        format!("{}/{}", lp.ticks_fired, lp.max_ticks)
+    };
+    if markdown {
+        format!(
+            "**Loop [{}]** ({cadence} · ticks {ticks}): {}",
+            lp.status.as_str(),
+            lp.prompt
+        )
+    } else {
+        format!(
+            "Loop [{}] ({cadence} · ticks {ticks}): {}",
+            lp.status.as_str(),
+            lp.prompt
+        )
+    }
+}
+
+/// Formats an `EventPayload::GoalStatusChanged` notification concisely.
+#[must_use]
+pub(crate) fn format_goal_status_changed(
+    status: GoalStatus,
+    turns_used: u32,
+    max_turns: u32,
+    detail: &str,
+    markdown: bool,
+) -> String {
+    let detail_clean = detail.trim();
+    let prefix = if markdown {
+        format!("**Goal [{}]** ({turns_used}/{max_turns})", status.as_str())
+    } else {
+        format!("Goal [{}] ({turns_used}/{max_turns})", status.as_str())
+    };
+    if detail_clean.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}: {detail_clean}")
+    }
+}
+
+/// Formats an `EventPayload::LoopTick` notification concisely.
+#[must_use]
+pub(crate) fn format_loop_tick(tick: u32, max_ticks: u32, detail: &str, markdown: bool) -> String {
+    let count = if max_ticks == 0 {
+        format!("#{tick}")
+    } else {
+        format!("#{tick}/{max_ticks}")
+    };
+    let detail_clean = detail.trim();
+    let prefix = if markdown {
+        format!("**Loop tick {count}**")
+    } else {
+        format!("Loop tick {count}")
+    };
+    if detail_clean.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}: {detail_clean}")
+    }
+}
+
+/// Formats a `ServerFrame::BtwReply` side answer cleanly.
+#[must_use]
+pub(crate) fn format_btw_reply(
+    question: &str,
+    answer: &str,
+    error: Option<&str>,
+    markdown: bool,
+) -> String {
+    if let Some(err) = error.map(str::trim).filter(|s| !s.is_empty()) {
+        return format!("BTW error: {err}");
+    }
+    let body = answer.trim();
+    if markdown {
+        format!("**BTW:** *{question}*\n\n{body}")
+    } else {
+        format!("BTW: {question}\n\n{body}")
+    }
+}
+
+/// Formats a `ServerFrame::KanbanBoard` list concisely.
+#[must_use]
+pub(crate) fn format_kanban_board(
+    board: &str,
+    tasks: &[KanbanTask],
+    bots: &[Bot],
+    markdown: bool,
+) -> String {
+    if tasks.is_empty() {
+        return format!(
+            "Kanban board `{board}` is empty. Use /kanban create <title> to add a card."
+        );
+    }
+
+    let mut lines = Vec::new();
+    let open = tasks.iter().filter(|t| t.status.is_open()).count();
+    if markdown {
+        lines.push(format!(
+            "**Kanban `{board}`** ({open} open / {} total):",
+            tasks.len()
+        ));
+    } else {
+        lines.push(format!(
+            "Kanban {board} ({open} open / {} total):",
+            tasks.len()
+        ));
+    }
+
+    for status in KanbanStatus::ALL {
+        let matching: Vec<&KanbanTask> = tasks.iter().filter(|t| t.status == *status).collect();
+        if matching.is_empty() {
+            continue;
+        }
+        for task in matching {
+            let short_id: String = task.id.simple().to_string().chars().take(6).collect();
+            let assignee = task
+                .assignee_bot_id
+                .and_then(|id| bots.iter().find(|b| b.id == id))
+                .map(|b| format!(" @{}", b.name))
+                .unwrap_or_default();
+            if markdown {
+                lines.push(format!(
+                    "• `[{}]` **{}** (`{short_id}`{assignee})",
+                    status.as_str(),
+                    task.title
+                ));
+            } else {
+                lines.push(format!(
+                    "• [{}] {} ({short_id}{assignee})",
+                    status.as_str(),
+                    task.title
+                ));
+            }
+        }
+    }
+
+    lines.join("\n")
+}
+
+/// Formats a `ServerFrame::KanbanTaskUpdated` confirmation concisely.
+#[must_use]
+pub(crate) fn format_kanban_task_updated(task: &KanbanTask, markdown: bool) -> String {
+    let short_id: String = task.id.simple().to_string().chars().take(6).collect();
+    if markdown {
+        format!(
+            "Kanban card `{short_id}` **[{}]**: {}",
+            task.status.as_str(),
+            task.title
+        )
+    } else {
+        format!(
+            "Kanban card {short_id} [{}]: {}",
+            task.status.as_str(),
+            task.title
+        )
+    }
+}
+
+/// Formats a `ServerFrame::HandoffResult` status message concisely.
+#[must_use]
+pub(crate) fn format_handoff_result(target: HandoffTarget, ok: bool, detail: &str) -> String {
+    let state = if ok { "succeeded" } else { "failed" };
+    let clean = detail.trim();
+    if clean.is_empty() {
+        format!("Handoff to {} {state}.", target.as_str())
+    } else {
+        format!("Handoff to {} {state}: {clean}", target.as_str())
+    }
+}
+
+/// Formats the caption accompanying an uploaded `/save` transcript attachment.
+#[must_use]
+pub fn format_export_caption(format: ExportFormat, redacted_count: usize) -> String {
+    let noun = if redacted_count == 1 {
+        "secret"
+    } else {
+        "secrets"
+    };
+    format!(
+        "Session export ({}) · {redacted_count} {noun} redacted",
+        format.as_str()
+    )
+}
+
+fn format_duration_compact(secs: u64) -> String {
+    if secs.is_multiple_of(86_400) && secs >= 86_400 {
+        format!("{}d", secs / 86_400)
+    } else if secs.is_multiple_of(3_600) && secs >= 3_600 {
+        format!("{}h", secs / 3_600)
+    } else if secs.is_multiple_of(60) && secs >= 60 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// Formats the polite DM pairing reply instructing the user how to approve on the host.
+#[must_use]
+pub fn format_pairing_reply(channel: ChannelKind, code: &str) -> String {
+    format!(
+        "Pairing required. Approve on host: hespa pairing approve {} {code}",
+        channel.as_str()
+    )
+}
+
+/// Current Unix timestamp in whole seconds.
+#[must_use]
+pub(crate) fn now_epoch_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+// ============================================================================
+// Durable Disk-Backed Outbound Delivery Queue (`<data_dir>/outbound-<channel>.jsonl`)
+// ============================================================================
+
+/// Default maximum retry attempts before an undeliverable outbound message is permanently dropped.
+pub const OUTBOUND_MAX_ATTEMPTS: u32 = 6;
+
+/// Base backoff delay in seconds for the first retry attempt.
+pub const OUTBOUND_BASE_BACKOFF_SECS: i64 = 2;
+
+/// Ceiling for exponential backoff in seconds (5 minutes).
+pub const OUTBOUND_MAX_BACKOFF_SECS: i64 = 300;
+
+/// Interval between outbound retry sweeps in channel sender loops.
+pub(crate) const OUTBOUND_RETRY_TICK: Duration = Duration::from_secs(5);
+
+/// Cooldown before emitting another `CreatePairingCode` request for the same unauthorized DM.
+pub(crate) const PAIRING_REQUEST_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// One queued outbound message persisted to `<data_dir>/outbound-<channel>.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutboundEntry {
+    pub id: Uuid,
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_ts: Option<String>,
+    pub text: String,
+    pub attempts: u32,
+    pub next_retry_epoch_secs: i64,
+    pub created_at_epoch_secs: i64,
+}
+
+/// Lightweight JSONL-backed retry queue for failed outbound channel sends.
+///
+/// Survives bridge/daemon restarts and retries failed messages with bounded
+/// exponential backoff, dropping entries permanently once `max_attempts` is reached.
+#[derive(Debug)]
+pub struct OutboundQueue {
+    path: PathBuf,
+    entries: Vec<OutboundEntry>,
+    max_attempts: u32,
+}
+
+impl OutboundQueue {
+    /// Opens (or creates on first write) `<data_dir>/outbound-<channel>.jsonl`.
+    #[must_use]
+    pub fn open(data_dir: &Path, channel: &str) -> Self {
+        let safe_channel: String = channel
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        let file_name = if safe_channel.is_empty() {
+            "outbound-channel.jsonl".to_owned()
+        } else {
+            format!("outbound-{safe_channel}.jsonl")
+        };
+        Self::with_path(data_dir.join(file_name), OUTBOUND_MAX_ATTEMPTS)
+    }
+
+    /// Opens a queue backed by an explicit JSONL file path and retry limit.
+    #[must_use]
+    pub fn with_path(path: PathBuf, max_attempts: u32) -> Self {
+        let max_attempts = max_attempts.max(1);
+        let mut entries = Vec::new();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(entry) = serde_json::from_str::<OutboundEntry>(trimmed)
+                    && entry.attempts < max_attempts
+                {
+                    entries.push(entry);
+                }
+            }
+        }
+        Self {
+            path,
+            entries,
+            max_attempts,
+        }
+    }
+
+    /// Computes bounded exponential backoff in seconds for `attempt` (`1..=N`).
+    #[must_use]
+    pub fn backoff_secs(attempt: u32) -> i64 {
+        let exp = attempt.saturating_sub(1).min(10);
+        OUTBOUND_BASE_BACKOFF_SECS
+            .saturating_mul(1_i64 << exp)
+            .min(OUTBOUND_MAX_BACKOFF_SECS)
+    }
+
+    /// Enqueues a failed outbound send for future retry and persists the JSONL file.
+    pub fn enqueue(
+        &mut self,
+        target: impl Into<String>,
+        thread_ts: Option<String>,
+        text: impl Into<String>,
+        now_secs: i64,
+    ) -> Uuid {
+        let id = Uuid::new_v4();
+        let entry = OutboundEntry {
+            id,
+            target: target.into(),
+            thread_ts,
+            text: text.into(),
+            attempts: 1,
+            next_retry_epoch_secs: now_secs.saturating_add(Self::backoff_secs(1)),
+            created_at_epoch_secs: now_secs,
+        };
+        self.entries.push(entry);
+        self.persist();
+        id
+    }
+
+    /// Returns a snapshot of entries whose `next_retry_epoch_secs <= now_secs`.
+    #[must_use]
+    pub fn due_entries(&self, now_secs: i64) -> Vec<OutboundEntry> {
+        self.entries
+            .iter()
+            .filter(|e| e.next_retry_epoch_secs <= now_secs)
+            .cloned()
+            .collect()
+    }
+
+    /// Removes a successfully delivered entry and persists the queue.
+    pub fn mark_delivered(&mut self, id: Uuid) {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.id != id);
+        if self.entries.len() != before {
+            self.persist();
+        }
+    }
+
+    /// Records another failed attempt.
+    ///
+    /// Returns `true` if the entry remains scheduled for retry, or `false` if it
+    /// hit `max_attempts` and was permanently dropped.
+    pub fn mark_failed(&mut self, id: Uuid, now_secs: i64) -> bool {
+        let mut kept = false;
+        let mut changed = false;
+        let max_attempts = self.max_attempts;
+        self.entries.retain_mut(|entry| {
+            if entry.id != id {
+                return true;
+            }
+            changed = true;
+            entry.attempts = entry.attempts.saturating_add(1);
+            if entry.attempts >= max_attempts {
+                false
+            } else {
+                entry.next_retry_epoch_secs =
+                    now_secs.saturating_add(Self::backoff_secs(entry.attempts));
+                kept = true;
+                true
+            }
+        });
+        if changed {
+            self.persist();
+        }
+        kept
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn persist(&self) {
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut out = String::new();
+        for entry in &self.entries {
+            if let Ok(line) = serde_json::to_string(entry) {
+                out.push_str(&line);
+                out.push('\n');
+            }
+        }
+        let tmp_path = self.path.with_extension("jsonl.tmp");
+        if std::fs::write(&tmp_path, &out).is_ok() {
+            let _ = std::fs::rename(&tmp_path, &self.path);
+        } else {
+            let _ = std::fs::write(&self.path, &out);
+        }
+    }
+}
+
+// ============================================================================
+// Burst Collect Debouncer (`collect_debounce_ms`)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+struct PendingCollectBatch {
+    messages: Vec<String>,
+    attachments: Vec<Attachment>,
+    last_received: Instant,
+}
+
+/// Merges rapid consecutive user messages from the same chat/channel within
+/// `collect_debounce_ms` into a single combined prompt before dispatching a turn.
+#[derive(Debug)]
+pub struct CollectDebouncer<K: Eq + Hash + Clone> {
+    window: Duration,
+    pending: HashMap<K, PendingCollectBatch>,
+}
+
+impl<K: Eq + Hash + Clone> CollectDebouncer<K> {
+    #[must_use]
+    pub fn new(debounce_ms: u64) -> Self {
+        Self {
+            window: Duration::from_millis(debounce_ms),
+            pending: HashMap::new(),
+        }
+    }
+
+    /// Returns `true` when burst debouncing is active (`collect_debounce_ms > 0`).
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        !self.window.is_zero()
+    }
+
+    /// Appends a message (and optional attachments) for `key`, resetting its debounce deadline.
+    pub fn push(&mut self, key: K, text: String, attachments: Vec<Attachment>, now: Instant) {
+        let entry = self
+            .pending
+            .entry(key)
+            .or_insert_with(|| PendingCollectBatch {
+                messages: Vec::new(),
+                attachments: Vec::new(),
+                last_received: now,
+            });
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            entry.messages.push(trimmed.to_owned());
+        }
+        entry.attachments.extend(attachments);
+        entry.last_received = now;
+    }
+
+    /// Earliest instant at which any buffered batch becomes eligible to flush.
+    #[must_use]
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.pending
+            .values()
+            .map(|batch| batch.last_received + self.window)
+            .min()
+    }
+
+    /// Drains all batches whose quiet window has elapsed by `now`.
+    pub fn drain_ready(&mut self, now: Instant) -> Vec<(K, String, Vec<Attachment>)> {
+        let ready_keys: Vec<K> = self
+            .pending
+            .iter()
+            .filter(|(_, batch)| now.saturating_duration_since(batch.last_received) >= self.window)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut drained = Vec::with_capacity(ready_keys.len());
+        for key in ready_keys {
+            if let Some(batch) = self.pending.remove(&key) {
+                let merged = batch.messages.join("\n\n");
+                if !merged.is_empty() || !batch.attachments.is_empty() {
+                    drained.push((key, merged, batch.attachments));
+                }
+            }
+        }
+        drained
+    }
+
+    /// Immediately flushes any buffered messages for `key` (e.g. before running a slash command).
+    pub fn flush_key(&mut self, key: &K) -> Option<(String, Vec<Attachment>)> {
+        let batch = self.pending.remove(key)?;
+        let merged = batch.messages.join("\n\n");
+        if merged.is_empty() && batch.attachments.is_empty() {
+            None
+        } else {
+            Some((merged, batch.attachments))
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hespa_proto::DeliverableKind;
+    use serde_json::json;
+
+    #[test]
+    fn model_effort_and_mode_parsers_validate_inputs_strictly() {
+        assert_eq!(parse_model_arg(""), None);
+        assert_eq!(parse_model_arg("   "), None);
+        assert_eq!(parse_model_arg("default"), Some(None));
+        assert_eq!(parse_model_arg("DEFAULT"), Some(None));
+        assert_eq!(parse_model_arg("reset"), Some(None));
+        assert_eq!(parse_model_arg("opus"), Some(Some("opus".to_owned())));
+        assert_eq!(
+            parse_model_arg("  claude-sonnet-4-6  "),
+            Some(Some("claude-sonnet-4-6".to_owned()))
+        );
+
+        assert_eq!(parse_effort_arg("default"), Some(ReasoningEffort::Default));
+        assert_eq!(parse_effort_arg("low"), Some(ReasoningEffort::Low));
+        assert_eq!(parse_effort_arg("medium"), Some(ReasoningEffort::Medium));
+        assert_eq!(parse_effort_arg("med"), Some(ReasoningEffort::Medium));
+        assert_eq!(parse_effort_arg("HIGH"), Some(ReasoningEffort::High));
+        assert_eq!(parse_effort_arg("xhigh"), Some(ReasoningEffort::XHigh));
+        assert_eq!(parse_effort_arg("max"), Some(ReasoningEffort::Max));
+        assert_eq!(parse_effort_arg(""), None);
+        assert_eq!(parse_effort_arg("turbo"), None);
+
+        assert_eq!(
+            parse_permission_mode_arg("bypass"),
+            Some(PermissionMode::BypassPermissions)
+        );
+        assert_eq!(
+            parse_permission_mode_arg("bypassPermissions"),
+            Some(PermissionMode::BypassPermissions)
+        );
+        assert_eq!(
+            parse_permission_mode_arg("acceptEdits"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(
+            parse_permission_mode_arg("accept_edits"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(
+            parse_permission_mode_arg("plan"),
+            Some(PermissionMode::Plan)
+        );
+        assert_eq!(
+            parse_permission_mode_arg("manual"),
+            Some(PermissionMode::Manual)
+        );
+        assert_eq!(
+            parse_permission_mode_arg("dontAsk"),
+            Some(PermissionMode::DontAsk)
+        );
+        assert_eq!(parse_permission_mode_arg(""), None);
+        assert_eq!(parse_permission_mode_arg("yolo"), None);
+    }
+
+    #[test]
+    fn goal_parser_handles_actions_gates_and_inline_clauses() {
+        assert_eq!(
+            parse_goal_arg(""),
+            Ok(ParsedGoalCmd::Action(GoalActionKind::Status))
+        );
+        assert_eq!(
+            parse_goal_arg("status"),
+            Ok(ParsedGoalCmd::Action(GoalActionKind::Status))
+        );
+        assert_eq!(
+            parse_goal_arg("PAUSE"),
+            Ok(ParsedGoalCmd::Action(GoalActionKind::Pause))
+        );
+        assert_eq!(
+            parse_goal_arg("resume"),
+            Ok(ParsedGoalCmd::Action(GoalActionKind::Resume))
+        );
+        assert_eq!(
+            parse_goal_arg("clear"),
+            Ok(ParsedGoalCmd::Action(GoalActionKind::Clear))
+        );
+        assert_eq!(
+            parse_goal_arg("gate add cargo test --workspace"),
+            Ok(ParsedGoalCmd::Action(GoalActionKind::AddGate {
+                command: "cargo test --workspace".to_owned()
+            }))
+        );
+        assert_eq!(
+            parse_goal_arg("gate clear"),
+            Ok(ParsedGoalCmd::Action(GoalActionKind::ClearGates))
+        );
+        assert!(parse_goal_arg("gate add   ").is_err());
+        assert!(parse_goal_arg("gate unknown").is_err());
+
+        let parsed = parse_goal_arg(
+            "Ship v0.4 auth verify: cargo test constraints: no unsafe boundaries: keep proto intact stop when: all green",
+        )
+        .expect("inline goal should parse");
+        assert_eq!(
+            parsed,
+            ParsedGoalCmd::Set {
+                objective: "Ship v0.4 auth".to_owned(),
+                contract: GoalContract {
+                    verification: Some("cargo test".to_owned()),
+                    constraints: Some("no unsafe".to_owned()),
+                    boundaries: Some("keep proto intact".to_owned()),
+                    stop_when: Some("all green".to_owned()),
+                },
+                max_turns: DEFAULT_GOAL_MAX_TURNS,
+            }
+        );
+
+        // UTF-8 safety with emojis and multiline clauses.
+        let utf8 = parse_goal_arg("Fix 🚀 parser\nverify: cargo test\nstop when: 0 warnings")
+            .expect("utf8 goal should parse");
+        assert!(matches!(
+            utf8,
+            ParsedGoalCmd::Set { ref objective, ref contract, .. }
+                if objective == "Fix 🚀 parser"
+                    && contract.verification.as_deref() == Some("cargo test")
+                    && contract.stop_when.as_deref() == Some("0 warnings")
+        ));
+
+        // Missing objective before marker is rejected.
+        assert!(parse_goal_arg("verify: cargo test").is_err());
+    }
+
+    #[test]
+    fn loop_parser_handles_intervals_flags_and_actions() {
+        assert_eq!(
+            parse_loop_arg(""),
+            Ok(ParsedLoopCmd::Action(LoopActionKind::Status))
+        );
+        assert_eq!(
+            parse_loop_arg("pause"),
+            Ok(ParsedLoopCmd::Action(LoopActionKind::Pause))
+        );
+        assert_eq!(
+            parse_loop_arg("resume"),
+            Ok(ParsedLoopCmd::Action(LoopActionKind::Resume))
+        );
+        assert_eq!(
+            parse_loop_arg("stop"),
+            Ok(ParsedLoopCmd::Action(LoopActionKind::Stop))
+        );
+
+        assert_eq!(
+            parse_loop_arg("5m Check CI build --times 12"),
+            Ok(ParsedLoopCmd::Set {
+                prompt: "Check CI build".to_owned(),
+                interval_secs: Some(300),
+                max_ticks: 12,
+            })
+        );
+        assert_eq!(
+            parse_loop_arg("every 2h Summarize inbox --forever"),
+            Ok(ParsedLoopCmd::Set {
+                prompt: "Summarize inbox".to_owned(),
+                interval_secs: Some(7_200),
+                max_ticks: 0,
+            })
+        );
+        assert_eq!(
+            parse_loop_arg("Monitor deploy status --times=5"),
+            Ok(ParsedLoopCmd::Set {
+                prompt: "Monitor deploy status".to_owned(),
+                interval_secs: None,
+                max_ticks: 5,
+            })
+        );
+        assert!(parse_loop_arg("5m --forever").is_err());
+        assert!(parse_loop_arg("check --times 0").is_err());
+        assert!(parse_loop_arg("check --times nope").is_err());
+        assert_eq!(parse_duration_token("0s"), None);
+        assert_eq!(parse_duration_token("1d"), Some(86_400));
+    }
+
+    #[test]
+    fn kanban_and_save_parsers_handle_all_variants() {
+        assert_eq!(
+            parse_kanban_arg(""),
+            Ok(ParsedKanbanCmd::List { board: None })
+        );
+        assert_eq!(
+            parse_kanban_arg("list sprint1"),
+            Ok(ParsedKanbanCmd::List {
+                board: Some("sprint1".to_owned())
+            })
+        );
+        assert_eq!(
+            parse_kanban_arg("create @coder Fix retry bug -- include unit test"),
+            Ok(ParsedKanbanCmd::Create {
+                target_bot: Some("coder".to_owned()),
+                title: "Fix retry bug".to_owned(),
+                body: "include unit test".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_kanban_arg("dispatch"),
+            Ok(ParsedKanbanCmd::Dispatch { board: None })
+        );
+        assert!(parse_kanban_arg("create").is_err());
+        assert!(parse_kanban_arg("unknown").is_err());
+
+        assert_eq!(parse_export_format_arg(""), Some(ExportFormat::Markdown));
+        assert_eq!(parse_export_format_arg("md"), Some(ExportFormat::Markdown));
+        assert_eq!(parse_export_format_arg("JSON"), Some(ExportFormat::Json));
+        assert_eq!(parse_export_format_arg("html"), Some(ExportFormat::Html));
+        assert_eq!(parse_export_format_arg("pdf"), None);
+    }
+
+    #[test]
+    fn multipart_builder_and_size_guards_format_valid_rfc7578_payloads() {
+        let mut mp = MultipartBuilder::with_boundary("TESTBOUNDARY");
+        mp.field("chat_id", "42")
+            .field("caption", "Export ready")
+            .file("document", "../bad\"name\r\n.md", "text/markdown", b"# hi");
+        let (ct, body) = mp.finish();
+
+        assert_eq!(ct, "multipart/form-data; boundary=TESTBOUNDARY");
+        let text = String::from_utf8(body).expect("body should be UTF-8");
+        assert!(text.contains(
+            "--TESTBOUNDARY\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n42\r\n"
+        ));
+        assert!(text.contains("filename=\".._bad_name.md\""));
+        assert!(text.contains("Content-Type: text/markdown\r\n\r\n# hi\r\n"));
+        assert!(text.ends_with("--TESTBOUNDARY--\r\n"));
+
+        assert!(check_upload_size(1024, TELEGRAM_MAX_UPLOAD_BYTES).is_ok());
+        assert!(
+            check_upload_size(TELEGRAM_MAX_UPLOAD_BYTES + 1, TELEGRAM_MAX_UPLOAD_BYTES).is_err()
+        );
+        assert!(check_upload_size(DISCORD_MAX_UPLOAD_BYTES, DISCORD_MAX_UPLOAD_BYTES).is_ok());
+        assert!(check_upload_size(DISCORD_MAX_UPLOAD_BYTES + 1, DISCORD_MAX_UPLOAD_BYTES).is_err());
+        assert_eq!(DISCORD_MAX_UPLOAD_BYTES, 10 * 1024 * 1024);
+
+        let file = DeliverableFile {
+            id: "deliv_1".to_owned(),
+            path: "/tmp/report.pdf".to_owned(),
+            filename: "report.pdf".to_owned(),
+            kind: DeliverableKind::Document,
+            mime_type: "application/pdf".to_owned(),
+            size_bytes: 30 * 1024 * 1024,
+        };
+        let fb = format_deliverable_fallback(&file, "file is 30.0 MB (limit 10.0 MB)");
+        assert!(fb.contains("report.pdf"));
+        assert!(fb.contains("30.0 MB"));
+        assert!(fb.contains("/tmp/report.pdf"));
+        assert_eq!(
+            format_export_caption(ExportFormat::Markdown, 1),
+            "Session export (markdown) · 1 secret redacted"
+        );
+        assert_eq!(
+            format_export_caption(ExportFormat::Json, 3),
+            "Session export (json) · 3 secrets redacted"
+        );
+    }
+
+    #[test]
+    fn format_recalled_memory_filters_out_invalidated_facts() {
+        let active_hit: RecalledFact = serde_json::from_value(json!({
+            "fact": {
+                "id": Uuid::new_v4(),
+                "bot_id": null,
+                "subject": "user",
+                "predicate": "prefers",
+                "object": "Rust",
+                "valid_from": "2026-12-06T00:00:00Z",
+                "valid_until": null,
+                "observed_at": "2026-12-06T00:00:00Z",
+                "source_session_id": null,
+                "source_seq": null,
+                "epistemic": "confirmed",
+                "base_salience": 1.0,
+                "access_count": 3,
+                "superseded_by": null,
+                "invalidation_reason": null
+            },
+            "score": 0.92,
+            "activation": 1.2,
+            "hop_distance": 0
+        }))
+        .expect("active RecalledFact should deserialize");
+        let expired_hit: RecalledFact = serde_json::from_value(json!({
+            "fact": {
+                "id": Uuid::new_v4(),
+                "bot_id": null,
+                "subject": "user",
+                "predicate": "prefers",
+                "object": "Python",
+                "valid_from": "2026-12-05T00:00:00Z",
+                "valid_until": "2026-12-06T00:00:00Z",
+                "observed_at": "2026-12-05T00:00:00Z",
+                "source_session_id": null,
+                "source_seq": null,
+                "epistemic": "inferred",
+                "base_salience": 1.0,
+                "access_count": 1,
+                "superseded_by": null,
+                "invalidation_reason": "superseded"
+            },
+            "score": 0.85,
+            "activation": 0.8,
+            "hop_distance": 1
+        }))
+        .expect("expired RecalledFact should deserialize");
+        let hits = vec![active_hit, expired_hit];
+
+        let plain = format_recalled_memory("language", &hits, false);
+        assert!(plain.contains("Memory (1) for \"language\":"));
+        assert!(plain.contains("user prefers Rust [confirmed]"));
+        assert!(!plain.contains("Python"));
+
+        let md = format_recalled_memory("language", &hits, true);
+        assert!(md.contains("**Memory (1) for `language`:**"));
+        assert!(md.contains("• **user** prefers Rust *(confirmed)*"));
+        assert!(!md.contains("Python"));
+
+        let empty = format_recalled_memory("nothing", &[], false);
+        assert!(empty.contains("No active memory facts matched"));
+    }
+
+    #[test]
+    fn inbound_attachment_helpers_preserve_filenames_and_classify_media_types() {
+        let base = Path::new("/tmp/hespa-media-test");
+        let dest = inbound_attachment_dest(base, "tg", Some("../Q4 \"report\".pdf"), "doc.bin");
+        assert!(dest.starts_with(base));
+        assert_eq!(
+            dest.file_name().and_then(|s| s.to_str()),
+            Some(".._Q4 _report_.pdf")
+        );
+
+        let pdf = build_attachment_from_download(&dest, 1024, Some("application/pdf"));
+        assert!(matches!(
+            pdf,
+            Attachment::File { ref filename, ref media_type, size_bytes: 1024, .. }
+                if filename == ".._Q4 _report_.pdf" && media_type == "application/pdf"
+        ));
+
+        let img_dest = inbound_attachment_dest(base, "dc", Some("screen.png"), "file.bin");
+        let img = build_attachment_from_download(&img_dest, 2048, Some("image/png"));
+        assert!(matches!(
+            img,
+            Attachment::Image { ref media_type, .. } if media_type == "image/png"
+        ));
+
+        // Unknown extension refines fallback MIME using platform-reported content_type.
+        let custom_dest = inbound_attachment_dest(base, "dc", Some("data.custom"), "file.bin");
+        let custom = build_attachment_from_download(
+            &custom_dest,
+            512,
+            Some("application/vnd.custom+json; charset=utf-8"),
+        );
+        assert!(matches!(
+            custom,
+            Attachment::File { ref media_type, size_bytes: 512, .. }
+                if media_type == "application/vnd.custom+json"
+        ));
+    }
+
+    #[test]
+    fn split_message_closes_and_reopens_fenced_code_blocks_safely() {
+        let mut code = String::from("Intro paragraph.\n\n```rust\n");
+        for i in 0..20 {
+            code.push_str(&format!("let value_{i} = compute_something({i});\n"));
+        }
+        code.push_str("```\n\nTrailing summary.");
+
+        let chunks = split_message(&code, 120);
+        assert!(
+            chunks.len() >= 3,
+            "expected multiple chunks, got {}",
+            chunks.len()
+        );
+        for (idx, chunk) in chunks.iter().enumerate() {
+            assert!(
+                chunk.chars().count() <= 120,
+                "chunk {idx} exceeded max_chars: {}",
+                chunk.chars().count()
+            );
+            assert!(
+                scan_fence_state(chunk, None).is_none(),
+                "chunk {idx} left an unclosed code fence:\n{chunk}"
+            );
+        }
+        assert!(chunks[0].trim_end().ends_with("```"));
+        assert!(chunks[1].starts_with("```rust\n"));
+        assert!(
+            chunks
+                .last()
+                .is_some_and(|c| c.contains("Trailing summary."))
+        );
+    }
+
+    #[test]
+    fn telegram_photo_fallback_rejects_svg_and_oversized_images() {
+        assert!(should_send_telegram_as_photo(
+            "chart.png",
+            "image/png",
+            1024
+        ));
+        assert!(should_send_telegram_as_photo(
+            "photo.jpg",
+            "image/jpeg",
+            TELEGRAM_MAX_PHOTO_BYTES
+        ));
+        assert!(!should_send_telegram_as_photo(
+            "huge.png",
+            "image/png",
+            TELEGRAM_MAX_PHOTO_BYTES + 1
+        ));
+        assert!(!should_send_telegram_as_photo(
+            "diagram.svg",
+            "image/svg+xml",
+            512
+        ));
+        assert!(!should_send_telegram_as_photo(
+            "vector.SVG",
+            "application/octet-stream",
+            512
+        ));
+    }
+
+    #[test]
+    fn clamp_retry_after_bounds_values_within_60s() {
+        assert_eq!(clamp_retry_after_secs(None), Duration::from_secs(1));
+        assert_eq!(clamp_retry_after_secs(Some(0.0)), Duration::from_secs(1));
+        assert_eq!(clamp_retry_after_secs(Some(-5.0)), Duration::from_secs(1));
+        assert_eq!(
+            clamp_retry_after_secs(Some(f64::NAN)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            clamp_retry_after_secs(Some(0.05)),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            clamp_retry_after_secs(Some(4.5)),
+            Duration::from_millis(4500)
+        );
+        assert_eq!(clamp_retry_after_secs(Some(120.0)), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn outbound_queue_persists_retries_with_backoff_and_drops_after_max() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("outbound-slack.jsonl");
+
+        let mut q = OutboundQueue::with_path(path.clone(), 3);
+        let id = q.enqueue("C123", Some("1700.001".to_owned()), "hello retry", 1_000);
+        assert_eq!(q.len(), 1);
+        assert!(q.due_entries(1_001).is_empty());
+        assert_eq!(q.due_entries(1_002).len(), 1);
+
+        // Reload from disk simulates restart durability.
+        let mut reloaded = OutboundQueue::with_path(path.clone(), 3);
+        assert_eq!(reloaded.len(), 1);
+        let due = reloaded.due_entries(1_002);
+        assert_eq!(due[0].id, id);
+        assert_eq!(due[0].target, "C123");
+        assert_eq!(due[0].thread_ts.as_deref(), Some("1700.001"));
+
+        // Second failure -> attempt 2, backoff 4s (next_retry = 1_006), still kept.
+        assert!(reloaded.mark_failed(id, 1_002));
+        assert!(reloaded.due_entries(1_005).is_empty());
+        assert_eq!(reloaded.due_entries(1_006).len(), 1);
+
+        // Third failure -> attempt 3 == max_attempts (3) -> permanently dropped.
+        assert!(!reloaded.mark_failed(id, 1_006));
+        assert!(reloaded.is_empty());
+
+        // Reload after drop confirms empty file on disk.
+        let after_drop = OutboundQueue::with_path(path, 3);
+        assert!(after_drop.is_empty());
+    }
+
+    #[test]
+    fn outbound_queue_mark_delivered_removes_entry_from_disk() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut q = OutboundQueue::open(tmp.path(), "telegram");
+        let id = q.enqueue("42", None, "deliver me", 500);
+        assert_eq!(q.len(), 1);
+        q.mark_delivered(id);
+        assert!(q.is_empty());
+
+        let reloaded = OutboundQueue::open(tmp.path(), "telegram");
+        assert!(reloaded.is_empty());
+    }
+
+    #[test]
+    fn collect_debouncer_merges_burst_messages_per_key_and_respects_window() {
+        let mut debouncer: CollectDebouncer<String> = CollectDebouncer::new(500);
+        assert!(debouncer.is_enabled());
+        assert!(debouncer.is_empty());
+
+        let t0 = Instant::now();
+        debouncer.push("chan-1".to_owned(), "First part".to_owned(), vec![], t0);
+        debouncer.push(
+            "chan-1".to_owned(),
+            "Second part".to_owned(),
+            vec![Attachment::from_path("/tmp/a.png".to_owned(), 100)],
+            t0 + Duration::from_millis(200),
+        );
+        debouncer.push(
+            "chan-2".to_owned(),
+            "Other channel".to_owned(),
+            vec![],
+            t0 + Duration::from_millis(100),
+        );
+
+        // At t0 + 620ms: chan-2 (last=100ms, +500ms=600ms) is ready; chan-1 (last=200ms, +500ms=700ms) is not.
+        let ready1 = debouncer.drain_ready(t0 + Duration::from_millis(620));
+        assert_eq!(ready1.len(), 1);
+        assert_eq!(ready1[0].0, "chan-2");
+        assert_eq!(ready1[0].1, "Other channel");
+
+        // At t0 + 750ms: chan-1 flushes merged text + attachment.
+        let ready2 = debouncer.drain_ready(t0 + Duration::from_millis(750));
+        assert_eq!(ready2.len(), 1);
+        assert_eq!(ready2[0].0, "chan-1");
+        assert_eq!(ready2[0].1, "First part\n\nSecond part");
+        assert_eq!(ready2[0].2.len(), 1);
+        assert!(debouncer.is_empty());
+    }
+
+    #[test]
+    fn format_pairing_reply_matches_host_cli_syntax() {
+        assert_eq!(
+            format_pairing_reply(ChannelKind::Slack, "ABCD2345"),
+            "Pairing required. Approve on host: hespa pairing approve slack ABCD2345"
+        );
+        assert_eq!(
+            format_pairing_reply(ChannelKind::Telegram, "WXYZ6789"),
+            "Pairing required. Approve on host: hespa pairing approve telegram WXYZ6789"
+        );
+    }
+}

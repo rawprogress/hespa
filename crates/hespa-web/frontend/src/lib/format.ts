@@ -1,0 +1,223 @@
+import type { EngineAvailability, EngineKind, EngineModelInfo } from "./types";
+
+export function uuidv4(): string {
+  if (typeof window !== "undefined" && window.crypto?.randomUUID) {
+    return window.crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof window !== "undefined" && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatTokens(n: number): string {
+  if (!n) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+export function formatDuration(ms: number): string {
+  if (!ms || ms < 0) return "0s";
+  if (ms < 1000) return `${ms}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function formatCountdown(secs: number): string {
+  const s = Math.max(0, Math.floor(secs));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return rm > 0 ? `${h}h ${rm}m` : `${h}h`;
+}
+
+export function formatTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+export function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export function shortEngine(engine: EngineKind | string): string {
+  if (engine === "claude_code") return "claude";
+  if (engine === "codex") return "codex";
+  if (engine === "gemini") return "gemini";
+  if (engine === "antigravity") return "agy";
+  return String(engine || "cli");
+}
+
+export function engineDisplayName(engine: EngineKind | string): string {
+  if (engine === "claude_code") return "Claude Code";
+  if (engine === "codex") return "Codex CLI";
+  if (engine === "gemini") return "Gemini CLI";
+  if (engine === "antigravity") return "Antigravity CLI";
+  return String(engine || "CLI");
+}
+
+const CLAUDE_FALLBACK_MODELS: EngineModelInfo[] = [
+  { id: "opus", display_name: "Opus" },
+  { id: "sonnet", display_name: "Sonnet" },
+  { id: "haiku", display_name: "Haiku" },
+];
+
+export function modelsForEngine(
+  engines: EngineAvailability[],
+  engine: EngineKind
+): EngineModelInfo[] {
+  const discovered = engines.find((e) => e.engine === engine)?.models;
+  if (discovered && discovered.length > 0) {
+    return discovered;
+  }
+  if (engine === "claude_code") {
+    return CLAUDE_FALLBACK_MODELS;
+  }
+  return [];
+}
+
+export function formatModelOption(m: EngineModelInfo, includeId = false): string {
+  const name = (m.display_name || "").trim();
+  const id = (m.id || "").trim();
+  if (!name || name === id) return id;
+  return includeId ? `${name} (${id})` : name;
+}
+
+export function isEditTool(toolName: string, input: unknown): boolean {
+  const n = String(toolName || "").toLowerCase();
+  if (!input || typeof input !== "object") return false;
+  const obj = input as Record<string, unknown>;
+  return (
+    (n === "edit" || n === "multiedit" || n === "edit_file") &&
+    (typeof obj.old_string === "string" || Array.isArray(obj.edits))
+  );
+}
+
+export function summarizeToolInput(toolName: string, input: unknown): string {
+  if (!input) return "";
+  if (typeof input === "string") return input.slice(0, 100);
+  if (typeof input !== "object") return String(input);
+  const obj = input as Record<string, unknown>;
+  const n = String(toolName || "").toLowerCase();
+  if (n === "bash" || n === "shell" || n === "run_command") {
+    return String(obj.command || obj.cmd || "").slice(0, 120);
+  }
+  if (obj.file_path) return String(obj.file_path);
+  if (obj.path) return String(obj.path);
+  if (obj.pattern) return String(obj.pattern);
+  if (obj.query) return String(obj.query);
+  if (obj.url) return String(obj.url);
+  if (obj.title) return String(obj.title);
+  if (obj.objective) return String(obj.objective);
+  const firstStr = Object.values(obj).find((v) => typeof v === "string" && v.length > 0);
+  return firstStr ? String(firstStr).slice(0, 100) : "";
+}
+
+export function fileKindBadge(filename?: string, mediaType?: string): string {
+  const ext = String(filename || "").split(".").pop()?.toLowerCase() || "";
+  const mime = String(mediaType || "").toLowerCase();
+  if (mime === "application/pdf" || ext === "pdf") return "PDF";
+  if (mime === "image/svg+xml" || ext === "svg") return "SVG";
+  if (mime.startsWith("image/")) return "IMG";
+  if (mime.startsWith("audio/") || ["mp3", "wav", "ogg", "m4a", "flac", "aac", "opus"].includes(ext)) return "AUDIO";
+  if (mime.startsWith("video/") || ["mp4", "webm", "mov", "mkv", "avi"].includes(ext)) return "VIDEO";
+  if (["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar"].includes(ext)) return "ZIP";
+  if (["csv", "tsv"].includes(ext) || mime === "text/csv") return "CSV";
+  if (["xls", "xlsx"].includes(ext)) return "XLS";
+  if (["ppt", "pptx"].includes(ext)) return "PPT";
+  if (["doc", "docx", "rtf", "odt"].includes(ext)) return "DOC";
+  if (["json", "jsonl", "yaml", "yml", "toml", "xml"].includes(ext)) return "DATA";
+  if (["md", "markdown"].includes(ext)) return "MD";
+  if (["txt", "log"].includes(ext)) return "TXT";
+  if (["rs", "py", "js", "ts", "jsx", "tsx", "go", "java", "c", "cpp", "h", "sh", "sql", "html", "css"].includes(ext)) return "CODE";
+  return "FILE";
+}
+
+export async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function handleMarkdownCopyClick(e: { target: EventTarget | null }): void {
+  const el = e.target instanceof HTMLElement ? e.target : null;
+  const btn = el?.closest<HTMLButtonElement>("[data-copy]");
+  if (!btn) return;
+  const text = decodeURIComponent(btn.dataset.copy || "");
+  void copyToClipboard(text).then((ok) => {
+    if (ok) {
+      const orig = btn.textContent;
+      btn.textContent = "copied";
+      window.setTimeout(() => {
+        btn.textContent = orig;
+      }, 1200);
+    }
+  });
+}
+
+export function getAuthToken(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = params.get("token")?.trim();
+    if (fromUrl) {
+      window.sessionStorage.setItem("hespa-auth-token", fromUrl);
+      return fromUrl;
+    }
+    const stored = window.sessionStorage.getItem("hespa-auth-token")?.trim();
+    return stored || null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const tok = getAuthToken();
+  if (tok) {
+    return { ...extra, Authorization: `Bearer ${tok}` };
+  }
+  return extra;
+}

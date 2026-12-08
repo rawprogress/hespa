@@ -1,0 +1,28 @@
+.PHONY: help check container-check container-scan stage stage-up promote promote-offline rollback
+
+help: ## Show available Dev -> Test -> Staging -> Prod workflow targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+check: ## Stage 2: Run full local CI (Web PWA build + fmt + clippy -D warnings + workspace tests)
+	@./scripts/workflow.sh check
+
+container-check: ## Stage 2/3: Build & test cleanly in Podman (or Docker) + container smoke test
+	@./scripts/workflow.sh container-check
+
+container-scan: ## Stage 2/3: Podman build + smoke test + Trivy HIGH/CRITICAL vulnerability scan
+	@./scripts/workflow.sh container-check --scan
+
+stage: ## Stage 4: Launch isolated Staging on :7421 (temp DB), run smoke tests, clean up
+	@./scripts/workflow.sh stage
+
+stage-up: ## Stage 4: Launch isolated Staging on :7421 and keep running for interactive testing
+	@./scripts/workflow.sh stage --keep
+
+promote: ## Stage 5: Backup binary & SQLite DB, install release, verify /health (auto-rollback on fail)
+	@./scripts/workflow.sh promote
+
+promote-offline: ## Stage 5: Same as promote using Cargo offline cache (--offline --locked)
+	@./scripts/workflow.sh promote --offline
+
+rollback: ## Stage 5: Roll back ~/.cargo/bin/hespa to hespa.prev and restart daemon
+	@./scripts/workflow.sh rollback

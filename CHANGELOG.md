@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes to Hespa are documented in this file.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
+
+## [0.4.0] - 2026-12-07
+
+### Added
+- **Fail-Closed Container Sandboxing (`docker` / `podman`)**:
+  - Per-bot `SandboxMode` (`off`, `docker`, `podman`), optional container image override, and `--network none` toggle across CLI (`hespa bot sandbox`), TUI (`EditBot` + header badge + `/sandbox`), and Web PWA (`EditBot` + monochrome badge).
+  - Hardened container flags (`--rm -i --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 4g`), workspace bind mount, `:ro` MCP config mount, scoped env forwarding, and strict fail-closed error when the container binary is missing.
+- **Interoperability Surfaces (OpenAI `/v1/*` API & Editor ACP)**:
+  - Daemon Bearer + `Origin`-protected `GET /v1/models`, `POST /v1/chat/completions` (JSON + SSE streaming), and `POST /v1/runs` with `Idempotency-Key` deduplication backed by untouched CLI bots.
+  - Native stdio JSON-RPC 2.0 **Agent Client Protocol** server (`hespa acp [--bot <name>]`) streaming `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, and `session/request_permission` handoffs to Zed, JetBrains, and Neovim.
+- **Slack Socket Mode, DM Pairing UX, Outbound Queue & Burst Debounce**:
+  - First-class Slack Socket Mode bridge (`apps.connections.open`, envelope acks, `message` & `app_mention` routing, thread replies, Block Kit permission buttons with `chat.update` button clearing, HTTP 429 retries, deliverable uploads, and full slash commands).
+  - Fail-closed 8-char TTL DM pairing codes across Telegram, Discord, and Slack (`hespa pairing {list, approve, reject}`, TUI/Web Inbox approval, live runtime allowlist update + `config.toml` persistence).
+  - Disk-backed JSONL `OutboundQueue` (`<data_dir>/outbound-<channel>.jsonl`) with exponential backoff retries across restarts and `CollectDebouncer` (`collect_debounce_ms`) merging rapid chat bursts.
+- **Portable `agentskills.io` Library Curation & Inbox `skill_propose`**:
+  - Cross-engine managed skill sync (`.claude/skills/`, `.agents/skills/`, `.gemini/skills/`), YAML frontmatter `requires.{bins,env,os}` eligibility gating, SSRF-validated SHA-pinned skill installation (`hespa library install`), deterministic pin/archive curation (`hespa library curate`), and Inbox-gated MCP `skill_propose`.
+- **Kanban Remote CI Contracts, Per-Job Scratchpads & Gemini Loopback MCP Parity**:
+  - `hespa kanban contract <task-id> <owner/repo|clear>` gating completion on passing GitHub branch-protection CI checks via `gh`.
+  - Per-job persistent 64 KiB private scratchpads (`hespa job scratch`, TUI/Web editor, MCP `job_scratch_read`/`job_scratch_write`, `<job_scratch>` dispatch context).
+  - Non-destructive `.gemini/settings.json` loopback MCP injection for Gemini CLI, Claude pre-resume transcript check, and `system/init` MCP connection warnings.
+- **Operational Resilience (`onboard`, `backup`/`restore`, `secret_cmd`, Config Ring & Mesh Auth)**:
+  - Interactive `hespa onboard` first-run wizard, `hespa backup` / `hespa restore` (directory or `.tar.gz` with automatic pre-restore undo points), atomic SQLite online `VACUUM INTO` backup + macOS `PRAGMA checkpoint_fullfsync = ON`.
+  - 5-file rolling config backup ring (`config.toml.bak.1..5`) + `config.toml.last-good`, argv-safe external secret helper (`secret_cmd` for `op`/`bws`/`pass` `secret:<ref>` values), and per-host Tailscale mesh Bearer auth (`hespa host auth`).
+- **Native Multi-Media AI Playbooks (`hespa playbook`)**: Domain knowledge bases supporting YouTube/video, podcasts/audio, web articles, RSS, PDFs, DOCX, EPUB, images, codebases, and past sessions (`session:<uuid>`), with chapter-level SQLite FTS5 BM25 search, synthesis (`PLAYBOOK.md` + emergent topic guides), grounded consulting, batch queues, generic OpenAI-compatible LLM support (Ollama, oMLX, LM Studio, vLLM, llama.cpp, or cloud APIs), and Hespa bot fallback.
+- **Coding Autopilot & Cross-Engine Review**:
+  - `hespa epic --bot <architect> --coder <bot> --reviewer <bot>` DAG planner decomposing feature specs into parallel Kanban tasks.
+  - Per-task `--reviewer` cross-engine review on isolated Git worktree diffs (comparing against base branch + uncommitted changes), file-by-file diff inspection, inline review comments, and one-click PR creation (`gh`).
+  - Repository-level `.hespa.toml` configuration for workspace setup, quality gates, and review defaults.
+  - Fail-closed GitHub webhook endpoint (`POST /hooks/github`) with `HESPA_GITHUB_WEBHOOK_SECRET` verification, repo matching, issue deduplication, and untrusted-turn isolation.
+- **Redesigned 60 FPS Custom TUI & Embedded Web PWA**:
+  - Linear/Vercel Neutral Dark + Light themes and custom TOML themes.
+  - Collapsible Sidebar Workspace Dock, 4-phase startup intro animation (skippable via `--no-intro` / `HESPA_NO_INTRO` / `REDUCED_MOTION`), full-canvas views (Kanban, DiffView, Playbooks, Memory, Rooms, Knowledge, Inbox, Jobs, Hooks, Audit, Library, Hosts), full mouse wheel & click support, and code-block copy buttons.
+  - Static React + TypeScript + Vite + Tailwind CSS v4 + shadcn/ui Web PWA embedded directly into the single `hespa` binary.
+- **CLI Ergonomics & Full Parity**:
+  - `hespa session {list, create, fork, interrupt}` for discovering and managing session UUIDs.
+  - `hespa bot update <name>` and `--base-url` on `hespa bot create`.
+  - `hespa inbox {list, approve, reject, read}` (standardizing user-facing Inbox terminology).
+  - Global `--url` and `--json` flags across CLI commands, plus unified bare `hespa` / `hespa tui` launcher with `--demo`, `--no-intro`, and automatic local daemon startup.
+  - `hespa send --session <id> --auto-approve` with interactive permission prompts and canonicalized attachment validation.
+- **Telegram & Discord Channel Hardening**:
+  - Discord interactive ActionRow permission buttons (`Allow`, `Allow Session`, `Deny`) with `INTERACTION_CREATE` handling and automatic button removal on resolution.
+  - Discord Gateway `OP_RESUME` (`op: 6`) session resumption and fatal close-code detection (`4004`, `4010`–`4014`).
+  - HTTP 429 `retry_after` retry loops (up to 4 attempts, capped at 60s) on both Telegram and Discord APIs.
+  - Missed-reply delivery on WebSocket `Replay`, `/stop` / `/cancel` turn interrupts, typing indicators, code-fence-aware message chunking, `ServerFrame::Error` surfacing, and Telegram SVG / >10 MiB photo fallback to `sendDocument`.
+- **Daemon & Memory Security Hardening**:
+  - Auto-generated 256-bit `0o600` daemon auth token (`<data_dir>/auth.token` / `HESPA_AUTH_TOKEN`) and CSWSH `Origin` validation on `/ws`, `/deliverables/{id}`, and `/mcp`.
+  - Workspace-jailed deliverable scanning and expanded sensitive-path blocklist.
+  - Graceful `SIGTERM` + `SIGINT` daemon shutdown and modern macOS `launchctl bootstrap`/`bootout` + Linux `systemd --user` PATH forwarding.
+  - Bi-temporal ACT-R memory decay, scope-safe invalidation, word-boundary lexical scoring, and batched access-log queries.
+- **CI & Release Automation**: Added frontend typecheck/build/asset-freshness CI job and cross-platform tagged release workflow with SHA256 checksums.
+
+### Fixed
+- `hespa job toggle <id> --enabled false` now sets `enabled = false` properly via `ArgAction::Set`.
+- `hespa send --attach` validates file existence and canonicalizes relative paths before sending to the daemon.
+- Read-only CLI commands (`doctor`, `config`, `tui --demo`) no longer create `~/.config/hespa/config.toml` as a side effect, and config resolution honors `HESPA_CONFIG` and `XDG_CONFIG_HOME`.
+- `hespa kanban show` formats workspace modes cleanly instead of raw `Debug` output.
+- Wildcard bind addresses (`0.0.0.0`, `[::]`) normalize cleanly to loopback (`127.0.0.1`, `[::1]`) for internal bridge, MCP, and local TUI connections.

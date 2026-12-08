@@ -1,0 +1,10 @@
+/target/
+analyse/
+research/
+PLAN.md
+crates/hespa-web/frontend/tsconfig.tsbuildinfo
+node_modules/
+.DS_Store
+*.db
+*.db-wal
+*.db-shm

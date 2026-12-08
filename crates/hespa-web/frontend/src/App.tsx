@@ -1,0 +1,130 @@
+import { useState } from "react";
+import { X } from "lucide-react";
+import { CommandPalette } from "@/components/CommandPalette";
+import { Composer } from "@/components/Composer";
+import { DiffReviewDialog } from "@/components/DiffReviewDialog";
+import { EvolutionModal } from "@/components/EvolutionModal";
+import { InboxSheet } from "@/components/InboxSheet";
+import { WorkspaceModals } from "@/components/Modals";
+import { SidebarContent } from "@/components/Sidebar";
+import { Timeline } from "@/components/Timeline";
+import { Topbar } from "@/components/Topbar";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { HooksView, JobsView } from "@/components/views/AutomationViews";
+import { KanbanView } from "@/components/views/KanbanView";
+import { MemoryView } from "@/components/views/MemoryView";
+import { PlaybooksView } from "@/components/views/PlaybooksView";
+import {
+  AuditView,
+  KnowledgeView,
+  LibraryView,
+  QuotaView,
+} from "@/components/views/WorkspaceViews";
+import { HespaProvider, useHespa } from "@/lib/store";
+import { cn } from "@/lib/utils";
+
+function WorkspaceShell() {
+  const {
+    activeView,
+    mobileSidebarOpen,
+    setMobileSidebarOpen,
+    toast,
+    dismissToast,
+  } = useHespa();
+
+  const [composerPrefill, setComposerPrefill] = useState<string | null>(null);
+
+  return (
+    <div className="flex h-full w-full overflow-hidden bg-background text-foreground">
+      {/* Desktop Sidebar */}
+      <aside
+        aria-label="Workspace navigation"
+        className="hidden h-full w-[272px] shrink-0 border-r border-sidebar-border lg:block"
+      >
+        <SidebarContent />
+      </aside>
+
+      {/* Mobile Sidebar Sheet */}
+      <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
+        <SheetContent side="left" hideClose className="p-0">
+          <SheetTitle className="sr-only">Workspace Navigation</SheetTitle>
+          <SidebarContent />
+        </SheetContent>
+      </Sheet>
+
+      {/* Main Content Column */}
+      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+        <Topbar />
+
+        {/* Toast Banner */}
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={cn(
+              "fixed right-4 top-14 z-50 flex max-w-[min(420px,calc(100vw-32px))] items-center gap-2.5 rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg",
+              toast.ok ? "border-emerald-500/40" : "border-destructive/50"
+            )}
+          >
+            <span className="flex-1">{toast.text}</span>
+            {toast.actionLabel && toast.onAction && (
+              <Button
+                variant="default"
+                size="xs"
+                onClick={() => {
+                  toast.onAction?.();
+                  dismissToast();
+                }}
+              >
+                {toast.actionLabel}
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={dismissToast}
+              aria-label="Dismiss"
+              className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Active Workspace View */}
+        {activeView === "chat" && (
+          <>
+            <Timeline onPrefillComposer={setComposerPrefill} />
+            <Composer
+              prefill={composerPrefill}
+              onPrefillConsumed={() => setComposerPrefill(null)}
+            />
+          </>
+        )}
+        {activeView === "kanban" && <KanbanView />}
+        {activeView === "playbooks" && <PlaybooksView />}
+        {activeView === "memory" && <MemoryView />}
+        {activeView === "jobs" && <JobsView />}
+        {activeView === "hooks" && <HooksView />}
+        {activeView === "library" && <LibraryView />}
+        {activeView === "knowledge" && <KnowledgeView />}
+        {activeView === "audit" && <AuditView />}
+        {activeView === "quota" && <QuotaView />}
+      </main>
+
+      <InboxSheet />
+      <CommandPalette />
+      <DiffReviewDialog />
+      <EvolutionModal />
+      <WorkspaceModals />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <HespaProvider>
+      <WorkspaceShell />
+    </HespaProvider>
+  );
+}

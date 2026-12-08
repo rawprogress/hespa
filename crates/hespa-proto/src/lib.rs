@@ -1,0 +1,2596 @@
+//! Shared wire protocol and domain model for Hespa v0.4.
+//!
+//! Covers untouched multi-engine CLIs, bi-temporal ACT-R cognitive memory,
+//! Git-worktree actions & checkpoints, War-Rooms, live Tailscale remote session
+//! streaming, native push notifications, Discord & Telegram channels, live
+//! audit trails, Ralph-loop goals & recurring session loops, multi-agent Kanban
+//! boards, power-user session commands (`/btw`, `/bg`, `/handoff`, `/save`) &
+//! `@`-context completions, Deliverable Mode artifacts, and event-hooks /
+//! outbound webhooks.
+
+pub mod evolution;
+pub mod goals;
+pub mod hooks;
+pub mod kanban;
+pub mod playbooks;
+pub mod session_ops;
+
+pub use evolution::{
+    CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,
+    EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus,
+    EvolutionSummary, EvolutionVariant, EvolutionVariantStatus, FrictionEpisode, FrictionKind,
+    ParetoStatus,
+};
+pub use goals::{
+    DEFAULT_GOAL_MAX_TURNS, DEFAULT_LOOP_MAX_TICKS, GoalActionKind, GoalContract, GoalStatus,
+    LoopActionKind, LoopStatus, SessionGoal, SessionLoop,
+};
+pub use hooks::{DEFAULT_HOOK_TIMEOUT_SECS, HookAction, HookConfig, HookEvent};
+pub use kanban::{
+    DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, KanbanComment, KanbanStatus, KanbanTask,
+    KanbanWorkspaceMode,
+};
+pub use playbooks::{
+    DEFAULT_PLAYBOOK_FRAME_WIDTH, DEFAULT_PLAYBOOK_MAX_FRAMES, PlaybookCapabilities,
+    PlaybookConfig, PlaybookGuideSummary, PlaybookIngestProgress, PlaybookLlmConfig,
+    PlaybookObservationSummary, PlaybookSearchHit, PlaybookSourceKind, PlaybookSummary,
+};
+pub use session_ops::{
+    ContextRefSuggestion, DeliverableFile, DeliverableKind, ExportFormat, HandoffTarget,
+};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::goals::{default_goal_max_turns, default_loop_max_ticks};
+use crate::kanban::deserialize_double_option;
+
+/// Current wire protocol version spoken by this binary.
+pub const PROTOCOL_VERSION: u32 = 5;
+
+/// Minimum wire protocol version accepted by the daemon.
+pub const MIN_PROTOCOL_VERSION: u32 = 1;
+
+/// Optional Telegram channel configuration in `~/.config/hespa/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramConfig {
+    /// Environment variable holding the Telegram bot token (never store raw tokens in TOML).
+    pub bot_token_env: String,
+    /// Strict allowlist of Telegram chat IDs permitted to interact with Hespa.
+    #[serde(default)]
+    pub allowed_chat_ids: Vec<i64>,
+    /// Default bot name receiving messages when no `@bot` prefix is given.
+    pub default_bot: String,
+    /// Optional local Whisper CLI command for transcribing voice memos (e.g. `"whisper"`).
+    #[serde(default)]
+    pub whisper_cmd: Option<String>,
+    /// Push Postfach notifications to allowed Telegram chats automatically.
+    #[serde(default = "default_true")]
+    pub push_postfach: bool,
+}
+
+/// Optional Discord channel configuration in `~/.config/hespa/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscordConfig {
+    /// Environment variable holding the Discord bot token.
+    pub bot_token_env: String,
+    /// Strict allowlist of Discord channel/thread IDs permitted to interact with Hespa.
+    #[serde(default)]
+    pub allowed_channel_ids: Vec<String>,
+    /// Default bot name when no `@bot` prefix is given.
+    pub default_bot: String,
+    /// Push Postfach notifications to the first allowed channel automatically.
+    #[serde(default = "default_true")]
+    pub push_postfach: bool,
+}
+
+/// Optional Slack channel configuration (Socket Mode) in `~/.config/hespa/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackConfig {
+    /// Environment variable holding the Slack Bot User OAuth token (`xoxb-...`).
+    pub bot_token_env: String,
+    /// Environment variable holding the Slack App-Level token (`xapp-...`) for Socket Mode.
+    pub app_token_env: String,
+    /// Strict allowlist of Slack channel IDs permitted to interact with Hespa.
+    #[serde(default)]
+    pub allowed_channel_ids: Vec<String>,
+    /// Default bot name when no `@bot` prefix is given.
+    pub default_bot: String,
+    /// Push Inbox notifications to the first allowed Slack channel automatically.
+    #[serde(default = "default_true")]
+    pub push_postfach: bool,
+}
+
+/// Optional container sandboxing backend for executing official engine CLIs in isolated
+/// ephemeral containers (fail-closed — never silently falls back to host execution).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxMode {
+    #[default]
+    Off,
+    Docker,
+    Podman,
+}
+
+impl SandboxMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Docker => "docker",
+            Self::Podman => "podman",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "local" | "host" => Some(Self::Off),
+            "docker" => Some(Self::Docker),
+            "podman" => Some(Self::Podman),
+            _ => None,
+        }
+    }
+}
+
+/// Per-bot container sandbox configuration stored by the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotSandboxConfig {
+    pub bot_id: Uuid,
+    #[serde(default)]
+    pub mode: SandboxMode,
+    /// Optional container image override (defaults to `"ubuntu:24.04"` or user-configured image).
+    #[serde(default)]
+    pub image: Option<String>,
+    /// Disable outbound container networking (`--network none`) for untrusted turns.
+    #[serde(default)]
+    pub network_none: bool,
+}
+
+/// Supported interactive messaging channel platforms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelKind {
+    Telegram,
+    Discord,
+    Slack,
+}
+
+impl ChannelKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Telegram => "telegram",
+            Self::Discord => "discord",
+            Self::Slack => "slack",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "telegram" | "tg" => Some(Self::Telegram),
+            "discord" | "dc" => Some(Self::Discord),
+            "slack" => Some(Self::Slack),
+            _ => None,
+        }
+    }
+}
+
+/// Short-lived (1-hour TTL) DM pairing code replacing manual numeric chat/channel ID lookup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelPairingCode {
+    pub code: String,
+    pub channel: ChannelKind,
+    pub external_id: String,
+    pub display_name: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// Extended portable `agentskills.io` metadata & deterministic curation state for a `LibraryItem`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryItemMeta {
+    pub item_id: Uuid,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub pinned_sha: Option<String>,
+    #[serde(default)]
+    pub requires_bins: Vec<String>,
+    #[serde(default)]
+    pub requires_env: Vec<String>,
+    #[serde(default)]
+    pub requires_os: Vec<String>,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub use_count: u64,
+    #[serde(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    /// True when all `requires_bins` / `requires_env` / `requires_os` checks currently pass.
+    #[serde(default = "default_true")]
+    pub eligible: bool,
+    #[serde(default)]
+    pub missing_requirements: Vec<String>,
+}
+
+/// Native desktop & phone push notification settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationConfig {
+    /// Emit native OS notifications (macOS Notification Center / notify-send on Linux).
+    #[serde(default = "default_true")]
+    pub desktop: bool,
+    /// Optional ntfy topic URL (e.g. `https://ntfy.sh/my-private-topic` or self-hosted).
+    #[serde(default)]
+    pub ntfy_url: Option<String>,
+    /// Optional env var holding a Bearer token for self-hosted ntfy.
+    #[serde(default)]
+    pub ntfy_token_env: Option<String>,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            desktop: true,
+            ntfy_url: None,
+            ntfy_token_env: None,
+        }
+    }
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// User preferences for the Ratatui TUI (`[tui]` in `config.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TuiUserConfig {
+    /// Play the 4-phase `HESPA` startup intro animation on launch.
+    #[serde(default = "default_true_tui")]
+    pub intro: bool,
+    /// Enable smooth 60 FPS motion, view sweeps, backdrop scrims, and shimmers.
+    #[serde(default = "default_true_tui")]
+    pub animations: bool,
+}
+
+const fn default_true_tui() -> bool {
+    true
+}
+
+impl Default for TuiUserConfig {
+    fn default() -> Self {
+        Self {
+            intro: true,
+            animations: true,
+        }
+    }
+}
+
+/// Persisted user configuration stored at `~/.config/hespa/config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HespaConfig {
+    #[serde(default = "default_theme_name")]
+    pub theme: String,
+    #[serde(default = "default_bind_addr")]
+    pub daemon_bind: String,
+    #[serde(default = "default_claude_bin")]
+    pub claude_bin: String,
+    #[serde(default = "default_codex_bin")]
+    pub codex_bin: String,
+    #[serde(default = "default_gemini_bin")]
+    pub gemini_bin: String,
+    #[serde(default = "default_agy_bin")]
+    pub agy_bin: String,
+    #[serde(default)]
+    pub pin_claude_version: Option<String>,
+    #[serde(default)]
+    pub bots_dir: Option<String>,
+    /// Pause/skip low-priority proactive jobs once rate-limit utilization crosses this percentage (0–100).
+    #[serde(default = "default_quota_throttle")]
+    pub quota_throttle_pct: f64,
+    #[serde(default)]
+    pub notifications: NotificationConfig,
+    #[serde(default)]
+    pub telegram: Option<TelegramConfig>,
+    #[serde(default)]
+    pub discord: Option<DiscordConfig>,
+    #[serde(default)]
+    pub slack: Option<SlackConfig>,
+    /// Optional external secret-manager resolver command (e.g. `"op read {ref}"` or `"bws secret get {ref}"`).
+    /// When set, `*_env` fields starting with `secret:` are resolved via this command at startup.
+    #[serde(default)]
+    pub secret_cmd: Option<String>,
+    /// Optional debounce window (ms) merging rapid consecutive chat messages into one turn (`0` = off).
+    #[serde(default)]
+    pub collect_debounce_ms: u64,
+    /// Optional default container image used when a bot enables `SandboxMode::Docker` or `Podman`.
+    #[serde(default)]
+    pub sandbox_image: Option<String>,
+    /// Automatically confirm trusted bot `memory_remember` writes and `USER.md` proposals (default `true`).
+    /// Untrusted webhook turns always remain blocked.
+    #[serde(default = "default_true")]
+    pub auto_confirm_memory: bool,
+    /// Automatically promote trusted Layer-A Evolution candidates & `skill_propose` skills (default `true`).
+    /// GEPA Pareto auto-rollback still retires any active skill that regresses.
+    #[serde(default = "default_true")]
+    pub auto_confirm_evolution: bool,
+    #[serde(default)]
+    pub playbooks: PlaybookConfig,
+    #[serde(default)]
+    pub tui: TuiUserConfig,
+}
+
+fn default_theme_name() -> String {
+    "neutral".to_owned()
+}
+
+fn default_bind_addr() -> String {
+    "127.0.0.1:7420".to_owned()
+}
+
+fn default_claude_bin() -> String {
+    "claude".to_owned()
+}
+
+fn default_codex_bin() -> String {
+    "codex".to_owned()
+}
+
+fn default_gemini_bin() -> String {
+    "gemini".to_owned()
+}
+
+fn default_agy_bin() -> String {
+    "agy".to_owned()
+}
+
+const fn default_quota_throttle() -> f64 {
+    80.0
+}
+
+impl Default for HespaConfig {
+    fn default() -> Self {
+        Self {
+            theme: default_theme_name(),
+            daemon_bind: default_bind_addr(),
+            claude_bin: default_claude_bin(),
+            codex_bin: default_codex_bin(),
+            gemini_bin: default_gemini_bin(),
+            agy_bin: default_agy_bin(),
+            pin_claude_version: None,
+            bots_dir: None,
+            quota_throttle_pct: default_quota_throttle(),
+            notifications: NotificationConfig::default(),
+            telegram: None,
+            discord: None,
+            slack: None,
+            secret_cmd: None,
+            collect_debounce_ms: 0,
+            sandbox_image: None,
+            auto_confirm_memory: true,
+            auto_confirm_evolution: true,
+            playbooks: PlaybookConfig::default(),
+            tui: TuiUserConfig::default(),
+        }
+    }
+}
+
+/// Untouched native CLI engine backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineKind {
+    #[default]
+    ClaudeCode,
+    Codex,
+    Gemini,
+    Antigravity,
+}
+
+impl EngineKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude_code",
+            Self::Codex => "codex",
+            Self::Gemini => "gemini",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex CLI",
+            Self::Gemini => "Gemini CLI",
+            Self::Antigravity => "Antigravity CLI",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "codex" | "codex_cli" => Self::Codex,
+            "gemini" | "gemini_cli" => Self::Gemini,
+            "antigravity" | "antigravity_cli" | "agy" => Self::Antigravity,
+            _ => Self::ClaudeCode,
+        }
+    }
+}
+
+/// Explicit authentication mode per bot. Hespa never silently falls back
+/// across providers or reads credentials from keychains.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AuthMode {
+    #[default]
+    Subscription,
+    ApiKey {
+        env_var: String,
+    },
+    CustomEndpoint {
+        base_url: String,
+        api_key_env: String,
+    },
+}
+
+/// Permission policy passed directly to the engine CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionMode {
+    #[default]
+    BypassPermissions,
+    Manual,
+    AcceptEdits,
+    Plan,
+    DontAsk,
+}
+
+impl PermissionMode {
+    pub const fn as_cli_arg(self) -> &'static str {
+        match self {
+            Self::BypassPermissions => "bypassPermissions",
+            Self::Manual => "manual",
+            Self::AcceptEdits => "acceptEdits",
+            Self::Plan => "plan",
+            Self::DontAsk => "dontAsk",
+        }
+    }
+}
+
+/// Reasoning effort level passed directly to the engine CLI (`--effort` on Claude Code).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    #[default]
+    Default,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+impl ReasoningEffort {
+    pub const ALL: &'static [Self] = &[
+        Self::Default,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::XHigh,
+        Self::Max,
+    ];
+
+    pub const fn as_cli_arg(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+            Self::XHigh => Some("xhigh"),
+            Self::Max => Some("max"),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "low" => Self::Low,
+            "medium" | "med" => Self::Medium,
+            "high" => Self::High,
+            "xhigh" | "extra" => Self::XHigh,
+            "max" => Self::Max,
+            _ => Self::Default,
+        }
+    }
+}
+
+/// Multimodal attachment submitted alongside a user message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Attachment {
+    Image {
+        path: String,
+        media_type: String,
+    },
+    File {
+        path: String,
+        filename: String,
+        media_type: String,
+        #[serde(default)]
+        size_bytes: u64,
+    },
+}
+
+fn path_basename(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    match trimmed.rsplit(['/', '\\']).next() {
+        Some(name) if !name.is_empty() => name,
+        _ => path,
+    }
+}
+
+impl Attachment {
+    /// Returns the filesystem path of the attachment.
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Image { path, .. } | Self::File { path, .. } => path,
+        }
+    }
+
+    /// Returns the MIME media type of the attachment.
+    pub fn media_type(&self) -> &str {
+        match self {
+            Self::Image { media_type, .. } | Self::File { media_type, .. } => media_type,
+        }
+    }
+
+    /// Returns the display filename (basename of `path` for `Image`, explicit `filename` for `File`).
+    pub fn filename(&self) -> &str {
+        match self {
+            Self::Image { path, .. } => path_basename(path),
+            Self::File { filename, .. } => filename,
+        }
+    }
+
+    /// Returns `true` when this attachment is an inline raster [`Attachment::Image`].
+    pub const fn is_image(&self) -> bool {
+        matches!(self, Self::Image { .. })
+    }
+
+    /// Guesses a MIME media type from a file path's extension, falling back to
+    /// `"application/octet-stream"`.
+    pub fn guess_media_type(path: &str) -> &'static str {
+        let name = path_basename(path);
+        let ext = match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() && !ext.is_empty() => ext.to_ascii_lowercase(),
+            _ => return "application/octet-stream",
+        };
+        match ext.as_str() {
+            // Raster & vector images
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "svg" => "image/svg+xml",
+            "bmp" => "image/bmp",
+            "ico" => "image/x-icon",
+            "tif" | "tiff" => "image/tiff",
+            "avif" => "image/avif",
+            "heic" | "heif" => "image/heic",
+            // Documents
+            "pdf" => "application/pdf",
+            "doc" => "application/msword",
+            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xls" => "application/vnd.ms-excel",
+            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "ppt" => "application/vnd.ms-powerpoint",
+            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "rtf" => "application/rtf",
+            "odt" => "application/vnd.oasis.opendocument.text",
+            // Plain text & structured data
+            "txt" | "log" => "text/plain",
+            "md" | "markdown" => "text/markdown",
+            "csv" => "text/csv",
+            "tsv" => "text/tab-separated-values",
+            "json" | "jsonl" => "application/json",
+            "yaml" | "yml" => "application/yaml",
+            "toml" => "application/toml",
+            "xml" => "application/xml",
+            "html" | "htm" => "text/html",
+            "css" => "text/css",
+            // Audio
+            "mp3" => "audio/mpeg",
+            "wav" => "audio/wav",
+            "ogg" | "oga" => "audio/ogg",
+            "m4a" => "audio/mp4",
+            "flac" => "audio/flac",
+            "aac" => "audio/aac",
+            "opus" => "audio/opus",
+            // Video
+            "mp4" | "m4v" => "video/mp4",
+            "webm" => "video/webm",
+            "mov" => "video/quicktime",
+            "mkv" => "video/x-matroska",
+            "avi" => "video/x-msvideo",
+            // Archives
+            "zip" => "application/zip",
+            "gz" | "tgz" => "application/gzip",
+            "tar" => "application/x-tar",
+            "bz2" => "application/x-bzip2",
+            "xz" => "application/x-xz",
+            "7z" => "application/x-7z-compressed",
+            "rar" => "application/vnd.rar",
+            // Source code
+            "rs" => "text/x-rust",
+            "py" => "text/x-python",
+            "js" | "mjs" | "cjs" => "text/javascript",
+            "ts" | "mts" | "cts" => "text/typescript",
+            "jsx" | "tsx" => "text/plain",
+            "sh" | "bash" | "zsh" => "text/x-shellscript",
+            "sql" => "application/sql",
+            "c" | "h" => "text/x-c",
+            "cc" | "cpp" | "cxx" | "hpp" => "text/x-c++",
+            "go" => "text/x-go",
+            "java" => "text/x-java",
+            _ => "application/octet-stream",
+        }
+    }
+
+    /// Builds an [`Attachment`] from a local file path and byte size.
+    ///
+    /// Raster images (`png`, `jpeg`, `webp`, `gif`) produce [`Attachment::Image`];
+    /// all other media and document types (including PDFs, SVGs, Office docs,
+    /// audio, video, archives, and text) produce [`Attachment::File`].
+    pub fn from_path(path: impl Into<String>, size_bytes: u64) -> Self {
+        let path = path.into();
+        let media_type = Self::guess_media_type(&path);
+        if matches!(
+            media_type,
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        ) {
+            Self::Image {
+                path,
+                media_type: media_type.to_owned(),
+            }
+        } else {
+            let filename = path_basename(&path).to_owned();
+            Self::File {
+                path,
+                filename,
+                media_type: media_type.to_owned(),
+                size_bytes,
+            }
+        }
+    }
+}
+
+/// A configured bot managed by Hespa.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bot {
+    pub id: Uuid,
+    pub name: String,
+    pub engine: EngineKind,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: ReasoningEffort,
+    pub auth_mode: AuthMode,
+    pub workspace_path: String,
+    pub persona: String,
+    pub permissions: PermissionMode,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Specification to create a new bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateBotSpec {
+    pub name: String,
+    #[serde(default)]
+    pub engine: EngineKind,
+    pub workspace_path: String,
+    #[serde(default)]
+    pub persona: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: ReasoningEffort,
+    #[serde(default)]
+    pub auth_mode: AuthMode,
+    #[serde(default)]
+    pub permissions: PermissionMode,
+}
+
+/// Fields editable on an existing bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdateBotSpec {
+    #[serde(default)]
+    pub engine: Option<EngineKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persona: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub effort: Option<ReasoningEffort>,
+    pub permissions: Option<PermissionMode>,
+    pub auth_mode: Option<AuthMode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    Main,
+    Thread,
+}
+
+impl SessionKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Thread => "thread",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStatus {
+    #[default]
+    Idle,
+    Running,
+    WaitingPermission,
+    Done,
+    Error,
+}
+
+impl SessionStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::WaitingPermission => "waiting_permission",
+            Self::Done => "done",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    pub id: Uuid,
+    pub bot_id: Uuid,
+    pub kind: SessionKind,
+    pub engine_session_id: Uuid,
+    pub title: String,
+    pub status: SessionStatus,
+    pub parent_id: Option<Uuid>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    pub unread_count: u32,
+    pub last_seq: i64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxMode {
+    #[default]
+    Queue,
+    Steer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PermissionBehavior {
+    AllowOnce,
+    AllowAlways,
+    Reject { reason: Option<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingPermission {
+    pub request_id: String,
+    pub session_id: Uuid,
+    pub tool_use_id: Option<String>,
+    pub tool_name: String,
+    pub description: Option<String>,
+    pub input: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TurnUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_creation_tokens: u64,
+    pub thinking_tokens: u64,
+    pub cost_usd: f64,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateLimitStatus {
+    pub status: String,
+    pub rate_limit_type: Option<String>,
+    pub utilization: Option<f64>,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlashCommandInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub argument_hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EventPayload {
+    UserMessage {
+        delivery_id: Uuid,
+        text: String,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
+    },
+    TextDelta {
+        text: String,
+    },
+    ThinkingDelta {
+        text: String,
+    },
+    AssistantThinking {
+        text: String,
+        #[serde(default)]
+        duration_ms: Option<u64>,
+    },
+    AssistantText {
+        text: String,
+        #[serde(default)]
+        thinking_duration_ms: Option<u64>,
+    },
+    ToolCall {
+        tool_use_id: String,
+        tool_name: String,
+        input: Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        is_error: bool,
+    },
+    PermissionRequest {
+        request_id: String,
+        tool_use_id: Option<String>,
+        tool_name: String,
+        description: Option<String>,
+        input: Value,
+    },
+    PermissionDecision {
+        request_id: String,
+        behavior: PermissionBehavior,
+    },
+    SessionInit {
+        model: String,
+        claude_code_version: String,
+        permission_mode: String,
+        api_key_source: String,
+        tools: Vec<String>,
+        mcp_servers: Vec<String>,
+        #[serde(default)]
+        slash_commands: Vec<SlashCommandInfo>,
+    },
+    RateLimit {
+        info: RateLimitStatus,
+    },
+    BackgroundTasksChanged {
+        active_count: u32,
+    },
+    TurnComplete {
+        usage: TurnUsage,
+        is_error: bool,
+        result_text: Option<String>,
+    },
+    Error {
+        message: String,
+    },
+    SystemNotice {
+        message: String,
+    },
+    GoalStatusChanged {
+        status: GoalStatus,
+        turns_used: u32,
+        max_turns: u32,
+        #[serde(default)]
+        detail: String,
+    },
+    LoopTick {
+        tick: u32,
+        max_ticks: u32,
+        #[serde(default)]
+        detail: String,
+    },
+    Deliverables {
+        #[serde(default)]
+        files: Vec<DeliverableFile>,
+    },
+}
+
+impl EventPayload {
+    pub const fn is_durable(&self) -> bool {
+        !matches!(
+            self,
+            Self::TextDelta { .. }
+                | Self::ThinkingDelta { .. }
+                | Self::RateLimit { .. }
+                | Self::BackgroundTasksChanged { .. }
+        )
+    }
+
+    pub fn searchable_text(&self) -> Option<String> {
+        match self {
+            Self::UserMessage { text, .. } | Self::AssistantText { text, .. } => Some(text.clone()),
+            Self::ToolCall {
+                tool_name, input, ..
+            } => Some(format!("{tool_name} {input}")),
+            Self::ToolResult { content, .. } => Some(content.clone()),
+            Self::Error { message } | Self::SystemNotice { message } => Some(message.clone()),
+            Self::GoalStatusChanged { detail, .. } | Self::LoopTick { detail, .. } => {
+                (!detail.is_empty()).then(|| detail.clone())
+            }
+            Self::Deliverables { files } => {
+                if files.is_empty() {
+                    None
+                } else {
+                    Some(
+                        files
+                            .iter()
+                            .map(|f| f.filename.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    )
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionEvent {
+    pub seq: i64,
+    pub session_id: Uuid,
+    pub ts: DateTime<Utc>,
+    pub payload: EventPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub session_id: Uuid,
+    pub bot_id: Uuid,
+    pub seq: i64,
+    pub ts: DateTime<Utc>,
+    pub snippet: String,
+}
+
+// ============================================================================
+// Bi-Temporal ACT-R Cognitive Memory (Zep/Graphiti + Anderson ACT-R)
+// ============================================================================
+
+/// Epistemic governance state of a semantic memory fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EpistemicState {
+    /// Explicitly verified by the user or direct authoritative observation.
+    Confirmed,
+    /// Extracted/inferred by a bot; lower retrieval weight until confirmed.
+    #[default]
+    Inferred,
+}
+
+impl EpistemicState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::Inferred => "inferred",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("confirmed") {
+            Self::Confirmed
+        } else {
+            Self::Inferred
+        }
+    }
+}
+
+/// A bi-temporal semantic memory triple `(subject, predicate, object)` with
+/// full episodic provenance and non-destructive contradiction invalidation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryFact {
+    pub id: Uuid,
+    /// `None` = shared across all bots; `Some(id)` = scoped to a specific bot.
+    pub bot_id: Option<Uuid>,
+    pub subject: String,
+    pub predicate: String,
+    pub object: String,
+    /// Timeline 1 (world validity): when this fact became true.
+    pub valid_from: DateTime<Utc>,
+    /// Timeline 1 (world validity): `None` while currently valid; set when superseded/invalidated.
+    pub valid_until: Option<DateTime<Utc>>,
+    /// Timeline 2 (system observation): when Hespa learned this fact.
+    pub observed_at: DateTime<Utc>,
+    /// Exact episodic provenance back to the originating session & sequence number.
+    pub source_session_id: Option<Uuid>,
+    pub source_seq: Option<i64>,
+    pub epistemic: EpistemicState,
+    /// ACT-R base-level salience offset (`B_i`).
+    pub base_salience: f64,
+    pub access_count: u32,
+    pub superseded_by: Option<Uuid>,
+    pub invalidation_reason: Option<String>,
+}
+
+/// Input spec to record a new bi-temporal fact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RememberFactSpec {
+    pub bot_id: Option<Uuid>,
+    pub subject: String,
+    pub predicate: String,
+    pub object: String,
+    #[serde(default)]
+    pub valid_from: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub source_session_id: Option<Uuid>,
+    #[serde(default)]
+    pub source_seq: Option<i64>,
+    #[serde(default)]
+    pub epistemic: EpistemicState,
+    #[serde(default)]
+    pub base_salience: Option<f64>,
+}
+
+/// A recalled fact with its combined BM25 + ACT-R + spreading activation score.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecalledFact {
+    pub fact: MemoryFact,
+    pub score: f64,
+    pub activation: f64,
+    /// `0` = direct lexical/entity match, `1` = 1-hop entity spreading activation.
+    pub hop_distance: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryStats {
+    pub active_facts: u64,
+    pub invalidated_facts: u64,
+    pub confirmed_facts: u64,
+    pub inferred_facts: u64,
+    pub total_recalls: u64,
+}
+
+// ============================================================================
+// War-Rooms (Multi-Bot Shared Rooms)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Room {
+    pub id: Uuid,
+    pub name: String,
+    pub bot_ids: Vec<Uuid>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMessage {
+    pub id: i64,
+    pub room_id: Uuid,
+    /// `"user"` or the bot's name.
+    pub sender: String,
+    pub sender_bot_id: Option<Uuid>,
+    pub text: String,
+    pub ts: DateTime<Utc>,
+}
+
+// ============================================================================
+// Git Worktree Actions & Turn Checkpoints (`/rewind`)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeActionKind {
+    Diff,
+    Merge,
+    RebaseMerge,
+    CreatePr,
+    Discard,
+}
+
+/// Structured per-file diff entry for file-by-file worktree & Kanban code review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeDiffFile {
+    pub path: String,
+    /// Git status indicator (`M`, `A`, `D`, `R`, `??`).
+    pub status: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub patch: String,
+}
+
+/// An inline review comment anchored to a file (and optional line number) in a worktree diff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffReviewComment {
+    pub file: String,
+    #[serde(default)]
+    pub line: Option<u32>,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub id: Uuid,
+    pub session_id: Uuid,
+    pub seq: i64,
+    pub git_head: String,
+    /// Optional `git stash create` tree hash capturing dirty working tree state.
+    pub stash_ref: Option<String>,
+    pub label: String,
+    pub created_at: DateTime<Utc>,
+}
+
+// ============================================================================
+// Live Audit Trail (`/audit`)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub ts: DateTime<Utc>,
+    pub bot_id: Option<Uuid>,
+    pub session_id: Option<Uuid>,
+    /// e.g. `"tool_call"`, `"permission"`, `"webhook"`, `"pre_check_skip"`, `"job_fired"`, `"memory_write"`, `"memory_invalidate"`, `"worktree_merge"`, `"rewind"`.
+    pub kind: String,
+    pub summary: String,
+}
+
+// ============================================================================
+// Proactivity: Jobs, Zero-Token Pre-Checks, File Watchers & Quota Guardrails
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    Cron,
+    Every,
+    At,
+    Heartbeat,
+    Webhook,
+    FileWatch,
+}
+
+impl JobKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cron => "cron",
+            Self::Every => "every",
+            Self::At => "at",
+            Self::Heartbeat => "heartbeat",
+            Self::Webhook => "webhook",
+            Self::FileWatch => "file_watch",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s {
+            "every" => Self::Every,
+            "at" => Self::At,
+            "heartbeat" => Self::Heartbeat,
+            "webhook" => Self::Webhook,
+            "file_watch" => Self::FileWatch,
+            _ => Self::Cron,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum JobTarget {
+    Main,
+    #[default]
+    Thread,
+}
+
+impl JobTarget {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Thread => "thread",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaPolicy {
+    Run,
+    #[default]
+    SkipWhenHigh,
+}
+
+impl QuotaPolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::SkipWhenHigh => "skip_when_high",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s {
+            "run" => Self::Run,
+            _ => Self::SkipWhenHigh,
+        }
+    }
+}
+
+/// Action executed when a scheduled Job / Routine fires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobAction {
+    /// Classic bot turn dispatching `job.prompt` to `job.target` (`Main` or `Thread`).
+    #[default]
+    BotPrompt,
+    /// Layer-A Evolution routine: deterministic `mine_friction` -> 1 read-only ACE/GEPA reflection turn ONLY if open friction exists.
+    EvolveLayerA,
+    /// Layer-B Evolution routine: executes 1 isolated DGM/HGM worktree generation step on `campaign_id`.
+    EvolveLayerB { campaign_id: Uuid },
+    /// Consistent SQLite `VACUUM INTO` snapshot backup with automatic retention pruning (0 LLM tokens).
+    Backup {
+        #[serde(default)]
+        dest_dir: Option<String>,
+        #[serde(default)]
+        keep_last: Option<u32>,
+    },
+    /// Drains queued sources in the named Playbook.
+    PlaybookQueue { playbook: String },
+}
+
+impl JobAction {
+    pub const fn kind_str(&self) -> &'static str {
+        match self {
+            Self::BotPrompt => "bot_prompt",
+            Self::EvolveLayerA => "evolve_layer_a",
+            Self::EvolveLayerB { .. } => "evolve_layer_b",
+            Self::Backup { .. } => "backup",
+            Self::PlaybookQueue { .. } => "playbook_queue",
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::BotPrompt => "Bot Prompt".to_owned(),
+            Self::EvolveLayerA => "Evolution · Layer A (Skills)".to_owned(),
+            Self::EvolveLayerB { campaign_id } => {
+                let s = campaign_id.to_string();
+                format!("Evolution · Layer B ({})", &s[..s.len().min(8)])
+            }
+            Self::Backup { .. } => "Auto Backup".to_owned(),
+            Self::PlaybookQueue { playbook } => format!("Playbook Queue ({playbook})"),
+        }
+    }
+}
+
+/// Delivery policy controlling how routine outputs reach Inbox and messaging bridges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum JobDelivery {
+    /// Record run history only; never push to Inbox or channels.
+    Silent,
+    /// Post to Inbox only when actionable output is produced (silent on `nothing_to_do` / pre-check skip).
+    #[default]
+    InboxOnOutput,
+    /// Always post a summary to Inbox (including quiet runs).
+    InboxAlways,
+    /// Post to Inbox and push actionable output to configured Telegram/Discord/Slack channels.
+    ChannelPush,
+}
+
+impl JobDelivery {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Silent => "silent",
+            Self::InboxOnOutput => "inbox_on_output",
+            Self::InboxAlways => "inbox_always",
+            Self::ChannelPush => "channel_push",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "silent" => Self::Silent,
+            "inbox_always" | "always" => Self::InboxAlways,
+            "channel_push" | "channel" | "push" => Self::ChannelPush,
+            _ => Self::InboxOnOutput,
+        }
+    }
+}
+
+/// Recorded outcome for a single execution of a Job / Routine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobRunOutcome {
+    Running,
+    Succeeded,
+    NothingToDo,
+    SkippedPreCheck,
+    SkippedQuota,
+    SkippedActiveHours,
+    SkippedIdleGuard,
+    Failed,
+}
+
+impl JobRunOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::NothingToDo => "nothing_to_do",
+            Self::SkippedPreCheck => "skipped_pre_check",
+            Self::SkippedQuota => "skipped_quota",
+            Self::SkippedActiveHours => "skipped_active_hours",
+            Self::SkippedIdleGuard => "skipped_idle_guard",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "running" => Self::Running,
+            "nothing_to_do" => Self::NothingToDo,
+            "skipped_pre_check" => Self::SkippedPreCheck,
+            "skipped_quota" => Self::SkippedQuota,
+            "skipped_active_hours" => Self::SkippedActiveHours,
+            "skipped_idle_guard" => Self::SkippedIdleGuard,
+            "failed" => Self::Failed,
+            _ => Self::Succeeded,
+        }
+    }
+}
+
+/// Durable execution log entry for a Job / Routine run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobRun {
+    pub id: Uuid,
+    pub job_id: Uuid,
+    pub bot_id: Uuid,
+    pub trigger: String,
+    pub outcome: JobRunOutcome,
+    #[serde(default)]
+    pub session_id: Option<Uuid>,
+    #[serde(default)]
+    pub summary: String,
+    pub started_at: DateTime<Utc>,
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: Uuid,
+    pub bot_id: Uuid,
+    pub name: String,
+    pub kind: JobKind,
+    pub spec: String,
+    pub prompt: String,
+    pub target: JobTarget,
+    pub active_hours: Option<String>,
+    pub idle_only: bool,
+    #[serde(default)]
+    pub pre_check_cmd: Option<String>,
+    #[serde(default)]
+    pub quota_policy: QuotaPolicy,
+    #[serde(default)]
+    pub action: JobAction,
+    #[serde(default)]
+    pub delivery: JobDelivery,
+    /// Evaluate Cron expressions and `active_hours` in the host's local timezone (default `true`).
+    #[serde(default = "default_true")]
+    pub use_local_tz: bool,
+    pub enabled: bool,
+    pub webhook_secret: Option<String>,
+    pub next_run_at: Option<DateTime<Utc>>,
+    pub last_run_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateJobSpec {
+    pub bot_id: Uuid,
+    pub name: String,
+    pub kind: JobKind,
+    pub spec: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub target: JobTarget,
+    #[serde(default)]
+    pub active_hours: Option<String>,
+    #[serde(default)]
+    pub idle_only: bool,
+    #[serde(default)]
+    pub pre_check_cmd: Option<String>,
+    #[serde(default)]
+    pub quota_policy: QuotaPolicy,
+    #[serde(default)]
+    pub action: JobAction,
+    #[serde(default)]
+    pub delivery: JobDelivery,
+    #[serde(default = "default_true")]
+    pub use_local_tz: bool,
+}
+
+/// Editable fields for updating an existing Job / Routine in place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdateJobSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<JobKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<JobTarget>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub active_hours: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub pre_check_cmd: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_policy: Option<QuotaPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<JobAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<JobDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_local_tz: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostfachItem {
+    pub id: Uuid,
+    pub bot_id: Uuid,
+    pub session_id: Option<Uuid>,
+    pub title: String,
+    pub summary: String,
+    pub read: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+// ============================================================================
+// Shared User Core (`shared/USER.md`) & Shared Knowledge (`shared/KNOWLEDGE/`)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+impl ProposalStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserCoreProposal {
+    pub id: Uuid,
+    pub bot_id: Uuid,
+    pub session_id: Option<Uuid>,
+    pub proposed_text: String,
+    pub reason: String,
+    pub status: ProposalStatus,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeDoc {
+    pub name: String,
+    pub content: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeHit {
+    pub name: String,
+    pub snippet: String,
+}
+
+// ============================================================================
+// Central Skill & MCP Library
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryItemKind {
+    Skill,
+    Mcp,
+}
+
+impl LibraryItemKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skill => "skill",
+            Self::Mcp => "mcp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryItem {
+    pub id: Uuid,
+    pub kind: LibraryItemKind,
+    pub name: String,
+    pub description: String,
+    pub content: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateLibraryItemSpec {
+    pub kind: LibraryItemKind,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub content: String,
+}
+
+// ============================================================================
+// Multi-Host Tailscale Mesh & Quota Analytics
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostNode {
+    pub id: Uuid,
+    pub name: String,
+    pub ws_url: String,
+    pub tailscale_name: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteHostState {
+    pub host: HostNode,
+    pub connected: bool,
+    pub bots: Vec<Bot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BotCostSummary {
+    pub bot_id: Uuid,
+    pub bot_name: String,
+    pub turns: u64,
+    pub cost_usd: f64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuotaStats {
+    pub utilization_pct: Option<f64>,
+    pub throttle_pct: f64,
+    pub total_cost_usd: f64,
+    pub cache_hit_ratio: f64,
+    pub bot_costs: Vec<BotCostSummary>,
+}
+
+/// Model descriptor discovered natively from an installed CLI engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineModelInfo {
+    pub id: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineAvailability {
+    pub engine: EngineKind,
+    pub available: bool,
+    pub version: Option<String>,
+    pub logged_in: bool,
+    #[serde(default)]
+    pub models: Vec<EngineModelInfo>,
+}
+
+// ============================================================================
+// WebSocket Wire Frames (v5)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientFrame {
+    Hello {
+        protocol_version: u32,
+        client_name: String,
+        client_version: String,
+    },
+    Ping,
+    ListBots,
+    CreateBot {
+        spec: CreateBotSpec,
+    },
+    UpdateBot {
+        bot_id: Uuid,
+        spec: UpdateBotSpec,
+    },
+    DeleteBot {
+        bot_id: Uuid,
+    },
+    ListSessions {
+        bot_id: Uuid,
+    },
+    CreateThread {
+        bot_id: Uuid,
+        title: String,
+        #[serde(default)]
+        worktree: bool,
+    },
+    ForkSession {
+        session_id: Uuid,
+        title: String,
+    },
+    Subscribe {
+        session_id: Uuid,
+        after_seq: i64,
+    },
+    Unsubscribe {
+        session_id: Uuid,
+    },
+    SendMessage {
+        session_id: Uuid,
+        delivery_id: Uuid,
+        text: String,
+        #[serde(default)]
+        mode: InboxMode,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
+    },
+    Interrupt {
+        session_id: Uuid,
+    },
+    /// Resets the active engine conversation context for `session_id` (`/clear`)
+    /// so the next turn starts cleanly on any engine.
+    ClearSession {
+        session_id: Uuid,
+    },
+    RespondPermission {
+        session_id: Uuid,
+        request_id: String,
+        behavior: PermissionBehavior,
+    },
+    SearchHistory {
+        query: String,
+        bot_id: Option<Uuid>,
+        #[serde(default = "default_search_limit")]
+        limit: u32,
+    },
+    MarkRead {
+        session_id: Uuid,
+    },
+    // Proactivity & Postfach
+    ListJobs {
+        bot_id: Option<Uuid>,
+    },
+    CreateJob {
+        spec: CreateJobSpec,
+    },
+    UpdateJob {
+        job_id: Uuid,
+        spec: UpdateJobSpec,
+    },
+    RunJobNow {
+        job_id: Uuid,
+    },
+    ListJobRuns {
+        #[serde(default)]
+        job_id: Option<Uuid>,
+        #[serde(default = "default_job_runs_limit")]
+        limit: u32,
+    },
+    DeleteJob {
+        job_id: Uuid,
+    },
+    ToggleJob {
+        job_id: Uuid,
+        enabled: bool,
+    },
+    ListPostfach {
+        #[serde(default)]
+        unread_only: bool,
+    },
+    MarkPostfachRead {
+        item_id: Uuid,
+    },
+    // Shared User Core & Knowledge Base
+    ListProposals,
+    ResolveProposal {
+        proposal_id: Uuid,
+        approve: bool,
+    },
+    ListKnowledge,
+    SearchKnowledge {
+        query: String,
+    },
+    SaveKnowledge {
+        name: String,
+        content: String,
+    },
+    // Bi-Temporal ACT-R Cognitive Memory
+    ListMemory {
+        bot_id: Option<Uuid>,
+        #[serde(default)]
+        include_invalidated: bool,
+        #[serde(default = "default_memory_limit")]
+        limit: u32,
+    },
+    RecallMemory {
+        query: String,
+        bot_id: Option<Uuid>,
+        #[serde(default)]
+        as_of: Option<DateTime<Utc>>,
+        #[serde(default = "default_recall_limit")]
+        limit: u32,
+    },
+    RememberMemory {
+        spec: RememberFactSpec,
+    },
+    ConfirmMemory {
+        fact_id: Uuid,
+    },
+    InvalidateMemory {
+        fact_id: Uuid,
+        #[serde(default)]
+        reason: Option<String>,
+    },
+    MemoryHistory {
+        subject: String,
+        #[serde(default)]
+        predicate: Option<String>,
+    },
+    // War-Rooms
+    ListRooms,
+    CreateRoom {
+        name: String,
+        bot_ids: Vec<Uuid>,
+    },
+    DeleteRoom {
+        room_id: Uuid,
+    },
+    ListRoomMessages {
+        room_id: Uuid,
+    },
+    SendRoomMessage {
+        room_id: Uuid,
+        text: String,
+    },
+    // Git Worktree Actions & Turn Checkpoints (`/rewind`)
+    WorktreeAction {
+        session_id: Uuid,
+        action: WorktreeActionKind,
+    },
+    ListCheckpoints {
+        session_id: Uuid,
+    },
+    RewindCheckpoint {
+        session_id: Uuid,
+        checkpoint_id: Uuid,
+    },
+    // Live Audit Trail
+    ListAudit {
+        bot_id: Option<Uuid>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default = "default_audit_limit")]
+        limit: u32,
+    },
+    // Skill & MCP Library
+    ListLibrary,
+    CreateLibraryItem {
+        spec: CreateLibraryItemSpec,
+    },
+    DeleteLibraryItem {
+        item_id: Uuid,
+    },
+    AssignLibraryItem {
+        bot_id: Uuid,
+        item_id: Uuid,
+        assigned: bool,
+    },
+    ListBotLibrary {
+        bot_id: Uuid,
+    },
+    // Multi-Host Tailscale Mesh + Live Remote Session Streaming
+    ListHosts,
+    AddHost {
+        name: String,
+        ws_url: String,
+        tailscale_name: Option<String>,
+    },
+    RemoveHost {
+        host_id: Uuid,
+    },
+    ListRemoteBots,
+    SendRemoteMessage {
+        host_name: String,
+        bot_name: String,
+        text: String,
+    },
+    RemoteListSessions {
+        host_name: String,
+        bot_id: Uuid,
+    },
+    RemoteSubscribe {
+        host_name: String,
+        session_id: Uuid,
+        after_seq: i64,
+    },
+    RemoteSendMessage {
+        host_name: String,
+        session_id: Uuid,
+        delivery_id: Uuid,
+        text: String,
+    },
+    RemoteInterrupt {
+        host_name: String,
+        session_id: Uuid,
+    },
+    RemoteRespondPermission {
+        host_name: String,
+        session_id: Uuid,
+        request_id: String,
+        behavior: PermissionBehavior,
+    },
+    GetQuotaStats,
+    // Goals (`/goal`) & Session Loops (`/loop`)
+    SetGoal {
+        session_id: Uuid,
+        objective: String,
+        #[serde(default)]
+        contract: GoalContract,
+        #[serde(default)]
+        subgoals: Vec<String>,
+        #[serde(default)]
+        quality_gates: Vec<String>,
+        #[serde(default = "default_goal_max_turns")]
+        max_turns: u32,
+    },
+    GoalAction {
+        session_id: Uuid,
+        action: GoalActionKind,
+    },
+    SetLoop {
+        session_id: Uuid,
+        prompt: String,
+        #[serde(default)]
+        interval_secs: Option<u64>,
+        #[serde(default = "default_loop_max_ticks")]
+        max_ticks: u32,
+    },
+    LoopAction {
+        session_id: Uuid,
+        action: LoopActionKind,
+    },
+    // Multi-Agent Kanban Board
+    ListKanban {
+        #[serde(default)]
+        board: Option<String>,
+    },
+    GetKanbanTask {
+        task_id: Uuid,
+    },
+    CreateKanbanTask {
+        #[serde(default)]
+        board: Option<String>,
+        title: String,
+        #[serde(default)]
+        body: String,
+        #[serde(default)]
+        assignee_bot_id: Option<Uuid>,
+        #[serde(default)]
+        reviewer_bot_id: Option<Uuid>,
+        #[serde(default)]
+        workspace_mode: KanbanWorkspaceMode,
+        #[serde(default)]
+        parent_ids: Vec<Uuid>,
+        #[serde(default)]
+        goal_mode: bool,
+        #[serde(default)]
+        quality_gate_cmd: Option<String>,
+    },
+    UpdateKanbanTask {
+        task_id: Uuid,
+        #[serde(default)]
+        status: Option<KanbanStatus>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        assignee_bot_id: Option<Option<Uuid>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        reviewer_bot_id: Option<Option<Uuid>>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        body: Option<String>,
+        #[serde(default)]
+        comment: Option<String>,
+    },
+    AddKanbanComment {
+        task_id: Uuid,
+        author: String,
+        body: String,
+    },
+    /// Posts a human decision/reply onto a Kanban task and (when `resume` is true)
+    /// unblocks the card and delivers the decision straight into the task's live session.
+    ReplyKanbanTask {
+        task_id: Uuid,
+        message: String,
+        #[serde(default = "default_true")]
+        resume: bool,
+    },
+    DeleteKanbanTask {
+        task_id: Uuid,
+    },
+    DispatchKanban {
+        #[serde(default)]
+        board: Option<String>,
+    },
+    // Power-User Session Commands (`/btw`, `/bg`, `/handoff`, `/save`) & `@`-ContextRef
+    AskBtw {
+        session_id: Uuid,
+        question: String,
+    },
+    RunBackground {
+        bot_id: Uuid,
+        prompt: String,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    HandoffSession {
+        session_id: Uuid,
+        target: HandoffTarget,
+        #[serde(default)]
+        chat_id: Option<String>,
+    },
+    ExportSession {
+        session_id: Uuid,
+        #[serde(default)]
+        format: ExportFormat,
+        #[serde(default = "default_true")]
+        redact_secrets: bool,
+    },
+    CompleteContextRef {
+        session_id: Uuid,
+        prefix: String,
+    },
+    // Event-Hooks & Outbound Webhooks
+    ListHooks,
+    UpsertHook {
+        hook: HookConfig,
+    },
+    DeleteHook {
+        id: String,
+    },
+    TestHook {
+        id: String,
+    },
+    // Autonomous Coding: File-by-File Code Review, Inline Comments, PR & Epic DAG Planner
+    WorktreeDiffFiles {
+        session_id: Uuid,
+    },
+    SubmitReviewComments {
+        session_id: Uuid,
+        #[serde(default)]
+        task_id: Option<Uuid>,
+        comments: Vec<DiffReviewComment>,
+        #[serde(default)]
+        summary: String,
+    },
+    OpenWorktreePr {
+        session_id: Uuid,
+        #[serde(default)]
+        task_id: Option<Uuid>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        body: Option<String>,
+    },
+    PlanEpic {
+        bot_id: Uuid,
+        #[serde(default)]
+        coder_bot_id: Option<Uuid>,
+        #[serde(default)]
+        reviewer_bot_id: Option<Uuid>,
+        #[serde(default)]
+        board: Option<String>,
+        spec: String,
+    },
+    // Native Multi-Media AI Playbooks
+    ListPlaybooks,
+    InitPlaybook {
+        name: String,
+    },
+    GetPlaybook {
+        name: String,
+    },
+    ReadPlaybookDoc {
+        playbook: String,
+        rel_path: String,
+    },
+    SearchPlaybook {
+        playbook: String,
+        query: String,
+        #[serde(default = "default_playbook_search_limit")]
+        limit: u32,
+        #[serde(default)]
+        context: bool,
+    },
+    IngestPlaybookSource {
+        playbook: String,
+        target: String,
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+        #[serde(default)]
+        lang: Option<String>,
+        #[serde(default)]
+        vision: Option<bool>,
+        #[serde(default)]
+        text_only: bool,
+        #[serde(default)]
+        max_frames: Option<u32>,
+    },
+    AddPlaybookQueue {
+        playbook: String,
+        targets: Vec<String>,
+    },
+    RunPlaybookQueue {
+        playbook: String,
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+        #[serde(default)]
+        lang: Option<String>,
+        #[serde(default)]
+        synthesize_after: bool,
+    },
+    SynthesizePlaybook {
+        playbook: String,
+        #[serde(default)]
+        topic: Option<String>,
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+        #[serde(default)]
+        lang: Option<String>,
+        #[serde(default)]
+        min_guide_sources: Option<u32>,
+    },
+    ConsultPlaybook {
+        playbook: String,
+        question: String,
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+        #[serde(default)]
+        lang: Option<String>,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+    ContributePlaybook {
+        playbook: String,
+        title: String,
+        body: String,
+        #[serde(default)]
+        tags: Vec<String>,
+        #[serde(default)]
+        stack: Vec<String>,
+        #[serde(default)]
+        skill_level: Option<String>,
+    },
+    // v0.4 Competitive Upgrades: Sandbox, Mesh Auth, Pairing, Portable Skills, Job Scratch, CI Contracts
+    SetBotSandbox {
+        bot_id: Uuid,
+        mode: SandboxMode,
+        #[serde(default)]
+        image: Option<String>,
+        #[serde(default)]
+        network_none: bool,
+    },
+    ListBotSandboxes,
+    SetHostAuth {
+        host_id: Uuid,
+        #[serde(default)]
+        auth_token_env: Option<String>,
+    },
+    ListPairingCodes,
+    CreatePairingCode {
+        channel: ChannelKind,
+        external_id: String,
+        #[serde(default)]
+        display_name: String,
+    },
+    ApprovePairingCode {
+        code: String,
+    },
+    RejectPairingCode {
+        code: String,
+    },
+    InstallLibrarySkill {
+        source_url: String,
+        #[serde(default)]
+        pinned_sha: Option<String>,
+    },
+    CurateLibraryItem {
+        item_id: Uuid,
+        #[serde(default)]
+        pinned: Option<bool>,
+        #[serde(default)]
+        archived: Option<bool>,
+    },
+    ListLibraryMeta,
+    GetJobScratch {
+        job_id: Uuid,
+    },
+    UpdateJobScratch {
+        job_id: Uuid,
+        scratch: String,
+    },
+    SetKanbanContract {
+        task_id: Uuid,
+        /// Optional GitHub `OWNER/REPO` whose branch-protection CI checks must pass before `done`.
+        #[serde(default)]
+        completion_contract: Option<String>,
+    },
+    ListKanbanContracts,
+    // Scientific Recursive Self-Improvement (Layer A: ACE/GEPA/Memento + Layer B: DGM/HGM/SICA)
+    ListEvolution,
+    MineFriction {
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+    },
+    EvolveBot {
+        bot_id: Uuid,
+    },
+    PromoteEvolutionCandidate {
+        candidate_id: Uuid,
+    },
+    RejectEvolutionCandidate {
+        candidate_id: Uuid,
+    },
+    RollbackEvolutionCandidate {
+        candidate_id: Uuid,
+    },
+    CreateEvolutionCampaign {
+        spec: CreateEvolutionCampaignSpec,
+    },
+    StepEvolutionCampaign {
+        campaign_id: Uuid,
+    },
+    DeleteEvolutionCampaign {
+        campaign_id: Uuid,
+    },
+    DiscardEvolutionVariant {
+        variant_id: Uuid,
+    },
+    GetAutoConfirm,
+    SetAutoConfirm {
+        memory: bool,
+        evolution: bool,
+    },
+}
+
+const fn default_playbook_search_limit() -> u32 {
+    10
+}
+
+const fn default_search_limit() -> u32 {
+    25
+}
+
+const fn default_memory_limit() -> u32 {
+    50
+}
+
+const fn default_recall_limit() -> u32 {
+    10
+}
+
+const fn default_job_runs_limit() -> u32 {
+    30
+}
+
+const fn default_audit_limit() -> u32 {
+    100
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerFrame {
+    HelloAck {
+        protocol_version: u32,
+        min_protocol_version: u32,
+        daemon_version: String,
+        claude_version: Option<String>,
+        host_name: String,
+        #[serde(default)]
+        engines: Vec<EngineAvailability>,
+        #[serde(default)]
+        active_goals: Vec<SessionGoal>,
+        #[serde(default)]
+        active_loops: Vec<SessionLoop>,
+        #[serde(default)]
+        kanban_open_count: usize,
+        #[serde(default)]
+        hooks_count: usize,
+    },
+    Pong,
+    Bots {
+        bots: Vec<Bot>,
+    },
+    BotCreated {
+        bot: Bot,
+        main_session: Session,
+    },
+    BotUpdated {
+        bot: Bot,
+    },
+    BotDeleted {
+        bot_id: Uuid,
+    },
+    Sessions {
+        bot_id: Uuid,
+        sessions: Vec<Session>,
+    },
+    SessionUpdated {
+        session: Session,
+    },
+    Replay {
+        session_id: Uuid,
+        events: Vec<SessionEvent>,
+        pending_permissions: Vec<PendingPermission>,
+    },
+    Event {
+        event: SessionEvent,
+    },
+    SearchResults {
+        query: String,
+        hits: Vec<SearchHit>,
+    },
+    Jobs {
+        jobs: Vec<Job>,
+    },
+    JobUpdated {
+        job: Job,
+    },
+    JobDeleted {
+        job_id: Uuid,
+    },
+    JobRuns {
+        #[serde(default)]
+        job_id: Option<Uuid>,
+        runs: Vec<JobRun>,
+    },
+    JobRunUpdated {
+        run: JobRun,
+    },
+    Postfach {
+        items: Vec<PostfachItem>,
+    },
+    PostfachAdded {
+        item: PostfachItem,
+    },
+    Proposals {
+        proposals: Vec<UserCoreProposal>,
+    },
+    ProposalUpdated {
+        proposal: UserCoreProposal,
+    },
+    KnowledgeList {
+        docs: Vec<KnowledgeDoc>,
+    },
+    KnowledgeSearchResults {
+        query: String,
+        hits: Vec<KnowledgeHit>,
+    },
+    // Bi-Temporal ACT-R Cognitive Memory
+    MemoryList {
+        facts: Vec<MemoryFact>,
+        stats: MemoryStats,
+    },
+    MemoryRecalled {
+        query: String,
+        hits: Vec<RecalledFact>,
+    },
+    MemoryUpdated {
+        fact: MemoryFact,
+    },
+    MemoryHistoryResult {
+        subject: String,
+        facts: Vec<MemoryFact>,
+    },
+    // War-Rooms
+    Rooms {
+        rooms: Vec<Room>,
+    },
+    RoomUpdated {
+        room: Room,
+    },
+    RoomDeleted {
+        room_id: Uuid,
+    },
+    RoomMessages {
+        room_id: Uuid,
+        messages: Vec<RoomMessage>,
+    },
+    RoomMessageAdded {
+        message: RoomMessage,
+    },
+    // Git Worktree & Checkpoints
+    WorktreeActionResult {
+        session_id: Uuid,
+        action: WorktreeActionKind,
+        output: String,
+    },
+    Checkpoints {
+        session_id: Uuid,
+        checkpoints: Vec<Checkpoint>,
+    },
+    RewindResult {
+        session_id: Uuid,
+        checkpoint_id: Uuid,
+        message: String,
+    },
+    // Live Audit Trail
+    AuditLog {
+        entries: Vec<AuditEntry>,
+    },
+    // Library
+    Library {
+        items: Vec<LibraryItem>,
+    },
+    BotLibrary {
+        bot_id: Uuid,
+        item_ids: Vec<Uuid>,
+    },
+    // Multi-Host + Live Remote Streaming
+    Hosts {
+        hosts: Vec<HostNode>,
+    },
+    RemoteBots {
+        hosts: Vec<RemoteHostState>,
+    },
+    RemoteSessions {
+        host_name: String,
+        bot_id: Uuid,
+        sessions: Vec<Session>,
+    },
+    RemoteReplay {
+        host_name: String,
+        session_id: Uuid,
+        events: Vec<SessionEvent>,
+        pending_permissions: Vec<PendingPermission>,
+    },
+    RemoteEvent {
+        host_name: String,
+        event: SessionEvent,
+    },
+    QuotaStats {
+        stats: QuotaStats,
+    },
+    // Goals & Session Loops
+    GoalUpdated {
+        session_id: Uuid,
+        goal: Option<SessionGoal>,
+    },
+    LoopUpdated {
+        session_id: Uuid,
+        session_loop: Option<SessionLoop>,
+    },
+    // Multi-Agent Kanban Board
+    KanbanBoard {
+        board: String,
+        tasks: Vec<KanbanTask>,
+    },
+    KanbanTaskDetail {
+        task: KanbanTask,
+        comments: Vec<KanbanComment>,
+    },
+    KanbanTaskUpdated {
+        task: KanbanTask,
+    },
+    KanbanTaskDeleted {
+        task_id: Uuid,
+    },
+    // Power-User Session Commands & `@`-ContextRef
+    BtwReply {
+        session_id: Uuid,
+        question: String,
+        answer: String,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    BackgroundStarted {
+        session: Session,
+    },
+    HandoffResult {
+        session_id: Uuid,
+        target: HandoffTarget,
+        ok: bool,
+        detail: String,
+    },
+    SessionExported {
+        session_id: Uuid,
+        format: ExportFormat,
+        filename: String,
+        content: String,
+        #[serde(default)]
+        redacted_count: usize,
+    },
+    ContextRefCompletions {
+        prefix: String,
+        items: Vec<ContextRefSuggestion>,
+    },
+    // Event-Hooks & Outbound Webhooks
+    HooksList {
+        hooks: Vec<HookConfig>,
+    },
+    HookTested {
+        id: String,
+        ok: bool,
+        detail: String,
+    },
+    // Autonomous Coding: File-by-File Review, PR & Epic DAG Planner
+    WorktreeDiffFiles {
+        session_id: Uuid,
+        branch: String,
+        base_branch: String,
+        files: Vec<WorktreeDiffFile>,
+        #[serde(default)]
+        pr_url: Option<String>,
+    },
+    WorktreePrOpened {
+        session_id: Uuid,
+        #[serde(default)]
+        task_id: Option<Uuid>,
+        pr_url: String,
+        output: String,
+    },
+    EpicPlanned {
+        session: Session,
+        board: String,
+    },
+    // Native Multi-Media AI Playbooks
+    PlaybooksList {
+        playbooks: Vec<PlaybookSummary>,
+        capabilities: PlaybookCapabilities,
+    },
+    PlaybookDetail {
+        summary: PlaybookSummary,
+        handbook_md: String,
+        guides: Vec<PlaybookGuideSummary>,
+        observations: Vec<PlaybookObservationSummary>,
+        queue_lines: Vec<String>,
+    },
+    PlaybookDoc {
+        playbook: String,
+        rel_path: String,
+        content: String,
+    },
+    PlaybookSearchResults {
+        playbook: String,
+        query: String,
+        hits: Vec<PlaybookSearchHit>,
+    },
+    PlaybookIngestProgress {
+        progress: PlaybookIngestProgress,
+    },
+    PlaybookConsultResult {
+        playbook: String,
+        question: String,
+        answer: String,
+        citations: Vec<PlaybookSearchHit>,
+    },
+    // v0.4 Competitive Upgrades
+    BotSandboxes {
+        sandboxes: Vec<BotSandboxConfig>,
+    },
+    HostAuthUpdated {
+        host_id: Uuid,
+        auth_token_env: Option<String>,
+    },
+    PairingCodes {
+        codes: Vec<ChannelPairingCode>,
+    },
+    PairingResolved {
+        code: String,
+        approved: bool,
+        channel: ChannelKind,
+        external_id: String,
+    },
+    LibraryMeta {
+        items: Vec<LibraryItemMeta>,
+    },
+    JobScratch {
+        job_id: Uuid,
+        scratch: String,
+    },
+    KanbanContracts {
+        contracts: Vec<(Uuid, String)>,
+    },
+    // Scientific Recursive Self-Improvement (Layer A + Layer B)
+    EvolutionSnapshot {
+        episodes: Vec<FrictionEpisode>,
+        candidates: Vec<EvolutionCandidate>,
+        campaigns: Vec<EvolutionCampaign>,
+        variants: Vec<EvolutionVariant>,
+        summary: EvolutionSummary,
+    },
+    EvolutionCandidateUpdated {
+        candidate: EvolutionCandidate,
+    },
+    EvolutionVariantUpdated {
+        variant: EvolutionVariant,
+    },
+    EvolutionSummaryUpdated {
+        summary: EvolutionSummary,
+    },
+    AutoConfirmSettings {
+        memory: bool,
+        evolution: bool,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,42 @@
+# Podman Quadlet unit for rootless Staging / Production deployment on Linux.
+#
+# Install (rootless user service, zero cost, managed by systemd):
+#   mkdir -p ~/.config/containers/systemd ~/.local/share/hespa-data ~/.config/hespa
+#   cp deploy/podman/hespa.container ~/.config/containers/systemd/hespa.container
+#   # Pin an immutable version tag (e.g. v0.4.1) instead of :latest in production:
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now hespa.service
+#
+# Rollback:
+#   Edit Image=... back to the previous tag, then run:
+#   systemctl --user daemon-reload && systemctl --user restart hespa.service
+
+[Unit]
+Description=Hespa Daemon & Web PWA (rootless Podman)
+After=network-online.target
+
+[Container]
+# Replace with your registry and immutable release tag (GHCR or self-hosted Forgejo registry):
+Image=ghcr.io/rawprogress/hespa:latest
+ContainerName=hespa
+PublishPort=127.0.0.1:7420:7420
+Volume=%h/.local/share/hespa-data:/data:Z
+Volume=%h/.config/hespa:/config:Z
+Environment=HESPA_BIND=0.0.0.0:7420
+Environment=HESPA_DATA_DIR=/data
+Environment=HESPA_CONFIG=/config/config.toml
+DropCapability=ALL
+NoNewPrivileges=true
+HealthCmd=curl -fsS http://127.0.0.1:7420/health || exit 1
+HealthInterval=15s
+HealthRetries=3
+HealthStartPeriod=10s
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target

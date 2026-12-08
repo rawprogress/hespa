@@ -1,0 +1,442 @@
+# Hespa
+
+**Hespa** is an open-source Rust agent harness that runs official agent CLIs (**Claude Code**, **Codex CLI**, **Gemini CLI**, and optional **Antigravity CLI**) **completely untouched**. Each engine's native system prompt, native tools (`Bash`, `Read`, `Edit`, `WebSearch`, `Agent`, etc.), skills, `CLAUDE.md`, auto-memory, hooks, and compaction remain intact.
+
+Hespa adds everything *between* sessions: multiple equal bots (with optional fail-closed **Docker/Podman container sandboxing**), Main + isolated sub-threads (with Git worktree diff/merge, file-by-file code review, PR opening, and `/rewind`), **Coding Autopilot** (`hespa epic` DAG planner, `--reviewer` cross-engine review, **Kanban CI completion contracts**, `.hespa.toml`, and fail-closed `POST /hooks/github`), **Native Multi-Media AI Playbooks** (`hespa playbook`), portable **`agentskills.io` skill library curation** (with Inbox-gated `skill_propose`), bi-temporal ACT-R cognitive memory, Ralph-loop **Goals** (`/goal` + Shell Quality Gates), recurring **Session Loops** (`/loop`), per-job **64 KiB scratchpads**, inline **`@`-Context References**, power session commands (`/btw`, `/bg`, `/handoff`, `/save`), **Deliverable Mode** artifacts, **Event-Hooks & signed Outbound Webhooks**, multi-bot War-Rooms, a loopback Harness-MCP server (for Claude Code, Codex, Gemini, and Antigravity CLIs), an **OpenAI-compatible HTTP API (`/v1/*`)**, a native **Editor ACP server (`hespa acp`)** for Zed/JetBrains/Neovim, a single-owner SQLite + FTS5 store with `hespa backup`/`restore`, `hespa onboard` wizard, external `secret_cmd` hydration + 5-file config backup ring, native push notifications (`launchd`/`systemd` + desktop + `ntfy`), **Telegram, Discord, and Slack Socket Mode bridges** (with interactive permission buttons, DM pairing codes, burst debounce, and durable outbound retry queues), live Tailscale remote session streaming with Bearer auth, an embedded React/TypeScript Web PWA (`/`), and a 60 FPS custom Ratatui TUI with a collapsible Sidebar Workspace Dock.
+
+> **Core rule:** Hespa works *around* the CLI, never *inside* it. The CLI owns everything inside a session; Hespa owns everything between sessions.
+
+---
+
+## Why Hespa?
+
+| Capability | Hespa | Typical Agent Wrappers |
+|---|---|---|
+| **Agent CLIs** | **Completely untouched** (`claude`, `codex`, `gemini`, `agy` subprocesses); native prompts, tools, skills, `CLAUDE.md`, hooks, and compaction stay intact | Replace prompts, disable native tools/hooks, or re-implement the agent loop |
+| **Credentials & Auth** | **Zero token or keychain extraction.** Uses official `claude auth login` or explicit per-bot API-key / custom-endpoint env vars | Scrape `~/.claude` or OS keychains, or spoof client headers |
+| **Distribution** | **Single static Rust binary** (`hespa` = daemon + 60 FPS TUI + embedded Web PWA + OpenAI `/v1/*` API + Editor ACP server + Telegram/Discord/Slack bridges + CLI + OS service installer) | Split multi-runtime JS/Python/Electron stacks |
+| **Coding Autopilot** | **Epic DAG Planner** (`hespa epic`), isolated Git worktrees bootstrapped via `.hespa.toml`, shell quality gates, **GitHub CI completion contracts** (`hespa kanban contract`), **cross-engine `--reviewer`**, file-by-file diff review, PR creation, and fail-closed `/hooks/github` | Manual prompt babysitting with no worktree isolation or cross-engine verification |
+| **Multi-Media Playbooks** | **Domain AI Playbooks** (`hespa playbook`) ingesting videos, podcasts, web articles, RSS, PDFs, DOCX, EPUB, images, codebases, and sessions with chapter-level SQLite FTS5 search, synthesis, and OpenAI-compatible local/cloud LLM support | Flat unstructured notes or vendor-locked RAG services |
+| **Memory & History** | **Single-owner SQLite + FTS5** (`hespa.db`) plus **bi-temporal ACT-R cognitive memory** (`memory.db`) with explicit pull-based recall, provenance, decay, and untrusted-turn write-blocking | Multi-writer corruption risks or blind prompt injection |
+| **Security** | **Fail-closed Docker/Podman sandboxing** (`--cap-drop ALL`, `no-new-privileges`, `--network none`), **256-bit `0o600` daemon auth token** + **CSWSH `Origin` validation**, `secret_cmd` external secret hydration, SHA-pinned `agentskills.io` skills + Inbox-gated `skill_propose`, workspace-jailed deliverables, fail-closed `tool_pre` hooks | Unauthenticated localhost WebSockets, regex approval theater, or silent credential leaks |
+| **Interoperability & Mobile** | **OpenAI `/v1/*` API**, **Editor ACP (`hespa acp`)** for Zed/JetBrains/Neovim, **Tailscale mesh with Bearer auth**, embedded **Web PWA (`/`)**, **Telegram + Discord + Slack Socket Mode** (Block Kit/inline permissions, 8-char DM pairing codes, durable outbound retry queues), and **`ntfy` / OS push** | Mandatory vendor cloud relays or proprietary single-UI lock-in |
+
+Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/<name> && claude` directly at any time without Hespa running.
+
+---
+
+## Architecture
+
+```text
+  ┌───────────────────────────┐   WebSocket v5 (/ws)   ┌──────────────────────────────────────────┐
+  │  60 FPS Ratatui TUI / CLI │ ◀── Bearer + Origin ─▶ │  Single-Owner Hespa Daemon               │
+  │  Embedded Web PWA (/)     │      local/Tailscale   │  ├─ SQLite + FTS5 (`hespa.db`, WAL)      │
+  │  Telegram / Discord       │                        │  ├─ ACT-R Cognitive Memory (`memory.db`) │
+  └───────────────────────────┘                        │  ├─ Multi-Media AI Playbooks (FTS5)      │
+                                                       │  ├─ Coding Autopilot & `.hespa.toml`     │
+  GitHub / Jobs ───── POST /hooks/github & /{id} ────▶ │  ├─ Goals (`/goal`), Loops (`/loop`)     │
+  Signed Events ───── Outbound Hooks / Shell ◀──────── │  ├─ Multi-Agent Kanban & Worktrees       │
+  Remote Peers ◀───── Tailscale Mesh Streaming ──────▶ │  ├─ `@`-ContextRef Expander & Export     │
+  OS / Phone Push ◀── Notification Center / ntfy ────  │  ├─ Deliverable Registry (`/deliverables`)│
+                                                       │  ├─ Scheduler, Audit Trail, War-Rooms    │
+                                                       │  └─ Loopback Harness-MCP (`/mcp`)        │
+                                                       │       ▲                    │             │
+                                                       │       │ HTTP JSON-RPC      │ stream-json │
+                                                       │       │ per-session Bearer │ + stdio     │
+                                                       └───────┼────────────────────┼─────────────┘
+                                                               │                    ▼
+                                                       ┌──────────────────────────────────────────┐
+                                                       │  Untouched CLI (`claude`/`codex`/`gemini`/`agy`)│
+                                                       │  Native prompt, tools, skills, hooks,    │
+                                                       │  CLAUDE.md, auto-memory, compaction      │
+                                                       └──────────────────────────────────────────┘
+```
+
+### Core Capabilities
+
+- **Native Multi-Media AI Playbooks (`hespa playbook`)**: Build curated domain knowledge bases under `<data_dir>/playbooks/<slug>/` from YouTube/videos, podcasts/audio, web articles, RSS feeds, PDFs, DOCX, EPUB, images, local codebases, or past sessions (`session:<uuid>`). Supports chapter-level SQLite FTS5 BM25 search, synthesis into `PLAYBOOK.md` and emergent topic guides, grounded Q&A (`consult`), batch queues (`queue.txt`), optional auto-detected media tools (`yt-dlp`, `ffmpeg`, `whisper-cli`, `pdftotext`, `pdftoppm`, `unzip`), and either a generic OpenAI-compatible LLM endpoint (Ollama, oMLX, LM Studio, vLLM, llama.cpp, cloud APIs) or Hespa bot fallback.
+- **Coding Autopilot (`hespa epic`, `--reviewer`, `.hespa.toml`, `/hooks/github`)**:
+  - Decompose high-level specs into parallel Kanban DAGs with `hespa epic --bot <architect> --coder <coder> --reviewer <reviewer>`.
+  - Run each task in an isolated Git worktree automatically bootstrapped via `.hespa.toml` (`worktree_symlinks`, `worktree_setup`, `default_gates`, `max_concurrency`, `reviewer_bot`, `playbooks`).
+  - Verify code with shell quality gates and automatic cross-engine review (`--reviewer`, e.g. Claude coding + Codex reviewing), inspect file-by-file diffs with inline comments in the TUI/Web PWA, open GitHub PRs via `gh`, and trigger Issue-to-PR workflows via `POST /hooks/github` (fail-closed behind `HESPA_GITHUB_WEBHOOK_SECRET`).
+- **Goals (`/goal` Ralph-Loop + Shell Quality Gates) & Session Loops (`/loop`)**: Attach persistent acceptance contracts (`verify:`, `constraints:`, `boundaries:`, `stop when:`) and shell quality gates that re-prompt on failure up to `max_turns`, or schedule recurring fixed/adaptive-backoff session loops that stop cleanly on `LOOP_COMPLETE` or `max_ticks`.
+- **60 FPS Custom TUI & Embedded Web PWA**:
+  - **TUI**: Linear/Vercel Neutral Dark (default) + Light toggle + custom TOML themes, collapsible Sidebar Workspace Dock, 4-phase startup intro animation (`--no-intro` / `HESPA_NO_INTRO` / `REDUCED_MOTION`), full-canvas views (Kanban, DiffView, Playbooks, Memory, Rooms, Knowledge, Inbox, Jobs, Hooks, Audit, Library, Hosts), mouse wheel/click navigation, and one-click code-block copy.
+  - **Web PWA**: Built with React + TypeScript + Vite + Tailwind CSS v4 + shadcn/ui in `crates/hespa-web/frontend/` and embedded statically into the single `hespa` binary (`/`).
+- **Inline `@`-Context References & Power Commands**: `@file:path[:start-end]`, `@folder:path`, `@diff`, `@staged`, `@git:N` with live autocomplete, plus `/btw`, `/bg`, `/handoff telegram|discord`, and `/save [md|json|html]` with automatic secret redaction.
+- **Deliverable Mode**: Auto-detects generated local artifacts inside the bot's workspace jail, serves them via authenticated `GET /deliverables/{id}`, renders clickable chips in the TUI/Web PWA, and uploads them natively to Telegram, Discord, and Slack.
+- **Telegram, Discord & Slack Socket Mode Bridges**: Strict fail-closed allowlists with **8-char DM pairing codes** (`hespa pairing approve <channel> <CODE>`), interactive permission buttons on **all three** platforms (Telegram inline keyboards, Discord ActionRow buttons, Slack Block Kit `block_actions` with automatic `chat.update` button clearing), **durable disk-backed outbound retry queues** (`outbound-<channel>.jsonl`), burst **`collect_debounce_ms` coalescing**, HTTP 429 `retry_after` retries, missed-reply delivery on reconnect replay, `/stop` / `/cancel` turn interrupts, code-fence-safe chunking, and Inbox push notifications.
+- **Fail-Closed Per-Bot Container Sandbox (`docker` / `podman`)**: Wrap any bot's engine CLI subprocess (`claude`, `codex`, `gemini`, `agy`) in a hardened ephemeral container (`--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 256`, `--memory 4g`, workspace bind-mount, optional `--network none`). Fails closed if the container runtime is unavailable—never silently falls back to host execution.
+- **OpenAI-Compatible HTTP API (`/v1/*`) & Editor ACP (`hespa acp`)**:
+  - `GET /v1/models`, `POST /v1/chat/completions` (JSON + SSE streaming), and `POST /v1/runs` (durable `Idempotency-Key` deduplication), guarded by daemon Bearer auth + `Origin` validation and backed directly by untouched CLI bots.
+  - `hespa acp [--bot <name>]`: stdio JSON-RPC 2.0 Agent Client Protocol adapter streaming `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, and `session/request_permission` handoffs to Zed, JetBrains, and Neovim.
+- **Portable `agentskills.io` Library Curation & Inbox `skill_propose`**: Syncs managed `SKILL.md` skills into `.claude/skills/`, `.agents/skills/`, and `.gemini/skills/` per bot engine, gates skills by frontmatter `requires.{bins,env,os}` eligibility, supports SHA-pinned HTTPS/Git installs (`hespa library install`) and pin/archive curation (`hespa library curate`), and lets agents propose new skills safely via MCP `skill_propose` into the human-reviewed Inbox.
+- **Kanban CI Completion Contracts & Per-Job Scratchpads**: Gate Kanban card completion on remote GitHub branch-protection CI checks via `gh` (`hespa kanban contract <task-id> <owner/repo|clear>`), and give recurring Cron/Heartbeat jobs persistent 64 KiB private scratchpads (`hespa job scratch` + MCP `job_scratch_read`/`job_scratch_write`).
+- **Bi-Temporal ACT-R Cognitive Memory (`hespa-memory`)**: Stores semantic `(subject, predicate, object)` facts in `memory.db` with `valid_from`/`valid_until`, `observed_at`, provenance, ACT-R power-law activation decay, 1-hop entity spreading, scope-safe invalidation, untrusted-turn write-blocking, instant `/remember` in TUI/Web/CLI, and live saved-fact toasts.
+
+### Harness-MCP Tools
+
+Every spawned session receives an ephemeral `0o600` MCP configuration pointing at the daemon's loopback `/mcp` endpoint (preserving each bot's own MCP servers):
+
+| Tool | Purpose |
+|---|---|
+| `thread_open` / `thread_done` | Open an isolated sub-thread (optionally in a Git worktree) and report a concise summary back to Main |
+| `goal_status` / `goal_complete` | Inspect active goal progress or request completion (refused if any shell quality gate fails) |
+| `kanban_list` / `kanban_show` / `kanban_create` / `kanban_comment` / `kanban_complete` / `kanban_block` / `kanban_request_review` | Coordinate multi-agent Kanban tasks, comments, cross-engine reviews, and completion |
+| `playbook_list` / `playbook_search` / `playbook_read` / `playbook_contribute` | Query curated domain Playbooks and contribute craft lessons during coding turns |
+| `bot_message` / `remote_bot_message` | Send an async message to another local bot or a bot on a remote Tailscale host (rate-limited) |
+| `memory_remember` / `memory_recall` / `memory_invalidate` / `memory_history` | Record, recall, invalidate, and inspect bi-temporal ACT-R semantic facts (blocked during untrusted turns) |
+| `history_search` / `knowledge_search` | Query persisted session history (SQLite FTS5) or shared `shared/KNOWLEDGE/` Markdown notes |
+| `schedule_create` / `schedule_list` / `schedule_delete` | Manage cron, interval, one-shot, heartbeat, webhook, and `file_watch` jobs |
+| `job_scratch_read` / `job_scratch_write` | Read or update a recurring job's persistent 64 KiB private scratchpad (write blocked on untrusted turns) |
+| `skill_propose` | Propose a reusable `SKILL.md` into the Library as `archived` + an Inbox review item for operator approval |
+| `user_core_propose` | Propose an addition to `shared/USER.md` for explicit operator approval |
+| `nothing_to_do` | Signal that a heartbeat or periodic check needs no user attention (terminal tool) |
+| `bot_list` / `bot_create` | Inspect existing bots or provision a new bot workspace conversationally |
+
+---
+
+## Quickstart
+
+### Prerequisites
+
+- At least one official engine CLI on `PATH`:
+  - **Claude Code**: `npm install -g @anthropic-ai/claude-code`
+  - **Codex CLI**: `npm install -g @openai/codex`
+  - **Gemini CLI**: `npm install -g @google/gemini-cli`
+  - **Antigravity CLI** (optional): `agy` on `PATH` (auto-detected; override with `agy_bin` / `HESPA_AGY_BIN` / `--agy-bin`)
+- For building from source: **Rust 1.89+** (Edition 2024)
+
+### Install
+
+**Option A — Pre-built release binary (macOS & Linux):**
+
+Download the latest tarball and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/rawprogress/hespa/releases), verify the checksum, and place `hespa` on your `PATH`:
+
+```bash
+tar -xzf hespa-v0.4.0-<target>.tar.gz
+install -m 0755 hespa /usr/local/bin/hespa
+```
+
+**Option B — Build from source:**
+
+```bash
+git clone https://github.com/rawprogress/hespa.git
+cd hespa
+cargo install --path crates/hespa-cli --locked
+```
+
+### Verify Environment & Offline Demo
+
+```bash
+# Check engine CLIs, Claude compatibility/auth, Playbook media tools, Tailscale, daemon, and OS service
+hespa doctor
+
+# Try the 60 FPS TUI offline with sample bots, worktrees, diffs, Kanban, Playbooks, and Inbox items
+hespa --demo
+# (or `hespa tui --demo --no-intro`)
+```
+
+### Launch Hespa
+
+```bash
+# Authenticate via official Claude Code login (or configure --api-key-env / --base-url per bot)
+hespa login
+
+# Launch the TUI (auto-starts the local daemon if stopped)
+hespa
+```
+
+The embedded Web PWA is available immediately at `http://127.0.0.1:7420/` (or your configured `daemon_bind` / Tailscale address).
+
+---
+
+## Configuration
+
+### Global User Config (`~/.config/hespa/config.toml`)
+
+Hespa honors `HESPA_CONFIG`, then `$XDG_CONFIG_HOME/hespa/config.toml`, then `~/.config/hespa/config.toml`. Read-only commands (`hespa doctor`, `hespa config`, `hespa --demo`) never write a default config file.
+
+```toml
+theme = "neutral"                 # "neutral" (dark), "light", or path to a custom TOML theme
+daemon_bind = "127.0.0.1:7420"    # or Tailscale IP for private Tailnet access
+claude_bin = "claude"
+codex_bin = "codex"
+gemini_bin = "gemini"
+agy_bin = "agy"                   # optional Antigravity CLI (auto-detected on PATH; or HESPA_AGY_BIN)
+# pin_claude_version = "2.1.336"
+# bots_dir = "/path/to/bots"
+quota_throttle_pct = 80.0
+
+[tui]
+intro = true                      # skip with --no-intro, HESPA_NO_INTRO=1, or REDUCED_MOTION=1
+animations = true
+
+[notifications]
+desktop = true
+# ntfy_url = "https://ntfy.sh/my-private-topic"
+# ntfy_token_env = "HESPA_NTFY_TOKEN"
+
+# Optional Telegram bridge (tokens are read strictly from environment variables)
+# [telegram]
+# bot_token_env = "HESPA_TELEGRAM_TOKEN"
+# allowed_chat_ids = [123456789]
+# default_bot = "coder"
+# whisper_cmd = "whisper-cli -m /path/to/ggml-base.bin"
+# push_postfach = true
+
+# Optional Discord bridge (Gateway v10 + ActionRow permission buttons)
+# [discord]
+# bot_token_env = "HESPA_DISCORD_TOKEN"
+# allowed_channel_ids = ["123456789012345678"]
+# default_bot = "coder"
+# push_postfach = true
+
+# Optional external secret manager (`secret:<ref>` tokens hydrated via argv, no shell)
+# secret_cmd = "op read {ref}"      # or "bws secret get {ref}" / "pass show {ref}"
+# collect_debounce_ms = 0           # e.g. 1200 to coalesce rapid chat burst messages
+# sandbox_image = "hespa-sandbox:latest"
+
+# Optional Slack Socket Mode bridge (Block Kit permission buttons + thread replies)
+# [slack]
+# bot_token_env = "HESPA_SLACK_BOT_TOKEN"   # or "secret:op://vault/hespa/slack_bot"
+# app_token_env = "HESPA_SLACK_APP_TOKEN"   # xapp-... token for apps.connections.open
+# allowed_channel_ids = ["C0123456789"]
+# default_bot = "coder"
+# push_postfach = true
+
+# Optional Native Multi-Media AI Playbooks
+[playbooks]
+default_lang = "en"
+# default_bot = "coder"
+# [playbooks.llm]
+# base_url = "http://127.0.0.1:11434/v1"   # Any OpenAI-compatible server (Ollama, oMLX, LM Studio, vLLM, cloud)
+# model = "your-model-id"
+# api_key_env = "PLAYBOOK_LLM_API_KEY"
+# supports_vision = true
+# max_frames_per_chapter = 8
+# max_frame_width = 1280
+```
+
+### Repository Manifest (`.hespa.toml`)
+
+Drop an optional `.hespa.toml` in any Git repository to configure zero-friction isolated worktrees, default quality gates, cross-engine review, GitHub autopilot, and domain Playbooks:
+
+```toml
+worktree_symlinks = [".env.local", "node_modules"]
+worktree_setup = ["pnpm install --frozen-lockfile"]
+default_gates = ["cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]
+max_concurrency = 3
+reviewer_bot = "reviewer"
+github_label = "hespa"
+playbooks = ["rust", "postgres"]
+# preview_cmd = "pnpm dev --port $HESPA_PORT"
+```
+
+---
+
+## CLI Commands
+
+Global flags work anywhere on the command line: `--url <ws-url>`, `--json`, `--data-dir <dir>`, `--theme <name>`, `--claude-bin <path>`, `--codex-bin <path>`, `--gemini-bin <path>`, `--agy-bin <path>`.
+
+```bash
+# Daemon & 24/7 OS service (`launchd` on macOS, `systemd --user` on Linux)
+hespa daemon start
+hespa daemon status
+hespa daemon stop
+hespa daemon --bind 127.0.0.1:7420 --pin-claude 2.1.336 run
+hespa service install
+hespa service status
+hespa service uninstall
+
+# Bots (multi-engine, explicit model, effort, permissions, custom OpenAI/Anthropic endpoints)
+hespa bot list --json
+hespa bot create coder --engine claude --model sonnet --effort high --persona "Systems Rust engineer"
+hespa bot create reviewer --engine codex --permissions accept-edits
+hespa bot create scout --engine agy --permissions accept-edits
+hespa bot create local --api-key-env LOCAL_API_KEY --base-url http://127.0.0.1:11434/v1
+hespa bot update coder --model opus --effort xhigh --permissions manual
+hespa bot sandbox coder docker --image hespa-sandbox:latest --network-none
+hespa bot delete coder
+
+# Sessions (discover UUIDs, open worktree threads, fork, interrupt)
+hespa session list coder --json
+hespa session create coder "Refactor auth" --worktree
+hespa session fork <session-id> "Explore alternative"
+hespa session interrupt <session-id>
+
+# Messaging (text + canonicalized attachments + inline @-refs + interactive/auto permission handling)
+hespa send coder "Review @diff and run cargo test"
+hespa send coder "Check this layout bug" --image screenshot.png --attach report.pdf --auto-approve
+hespa send coder "Continue refactor" --session <session-id>
+hespa search "FTS5" --json
+
+# Coding Autopilot: Epic DAG Planner & Multi-Agent Kanban Board
+hespa epic --bot architect --coder coder --reviewer reviewer --board v1 "Add OAuth2 PKCE login flow"
+hespa kanban list --board default --json
+hespa kanban create "Implement cache layer" --body "Add LRU cache with unit tests" --bot coder --reviewer reviewer --worktree --goal --gate "cargo test"
+hespa kanban show <task-id> --json
+hespa kanban move <task-id> review --comment "Tests green"
+hespa kanban comment <task-id> "Verified edge cases"
+hespa kanban contract <task-id> owner/repo   # require passing GitHub CI checks before `done` (`clear` to remove)
+hespa kanban dispatch --board default
+hespa kanban delete <task-id>
+
+# Native Multi-Media AI Playbooks
+hespa playbook list --json
+hespa playbook init rust
+hespa playbook ingest rust https://example.com/article
+hespa playbook ingest rust ./architecture.pdf --bot coder
+hespa playbook search rust "async mutex" --context --json
+hespa playbook queue add rust https://example.com/1 ./notes.pdf
+hespa playbook queue run rust --synthesize
+hespa playbook synthesize rust --topic concurrency
+hespa playbook consult rust "How should we structure SQLite WAL checkpoints?"
+hespa playbook contribute rust "Avoid holding std::sync::Mutex across await" "Use tokio::sync::Mutex or drop guards before awaiting." --tag async --stack rust
+
+# Ralph-Loop Goals & Recurring Session Loops
+hespa goal set <session-id> "All workspace tests pass" --verify "cargo test --workspace" --gate "cargo clippy --workspace -- -D warnings" --max-turns 12
+hespa goal status <session-id>
+hespa goal gate-add <session-id> "cargo test --workspace"
+hespa goal pause <session-id>
+hespa goal resume <session-id>
+hespa goal clear <session-id>
+
+hespa loop set <session-id> "Check CI build status" --every 300 --times 10
+hespa loop set <session-id> "Watch deploy logs" --forever
+hespa loop status <session-id>
+hespa loop pause <session-id>
+hespa loop resume <session-id>
+hespa loop stop <session-id>
+
+# Event-Hooks & Outbound Webhooks
+hespa hook list
+hespa hook add-shell guard --events tool_pre --cmd "./scripts/tool-guard.sh" --timeout 10
+hespa hook add-webhook notify --events goal_achieved,kanban_done --url https://hooks.example.com/hespa --secret-env HESPA_WEBHOOK_SECRET
+hespa hook toggle <hook-id> --enabled false
+hespa hook test <hook-id>
+hespa hook delete <hook-id>
+
+# Power Session Operations (Export, Side-Questions, Channel Handoff)
+hespa export <session-id> --format md --out session.md
+hespa export <session-id> --format html --out session.html
+hespa btw <session-id> "Which file defines Store?"
+hespa handoff <session-id> telegram
+hespa handoff <session-id> discord --chat-id 1234567890
+
+# Bi-Temporal ACT-R Cognitive Memory
+hespa memory list --json
+hespa memory remember "deploy" "target" "eu-central-1"
+hespa memory remember "Always run cargo clippy before committing"
+hespa memory recall "deploy" --json
+hespa memory history "deploy"
+hespa memory confirm <fact-id>
+hespa memory invalidate <fact-id> --reason "migrated to us-east-1"
+
+# Inbox (proactive digests & USER.md proposals)
+hespa inbox --unread
+hespa inbox list --json
+hespa inbox approve <proposal-id>
+hespa inbox reject <proposal-id>
+hespa inbox read <item-id>
+
+# War-Rooms, Audit Trail, Quota, Jobs, Knowledge, Library, Tailscale Hosts
+hespa room list
+hespa room create release --bots coder,reviewer
+hespa room send release "Verify changelog and tests"
+hespa audit --limit 40 --json
+hespa quota --json
+hespa job list
+hespa job create --bot coder --name ci-watch --kind every --spec 300 --pre-check "./scripts/has-failures.sh" --prompt "Inspect failures"
+hespa job toggle <job-id> --enabled false
+hespa job scratch <job-id> --set "Last audited commit: abc123"
+hespa knowledge list
+hespa library list
+hespa library install https://example.com/SKILL.md --sha <sha256-or-commit>
+hespa library curate <item-id> --pin --unarchive
+hespa host list
+hespa host live
+hespa host add mini ws://mac-mini.tailnet:7420/ws --tailscale-name mac-mini
+hespa host auth mini --token-env MINI_HESPA_TOKEN
+hespa host send mini coder "Pull main and run benchmarks"
+
+# Onboarding, Channel DM Pairing, Editor ACP, Backup/Restore, Config & Diagnostics
+hespa onboard
+hespa pairing list
+hespa pairing approve slack ABCD1234
+hespa acp --bot coder
+hespa backup ./hespa-snapshot.tar.gz
+hespa restore ./hespa-snapshot.tar.gz
+hespa config --json
+hespa doctor --json
+```
+
+---
+
+## TUI Keybindings (macOS-Native)
+
+Hespa uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts, and clickable header/footer/sidebar controls) with zero `Option`/Meta bindings.
+
+| Control | Action |
+|---|---|
+| `Ctrl+L` | Model picker (`/model`) |
+| `Ctrl+G` | Reasoning effort picker (`/effort`) |
+| `Shift+Tab` | Cycle permission mode (`/mode`) |
+| Clickable UI pills & sidebar | Click Sidebar Workspace Dock bots/threads, top-bar nav (`Chat`, `Kanban`, `Playbooks`, `Memory`, `Rooms`, `Jobs`, `Inbox`, `Hooks`, `Audit`, `Hosts`), composer `model · effort · mode` pills, and `[copy]` buttons on fenced code blocks |
+| `/` | Open live slash-command popup (Hespa commands + native Claude Code commands) |
+| `@` | Open inline `@`-ContextRef autocomplete popup (`@file:`, `@folder:`, `@diff`, `@staged`, `@git:5`) |
+| `Ctrl+K` | Open structured Main Menu / Command Palette (`/menu`) |
+| `Ctrl+P` | Open Inbox digests & `USER.md` proposals (`/inbox`) |
+| `Ctrl+J` | Insert newline in composer (`Enter` sends) |
+| `y` / `a` / `n` | Permission prompt: **Allow once** / **Allow always** / **Reject** (supports rejection reason) |
+| `Ctrl+N` | Create a new bot |
+| `Ctrl+B` | Open a new sub-thread (use `/worktree` for an isolated Git worktree) |
+| `Ctrl+F` | Full-text history search (SQLite FTS5) |
+| `Ctrl+O` | Expand / collapse tool calls and diffs |
+| `Ctrl+E` | Expand / collapse thinking blocks |
+| `Ctrl+M` | Toggle mouse capture (for native terminal drag-select) |
+| `Ctrl+\` | Toggle collapsible Sidebar Workspace Dock |
+| `Ctrl+Y` | Copy latest assistant reply to clipboard |
+| `F1` | Keybindings & slash-command help |
+| `Ctrl+Q` / `Ctrl+C` | Quit |
+
+Useful slash commands inside the composer include `/goal`, `/loop`, `/kanban`, `/playbooks`, `/hooks`, `/btw`, `/bg`, `/handoff`, `/save`, `/model`, `/effort`, `/mode`, `/theme`, `/worktree`, `/rewind`, `/memory`, `/remember` (`<note>` or `<subject> | <predicate> | <object>`), `/room`, `/audit`, `/quota`, `/hosts`, `/inbox`, `/jobs`, `/knowledge`, `/library`, and any native CLI slash commands reported on session init.
+
+---
+
+## Anthropic Subscription vs. API Key Usage
+
+Anthropic's policies regarding third-party tools invoking Claude Code with consumer `claude.ai` subscriptions have evolved repeatedly during 2026. Hespa is designed to stay transparent regardless of policy shifts:
+
+1. **No bundling or patching:** Hespa never distributes, forks, or modifies the proprietary Claude Code binary. Users install and manage the official CLI themselves.
+2. **No token or keychain scraping:** Hespa never reads `~/.claude` credentials, never queries OS keychains, and never proxies or spoofs client identities.
+3. **API Keys & Custom Endpoints are first-class:** Every bot declares an explicit `AuthMode` (`Subscription`, `ApiKey { env_var }`, or `CustomEndpoint { base_url, api_key_env }`). In `Subscription` mode, `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` are scrubbed from the child process environment; in `ApiKey` or `CustomEndpoint` mode, only the explicitly named key and URL are passed through.
+4. **Your responsibility:** Before using a consumer subscription with any external harness, review Anthropic's current Consumer Terms of Service and Claude Code documentation. If you require guaranteed commercial or automated usage terms, configure your bots with an API key (`--api-key-env`).
+
+---
+
+## Workspace Structure
+
+```text
+crates/
+├── hespa-proto     # Versioned WebSocket v5 frames, domain types (goals, loops, kanban, playbooks, hooks, deliverables), and HespaConfig
+├── hespa-memory    # Bi-temporal ACT-R cognitive memory engine (memory.db, FTS5, power-law decay, 1-hop spreading)
+├── hespa-engine    # Engine traits, untouched Claude Code / Codex / Gemini / Antigravity adapters, persistent session resume, replay fixtures
+├── hespa-channels  # Telegram long-polling & Discord Gateway v10 bridges (interactive permissions, RESUME, 429 retry, deliverable uploads)
+├── hespa-web       # Embedded React/TypeScript/Tailwind/shadcn Web PWA (frontend/ -> assets/) served straight from the daemon binary
+├── hespa-daemon    # Single-owner SQLite + FTS5 store, session manager, Playbooks, Coding Autopilot, Kanban, `@`-refs, deliverables, hooks, GitHub webhook, worktrees, War-Rooms, scheduler, audit, Tailscale mesh, loopback MCP
+├── hespa-tui       # 60 FPS custom Ratatui TUI, Sidebar Workspace Dock, startup intro, markdown & diff renderer, full-canvas views, themes, demo mode
+└── hespa-cli       # Single `hespa` binary entrypoint (daemon, service, tui, bot, session, send, kanban, playbook, epic, hook, goal, loop, export, btw, handoff, memory, inbox, room, audit, quota, host, doctor)
+```
+
+---
+
+## Security & Contributing
+
+- Security architecture, threat model, and vulnerability reporting: [SECURITY.md](SECURITY.md)
+- Development workflow, architectural invariants, and Claude CLI replay-fixture policy: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Release history: [CHANGELOG.md](CHANGELOG.md)
+
+## License
+
+MIT — Copyright (c) 2026 Eduard Roehrig. See [LICENSE](LICENSE).

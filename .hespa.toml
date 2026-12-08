@@ -1,0 +1,20 @@
+# Hespa Repository Automation Manifest (.hespa.toml)
+# Portable reference blueprint used by Hespa worktrees, Goals, and Kanban tasks.
+
+# Fast symlinks into every new Git worktree (skipped gracefully if absent).
+worktree_symlinks = [
+  "crates/hespa-web/frontend/node_modules",
+]
+
+# Default quality gates attached automatically to Goals & Kanban tasks in this repo.
+default_gates = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo test --workspace",
+]
+
+# Maximum parallel isolated worktrees per bot for this repository.
+max_concurrency = 3
+
+# Isolated staging preview command (never touches the production daemon or database).
+preview_cmd = "scripts/workflow.sh stage --port ${HESPA_PORT:-7421} --keep"

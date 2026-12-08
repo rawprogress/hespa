@@ -1,0 +1,41 @@
+name: Bug Report
+description: Report a reproducible bug in Hespa (daemon, TUI, Web PWA, CLI, or engine bridge)
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `hespa ...`
+        2. Open Kanban / Chat / ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected surface
+      multiple: true
+      options:
+        - Ratatui TUI
+        - Web PWA
+        - CLI
+        - Daemon / SQLite / MCP
+        - Channels (Telegram / Discord / Slack)
+        - Container / CI
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Environment (`hespa doctor`)
+      description: Paste the output of `hespa doctor` (redact any personal hostnames if desired).
+      render: text

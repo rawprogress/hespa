@@ -1,0 +1,183 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy & test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace
+
+  frontend:
+    name: Web PWA typecheck, build & asset freshness
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/hespa-web/frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: crates/hespa-web/frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck frontend
+        working-directory: crates/hespa-web/frontend
+        run: pnpm typecheck
+
+      - name: Build embedded Web PWA assets
+        working-directory: crates/hespa-web/frontend
+        run: pnpm build
+
+      - name: Verify embedded assets are up to date
+        run: |
+          git diff --exit-code crates/hespa-web/assets/
+          test -z "$(git status --porcelain crates/hespa-web/assets/)"
+
+  container:
+    name: Podman OCI build, smoke test & Trivy scan
+    runs-on: ubuntu-latest
+    needs: [check, frontend]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore Podman layer cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/containers
+          key: podman-${{ runner.os }}-${{ hashFiles('Containerfile', 'Cargo.lock', 'crates/hespa-web/frontend/pnpm-lock.yaml') }}
+          restore-keys: |
+            podman-${{ runner.os }}-
+
+      - name: Build OCI runtime image with Podman
+        run: |
+          podman version
+          podman build \
+            --format docker \
+            --layers \
+            --target runtime \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --tag "hespa:${{ github.sha }}" \
+            -f Containerfile .
+
+      - name: Smoke-test container health & Web PWA
+        run: |
+          cid="$(podman run -d --rm -p 127.0.0.1:17420:7420 "hespa:${{ github.sha }}")"
+          trap 'podman rm -f "$cid" || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:17420/health; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:17420/health
+          curl -fsS http://127.0.0.1:17420/ | grep -qi "hespa"
+          curl -fsS http://127.0.0.1:17420/manifest.webmanifest | grep -qi "hespa"
+          curl -fsS http://127.0.0.1:17420/app.js >/dev/null
+          curl -fsS http://127.0.0.1:17420/app.css >/dev/null
+
+      - name: Security scan OCI image with Trivy (HIGH,CRITICAL)
+        run: |
+          podman save --format docker-archive --output image.tar "hespa:${{ github.sha }}"
+          podman run --rm \
+            -v "${{ github.workspace }}:/workspace:ro" \
+            aquasec/trivy:latest image \
+            --input /workspace/image.tar \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1
+
+  publish-edge:
+    name: Publish :edge Staging Image to GHCR (main only)
+    runs-on: ubuntu-latest
+    needs: [container]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore Podman layer cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/containers
+          key: podman-${{ runner.os }}-${{ hashFiles('Containerfile', 'Cargo.lock', 'crates/hespa-web/frontend/pnpm-lock.yaml') }}
+          restore-keys: |
+            podman-${{ runner.os }}-
+
+      - name: Build and push :edge staging image with Podman
+        run: |
+          OWNER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER}/hespa"
+          SHORT_SHA="${GITHUB_SHA::12}"
+
+          podman build \
+            --format docker \
+            --layers \
+            --target runtime \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --tag "${IMAGE}:edge" \
+            --tag "${IMAGE}:sha-${SHORT_SHA}" \
+            -f Containerfile .
+
+          echo "${{ secrets.GITHUB_TOKEN }}" | podman login ghcr.io \
+            --username "${{ github.actor }}" \
+            --password-stdin
+          podman push "${IMAGE}:edge"
+          podman push "${IMAGE}:sha-${SHORT_SHA}"

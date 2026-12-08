@@ -1,0 +1,1095 @@
+use std::path::PathBuf;
+
+use hespa_proto::{EngineAvailability, EngineKind, EngineModelInfo, ServerFrame, SlashCommandInfo};
+
+use super::*;
+use crate::theme::Theme;
+
+#[test]
+fn composer_editing_handles_unicode_word_delete_and_bracketed_paste() {
+    let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    for c in "hello über world".chars() {
+        app.composer_insert_char(c);
+    }
+    assert_eq!(app.composer, "hello über world");
+    app.composer_delete_word();
+    assert_eq!(app.composer, "hello über ");
+    app.composer_move_left();
+    app.composer_backspace();
+    assert_eq!(app.composer, "hello übe ");
+
+    app.composer_insert_str("line1\r\nline2\rline3");
+    assert_eq!(app.composer, "hello übeline1\nline2\nline3 ");
+    assert_eq!(
+        app.composer_cursor,
+        "hello übeline1\nline2\nline3".chars().count()
+    );
+}
+
+#[test]
+fn composer_collapses_large_paste_expands_on_send_and_deletes_atomically() {
+    let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    app.composer_insert_str("Check: ");
+    let big = "line 1\nline 2\nline 3\nline 4\nline 5";
+    let token = app.composer_paste_text(big);
+    assert_eq!(token.as_deref(), Some("[Pasted text #1 +5 lines]"));
+    assert_eq!(app.composer, "Check: [Pasted text #1 +5 lines]");
+
+    let expanded = app.composer_expand_pasted_text(&app.composer);
+    assert_eq!(expanded, format!("Check: {big}"));
+
+    // Atomic single-key Backspace removes the entire placeholder token + stored block.
+    app.composer_backspace();
+    assert_eq!(app.composer, "Check: ");
+    assert!(app.composer_pasted_blocks.is_empty());
+
+    // Short pastes (<4 lines and <300 chars) stay inline verbatim.
+    assert_eq!(app.composer_paste_text("short\ntwo"), None);
+    assert_eq!(app.composer, "Check: short\ntwo");
+}
+
+#[test]
+fn fuzzy_command_palette_filters_and_ranks_matches() {
+    let all = fuzzy_filter_commands("");
+    assert_eq!(all.len(), PALETTE_COMMANDS.len());
+
+    let postfach = fuzzy_filter_commands("postf");
+    assert_eq!(
+        postfach.first().map(|c| c.action),
+        Some(CommandAction::OpenPostfach)
+    );
+
+    let hosts = fuzzy_filter_commands("tailscale");
+    assert_eq!(
+        hosts.first().map(|c| c.action),
+        Some(CommandAction::OpenHosts)
+    );
+
+    let worktree = fuzzy_filter_commands("worktree");
+    assert!(
+        worktree
+            .iter()
+            .any(|c| c.action == CommandAction::WorktreeThread)
+    );
+    assert!(
+        worktree
+            .iter()
+            .any(|c| c.action == CommandAction::WorktreeDiff)
+    );
+
+    let mem = fuzzy_filter_commands("memory");
+    assert_eq!(
+        mem.first().map(|c| c.action),
+        Some(CommandAction::OpenMemory)
+    );
+
+    let mouse = fuzzy_filter_commands("toggle mouse");
+    assert_eq!(
+        mouse.first().map(|c| c.action),
+        Some(CommandAction::ToggleMouse)
+    );
+
+    let none = fuzzy_filter_commands("zzzz-no-match");
+    assert!(none.is_empty());
+}
+
+#[test]
+fn slash_command_popup_filters_live_prefixes_and_merges_claude_skills() {
+    assert_eq!(filter_slash_commands("/").len(), SLASH_COMMANDS.len());
+    assert_eq!(
+        filter_slash_commands("/th")
+            .iter()
+            .map(|c| c.name)
+            .collect::<Vec<_>>(),
+        vec!["/thread", "/theme"]
+    );
+    assert_eq!(
+        parse_slash_command("/theme light"),
+        Some(SlashCommand::Theme("light".to_owned()))
+    );
+    assert_eq!(
+        filter_slash_commands("/wo")
+            .iter()
+            .map(|c| c.name)
+            .collect::<Vec<_>>(),
+        vec!["/worktree"]
+    );
+    assert_eq!(
+        filter_slash_commands("/ho")
+            .iter()
+            .map(|c| c.name)
+            .collect::<Vec<_>>(),
+        vec!["/hooks", "/hosts"]
+    );
+    assert!(filter_slash_commands("/compact").is_empty());
+    assert!(filter_slash_commands("/thread my-title").is_empty());
+    assert!(filter_slash_commands("hello").is_empty());
+
+    // Live SessionInit slash_commands merge seamlessly with Hespa commands.
+    let mut app = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    app.engine_slash_commands = vec![
+        SlashCommandInfo {
+            name: "review-pr".to_owned(),
+            description: "Review pull request diff".to_owned(),
+            argument_hint: "<pr-number>".to_owned(),
+        },
+        SlashCommandInfo {
+            name: "compact".to_owned(),
+            description: "Compact session context".to_owned(),
+            argument_hint: String::new(),
+        },
+    ];
+    app.focus = Focus::Composer;
+    app.composer_set("/rev");
+    let matches = app.slash_popup_matches();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].name, "/review-pr");
+    assert!(matches[0].from_engine);
+    assert!(matches[0].takes_arg);
+}
+
+#[test]
+fn individual_tool_and_thought_toggles_compose_with_global_toggles() {
+    let mut app = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    assert!(!app.is_tool_expanded("toolu_demo_1"));
+    assert!(!app.is_tool_expanded("toolu_demo_edit"));
+
+    assert!(app.toggle_tool_card("toolu_demo_1"));
+    assert!(app.is_tool_expanded("toolu_demo_1"));
+    assert!(!app.is_tool_expanded("toolu_demo_edit"));
+
+    // Global Ctrl+O expands all and resets individual overrides.
+    app.toggle_all_tools();
+    assert!(app.expand_tools);
+    assert!(app.is_tool_expanded("toolu_demo_1"));
+    assert!(app.is_tool_expanded("toolu_demo_edit"));
+
+    // Individual click collapses just one card while global expand is on.
+    assert!(!app.toggle_tool_card("toolu_demo_1"));
+    assert!(!app.is_tool_expanded("toolu_demo_1"));
+    assert!(app.is_tool_expanded("toolu_demo_edit"));
+
+    // Thought block individual toggle works cleanly.
+    app.toggle_all_tools(); // back to false
+    assert!(!app.is_thought_expanded(2));
+    assert!(app.toggle_thought_block(2));
+    assert!(app.is_thought_expanded(2));
+    assert!(!app.is_thought_expanded(99));
+}
+
+#[test]
+fn slash_command_parser_covers_v03_commands_and_passes_through_unknown() {
+    assert_eq!(parse_slash_command("/new"), Some(SlashCommand::NewBot));
+    assert_eq!(parse_slash_command("/edit"), Some(SlashCommand::EditBot));
+    assert_eq!(
+        parse_slash_command("/thread perf-audit"),
+        Some(SlashCommand::NewThread("perf-audit".to_owned()))
+    );
+    assert_eq!(
+        parse_slash_command("/worktree fix-auth"),
+        Some(SlashCommand::WorktreeThread("fix-auth".to_owned()))
+    );
+    assert_eq!(
+        parse_slash_command("/fork alt-design"),
+        Some(SlashCommand::ForkSession("alt-design".to_owned()))
+    );
+    assert_eq!(
+        parse_slash_command("/search sqlite wal"),
+        Some(SlashCommand::Search("sqlite wal".to_owned()))
+    );
+    assert_eq!(
+        parse_slash_command("/attach /tmp/shot.png"),
+        Some(SlashCommand::Attach("/tmp/shot.png".to_owned()))
+    );
+    assert_eq!(parse_slash_command("/inbox"), Some(SlashCommand::Inbox));
+    assert_eq!(parse_slash_command("/jobs"), Some(SlashCommand::Jobs));
+    assert_eq!(
+        parse_slash_command("/knowledge"),
+        Some(SlashCommand::Knowledge(String::new()))
+    );
+    assert_eq!(parse_slash_command("/hosts"), Some(SlashCommand::Hosts));
+    assert_eq!(parse_slash_command("/quota"), Some(SlashCommand::Quota));
+    assert_eq!(parse_slash_command("/copy"), Some(SlashCommand::Copy));
+    assert_eq!(
+        parse_slash_command("/copy code"),
+        Some(SlashCommand::CopyCode)
+    );
+    assert_eq!(
+        parse_slash_command("/memory"),
+        Some(SlashCommand::Memory(String::new()))
+    );
+    assert_eq!(
+        parse_slash_command("/memory rust"),
+        Some(SlashCommand::Memory("rust".to_owned()))
+    );
+    assert_eq!(parse_slash_command("/room"), Some(SlashCommand::Room));
+    assert_eq!(parse_slash_command("/audit"), Some(SlashCommand::Audit));
+    assert_eq!(parse_slash_command("/rewind"), Some(SlashCommand::Rewind));
+    assert_eq!(parse_slash_command("/library"), Some(SlashCommand::Library));
+    assert_eq!(parse_slash_command("/diff"), Some(SlashCommand::Diff));
+    assert_eq!(parse_slash_command("/merge"), Some(SlashCommand::Merge));
+    assert_eq!(parse_slash_command("/discard"), Some(SlashCommand::Discard));
+    assert_eq!(parse_slash_command("/menu"), Some(SlashCommand::Menu));
+    assert_eq!(parse_slash_command("/clear"), Some(SlashCommand::Clear));
+    assert_eq!(parse_slash_command("/help"), Some(SlashCommand::Help));
+
+    assert_eq!(
+        filter_slash_commands("/copy c")
+            .iter()
+            .map(|c| c.name)
+            .collect::<Vec<_>>(),
+        vec!["/copy code"]
+    );
+
+    // Unrecognized CLI slash commands pass straight through!
+    assert_eq!(parse_slash_command("/compact"), None);
+    assert_eq!(parse_slash_command("/verify all"), None);
+    assert_eq!(parse_slash_command("normal message"), None);
+}
+
+#[test]
+fn empty_bots_triggers_two_step_onboarding_with_detected_engines() {
+    let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    app.apply_server_frame(ServerFrame::HelloAck {
+        protocol_version: hespa_proto::PROTOCOL_VERSION,
+        min_protocol_version: 1,
+        daemon_version: "0.3.0".to_owned(),
+        claude_version: Some("2.1.336".to_owned()),
+        host_name: "devbox".to_owned(),
+        engines: vec![
+            EngineAvailability {
+                engine: EngineKind::ClaudeCode,
+                available: false,
+                version: None,
+                logged_in: false,
+                models: Vec::new(),
+            },
+            EngineAvailability {
+                engine: EngineKind::Codex,
+                available: true,
+                version: Some("0.41.0".to_owned()),
+                logged_in: true,
+                models: Vec::new(),
+            },
+        ],
+        active_goals: Vec::new(),
+        active_loops: Vec::new(),
+        kanban_open_count: 0,
+        hooks_count: 0,
+    });
+    app.apply_server_frame(ServerFrame::Bots { bots: Vec::new() });
+    assert!(matches!(
+        app.modal,
+        Modal::Onboarding {
+            step: 0,
+            engine_idx: 1,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn v5_goal_loop_handoff_save_and_at_ref_parsers_cover_all_forms() {
+    // /goal with inline contract clauses + --max-turns
+    let parsed = parse_goal_command(
+        "Ship v0.4 cleanly verify: cargo test --workspace constraints: zero unwrap boundaries: crates/hespa-tui only stop when: all green --max-turns 12",
+    );
+    assert_eq!(
+        parsed,
+        Ok(ParsedGoalCommand::Set {
+            objective: "Ship v0.4 cleanly".to_owned(),
+            contract: hespa_proto::GoalContract {
+                verification: Some("cargo test --workspace".to_owned()),
+                constraints: Some("zero unwrap".to_owned()),
+                boundaries: Some("crates/hespa-tui only".to_owned()),
+                stop_when: Some("all green".to_owned()),
+            },
+            quality_gates: Vec::new(),
+            max_turns: 12,
+        })
+    );
+    assert_eq!(
+        parse_goal_command("pause"),
+        Ok(ParsedGoalCommand::Action(
+            hespa_proto::GoalActionKind::Pause
+        ))
+    );
+    assert_eq!(
+        parse_goal_command("resume"),
+        Ok(ParsedGoalCommand::Action(
+            hespa_proto::GoalActionKind::Resume
+        ))
+    );
+    assert_eq!(
+        parse_goal_command("clear"),
+        Ok(ParsedGoalCommand::Action(
+            hespa_proto::GoalActionKind::Clear
+        ))
+    );
+    assert_eq!(
+        parse_goal_command("add write tests"),
+        Ok(ParsedGoalCommand::Action(
+            hespa_proto::GoalActionKind::AddSubgoal {
+                text: "write tests".to_owned()
+            }
+        ))
+    );
+    assert_eq!(
+        parse_goal_command("gate add cargo clippy"),
+        Ok(ParsedGoalCommand::Action(
+            hespa_proto::GoalActionKind::AddGate {
+                command: "cargo clippy".to_owned()
+            }
+        ))
+    );
+    assert_eq!(
+        parse_goal_command("gate list"),
+        Ok(ParsedGoalCommand::GateList)
+    );
+    assert_eq!(
+        parse_goal_command("gate clear"),
+        Ok(ParsedGoalCommand::Action(
+            hespa_proto::GoalActionKind::ClearGates
+        ))
+    );
+
+    // /loop fixed interval, self-paced, --times, --forever, actions
+    assert_eq!(
+        parse_loop_command("5m check CI status --times 10"),
+        Ok(ParsedLoopCommand::Set {
+            prompt: "check CI status".to_owned(),
+            interval_secs: Some(300),
+            max_ticks: 10,
+        })
+    );
+    assert_eq!(
+        parse_loop_command("watch deploy logs --forever"),
+        Ok(ParsedLoopCommand::Set {
+            prompt: "watch deploy logs".to_owned(),
+            interval_secs: None,
+            max_ticks: 0,
+        })
+    );
+    assert_eq!(
+        parse_loop_command("stop"),
+        Ok(ParsedLoopCommand::Action(hespa_proto::LoopActionKind::Stop))
+    );
+
+    // /handoff
+    assert_eq!(
+        parse_handoff_command("telegram"),
+        Ok(ParsedHandoffCommand {
+            target: hespa_proto::HandoffTarget::Telegram,
+            chat_id: None,
+        })
+    );
+    assert_eq!(
+        parse_handoff_command("discord 12345"),
+        Ok(ParsedHandoffCommand {
+            target: hespa_proto::HandoffTarget::Discord,
+            chat_id: Some("12345".to_owned()),
+        })
+    );
+    assert!(parse_handoff_command("slack").is_err());
+
+    // /save
+    assert_eq!(
+        parse_save_command(""),
+        ParsedSaveCommand {
+            format: hespa_proto::ExportFormat::Markdown,
+            filename: None,
+        }
+    );
+    assert_eq!(
+        parse_save_command("json dump.json"),
+        ParsedSaveCommand {
+            format: hespa_proto::ExportFormat::Json,
+            filename: Some("dump.json".to_owned()),
+        }
+    );
+    assert_eq!(
+        parse_save_command("report.html"),
+        ParsedSaveCommand {
+            format: hespa_proto::ExportFormat::Html,
+            filename: Some("report.html".to_owned()),
+        }
+    );
+
+    // Inline @-ContextRef token extraction
+    assert_eq!(
+        extract_at_ref_token("check @file:src/lib", 19),
+        Some((6, 19, "@file:src/lib".to_owned()))
+    );
+    assert_eq!(extract_at_ref_token("plain text", 10), None);
+    assert_eq!(extract_at_ref_token("email@example.com", 17), None);
+}
+
+#[test]
+fn finder_drag_drop_path_parser_handles_escapes_quotes_file_urls_and_multi_file() {
+    let dir =
+        std::env::temp_dir().join(format!("hespa-tui-drop-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("Screenshot 2026.png");
+    let pdf = dir.join("Q3 Report.pdf");
+    let txt = dir.join("notes.txt");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\n1234").unwrap();
+    std::fs::write(&pdf, vec![b'%'; 1536]).unwrap();
+    std::fs::write(&txt, b"hello").unwrap();
+
+    // 1. Backslash-escaped spaces (macOS Finder drag-and-drop)
+    let escaped_png = png.to_string_lossy().replace(' ', "\\ ");
+    let parsed_png = parse_pasted_file_paths(&escaped_png).unwrap();
+    assert_eq!(parsed_png, vec![png.clone()]);
+    let att_png = attachment_from_disk_path(&parsed_png[0]);
+    assert!(att_png.is_image());
+    assert_eq!(att_png.filename(), "Screenshot 2026.png");
+
+    // 2. Single-quoted and double-quoted paths
+    let single_quoted = format!("'{}'", pdf.to_string_lossy());
+    let double_quoted = format!("\"{}\"", pdf.to_string_lossy());
+    assert_eq!(
+        parse_pasted_file_paths(&single_quoted),
+        Some(vec![pdf.clone()])
+    );
+    assert_eq!(
+        parse_pasted_file_paths(&double_quoted),
+        Some(vec![pdf.clone()])
+    );
+    let att_pdf = attachment_from_disk_path(&pdf);
+    assert!(!att_pdf.is_image());
+    assert_eq!(att_pdf.media_type(), "application/pdf");
+    assert_eq!(att_pdf.filename(), "Q3 Report.pdf");
+
+    // 3. file:// URL with percent-encoded spaces
+    let url = format!("file://{}", pdf.to_string_lossy().replace(' ', "%20"));
+    assert_eq!(parse_pasted_file_paths(&url), Some(vec![pdf.clone()]));
+
+    // 4. Multi-file space-separated and newline-separated drops
+    let escaped_pdf = pdf.to_string_lossy().replace(' ', "\\ ");
+    let multi_space = format!("{escaped_png} {escaped_pdf} {}", txt.to_string_lossy());
+    assert_eq!(
+        parse_pasted_file_paths(&multi_space),
+        Some(vec![png.clone(), pdf.clone(), txt.clone()])
+    );
+    let multi_lines = format!(
+        "{}\n{}\n{}",
+        png.to_string_lossy(),
+        url,
+        txt.to_string_lossy()
+    );
+    assert_eq!(
+        parse_pasted_file_paths(&multi_lines),
+        Some(vec![png.clone(), pdf.clone(), txt.clone()])
+    );
+
+    // 5. Normal prose or mixed missing files must NOT be misclassified as attachments
+    assert_eq!(parse_pasted_file_paths("just normal pasted text"), None);
+    assert_eq!(
+        parse_pasted_file_paths(&format!("{escaped_png} /definitely/missing/file.pdf")),
+        None
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn v04_server_frames_and_slash_commands_sync_app_state() {
+    use chrono::{Duration as ChronoDuration, Utc};
+    use hespa_proto::{
+        BotSandboxConfig, ChannelKind, ChannelPairingCode, LibraryItemMeta, SandboxMode,
+        ServerFrame,
+    };
+
+    assert_eq!(
+        parse_slash_command("/sandbox docker net:off"),
+        Some(SlashCommand::Sandbox("docker net:off".to_owned()))
+    );
+    assert_eq!(parse_slash_command("/pairing"), Some(SlashCommand::Pairing));
+
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/hespa/bots"));
+    let bot_id = Uuid::new_v4();
+    let host_id = Uuid::new_v4();
+    let item_id = Uuid::new_v4();
+    let job_id = Uuid::new_v4();
+    let task_id = Uuid::new_v4();
+    let now = Utc::now();
+
+    state.apply_server_frame(ServerFrame::BotSandboxes {
+        sandboxes: vec![BotSandboxConfig {
+            bot_id,
+            mode: SandboxMode::Docker,
+            image: Some("ubuntu:24.04".to_owned()),
+            network_none: true,
+        }],
+    });
+    assert_eq!(
+        state.bot_sandboxes.get(&bot_id).map(|s| s.mode),
+        Some(SandboxMode::Docker)
+    );
+
+    state.apply_server_frame(ServerFrame::HostAuthUpdated {
+        host_id,
+        auth_token_env: Some("HESPA_MESH_KEY".to_owned()),
+    });
+    assert_eq!(
+        state.host_auth_envs.get(&host_id).map(String::as_str),
+        Some("HESPA_MESH_KEY")
+    );
+    state.apply_server_frame(ServerFrame::HostAuthUpdated {
+        host_id,
+        auth_token_env: None,
+    });
+    assert!(!state.host_auth_envs.contains_key(&host_id));
+
+    state.apply_server_frame(ServerFrame::PairingCodes {
+        codes: vec![ChannelPairingCode {
+            code: "PAIR99AB".to_owned(),
+            channel: ChannelKind::Discord,
+            external_id: "dc:1029".to_owned(),
+            display_name: "Sam".to_owned(),
+            created_at: now,
+            expires_at: now + ChronoDuration::minutes(55),
+        }],
+    });
+    assert_eq!(state.pairing_codes.len(), 1);
+    assert_eq!(state.unread_inbox_count(), 1);
+    state.apply_server_frame(ServerFrame::PairingResolved {
+        code: "PAIR99AB".to_owned(),
+        approved: true,
+        channel: ChannelKind::Discord,
+        external_id: "dc:1029".to_owned(),
+    });
+    assert!(state.pairing_codes.is_empty());
+    assert_eq!(state.unread_inbox_count(), 0);
+
+    state.apply_server_frame(ServerFrame::LibraryMeta {
+        items: vec![LibraryItemMeta {
+            item_id,
+            source_url: Some("https://agentskills.io/s/demo/SKILL.md".to_owned()),
+            pinned_sha: Some("deadbeef".to_owned()),
+            requires_bins: vec!["git".to_owned()],
+            requires_env: Vec::new(),
+            requires_os: Vec::new(),
+            pinned: true,
+            archived: false,
+            use_count: 7,
+            last_used_at: Some(now),
+            eligible: true,
+            missing_requirements: Vec::new(),
+        }],
+    });
+    assert_eq!(
+        state.library_meta.get(&item_id).map(|m| m.use_count),
+        Some(7)
+    );
+
+    state.modal = Modal::Jobs {
+        selected: 0,
+        mode: JobsModalMode::Scratchpad {
+            job_id,
+            job_name: "nightly".to_owned(),
+            content: String::new(),
+            loading: true,
+        },
+    };
+    state.apply_server_frame(ServerFrame::JobScratch {
+        job_id,
+        scratch: "cursor=42".to_owned(),
+    });
+    assert_eq!(
+        state.job_scratches.get(&job_id).map(String::as_str),
+        Some("cursor=42")
+    );
+    assert!(matches!(
+        &state.modal,
+        Modal::Jobs {
+            mode: JobsModalMode::Scratchpad { content, loading: false, .. },
+            ..
+        } if content == "cursor=42"
+    ));
+
+    state.apply_server_frame(ServerFrame::KanbanContracts {
+        contracts: vec![(task_id, "org/repo".to_owned())],
+    });
+    assert_eq!(
+        state.kanban_contracts.get(&task_id).map(String::as_str),
+        Some("org/repo")
+    );
+}
+
+#[test]
+fn antigravity_engine_and_remember_command_and_live_memory_toast() {
+    assert!(ENGINE_CHOICES.contains(&EngineKind::Antigravity));
+    assert_eq!(engine_short_tag(EngineKind::Antigravity), "agy");
+
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    let defaults = state.effective_engines();
+    assert!(defaults.iter().any(|e| e.engine == EngineKind::Antigravity));
+
+    assert_eq!(
+        parse_slash_command("/remember Always use dark mode"),
+        Some(SlashCommand::Remember("Always use dark mode".to_owned()))
+    );
+    assert!(
+        filter_slash_commands("/rem")
+            .iter()
+            .any(|cmd| cmd.name == "/remember")
+    );
+    assert_eq!(
+        parse_remember_arg("editor | prefers | neovim"),
+        Some((
+            "editor".to_owned(),
+            "prefers".to_owned(),
+            "neovim".to_owned()
+        ))
+    );
+    assert_eq!(
+        parse_remember_arg("Always run clippy before commit"),
+        Some((
+            "user".to_owned(),
+            "note".to_owned(),
+            "Always run clippy before commit".to_owned()
+        ))
+    );
+    assert_eq!(parse_remember_arg("   "), None);
+    assert_eq!(parse_remember_arg("only | two"), None);
+
+    let now = chrono::Utc::now();
+    let fact_id = uuid::Uuid::new_v4();
+    state.apply_server_frame(ServerFrame::MemoryUpdated {
+        fact: hespa_proto::MemoryFact {
+            id: fact_id,
+            bot_id: None,
+            subject: "deploy".to_owned(),
+            predicate: "target".to_owned(),
+            object: "eu-central-1".to_owned(),
+            valid_from: now,
+            valid_until: None,
+            observed_at: now,
+            source_session_id: None,
+            source_seq: None,
+            epistemic: hespa_proto::EpistemicState::Confirmed,
+            base_salience: 0.9,
+            access_count: 1,
+            superseded_by: None,
+            invalidation_reason: None,
+        },
+    });
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Memory saved: deploy target")
+    );
+    assert_eq!(state.memory_facts.len(), 1);
+
+    // Invalidated fact emits invalidation toast rather than saved toast.
+    state.apply_server_frame(ServerFrame::MemoryUpdated {
+        fact: hespa_proto::MemoryFact {
+            id: fact_id,
+            bot_id: None,
+            subject: "deploy".to_owned(),
+            predicate: "target".to_owned(),
+            object: "eu-central-1".to_owned(),
+            valid_from: now,
+            valid_until: Some(now),
+            observed_at: now,
+            source_session_id: None,
+            source_seq: None,
+            epistemic: hespa_proto::EpistemicState::Confirmed,
+            base_salience: 0.9,
+            access_count: 1,
+            superseded_by: None,
+            invalidation_reason: Some("migrated".to_owned()),
+        },
+    });
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Memory invalidated: deploy target")
+    );
+}
+
+#[test]
+fn models_for_engine_uses_native_discovered_models_and_never_leaks_claude_aliases() {
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    state.engines = vec![
+        EngineAvailability {
+            engine: EngineKind::ClaudeCode,
+            available: true,
+            version: Some("2.1.336".to_owned()),
+            logged_in: true,
+            models: Vec::new(),
+        },
+        EngineAvailability {
+            engine: EngineKind::Codex,
+            available: true,
+            version: Some("0.41.0".to_owned()),
+            logged_in: true,
+            models: Vec::new(),
+        },
+        EngineAvailability {
+            engine: EngineKind::Gemini,
+            available: false,
+            version: None,
+            logged_in: false,
+            models: Vec::new(),
+        },
+        EngineAvailability {
+            engine: EngineKind::Antigravity,
+            available: true,
+            version: Some("1.5.25".to_owned()),
+            logged_in: true,
+            models: vec![
+                EngineModelInfo {
+                    id: "gemini-4-neon-high".to_owned(),
+                    display_name: "Gemini 4 Neon (High)".to_owned(),
+                },
+                EngineModelInfo {
+                    id: "claude-opus-4-6-thinking".to_owned(),
+                    display_name: "Claude Opus 4.6 (Thinking)".to_owned(),
+                },
+            ],
+        },
+    ];
+
+    // Antigravity returns ONLY "default" + its native discovered models (never Claude's opus/sonnet/haiku)
+    let agy_models = state.models_for_engine(EngineKind::Antigravity);
+    assert_eq!(
+        agy_models,
+        vec![
+            ("default".to_owned(), None),
+            (
+                "Gemini 4 Neon (High)".to_owned(),
+                Some("gemini-4-neon-high".to_owned())
+            ),
+            (
+                "Claude Opus 4.6 (Thinking)".to_owned(),
+                Some("claude-opus-4-6-thinking".to_owned())
+            ),
+        ]
+    );
+    assert!(
+        !agy_models
+            .iter()
+            .any(|(_, id)| matches!(id.as_deref(), Some("opus" | "sonnet" | "haiku")))
+    );
+
+    // Codex & Gemini with empty discovered models return ONLY ("default", None) — never Claude aliases
+    assert_eq!(
+        state.models_for_engine(EngineKind::Codex),
+        vec![("default".to_owned(), None)]
+    );
+    assert_eq!(
+        state.models_for_engine(EngineKind::Gemini),
+        vec![("default".to_owned(), None)]
+    );
+
+    // ClaudeCode offline/empty falls back to opus, sonnet, haiku
+    assert_eq!(
+        state.models_for_engine(EngineKind::ClaudeCode),
+        vec![
+            ("default".to_owned(), None),
+            ("opus".to_owned(), Some("opus".to_owned())),
+            ("sonnet".to_owned(), Some("sonnet".to_owned())),
+            ("haiku".to_owned(), Some("haiku".to_owned())),
+        ]
+    );
+
+    // resolve_model_arg matches display_name, ID, default, and arbitrary custom strings
+    assert_eq!(
+        state.resolve_model_arg(EngineKind::Antigravity, "default"),
+        None
+    );
+    assert_eq!(
+        state.resolve_model_arg(EngineKind::Antigravity, "Gemini 4 Neon (High)"),
+        Some("gemini-4-neon-high".to_owned())
+    );
+    assert_eq!(
+        state.resolve_model_arg(EngineKind::Antigravity, "GEMINI-4-NEON-HIGH"),
+        Some("gemini-4-neon-high".to_owned())
+    );
+    assert_eq!(
+        state.resolve_model_arg(EngineKind::Antigravity, "custom-agy-model-v2"),
+        Some("custom-agy-model-v2".to_owned())
+    );
+
+    // models_for_edit_bot preserves a custom model on the original engine, drops it on engine switch
+    let preserved = state.models_for_edit_bot(
+        EngineKind::Antigravity,
+        EngineKind::Antigravity,
+        Some("my-custom-agy"),
+    );
+    assert_eq!(
+        preserved.last(),
+        Some(&("my-custom-agy".to_owned(), Some("my-custom-agy".to_owned())))
+    );
+    let switched = state.models_for_edit_bot(
+        EngineKind::Codex,
+        EngineKind::Antigravity,
+        Some("my-custom-agy"),
+    );
+    assert_eq!(switched, vec![("default".to_owned(), None)]);
+}
+
+#[test]
+fn hides_missing_deprecated_gemini_engine_unless_installed_or_editing_legacy_bot() {
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+
+    // Default fallback omits deprecated missing Gemini
+    let defaults = state.effective_engines();
+    assert_eq!(defaults.len(), 3);
+    assert!(!defaults.iter().any(|e| e.engine == EngineKind::Gemini));
+    assert!(
+        !state
+            .visible_engine_choices(None)
+            .contains(&EngineKind::Gemini)
+    );
+
+    // When daemon reports Gemini unavailable, omit it from effective_engines and visible choices
+    state.engines = vec![
+        EngineAvailability {
+            engine: EngineKind::ClaudeCode,
+            available: true,
+            version: Some("2.1.336".to_owned()),
+            logged_in: true,
+            models: Vec::new(),
+        },
+        EngineAvailability {
+            engine: EngineKind::Codex,
+            available: true,
+            version: Some("0.41.0".to_owned()),
+            logged_in: true,
+            models: Vec::new(),
+        },
+        EngineAvailability {
+            engine: EngineKind::Gemini,
+            available: false,
+            version: None,
+            logged_in: false,
+            models: Vec::new(),
+        },
+        EngineAvailability {
+            engine: EngineKind::Antigravity,
+            available: true,
+            version: Some("1.5.25".to_owned()),
+            logged_in: true,
+            models: Vec::new(),
+        },
+    ];
+    assert_eq!(state.effective_engines().len(), 3);
+    assert!(
+        !state
+            .visible_engine_choices(None)
+            .contains(&EngineKind::Gemini)
+    );
+
+    // Editing a legacy Gemini bot keeps Gemini selectable
+    assert!(
+        state
+            .visible_engine_choices(Some(EngineKind::Gemini))
+            .contains(&EngineKind::Gemini)
+    );
+
+    // If Gemini IS installed on PATH, it reappears cleanly
+    state.engines[2].available = true;
+    assert_eq!(state.effective_engines().len(), 4);
+    assert!(
+        state
+            .visible_engine_choices(None)
+            .contains(&EngineKind::Gemini)
+    );
+}
+
+#[test]
+fn evolution_server_frames_and_slash_command_update_state_and_toasts() {
+    assert_eq!(
+        parse_slash_command("/evolve"),
+        Some(SlashCommand::Evolution)
+    );
+    assert_eq!(
+        parse_slash_command("/evolution"),
+        Some(SlashCommand::Evolution)
+    );
+    assert!(
+        filter_slash_commands("/ev")
+            .iter()
+            .any(|cmd| cmd.name == "/evolve")
+    );
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    assert!(!state.evolution_episodes.is_empty());
+    assert!(!state.evolution_candidates.is_empty());
+    assert!(!state.evolution_campaigns.is_empty());
+    assert_eq!(state.evolution_variants.len(), 2);
+    assert!(state.evolution_summary.active_skills >= 1);
+    assert!(state.evolution_summary.frontier_variants >= 1);
+
+    let now = chrono::Utc::now();
+    let cand = hespa_proto::EvolutionCandidate {
+        id: uuid::Uuid::new_v4(),
+        bot_id: state.bots[0].id,
+        parent_candidate_id: None,
+        artifact_kind: hespa_proto::EvolutionArtifactKind::Skill,
+        title: "zero-unwrap-discipline".to_owned(),
+        content: "# Zero Unwrap\nUse ? or ok_or.".to_owned(),
+        hypothesis: "Prevents clippy::unwrap_used failures.".to_owned(),
+        evidence_summary: "Mined from 4 traces".to_owned(),
+        source_session_id: state.selected_session_id,
+        status: hespa_proto::EvolutionCandidateStatus::Active,
+        pareto_status: hespa_proto::ParetoStatus::Frontier,
+        library_item_id: None,
+        uses: 5,
+        clean_turns: 5,
+        error_turns: 0,
+        avg_retries: 0.0,
+        created_at: now,
+        updated_at: now,
+    };
+    state.apply_server_frame(ServerFrame::EvolutionCandidateUpdated {
+        candidate: cand.clone(),
+    });
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Evolution `zero-unwrap-discipline` → active")
+    );
+
+    let var = hespa_proto::EvolutionVariant {
+        id: uuid::Uuid::new_v4(),
+        campaign_id: state.evolution_campaigns[0].id,
+        parent_variant_id: None,
+        generation: 3,
+        branch_name: "hespa/evo/fts5-gen-3".to_owned(),
+        worktree_path: "/tmp/wt".to_owned(),
+        commit_sha: Some("abc1234".to_owned()),
+        hypothesis: "Faster prefix scan".to_owned(),
+        diff_summary: "db.rs (+5/-2)".to_owned(),
+        eval_passed: true,
+        score: 0.98,
+        duration_ms: 3200,
+        pareto_frontier: true,
+        cmp_score: 0.99,
+        status: hespa_proto::EvolutionVariantStatus::Passed,
+        eval_output: "ok".to_owned(),
+        created_at: now,
+    };
+    state.apply_server_frame(ServerFrame::EvolutionVariantUpdated { variant: var });
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Variant `hespa/evo/fts5-gen-3` → passed · FRONTIER")
+    );
+
+    state.apply_server_frame(ServerFrame::EvolutionSummaryUpdated {
+        summary: hespa_proto::EvolutionSummary {
+            open_episodes: 4,
+            pending_candidates: 2,
+            active_skills: 3,
+            retired_skills: 1,
+            campaigns_count: 1,
+            passed_variants: 3,
+            frontier_variants: 2,
+        },
+    });
+    assert_eq!(state.evolution_summary.open_episodes, 4);
+    assert_eq!(state.evolution_summary.frontier_variants, 2);
+}
+
+#[test]
+fn routines_slash_alias_job_runs_frames_presets_and_edit_spec() {
+    assert_eq!(parse_slash_command("/routines"), Some(SlashCommand::Jobs));
+    assert_eq!(parse_slash_command("/routine"), Some(SlashCommand::Jobs));
+    assert!(
+        filter_slash_commands("/rou")
+            .iter()
+            .any(|cmd| cmd.name == "/routines")
+    );
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    assert!(state.jobs.len() >= 4);
+    assert!(!state.job_runs.is_empty());
+
+    let job_id = state.jobs[0].id;
+    let bot_id = state.jobs[0].bot_id;
+    let now = chrono::Utc::now();
+
+    // ServerFrame::JobRuns replaces runs for that job_id while keeping others.
+    let run_id = uuid::Uuid::new_v4();
+    state.apply_server_frame(ServerFrame::JobRuns {
+        job_id: Some(job_id),
+        runs: vec![hespa_proto::JobRun {
+            id: run_id,
+            job_id,
+            bot_id,
+            trigger: "schedule".to_owned(),
+            outcome: hespa_proto::JobRunOutcome::NothingToDo,
+            session_id: None,
+            summary: "Clean tree".to_owned(),
+            started_at: now,
+            finished_at: Some(now),
+            duration_ms: Some(35),
+        }],
+    });
+    assert_eq!(state.runs_for_job(job_id).len(), 1);
+    assert_eq!(state.runs_for_job(job_id)[0].id, run_id);
+
+    // ServerFrame::JobRunUpdated updates live and emits subtle completion toast.
+    state.apply_server_frame(ServerFrame::JobRunUpdated {
+        run: hespa_proto::JobRun {
+            id: run_id,
+            job_id,
+            bot_id,
+            trigger: "manual".to_owned(),
+            outcome: hespa_proto::JobRunOutcome::Succeeded,
+            session_id: None,
+            summary: "Posted 1 CI alert".to_owned(),
+            started_at: now,
+            finished_at: Some(now),
+            duration_ms: Some(420),
+        },
+    });
+    assert_eq!(
+        state.runs_for_job(job_id)[0].outcome,
+        hespa_proto::JobRunOutcome::Succeeded
+    );
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("repo-heartbeat") && b.contains("Posted 1 CI alert"))
+    );
+
+    // Verify all 5 presets produce valid CreateJobSpec (including System Actions with empty prompt).
+    for (preset, expected_kind) in [
+        (1u8, "evolve_layer_a"),
+        (2u8, "evolve_layer_b"),
+        (3u8, "backup"),
+        (4u8, "bot_prompt"),
+        (5u8, "bot_prompt"),
+    ] {
+        state.modal = state.open_new_job_modal(Some(preset));
+        let spec = state
+            .build_create_job_spec()
+            .expect("preset should build a valid CreateJobSpec");
+        assert_eq!(spec.action.kind_str(), expected_kind);
+        assert!(spec.use_local_tz);
+    }
+
+    // Verify open_edit_job_modal -> build_update_job_spec round-trip.
+    let job_clone = state.jobs[0].clone();
+    state.modal = state.open_edit_job_modal(&job_clone);
+    if let Modal::CreateJob {
+        name,
+        use_local_tz,
+        active_hours,
+        ..
+    } = &mut state.modal
+    {
+        *name = "repo-heartbeat-v2".to_owned();
+        *use_local_tz = false;
+        active_hours.clear();
+    }
+    let (updated_id, update_spec) = state
+        .build_update_job_spec()
+        .expect("edit modal should build UpdateJobSpec");
+    assert_eq!(updated_id, job_clone.id);
+    assert_eq!(update_spec.name.as_deref(), Some("repo-heartbeat-v2"));
+    assert_eq!(update_spec.use_local_tz, Some(false));
+    assert_eq!(update_spec.active_hours, Some(None));
+}

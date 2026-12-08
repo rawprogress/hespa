@@ -1,0 +1,786 @@
+//! Session lifecycle, durable event log, FTS5 history search, durable inbox,
+//! and Git turn checkpoints (`/rewind`).
+
+use chrono::Utc;
+use hespa_proto::{
+    Attachment, Checkpoint, EventPayload, InboxMode, SearchHit, Session, SessionEvent, SessionKind,
+    SessionStatus,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
+
+use super::{DbError, InboxItem, Store, parse_rfc3339_or_now};
+
+impl Store {
+    pub fn list_sessions(&self, bot_id: Uuid) -> Result<Vec<Session>, DbError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, created_at, updated_at
+             FROM sessions WHERE bot_id = ?1
+             ORDER BY CASE WHEN kind = 'main' THEN 0 ELSE 1 END, updated_at DESC",
+        )?;
+        let rows = stmt.query_map(params![bot_id.to_string()], row_to_session)?;
+        let mut sessions = Vec::new();
+        for row in rows {
+            sessions.push(row?);
+        }
+        Ok(sessions)
+    }
+
+    pub fn get_session(&self, session_id: Uuid) -> Result<Session, DbError> {
+        let conn = self.lock_conn();
+        conn.query_row(
+            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, created_at, updated_at
+             FROM sessions WHERE id = ?1",
+            params![session_id.to_string()],
+            row_to_session,
+        )
+        .optional()?
+        .ok_or(DbError::SessionNotFound(session_id))
+    }
+
+    pub fn create_thread(&self, bot_id: Uuid, title: &str) -> Result<Session, DbError> {
+        self.create_thread_with_worktree(bot_id, title, None)
+    }
+
+    pub fn create_thread_with_worktree(
+        &self,
+        bot_id: Uuid,
+        title: &str,
+        worktree_path: Option<&str>,
+    ) -> Result<Session, DbError> {
+        self.create_thread_with_id_and_worktree(Uuid::new_v4(), bot_id, title, worktree_path)
+    }
+
+    pub fn create_thread_with_id_and_worktree(
+        &self,
+        id: Uuid,
+        bot_id: Uuid,
+        title: &str,
+        worktree_path: Option<&str>,
+    ) -> Result<Session, DbError> {
+        // Verify bot exists and find its main session as parent.
+        let _ = self.get_bot(bot_id)?;
+        let sessions = self.list_sessions(bot_id)?;
+        let parent_id = sessions
+            .iter()
+            .find(|s| s.kind == SessionKind::Main)
+            .map(|s| s.id);
+
+        let now = Utc::now();
+        let wt = worktree_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let thread = Session {
+            id,
+            bot_id,
+            kind: SessionKind::Thread,
+            engine_session_id: Uuid::new_v4(),
+            title: title.trim().to_owned(),
+            status: SessionStatus::Idle,
+            parent_id,
+            worktree_path: wt,
+            unread_count: 0,
+            last_seq: 0,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, engine_started, created_at, updated_at)
+             VALUES (?1, ?2, 'thread', ?3, ?4, 'idle', ?5, ?6, 0, 0, 0, ?7, ?7)",
+            params![
+                thread.id.to_string(),
+                thread.bot_id.to_string(),
+                thread.engine_session_id.to_string(),
+                thread.title,
+                thread.parent_id.map(|u| u.to_string()),
+                thread.worktree_path,
+                now.to_rfc3339(),
+            ],
+        )?;
+        Ok(thread)
+    }
+
+    /// Creates a new thread forked from an existing session's engine conversation.
+    pub fn create_forked_session(
+        &self,
+        parent_session_id: Uuid,
+        title: &str,
+    ) -> Result<Session, DbError> {
+        let parent = self.get_session(parent_session_id)?;
+        let now = Utc::now();
+        let clean_title = title.trim();
+        let final_title = if clean_title.is_empty() {
+            format!("Fork of {}", parent.title)
+        } else {
+            clean_title.to_owned()
+        };
+
+        let forked = Session {
+            id: Uuid::new_v4(),
+            bot_id: parent.bot_id,
+            kind: SessionKind::Thread,
+            engine_session_id: Uuid::new_v4(),
+            title: final_title,
+            status: SessionStatus::Idle,
+            parent_id: Some(parent.id),
+            worktree_path: parent.worktree_path.clone(),
+            unread_count: 0,
+            last_seq: 0,
+            created_at: now,
+            updated_at: now,
+        };
+
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, fork_from_engine_session_id, unread_count, last_seq, engine_started, created_at, updated_at)
+             VALUES (?1, ?2, 'thread', ?3, ?4, 'idle', ?5, ?6, ?7, 0, 0, 0, ?8, ?8)",
+            params![
+                forked.id.to_string(),
+                forked.bot_id.to_string(),
+                forked.engine_session_id.to_string(),
+                forked.title,
+                forked.parent_id.map(|u| u.to_string()),
+                forked.worktree_path,
+                parent.engine_session_id.to_string(),
+                now.to_rfc3339(),
+            ],
+        )?;
+        Ok(forked)
+    }
+
+    pub fn fork_from_engine_session_id(&self, session_id: Uuid) -> Result<Option<Uuid>, DbError> {
+        let conn = self.lock_conn();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT fork_from_engine_session_id FROM sessions WHERE id = ?1",
+                params![session_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(DbError::SessionNotFound(session_id))?;
+        Ok(raw.and_then(|s| Uuid::parse_str(&s).ok()))
+    }
+
+    pub fn is_engine_started(&self, session_id: Uuid) -> Result<bool, DbError> {
+        let conn = self.lock_conn();
+        let flag: i64 = conn
+            .query_row(
+                "SELECT engine_started FROM sessions WHERE id = ?1",
+                params![session_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(DbError::SessionNotFound(session_id))?;
+        Ok(flag != 0)
+    }
+
+    pub fn mark_engine_started(&self, session_id: Uuid) -> Result<(), DbError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE sessions SET engine_started = 1 WHERE id = ?1",
+            params![session_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Rotates `engine_session_id`, resets `engine_started = 0` (and clears any
+    /// stale `fork_from_engine_session_id`), updates `updated_at`, and returns
+    /// the refreshed `Session`.
+    pub fn reset_session_engine_context(&self, session_id: Uuid) -> Result<Session, DbError> {
+        let new_engine_session_id = Uuid::new_v4();
+        let now = Utc::now().to_rfc3339();
+        let affected = {
+            let conn = self.lock_conn();
+            conn.execute(
+                "UPDATE sessions
+                 SET engine_session_id = ?1,
+                     engine_started = 0,
+                     fork_from_engine_session_id = NULL,
+                     updated_at = ?2
+                 WHERE id = ?3",
+                params![
+                    new_engine_session_id.to_string(),
+                    now,
+                    session_id.to_string()
+                ],
+            )?
+        };
+        if affected == 0 {
+            return Err(DbError::SessionNotFound(session_id));
+        }
+        self.get_session(session_id)
+    }
+
+    pub fn update_session_status(
+        &self,
+        session_id: Uuid,
+        status: SessionStatus,
+    ) -> Result<Session, DbError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE sessions SET status = ?1, updated_at = ?2 WHERE id = ?3",
+            params![status.as_str(), now, session_id.to_string()],
+        )?;
+        drop(conn);
+        self.get_session(session_id)
+    }
+
+    pub fn increment_unread(&self, session_id: Uuid) -> Result<Session, DbError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE sessions SET unread_count = unread_count + 1, updated_at = ?1 WHERE id = ?2",
+            params![now, session_id.to_string()],
+        )?;
+        drop(conn);
+        self.get_session(session_id)
+    }
+
+    pub fn mark_read(&self, session_id: Uuid) -> Result<Session, DbError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE sessions SET unread_count = 0 WHERE id = ?1",
+            params![session_id.to_string()],
+        )?;
+        drop(conn);
+        self.get_session(session_id)
+    }
+
+    pub fn clear_session_worktree(&self, session_id: Uuid) -> Result<Session, DbError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE sessions SET worktree_path = NULL, updated_at = ?1 WHERE id = ?2",
+            params![now, session_id.to_string()],
+        )?;
+        drop(conn);
+        self.get_session(session_id)
+    }
+
+    /// Appends a durable event with a monotonic per-session sequence number and
+    /// indexes searchable text in FTS5 atomically.
+    pub fn append_event(
+        &self,
+        session_id: Uuid,
+        bot_id: Uuid,
+        payload: EventPayload,
+    ) -> Result<SessionEvent, DbError> {
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let sid_str = session_id.to_string();
+        let payload_json = serde_json::to_string(&payload)?;
+        let event_kind = event_payload_kind(&payload);
+        let searchable = payload.searchable_text();
+
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        let next_seq: i64 = tx
+            .query_row(
+                "SELECT last_seq + 1 FROM sessions WHERE id = ?1",
+                params![sid_str],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(DbError::SessionNotFound(session_id))?;
+
+        tx.execute(
+            "INSERT INTO events (session_id, seq, ts, payload_json, event_kind) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![sid_str, next_seq, now_str, payload_json, event_kind],
+        )?;
+        tx.execute(
+            "UPDATE sessions SET last_seq = ?1, updated_at = ?2 WHERE id = ?3",
+            params![next_seq, now_str, sid_str],
+        )?;
+
+        if let Some(content) = searchable
+            && !content.trim().is_empty()
+        {
+            tx.execute(
+                "INSERT INTO events_fts (session_id, bot_id, seq, ts, content) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![sid_str, bot_id.to_string(), next_seq, now_str, content],
+            )?;
+        }
+
+        tx.commit()?;
+
+        Ok(SessionEvent {
+            seq: next_seq,
+            session_id,
+            ts: now,
+            payload,
+        })
+    }
+
+    /// Returns all durable events strictly after `after_seq` in ascending order.
+    pub fn replay_events(
+        &self,
+        session_id: Uuid,
+        after_seq: i64,
+    ) -> Result<Vec<SessionEvent>, DbError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT seq, ts, payload_json FROM events
+             WHERE session_id = ?1 AND seq > ?2
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id.to_string(), after_seq], |row| {
+            let seq: i64 = row.get(0)?;
+            let ts_str: String = row.get(1)?;
+            let payload_json: String = row.get(2)?;
+            Ok((seq, ts_str, payload_json))
+        })?;
+
+        let mut events = Vec::new();
+        for row in rows {
+            let (seq, ts_str, payload_json) = row?;
+            let ts = parse_rfc3339_or_now(&ts_str);
+            let payload: EventPayload = serde_json::from_str(&payload_json)?;
+            events.push(SessionEvent {
+                seq,
+                session_id,
+                ts,
+                payload,
+            });
+        }
+        Ok(events)
+    }
+
+    /// Inserts an idempotent inbox entry. Returns `Ok(Some(item))` if newly
+    /// inserted or `Ok(None)` if `delivery_id` was already recorded.
+    pub fn enqueue_inbox(
+        &self,
+        session_id: Uuid,
+        delivery_id: Uuid,
+        text: &str,
+        mode: InboxMode,
+        attachments: &[Attachment],
+    ) -> Result<Option<InboxItem>, DbError> {
+        let now = Utc::now().to_rfc3339();
+        let mode_str = match mode {
+            InboxMode::Queue => "queue",
+            InboxMode::Steer => "steer",
+        };
+        let attachments_json = serde_json::to_string(attachments)?;
+        let conn = self.lock_conn();
+        let affected = conn.execute(
+            "INSERT OR IGNORE INTO inbox (session_id, delivery_id, text, mode, attachments_json, status, attempts, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', 0, ?6)",
+            params![
+                session_id.to_string(),
+                delivery_id.to_string(),
+                text,
+                mode_str,
+                attachments_json,
+                now
+            ],
+        )?;
+        if affected == 0 {
+            return Ok(None);
+        }
+        let id = conn.last_insert_rowid();
+        Ok(Some(InboxItem {
+            id,
+            session_id,
+            delivery_id,
+            text: text.to_owned(),
+            mode,
+            attachments: attachments.to_vec(),
+        }))
+    }
+
+    /// Claims the next pending inbox entry for `session_id` atomically.
+    pub fn claim_next_inbox(&self, session_id: Uuid) -> Result<Option<InboxItem>, DbError> {
+        let conn = self.lock_conn();
+        let next: Option<(i64, String, String, String, String)> = conn
+            .query_row(
+                "SELECT id, delivery_id, text, mode, attachments_json FROM inbox
+                 WHERE session_id = ?1 AND status = 'pending'
+                 ORDER BY id ASC LIMIT 1",
+                params![session_id.to_string()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((id, delivery_str, text, mode_str, attachments_json)) = next else {
+            return Ok(None);
+        };
+        conn.execute(
+            "UPDATE inbox SET status = 'running', attempts = attempts + 1 WHERE id = ?1",
+            params![id],
+        )?;
+
+        let delivery_id = Uuid::parse_str(&delivery_str).unwrap_or_else(|_| Uuid::new_v4());
+        let mode = if mode_str == "steer" {
+            InboxMode::Steer
+        } else {
+            InboxMode::Queue
+        };
+        let attachments: Vec<Attachment> =
+            serde_json::from_str(&attachments_json).unwrap_or_default();
+        Ok(Some(InboxItem {
+            id,
+            session_id,
+            delivery_id,
+            text,
+            mode,
+            attachments,
+        }))
+    }
+
+    pub fn complete_inbox(&self, inbox_id: i64, succeeded: bool) -> Result<(), DbError> {
+        let status = if succeeded { "done" } else { "failed" };
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE inbox SET status = ?1 WHERE id = ?2",
+            params![status, inbox_id],
+        )?;
+        Ok(())
+    }
+
+    /// Marks any `'running'` inbox rows for `session_id` as `'failed'`, returning
+    /// the number of rows updated.
+    pub fn fail_running_inbox_for_session(&self, session_id: Uuid) -> Result<usize, DbError> {
+        let conn = self.lock_conn();
+        let affected = conn.execute(
+            "UPDATE inbox SET status = 'failed' WHERE session_id = ?1 AND status = 'running'",
+            params![session_id.to_string()],
+        )?;
+        Ok(affected)
+    }
+
+    /// Recovers state left in `'running'` (or `'waiting_permission'`) after an unclean
+    /// daemon crash/restart:
+    /// - Captures distinct `(session_id, bot_id)` pairs that had `'running'` inbox rows.
+    /// - Marks those crashed `'running'` inbox rows `'failed'` (leaving truly queued `'pending'`
+    ///   rows untouched so follow-up messages still drain cleanly).
+    /// - Resets any `'running'` / `'waiting_permission'` sessions back to `'idle'`.
+    /// - Moves orphaned `'running'` Kanban tasks to `'blocked'` with an explanatory `last_error`.
+    ///
+    /// Returns `(interrupted_sessions, recovered_kanban_count)`.
+    pub fn recover_interrupted_on_boot(&self) -> Result<(Vec<(Uuid, Uuid)>, usize), DbError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+
+        let mut interrupted = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT DISTINCT i.session_id, s.bot_id
+                 FROM inbox i
+                 INNER JOIN sessions s ON s.id = i.session_id
+                 WHERE i.status = 'running'",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (sid_str, bid_str) = row?;
+                if let (Ok(sid), Ok(bid)) = (Uuid::parse_str(&sid_str), Uuid::parse_str(&bid_str)) {
+                    interrupted.push((sid, bid));
+                }
+            }
+        }
+
+        tx.execute(
+            "UPDATE inbox SET status = 'failed' WHERE status = 'running'",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE sessions
+             SET status = 'idle', updated_at = ?1
+             WHERE status IN ('running', 'waiting_permission')",
+            params![now],
+        )?;
+        let recovered_kanban = tx.execute(
+            "UPDATE kanban_tasks
+             SET status = 'blocked',
+                 last_error = 'Daemon restarted while task was running — reply or resume to continue.',
+                 updated_at = ?1
+             WHERE status = 'running'",
+            params![now],
+        )?;
+
+        tx.commit()?;
+        Ok((interrupted, recovered_kanban))
+    }
+
+    /// Returns distinct session IDs that currently have `'pending'` inbox rows,
+    /// ordered by earliest row ID.
+    pub fn list_sessions_with_pending_inbox(&self) -> Result<Vec<Uuid>, DbError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT session_id
+             FROM inbox
+             WHERE status = 'pending'
+             GROUP BY session_id
+             ORDER BY MIN(id) ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(sid) = Uuid::parse_str(&row?) {
+                out.push(sid);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Full-text search over persisted events using SQLite FTS5.
+    /// Returns verbatim excerpts with source metadata — never LLM synthesis.
+    /// Falls back to safely quoted literal terms if raw FTS5 syntax fails.
+    pub fn search_history(
+        &self,
+        query: &str,
+        bot_id: Option<Uuid>,
+        limit: u32,
+    ) -> Result<Vec<SearchHit>, DbError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock_conn();
+        let limit_i64 = i64::from(limit.min(100));
+
+        match query_events_fts(&conn, trimmed, bot_id, limit_i64) {
+            Ok(hits) => Ok(hits),
+            Err(_) => {
+                let escaped = quote_fts_terms(trimmed);
+                if escaped.is_empty() {
+                    return Ok(Vec::new());
+                }
+                query_events_fts(&conn, &escaped, bot_id, limit_i64)
+            }
+        }
+    }
+
+    // =========================================================================
+    // Turn Checkpoints (`/rewind`)
+    // =========================================================================
+
+    pub fn create_checkpoint(
+        &self,
+        session_id: Uuid,
+        seq: i64,
+        git_head: &str,
+        stash_ref: Option<&str>,
+        label: &str,
+    ) -> Result<Checkpoint, DbError> {
+        let _ = self.get_session(session_id)?;
+        let now = Utc::now();
+        let checkpoint = Checkpoint {
+            id: Uuid::new_v4(),
+            session_id,
+            seq,
+            git_head: git_head.trim().to_owned(),
+            stash_ref: stash_ref
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+            label: label.trim().to_owned(),
+            created_at: now,
+        };
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT INTO checkpoints (id, session_id, seq, git_head, stash_ref, label, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                checkpoint.id.to_string(),
+                checkpoint.session_id.to_string(),
+                checkpoint.seq,
+                checkpoint.git_head,
+                checkpoint.stash_ref,
+                checkpoint.label,
+                checkpoint.created_at.to_rfc3339(),
+            ],
+        )?;
+        Ok(checkpoint)
+    }
+
+    pub fn list_checkpoints(&self, session_id: Uuid) -> Result<Vec<Checkpoint>, DbError> {
+        let _ = self.get_session(session_id)?;
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, seq, git_head, stash_ref, label, created_at
+             FROM checkpoints
+             WHERE session_id = ?1
+             ORDER BY created_at DESC, seq DESC",
+        )?;
+        let rows = stmt.query_map(params![session_id.to_string()], row_to_checkpoint)?;
+        let mut cps = Vec::new();
+        for row in rows {
+            cps.push(row?);
+        }
+        Ok(cps)
+    }
+
+    pub fn get_checkpoint(&self, checkpoint_id: Uuid) -> Result<Checkpoint, DbError> {
+        let conn = self.lock_conn();
+        conn.query_row(
+            "SELECT id, session_id, seq, git_head, stash_ref, label, created_at
+             FROM checkpoints
+             WHERE id = ?1",
+            params![checkpoint_id.to_string()],
+            row_to_checkpoint,
+        )
+        .optional()?
+        .ok_or(DbError::CheckpointNotFound(checkpoint_id))
+    }
+}
+
+fn event_payload_kind(payload: &EventPayload) -> &'static str {
+    match payload {
+        EventPayload::UserMessage { .. } => "user_message",
+        EventPayload::TextDelta { .. } => "text_delta",
+        EventPayload::ThinkingDelta { .. } => "thinking_delta",
+        EventPayload::AssistantThinking { .. } => "assistant_thinking",
+        EventPayload::AssistantText { .. } => "assistant_text",
+        EventPayload::ToolCall { .. } => "tool_call",
+        EventPayload::ToolResult { .. } => "tool_result",
+        EventPayload::PermissionRequest { .. } => "permission_request",
+        EventPayload::PermissionDecision { .. } => "permission_decision",
+        EventPayload::SessionInit { .. } => "session_init",
+        EventPayload::RateLimit { .. } => "rate_limit",
+        EventPayload::BackgroundTasksChanged { .. } => "background_tasks_changed",
+        EventPayload::TurnComplete { .. } => "turn_complete",
+        EventPayload::Error { .. } => "error",
+        EventPayload::SystemNotice { .. } => "system_notice",
+        EventPayload::GoalStatusChanged { .. } => "goal_status_changed",
+        EventPayload::LoopTick { .. } => "loop_tick",
+        EventPayload::Deliverables { .. } => "deliverables",
+    }
+}
+
+fn query_events_fts(
+    conn: &Connection,
+    fts_query: &str,
+    bot_id: Option<Uuid>,
+    limit_i64: i64,
+) -> Result<Vec<SearchHit>, DbError> {
+    let mut hits = Vec::new();
+    if let Some(bid) = bot_id {
+        let mut stmt = conn.prepare(
+            "SELECT session_id, bot_id, seq, ts, snippet(events_fts, 4, '[', ']', '…', 20)
+             FROM events_fts
+             WHERE events_fts MATCH ?1 AND bot_id = ?2
+             ORDER BY rank LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![fts_query, bid.to_string(), limit_i64], row_to_hit)?;
+        for row in rows {
+            hits.push(row?);
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT session_id, bot_id, seq, ts, snippet(events_fts, 4, '[', ']', '…', 20)
+             FROM events_fts
+             WHERE events_fts MATCH ?1
+             ORDER BY rank LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![fts_query, limit_i64], row_to_hit)?;
+        for row in rows {
+            hits.push(row?);
+        }
+    }
+    Ok(hits)
+}
+
+fn quote_fts_terms(query: &str) -> String {
+    query
+        .split_whitespace()
+        .map(|w| w.replace('"', ""))
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{w}\""))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
+    let id_str: String = row.get(0)?;
+    let bot_id_str: String = row.get(1)?;
+    let kind_str: String = row.get(2)?;
+    let engine_sid_str: String = row.get(3)?;
+    let title: String = row.get(4)?;
+    let status_str: String = row.get(5)?;
+    let parent_str: Option<String> = row.get(6)?;
+    let worktree_path: Option<String> = row.get(7)?;
+    let unread_i64: i64 = row.get(8)?;
+    let last_seq: i64 = row.get(9)?;
+    let created_str: String = row.get(10)?;
+    let updated_str: String = row.get(11)?;
+
+    let kind = if kind_str == "thread" {
+        SessionKind::Thread
+    } else {
+        SessionKind::Main
+    };
+    let status = match status_str.as_str() {
+        "running" => SessionStatus::Running,
+        "waiting_permission" => SessionStatus::WaitingPermission,
+        "done" => SessionStatus::Done,
+        "error" => SessionStatus::Error,
+        _ => SessionStatus::Idle,
+    };
+
+    Ok(Session {
+        id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),
+        bot_id: Uuid::parse_str(&bot_id_str).unwrap_or_else(|_| Uuid::nil()),
+        kind,
+        engine_session_id: Uuid::parse_str(&engine_sid_str).unwrap_or_else(|_| Uuid::nil()),
+        title,
+        status,
+        parent_id: parent_str.and_then(|s| Uuid::parse_str(&s).ok()),
+        worktree_path,
+        unread_count: u32::try_from(unread_i64.max(0)).unwrap_or(0),
+        last_seq,
+        created_at: parse_rfc3339_or_now(&created_str),
+        updated_at: parse_rfc3339_or_now(&updated_str),
+    })
+}
+
+fn row_to_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchHit> {
+    let sid_str: String = row.get(0)?;
+    let bid_str: String = row.get(1)?;
+    let seq: i64 = row.get(2)?;
+    let ts_str: String = row.get(3)?;
+    let snippet: String = row.get(4)?;
+
+    Ok(SearchHit {
+        session_id: Uuid::parse_str(&sid_str).unwrap_or_else(|_| Uuid::nil()),
+        bot_id: Uuid::parse_str(&bid_str).unwrap_or_else(|_| Uuid::nil()),
+        seq,
+        ts: parse_rfc3339_or_now(&ts_str),
+        snippet,
+    })
+}
+
+fn row_to_checkpoint(row: &rusqlite::Row<'_>) -> rusqlite::Result<Checkpoint> {
+    let id_str: String = row.get(0)?;
+    let sid_str: String = row.get(1)?;
+    let seq: i64 = row.get(2)?;
+    let git_head: String = row.get(3)?;
+    let stash_ref: Option<String> = row.get(4)?;
+    let label: String = row.get(5)?;
+    let created_str: String = row.get(6)?;
+
+    Ok(Checkpoint {
+        id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),
+        session_id: Uuid::parse_str(&sid_str).unwrap_or_else(|_| Uuid::nil()),
+        seq,
+        git_head,
+        stash_ref,
+        label,
+        created_at: parse_rfc3339_or_now(&created_str),
+    })
+}

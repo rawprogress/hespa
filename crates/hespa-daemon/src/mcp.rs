@@ -1,0 +1,3875 @@
+//! Loopback HTTP MCP server exposing Hespa's inter-session superpowers to
+//! untouched Claude Code sessions.
+//!
+//! Security & hygiene:
+//! - Listens only on the daemon's loopback socket under `/mcp`.
+//! - Every spawned Claude session receives a unique random Bearer token mapped
+//!   to `(bot_id, session_id)`.
+//! - Speaks standard MCP JSON-RPC 2.0 (`initialize`, `notifications/initialized`,
+//!   `tools/list`, `tools/call`).
+//! - Core tools are lightweight, strictly bounded, and never replace Claude
+//!   Code's native tools.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use chrono::{DateTime, Utc};
+use hespa_proto::{
+    AuthMode, CreateBotSpec, CreateJobSpec, EngineKind, EpistemicState, EventPayload,
+    EvolutionArtifactKind, EvolutionCandidateStatus, InboxMode, JobAction, JobDelivery, JobKind,
+    JobTarget, KanbanStatus, KanbanWorkspaceMode, PermissionMode, QuotaPolicy, ReasoningEffort,
+    RememberFactSpec, SessionKind, SessionStatus,
+};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+use crate::manager::SessionManager;
+
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+
+/// Maximum bot-to-bot wakeups per sender within the rolling window (prevents ping-pong loops).
+const BOT_MESSAGE_BUDGET: usize = 5;
+const BOT_MESSAGE_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// Identity bound to a per-session MCP Bearer token.
+#[derive(Debug, Clone)]
+pub struct McpSessionContext {
+    pub bot_id: Uuid,
+    pub session_id: Uuid,
+}
+
+/// Registry mapping random per-session Bearer tokens to their session context,
+/// plus bot-to-bot wake-up budgets.
+#[derive(Debug, Default)]
+pub struct McpRegistry {
+    tokens: Mutex<HashMap<String, McpSessionContext>>,
+    wake_log: Mutex<HashMap<Uuid, Vec<Instant>>>,
+}
+
+impl McpRegistry {
+    pub async fn issue_token(&self, bot_id: Uuid, session_id: Uuid) -> String {
+        let token = format!("hsp_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let mut guard = self.tokens.lock().await;
+        guard.insert(token.clone(), McpSessionContext { bot_id, session_id });
+        token
+    }
+
+    pub async fn revoke_session(&self, session_id: Uuid) {
+        let mut guard = self.tokens.lock().await;
+        guard.retain(|_, ctx| ctx.session_id != session_id);
+    }
+
+    pub async fn resolve(&self, token: &str) -> Option<McpSessionContext> {
+        let guard = self.tokens.lock().await;
+        guard.get(token).cloned()
+    }
+
+    /// Checks and records a Bot↔Bot wakeup against the rolling budget.
+    pub async fn consume_wake_budget(&self, sender_bot_id: Uuid) -> Result<usize, String> {
+        let now = Instant::now();
+        let mut guard = self.wake_log.lock().await;
+        let entry = guard.entry(sender_bot_id).or_default();
+        entry.retain(|ts| now.duration_since(*ts) < BOT_MESSAGE_WINDOW);
+        if entry.len() >= BOT_MESSAGE_BUDGET {
+            return Err(format!(
+                "Bot wakeup budget exhausted ({BOT_MESSAGE_BUDGET} messages per 10 minutes)"
+            ));
+        }
+        entry.push(now);
+        Ok(BOT_MESSAGE_BUDGET.saturating_sub(entry.len()))
+    }
+}
+
+/// Axum handler for `POST /mcp`.
+pub async fn mcp_http_handler(
+    State(manager): State<Arc<SessionManager>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(msg) = crate::server::validate_origin_header(&headers, true) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+    }
+
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::trim);
+
+    let Some(token) = token else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "missing Bearer token" })),
+        )
+            .into_response();
+    };
+
+    let Some(ctx) = manager.mcp_registry().resolve(token).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "invalid or expired session token" })),
+        )
+            .into_response();
+    };
+
+    let id = body.get("id").cloned();
+    let method = body
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let params = body.get("params").cloned().unwrap_or(Value::Null);
+
+    debug!(session = %ctx.session_id, %method, "harness MCP request");
+
+    // Notifications have no `id` and expect 202 Accepted with an empty HTTP body.
+    if id.is_none() || method.starts_with("notifications/") {
+        return StatusCode::ACCEPTED.into_response();
+    }
+
+    let response = match method {
+        "initialize" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "tools": { "listChanged": false }
+                },
+                "serverInfo": {
+                    "name": "hespa",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }
+        }),
+        "ping" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "tools": tool_definitions()
+            }
+        }),
+        "tools/call" => {
+            let tool_name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let call_res = execute_tool(&manager, &ctx, tool_name, &args).await;
+            match call_res {
+                Ok(text) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": false
+                    }
+                }),
+                Err(err_text) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": err_text }],
+                        "isError": true
+                    }
+                }),
+            }
+        }
+        other => {
+            warn!(method = other, "unknown MCP method");
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": {
+                    "code": -32601,
+                    "message": format!("Method not found: {other}")
+                }
+            })
+        }
+    };
+
+    (StatusCode::OK, Json(response)).into_response()
+}
+
+fn tool_definitions() -> Value {
+    let mut tools = match core_tool_definitions() {
+        Value::Array(arr) => arr,
+        _ => Vec::new(),
+    };
+    if let Value::Array(workflow) = workflow_tool_definitions() {
+        tools.extend(workflow);
+    }
+    tools.extend(v04_tool_definitions());
+    Value::Array(tools)
+}
+
+fn core_tool_definitions() -> Value {
+    json!([
+        {
+            "name": "thread_open",
+            "description": "Spawn a fresh, isolated sub-thread session for a focused task without main-chat baggage. Optionally creates an isolated Git worktree. The thread runs asynchronously and reports back via thread_done.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Short descriptive title for the thread" },
+                    "task": { "type": "string", "description": "Complete self-contained task prompt for the fresh thread" },
+                    "worktree": { "type": "boolean", "description": "Create an isolated Git worktree branch for parallel coding (default false)" }
+                },
+                "required": ["title", "task"]
+            }
+        },
+        {
+            "name": "thread_done",
+            "description": "Mark the current thread as finished and deliver a concise summary back to the bot's Main chat.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "summary": { "type": "string", "description": "Concise summary of findings or changes for the Main chat" }
+                },
+                "required": ["summary"]
+            }
+        },
+        {
+            "name": "bot_message",
+            "description": "Send an asynchronous message or task to another configured Hespa bot by name.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "bot_name": { "type": "string", "description": "Target bot name" },
+                    "message": { "type": "string", "description": "Message or task to deliver to the target bot's Main chat" }
+                },
+                "required": ["bot_name", "message"]
+            }
+        },
+        {
+            "name": "history_search",
+            "description": "Search persisted Hespa chat history via SQLite FTS5. Returns verbatim excerpts with session IDs and timestamps.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "FTS5 search query" },
+                    "all_bots": { "type": "boolean", "description": "Search across all bots instead of only this bot (default false)" },
+                    "limit": { "type": "integer", "description": "Maximum hits to return (default 10, max 50)" }
+                },
+                "required": ["query"]
+            }
+        },
+        {
+            "name": "bot_list",
+            "description": "List all configured Hespa bots and their workspaces.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "bot_create",
+            "description": "Create a new Hespa bot with its own workspace, engine, and persona.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Unique short bot name" },
+                    "workspace_path": { "type": "string", "description": "Absolute directory path for the bot workspace" },
+                    "engine": {
+                        "type": "string",
+                        "description": "Optional CLI engine backend: `claude_code` (default), `codex`, `gemini`, or `antigravity` (`agy`)"
+                    },
+                    "persona": { "type": "string", "description": "Optional role/persona written to CLAUDE.md if absent" }
+                },
+                "required": ["name", "workspace_path"]
+            }
+        },
+        {
+            "name": "nothing_to_do",
+            "description": "Signal that a proactive check or heartbeat found nothing requiring user attention.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reason": { "type": "string", "description": "Optional brief internal note" }
+                }
+            }
+        },
+        {
+            "name": "schedule_create",
+            "description": "Create a proactive scheduled job, heartbeat, webhook, or file_watch trigger for this bot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Short descriptive job name" },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["cron", "every", "at", "heartbeat", "webhook", "file_watch"],
+                        "description": "Schedule type: cron, every (seconds), at (RFC3339), heartbeat (seconds), webhook, or file_watch (directory path)"
+                    },
+                    "spec": { "type": "string", "description": "Cron expression, interval seconds, RFC3339 timestamp, webhook label, or directory path" },
+                    "prompt": { "type": "string", "description": "Task prompt delivered when the job fires" },
+                    "target": {
+                        "type": "string",
+                        "enum": ["main", "thread"],
+                        "description": "Where to run: 'thread' (default) or 'main'"
+                    },
+                    "active_hours": { "type": "string", "description": "Optional active window HH:MM-HH:MM (e.g. 08:00-22:00; evaluated in local timezone by default)" },
+                    "idle_only": { "type": "boolean", "description": "Skip firing if the bot is currently running a turn" },
+                    "pre_check_cmd": { "type": "string", "description": "Optional local shell command run before waking the LLM (exit 0 + empty stdout skips cleanly with 0 tokens)" },
+                    "quota_policy": {
+                        "type": "string",
+                        "enum": ["skip_when_high", "run"],
+                        "description": "Quota guardrail behavior when utilization exceeds threshold (default skip_when_high)"
+                    },
+                    "action": {
+                        "description": "Optional routine action: 'bot_prompt' (default), 'evolve_layer_a', 'backup', or tagged JSON object (e.g. {\"kind\":\"backup\",\"keep_last\":7}, {\"kind\":\"evolve_layer_b\",\"campaign_id\":\"...\"}, {\"kind\":\"playbook_queue\",\"playbook\":\"...\"})"
+                    },
+                    "delivery": {
+                        "type": "string",
+                        "enum": ["silent", "inbox_on_output", "inbox_always", "channel_push"],
+                        "description": "Delivery policy for routine outputs (default inbox_on_output)"
+                    },
+                    "use_local_tz": {
+                        "type": "boolean",
+                        "description": "Evaluate cron expressions and active_hours in the host local timezone (default true)"
+                    }
+                },
+                "required": ["name", "kind", "spec", "prompt"]
+            }
+        },
+        {
+            "name": "schedule_list",
+            "description": "List scheduled jobs, heartbeats, and webhooks configured for this bot (or all bots).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "all_bots": { "type": "boolean", "description": "List jobs across all bots instead of only this bot (default false)" }
+                }
+            }
+        },
+        {
+            "name": "schedule_delete",
+            "description": "Delete a scheduled job by UUID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": { "type": "string", "description": "UUID of the job to delete" }
+                },
+                "required": ["job_id"]
+            }
+        },
+        {
+            "name": "user_core_propose",
+            "description": "Propose a concise, durable addition to shared/USER.md. Proposals require explicit user approval and never modify USER.md directly.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "proposed_text": { "type": "string", "description": "Concise markdown bullet or fact to append to shared/USER.md" },
+                    "reason": { "type": "string", "description": "Why this preference or context is stable and useful across bots" }
+                },
+                "required": ["proposed_text", "reason"]
+            }
+        },
+        {
+            "name": "knowledge_search",
+            "description": "Search curated shared Markdown documents under shared/KNOWLEDGE/. Returns verbatim line-context snippets.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Case-insensitive search query" }
+                },
+                "required": ["query"]
+            }
+        },
+        {
+            "name": "remote_bot_message",
+            "description": "Send an asynchronous message or task to a bot running on a registered remote Hespa peer host over Tailscale.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host_name": { "type": "string", "description": "Registered remote host name or Tailscale MagicDNS name" },
+                    "bot_name": { "type": "string", "description": "Target bot name on the remote host" },
+                    "message": { "type": "string", "description": "Message or task to deliver to the remote bot's Main chat" }
+                },
+                "required": ["host_name", "bot_name", "message"]
+            }
+        },
+        {
+            "name": "memory_remember",
+            "description": "Proactively save a durable long-term memory fact as a concise (subject, predicate, object) triple whenever the user states preferences, personal facts, workflow conventions, architectural or project decisions, or corrections (never store transient chatter or secrets). Automatically supersedes contradicting active facts with bi-temporal provenance. Blocked during untrusted webhook turns.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "subject": { "type": "string", "description": "Entity or topic the fact is about (e.g. user, project, service name)" },
+                    "predicate": { "type": "string", "description": "Attribute or relationship name (e.g. prefers_language, workflow_convention, architecture_decision)" },
+                    "object": { "type": "string", "description": "Concise durable value or target entity" },
+                    "confidence": { "type": "number", "description": "Optional confidence/salience weight in 0.0..=1.0 (default 0.5)" },
+                    "valid_from": { "type": "string", "description": "Optional RFC3339 world-validity start timestamp (defaults to now)" }
+                },
+                "required": ["subject", "predicate", "object"]
+            }
+        },
+        {
+            "name": "memory_recall",
+            "description": "Search long-term cognitive memory (BM25 + ACT-R power-law activation + 1-hop entity spreading) for user preferences, personal facts, project conventions, architectural decisions, or prior context not already shown in the startup memory snapshot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Natural-language or keyword recall query" },
+                    "as_of": { "type": "string", "description": "Optional RFC3339 point-in-time timestamp for bi-temporal time-travel recall" },
+                    "limit": { "type": "integer", "description": "Maximum facts to return (default 10, max 50)" }
+                },
+                "required": ["query"]
+            }
+        },
+        {
+            "name": "memory_invalidate",
+            "description": "Non-destructively invalidate an outdated or incorrect memory fact by UUID while preserving its historical timeline.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "fact_id": { "type": "string", "description": "UUID of the memory fact to invalidate" },
+                    "reason": { "type": "string", "description": "Optional brief reason for invalidation" }
+                },
+                "required": ["fact_id"]
+            }
+        },
+        {
+            "name": "memory_history",
+            "description": "Inspect the full bi-temporal evolution timeline (active and superseded/invalidated facts) for a subject and optional predicate.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "subject": { "type": "string", "description": "Subject entity to inspect" },
+                    "predicate": { "type": "string", "description": "Optional predicate filter" }
+                },
+                "required": ["subject"]
+            }
+        }
+    ])
+}
+
+fn workflow_tool_definitions() -> Value {
+    json!([
+        {
+            "name": "kanban_list",
+            "description": "List tasks on a Hespa multi-agent Kanban board.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board": { "type": "string", "description": "Optional board name (default: all boards)" }
+                }
+            }
+        },
+        {
+            "name": "kanban_show",
+            "description": "Inspect a Kanban task by UUID including description, dependencies, artifacts, and comments.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "UUID of the Kanban task" }
+                },
+                "required": ["task_id"]
+            }
+        },
+        {
+            "name": "kanban_create",
+            "description": "Create a new Kanban task card (optionally assigned to a bot with dependencies and quality gate).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Short task title" },
+                    "body": { "type": "string", "description": "Detailed task instructions" },
+                    "board": { "type": "string", "description": "Optional board name (defaults to 'default')" },
+                    "bot_name": { "type": "string", "description": "Optional assignee bot name" },
+                    "reviewer_bot_name": { "type": "string", "description": "Optional cross-engine reviewer bot name (automatically reviews the worktree diff after gates pass)" },
+                    "worktree": { "type": "boolean", "description": "Run in an isolated Git worktree (default false)" },
+                    "parent_ids": { "type": "array", "items": { "type": "string" }, "description": "Optional parent task UUIDs that must be Done first" },
+                    "goal_mode": { "type": "boolean", "description": "Attach autonomous Goal mode to this task" },
+                    "quality_gate_cmd": { "type": "string", "description": "Optional shell command that must exit 0 before completion" }
+                },
+                "required": ["title"]
+            }
+        },
+        {
+            "name": "kanban_comment",
+            "description": "Post a progress comment on a Kanban task.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "UUID of the Kanban task" },
+                    "body": { "type": "string", "description": "Comment text" }
+                },
+                "required": ["task_id", "body"]
+            }
+        },
+        {
+            "name": "kanban_complete",
+            "description": "Mark a Kanban task Done with an optional summary and artifact paths.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "UUID of the Kanban task" },
+                    "summary": { "type": "string", "description": "Optional completion summary" },
+                    "artifacts": { "type": "array", "items": { "type": "string" }, "description": "Optional list of produced file paths or URLs" }
+                },
+                "required": ["task_id"]
+            }
+        },
+        {
+            "name": "kanban_block",
+            "description": "Mark a Kanban task Blocked with a clear reason.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "UUID of the Kanban task" },
+                    "reason": { "type": "string", "description": "Why the task is blocked" }
+                },
+                "required": ["task_id", "reason"]
+            }
+        },
+        {
+            "name": "kanban_request_review",
+            "description": "Move a Kanban task to Review with a concise summary for human or peer verification.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "UUID of the Kanban task" },
+                    "summary": { "type": "string", "description": "Summary of what is ready for review" }
+                },
+                "required": ["task_id", "summary"]
+            }
+        },
+        {
+            "name": "goal_status",
+            "description": "Inspect the current session's active Goal, turn budget, subgoals, and quality gates.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "goal_complete",
+            "description": "Verify all shell quality gates for the current session's Goal and mark it Achieved. Refuses completion if any quality gate fails.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "summary": { "type": "string", "description": "Concise completion summary" }
+                }
+            }
+        },
+        {
+            "name": "playbook_list",
+            "description": "List available Hespa domain Playbooks with observation counts, guides, and top tags.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            }
+        },
+        {
+            "name": "playbook_search",
+            "description": "Chapter-level SQLite FTS5 BM25 search across a Hespa Playbook (returns verified workflows, parameters, code recipes, and anti-patterns).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "playbook": { "type": "string", "description": "Playbook slug (e.g. 'rust', 'postgres', 'unity')" },
+                    "query": { "type": "string", "description": "Technical search query" },
+                    "context": { "type": "boolean", "description": "Return full matching chapter bodies (default true)" },
+                    "limit": { "type": "integer", "description": "Max hits (default 5, max 15)" }
+                },
+                "required": ["playbook", "query"]
+            }
+        },
+        {
+            "name": "playbook_read",
+            "description": "Read PLAYBOOK.md, an emergent guide (guides/<topic>.md), or an observation (observations/<slug>.md) from a Playbook.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "playbook": { "type": "string", "description": "Playbook slug" },
+                    "path": { "type": "string", "description": "Relative path (default: 'PLAYBOOK.md')" }
+                },
+                "required": ["playbook"]
+            }
+        },
+        {
+            "name": "playbook_contribute",
+            "description": "Self-learning: persist a verified craft lesson, bug root-cause, recipe, or anti-pattern learned during a session into a Playbook.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "playbook": { "type": "string", "description": "Target Playbook slug (auto-created if missing)" },
+                    "title": { "type": "string", "description": "Concise title of the lesson or recipe" },
+                    "body": { "type": "string", "description": "Concrete Markdown craft notes (steps, cause->effect, recipes, anti-patterns)" },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Optional kebab-case topic tags" },
+                    "stack": { "type": "array", "items": { "type": "string" }, "description": "Optional tools/framework versions" },
+                    "skill_level": { "type": "string", "description": "beginner | intermediate | advanced" }
+                },
+                "required": ["playbook", "title", "body"]
+            }
+        },
+        {
+            "name": "playbook_queue_add",
+            "description": "Append one or more URLs (articles, videos, PDFs, podcasts, GitHub) or file paths to a Playbook's ingest queue.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "playbook": { "type": "string", "description": "Target Playbook slug" },
+                    "targets": { "type": "array", "items": { "type": "string" }, "description": "URLs or file paths to queue" }
+                },
+                "required": ["playbook", "targets"]
+            }
+        }
+    ])
+}
+
+fn v04_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "skill_propose",
+            "description": "Propose a reusable portable SKILL.md for the Hespa Library. Stored archived by default and routed to the human Inbox for review/approval before activation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Short unique skill name (e.g. 'rust-error-audit')" },
+                    "description": { "type": "string", "description": "One-sentence summary of what the skill teaches" },
+                    "content": { "type": "string", "description": "Full SKILL.md markdown (optionally with YAML frontmatter requires.bins/env/os)" }
+                },
+                "required": ["name", "content"]
+            }
+        }),
+        json!({
+            "name": "job_scratch_read",
+            "description": "Read the private persistent 64 KiB scratchpad for one of this bot's scheduled jobs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": { "type": "string", "description": "UUID of the scheduled job" }
+                },
+                "required": ["job_id"]
+            }
+        }),
+        json!({
+            "name": "job_scratch_write",
+            "description": "Write or update the private persistent scratchpad (max 64 KiB) for one of this bot's scheduled jobs so state persists across Cron/Heartbeat ticks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "job_id": { "type": "string", "description": "UUID of the scheduled job" },
+                    "scratch": { "type": "string", "description": "Scratchpad text to persist (max 65536 bytes)" }
+                },
+                "required": ["job_id", "scratch"]
+            }
+        }),
+        json!({
+            "name": "evolution_status",
+            "description": "Inspect Hespa's Layer-A (ACE/GEPA/Memento) & Layer-B (DGM/HGM/SICA) evolution summary, open friction episodes, and active/pending candidates for this bot.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "all_bots": { "type": "boolean", "description": "Include candidates and episodes across all bots (default false)" }
+                }
+            }
+        }),
+        json!({
+            "name": "evolution_propose",
+            "description": "Propose an atomic Layer-A evolution candidate (`skill`, `context_delta`, or `memory_fact`) grounded in observed session friction. Stored as a pending Candidate awaiting human review/promotion; never auto-activates. Blocked during untrusted webhook turns.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "artifact_kind": {
+                        "type": "string",
+                        "enum": ["skill", "context_delta", "memory_fact"],
+                        "description": "Kind of atomic artifact to propose"
+                    },
+                    "title": { "type": "string", "description": "Short descriptive title" },
+                    "content": { "type": "string", "description": "Skill markdown, incremental ACE rule delta, or `subject | predicate | object` triple" },
+                    "hypothesis": { "type": "string", "description": "Falsifiable hypothesis explaining how this prevents observed friction" },
+                    "evidence_summary": { "type": "string", "description": "Optional summary of concrete trace evidence motivating this proposal" }
+                },
+                "required": ["artifact_kind", "title", "content", "hypothesis"]
+            }
+        }),
+        json!({
+            "name": "evolution_archive_list",
+            "description": "List Layer-B DGM/HGM/SICA code evolution campaigns and their archived Git-worktree variants (scores, durations, Pareto frontier, HGM cmp_score).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "campaign_id": { "type": "string", "description": "Optional UUID to filter to a single campaign" }
+                }
+            }
+        }),
+    ]
+}
+
+const UNTRUSTED_BLOCKED_TOOLS: &[&str] = &[
+    "memory_remember",
+    "memory_invalidate",
+    "user_core_propose",
+    "bot_create",
+    "schedule_create",
+    "schedule_delete",
+    "kanban_create",
+    "bot_message",
+    "remote_bot_message",
+    "playbook_contribute",
+    "playbook_queue_add",
+    "skill_propose",
+    "job_scratch_write",
+    "evolution_propose",
+];
+
+async fn execute_tool(
+    manager: &Arc<SessionManager>,
+    ctx: &McpSessionContext,
+    tool_name: &str,
+    args: &Value,
+) -> Result<String, String> {
+    if UNTRUSTED_BLOCKED_TOOLS.contains(&tool_name)
+        && manager.is_session_untrusted(ctx.session_id).await
+    {
+        return Err(format!(
+            "Blocked: `{tool_name}` is disabled during untrusted webhook turns."
+        ));
+    }
+
+    match tool_name {
+        "thread_open" => {
+            let title = req_str(args, "title")?;
+            let task = req_str(args, "task")?;
+            let use_worktree = args
+                .get("worktree")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let thread = manager
+                .create_thread_with_worktree(ctx.bot_id, title, use_worktree)
+                .await
+                .map_err(|e| e.to_string())?;
+            let prompt = format!(
+                "[Thread `{title}` opened from Main]\n\n{task}\n\nWhen finished, call the `thread_done` MCP tool with a concise summary."
+            );
+            manager
+                .send_message(thread.id, Uuid::new_v4(), prompt, InboxMode::Queue)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(ref wt) = thread.worktree_path {
+                Ok(format!(
+                    "Opened thread `{}` (id={}, worktree={}) and dispatched task asynchronously.",
+                    thread.title, thread.id, wt
+                ))
+            } else {
+                Ok(format!(
+                    "Opened thread `{}` (id={}) and dispatched task asynchronously.",
+                    thread.title, thread.id
+                ))
+            }
+        }
+        "thread_done" => {
+            let summary = req_str(args, "summary")?;
+            let session = manager
+                .get_session(ctx.session_id)
+                .map_err(|e| e.to_string())?;
+            let _ = manager.set_session_status(ctx.session_id, SessionStatus::Done);
+
+            let full_summary = if let Some(ref wt) = session.worktree_path {
+                let diff = crate::worktree::worktree_diff_summary(Path::new(wt)).await;
+                format!("{summary}\n\n[Worktree `{wt}` diff summary]\n{diff}")
+            } else {
+                summary.to_owned()
+            };
+
+            if let Some(parent_id) = session.parent_id {
+                let notice = format!("[Thread `{}` finished]\n{full_summary}", session.title);
+                manager
+                    .record_system_notice(parent_id, ctx.bot_id, notice)
+                    .map_err(|e| e.to_string())?;
+            }
+            let job_delivery = manager
+                .on_active_job_run_thread_done(ctx.session_id, &full_summary)
+                .await;
+            match job_delivery {
+                Some(JobDelivery::Silent) => {}
+                Some(JobDelivery::ChannelPush) => {
+                    let _ = manager.add_postfach(
+                        ctx.bot_id,
+                        Some(ctx.session_id),
+                        &session.title,
+                        &format!("[ChannelPush] {full_summary}"),
+                    );
+                }
+                Some(JobDelivery::InboxOnOutput | JobDelivery::InboxAlways) | None => {
+                    let _ = manager.add_postfach(
+                        ctx.bot_id,
+                        Some(ctx.session_id),
+                        &session.title,
+                        &full_summary,
+                    );
+                }
+            }
+            Ok(format!(
+                "Thread `{}` marked done, summary delivered to Main chat and Inbox.",
+                session.title
+            ))
+        }
+        "bot_message" => {
+            let target_name = req_str(args, "bot_name")?;
+            let message = req_str(args, "message")?;
+
+            let bots = manager.list_bots().map_err(|e| e.to_string())?;
+            let Some(target) = bots.iter().find(|b| b.name == target_name).or_else(|| {
+                bots.iter()
+                    .find(|b| b.name.eq_ignore_ascii_case(target_name))
+            }) else {
+                return Err(format!("Target bot `{target_name}` not found"));
+            };
+            let sessions = manager
+                .list_sessions(target.id)
+                .map_err(|e| e.to_string())?;
+            let Some(main) = sessions.iter().find(|s| s.kind == SessionKind::Main) else {
+                return Err(format!("Target bot `{target_name}` has no Main session"));
+            };
+
+            let remaining = manager
+                .mcp_registry()
+                .consume_wake_budget(ctx.bot_id)
+                .await?;
+
+            let sender_name = manager
+                .get_bot(ctx.bot_id)
+                .map(|b| b.name)
+                .unwrap_or_else(|_| "unknown".to_owned());
+
+            let envelope = format!("[Message from bot `{sender_name}`]\n{message}");
+            manager
+                .send_message(main.id, Uuid::new_v4(), envelope, InboxMode::Queue)
+                .await
+                .map_err(|e| e.to_string())?;
+
+            Ok(format!(
+                "Delivered asynchronous message to `{}` (remaining wakeup budget: {remaining}/{BOT_MESSAGE_BUDGET}).",
+                target.name
+            ))
+        }
+        "history_search" => {
+            let query = req_str(args, "query")?;
+            let all_bots = args
+                .get("all_bots")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(10)
+                .min(50);
+            let scope = if all_bots { None } else { Some(ctx.bot_id) };
+            let hits = manager
+                .search_history(query, scope, limit)
+                .map_err(|e| e.to_string())?;
+            if hits.is_empty() {
+                return Ok("No matching history events found.".to_owned());
+            }
+            let formatted = hits
+                .into_iter()
+                .map(|h| {
+                    let sid = h.session_id.to_string();
+                    let short_sid = sid.get(..8).unwrap_or(&sid);
+                    format!(
+                        "- [{} | session {} #{}] {}",
+                        h.ts.format("%Y-%m-%d %H:%M UTC"),
+                        short_sid,
+                        h.seq,
+                        h.snippet
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(formatted)
+        }
+        "bot_list" => {
+            let bots = manager.list_bots().map_err(|e| e.to_string())?;
+            if bots.is_empty() {
+                return Ok("No bots configured.".to_owned());
+            }
+            let lines = bots
+                .into_iter()
+                .map(|b| {
+                    format!(
+                        "- {} (model={}, workspace={})",
+                        b.name,
+                        b.model.as_deref().unwrap_or("default"),
+                        b.workspace_path
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(lines)
+        }
+        "bot_create" => {
+            let name = req_str(args, "name")?;
+            let workspace_path = req_str(args, "workspace_path")?;
+            let persona = args
+                .get("persona")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let engine = args
+                .get("engine")
+                .and_then(Value::as_str)
+                .map(EngineKind::parse_str)
+                .unwrap_or(EngineKind::ClaudeCode);
+            let permissions = manager
+                .get_bot(ctx.bot_id)
+                .map(|b| b.permissions)
+                .unwrap_or(PermissionMode::Manual);
+            let (bot, main) = manager
+                .create_bot(&CreateBotSpec {
+                    name: name.to_owned(),
+                    engine,
+                    workspace_path: workspace_path.to_owned(),
+                    persona,
+                    model: None,
+                    effort: ReasoningEffort::Default,
+                    auth_mode: AuthMode::Subscription,
+                    permissions,
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Created bot `{}` (id={}, main_session={})",
+                bot.name, bot.id, main.id
+            ))
+        }
+        "nothing_to_do" => {
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("nothing to report");
+            let _ = manager.record_event_quiet(
+                ctx.session_id,
+                ctx.bot_id,
+                EventPayload::SystemNotice {
+                    message: format!("silent check: {reason}"),
+                },
+            );
+            manager
+                .mark_active_job_run_nothing_to_do(ctx.session_id, reason)
+                .await;
+            Ok("Acknowledged silent check.".to_owned())
+        }
+        "schedule_create" => {
+            let name = req_str(args, "name")?;
+            let kind_str = req_str(args, "kind")?;
+            let kind = match kind_str {
+                "cron" => JobKind::Cron,
+                "every" => JobKind::Every,
+                "at" => JobKind::At,
+                "heartbeat" => JobKind::Heartbeat,
+                "webhook" => JobKind::Webhook,
+                "file_watch" => JobKind::FileWatch,
+                other => {
+                    return Err(format!(
+                        "invalid job kind `{other}`; expected cron, every, at, heartbeat, webhook, or file_watch"
+                    ));
+                }
+            };
+            let spec = req_str(args, "spec")?;
+            let action = parse_mcp_job_action(args.get("action"))?;
+            let prompt = if matches!(action, JobAction::BotPrompt) {
+                req_str(args, "prompt")?.to_owned()
+            } else {
+                args.get("prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let target = match args.get("target").and_then(Value::as_str) {
+                Some("main") => JobTarget::Main,
+                Some("thread") | None => JobTarget::Thread,
+                Some(other) => {
+                    return Err(format!(
+                        "invalid target `{other}`; expected `main` or `thread`"
+                    ));
+                }
+            };
+            let active_hours = args
+                .get("active_hours")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let idle_only = args
+                .get("idle_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let pre_check_cmd = args
+                .get("pre_check_cmd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let quota_policy = args
+                .get("quota_policy")
+                .and_then(Value::as_str)
+                .map(QuotaPolicy::parse_str)
+                .unwrap_or(QuotaPolicy::SkipWhenHigh);
+            let delivery = args
+                .get("delivery")
+                .and_then(Value::as_str)
+                .map(JobDelivery::parse_str)
+                .unwrap_or_default();
+            let use_local_tz = args
+                .get("use_local_tz")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+
+            let job = manager
+                .create_job(&CreateJobSpec {
+                    bot_id: ctx.bot_id,
+                    name: name.to_owned(),
+                    kind,
+                    spec: spec.to_owned(),
+                    prompt,
+                    target,
+                    active_hours,
+                    idle_only,
+                    pre_check_cmd,
+                    quota_policy,
+                    action,
+                    delivery,
+                    use_local_tz,
+                })
+                .map_err(|e| e.to_string())?;
+
+            let next_desc = job
+                .next_run_at
+                .map(|t| t.to_rfc3339())
+                .unwrap_or_else(|| "on-trigger".to_owned());
+            Ok(format!(
+                "Created {} job `{}` (id={}, next_run={next_desc}).",
+                job.kind.as_str(),
+                job.name,
+                job.id
+            ))
+        }
+        "schedule_list" => {
+            let all_bots = args
+                .get("all_bots")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let scope = if all_bots { None } else { Some(ctx.bot_id) };
+            let jobs = manager.list_jobs(scope).map_err(|e| e.to_string())?;
+            if jobs.is_empty() {
+                return Ok("No scheduled jobs configured.".to_owned());
+            }
+            let lines = jobs
+                .into_iter()
+                .map(|j| {
+                    let state = if j.enabled { "enabled" } else { "paused" };
+                    let next = j
+                        .next_run_at
+                        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+                        .unwrap_or_else(|| "none".to_owned());
+                    format!(
+                        "- {} [{}] ({}: `{}` | {} | next={})",
+                        j.name,
+                        j.id,
+                        j.kind.as_str(),
+                        j.spec,
+                        state,
+                        next
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(lines)
+        }
+        "schedule_delete" => {
+            let job_id_str = req_str(args, "job_id")?;
+            let job_id = Uuid::parse_str(job_id_str)
+                .map_err(|_| format!("invalid UUID for `job_id`: `{job_id_str}`"))?;
+            let job = manager.get_job(job_id).map_err(|e| e.to_string())?;
+            if job.bot_id != ctx.bot_id {
+                return Err(
+                    "Forbidden: cannot delete a scheduled job owned by another bot.".to_owned(),
+                );
+            }
+            manager.delete_job(job_id).map_err(|e| e.to_string())?;
+            Ok(format!("Deleted job `{job_id}`."))
+        }
+        "user_core_propose" => {
+            if manager.is_session_untrusted(ctx.session_id).await {
+                return Err(
+                    "Blocked: `user_core_propose` is disabled during untrusted webhook turns."
+                        .to_owned(),
+                );
+            }
+            let proposed_text = req_str(args, "proposed_text")?;
+            let reason = req_str(args, "reason")?;
+            let proposal = manager
+                .create_proposal(ctx.bot_id, Some(ctx.session_id), proposed_text, reason)
+                .map_err(|e| e.to_string())?;
+            if manager.auto_confirm_memory() {
+                match manager.resolve_proposal(proposal.id, true) {
+                    Ok(approved) => {
+                        return Ok(format!(
+                            "Auto-approved shared/USER.md proposal (id={}) and appended to shared/USER.md.",
+                            approved.id
+                        ));
+                    }
+                    Err(err) => {
+                        warn!(
+                            proposal_id = %proposal.id,
+                            error = %err,
+                            "auto-confirm for user_core_propose failed; leaving proposal pending"
+                        );
+                    }
+                }
+            }
+            Ok(format!(
+                "Submitted shared/USER.md proposal (id={}). It awaits explicit user approval before modifying USER.md.",
+                proposal.id
+            ))
+        }
+        "knowledge_search" => {
+            let query = req_str(args, "query")?;
+            let hits = manager.search_knowledge(query).map_err(|e| e.to_string())?;
+            if hits.is_empty() {
+                return Ok("No matching knowledge documents found.".to_owned());
+            }
+            let formatted = hits
+                .into_iter()
+                .map(|h| format!("- [{}.md] {}", h.name, h.snippet))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(formatted)
+        }
+        "remote_bot_message" => {
+            let host_name = req_str(args, "host_name")?;
+            let bot_name = req_str(args, "bot_name")?;
+            let message = req_str(args, "message")?;
+            let remaining = manager
+                .mcp_registry()
+                .consume_wake_budget(ctx.bot_id)
+                .await?;
+
+            let sender_name = manager
+                .get_bot(ctx.bot_id)
+                .map(|b| b.name)
+                .unwrap_or_else(|_| "unknown".to_owned());
+            let envelope = format!(
+                "[Remote message from bot `{sender_name}` on host `{}`]\n{message}",
+                manager.host_name()
+            );
+
+            let delivery_id = manager
+                .send_remote_message(host_name, bot_name, &envelope)
+                .await
+                .map_err(|e| e.to_string())?;
+
+            Ok(format!(
+                "Delivered asynchronous message to `{bot_name}@{host_name}` (delivery_id={delivery_id}, remaining wakeup budget: {remaining}/{BOT_MESSAGE_BUDGET})."
+            ))
+        }
+        "memory_remember" => {
+            if manager.is_session_untrusted(ctx.session_id).await {
+                return Err(
+                    "Blocked: `memory_remember` is disabled during untrusted webhook turns to prevent memory poisoning."
+                        .to_owned(),
+                );
+            }
+            let subject = req_str(args, "subject")?;
+            let predicate = req_str(args, "predicate")?;
+            let object = req_str(args, "object")?;
+
+            let valid_from = match args
+                .get("valid_from")
+                .and_then(Value::as_str)
+                .map(str::trim)
+            {
+                Some(ts) if !ts.is_empty() => Some(
+                    DateTime::parse_from_rfc3339(ts)
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .map_err(|err| format!("invalid RFC3339 `valid_from` `{ts}`: {err}"))?,
+                ),
+                _ => None,
+            };
+
+            // Auto-confirm promotes trusted session facts directly to `Confirmed`;
+            // in manual mode (`auto_confirm_memory == false`), LLMs stay `Inferred`.
+            let epistemic = if manager.auto_confirm_memory() {
+                EpistemicState::Confirmed
+            } else {
+                EpistemicState::Inferred
+            };
+            let base_salience = match args.get("confidence") {
+                Some(Value::Number(n)) => {
+                    let c = n.as_f64().unwrap_or(0.5).clamp(0.0, 1.0);
+                    Some((c - 0.5) * 2.0)
+                }
+                _ => None,
+            };
+
+            let source_seq = manager.get_session(ctx.session_id).ok().map(|s| s.last_seq);
+            let spec = RememberFactSpec {
+                bot_id: Some(ctx.bot_id),
+                subject: subject.to_owned(),
+                predicate: predicate.to_owned(),
+                object: object.to_owned(),
+                valid_from,
+                source_session_id: Some(ctx.session_id),
+                source_seq,
+                epistemic,
+                base_salience,
+            };
+
+            let outcome = manager.remember_memory(&spec).map_err(|e| e.to_string())?;
+
+            if outcome.deduplicated {
+                Ok(format!(
+                    "Reinforced existing memory fact id={} (`{}` `{}` `{}` | epistemic={}, access_count={}).",
+                    outcome.fact.id,
+                    outcome.fact.subject,
+                    outcome.fact.predicate,
+                    outcome.fact.object,
+                    outcome.fact.epistemic.as_str(),
+                    outcome.fact.access_count,
+                ))
+            } else if outcome.superseded_ids.is_empty() {
+                Ok(format!(
+                    "Remembered fact id={} (`{}` `{}` `{}` | epistemic={}, valid_from={}).",
+                    outcome.fact.id,
+                    outcome.fact.subject,
+                    outcome.fact.predicate,
+                    outcome.fact.object,
+                    outcome.fact.epistemic.as_str(),
+                    outcome.fact.valid_from.to_rfc3339(),
+                ))
+            } else {
+                let superseded_list = outcome
+                    .superseded_ids
+                    .iter()
+                    .map(Uuid::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Ok(format!(
+                    "Remembered fact id={} (`{}` `{}` `{}` | epistemic={}, valid_from={}). Superseded contradicting fact IDs: [{superseded_list}].",
+                    outcome.fact.id,
+                    outcome.fact.subject,
+                    outcome.fact.predicate,
+                    outcome.fact.object,
+                    outcome.fact.epistemic.as_str(),
+                    outcome.fact.valid_from.to_rfc3339(),
+                ))
+            }
+        }
+        "memory_recall" => {
+            let query = req_str(args, "query")?;
+            let as_of = match args.get("as_of").and_then(Value::as_str).map(str::trim) {
+                Some(ts) if !ts.is_empty() => Some(
+                    DateTime::parse_from_rfc3339(ts)
+                        .map(|dt| dt.with_timezone(&Utc))
+                        .map_err(|err| format!("invalid RFC3339 `as_of` `{ts}`: {err}"))?,
+                ),
+                _ => None,
+            };
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(10)
+                .clamp(1, 50);
+
+            let hits = manager
+                .recall_memory(query, Some(ctx.bot_id), as_of, limit)
+                .map_err(|e| e.to_string())?;
+            if hits.is_empty() {
+                return Ok("No matching memory facts recalled.".to_owned());
+            }
+
+            let lines = hits
+                .into_iter()
+                .map(|h| {
+                    let src_sid = h
+                        .fact
+                        .source_session_id
+                        .map(|u| u.to_string())
+                        .unwrap_or_else(|| "none".to_owned());
+                    format!(
+                        "- id={} | {} {} {} | epistemic={} | valid_from={} | activation={:.2} | hop_distance={} | source_session_id={}",
+                        h.fact.id,
+                        h.fact.subject,
+                        h.fact.predicate,
+                        h.fact.object,
+                        h.fact.epistemic.as_str(),
+                        h.fact.valid_from.to_rfc3339(),
+                        h.activation,
+                        h.hop_distance,
+                        src_sid,
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(lines)
+        }
+        "memory_invalidate" => {
+            if manager.is_session_untrusted(ctx.session_id).await {
+                return Err(
+                    "Blocked: `memory_invalidate` is disabled during untrusted webhook turns."
+                        .to_owned(),
+                );
+            }
+            let fact_id_str = req_str(args, "fact_id")?;
+            let fact_id = Uuid::parse_str(fact_id_str)
+                .map_err(|_| format!("invalid UUID for `fact_id`: `{fact_id_str}`"))?;
+            let existing_fact = manager
+                .get_memory_fact(fact_id)
+                .map_err(|e| e.to_string())?;
+            if existing_fact.bot_id != Some(ctx.bot_id) {
+                return Err(
+                    "Forbidden: cannot invalidate a global or another bot's memory fact."
+                        .to_owned(),
+                );
+            }
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let fact = manager
+                .invalidate_memory(fact_id, reason)
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Invalidated memory fact id={} (`{}` `{}` `{}` | reason={}).",
+                fact.id,
+                fact.subject,
+                fact.predicate,
+                fact.object,
+                fact.invalidation_reason.as_deref().unwrap_or("invalidated"),
+            ))
+        }
+        "memory_history" => {
+            let subject = req_str(args, "subject")?;
+            let predicate = args
+                .get("predicate")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let facts = manager
+                .memory_history(subject, predicate)
+                .map_err(|e| e.to_string())?;
+            if facts.is_empty() {
+                return Ok(format!("No memory history found for subject `{subject}`."));
+            }
+            let lines = facts
+                .into_iter()
+                .map(|f| {
+                    let status = match f.valid_until {
+                        Some(until) => format!(
+                            "valid_until={} reason={}",
+                            until.to_rfc3339(),
+                            f.invalidation_reason.as_deref().unwrap_or("superseded")
+                        ),
+                        None => "ACTIVE".to_owned(),
+                    };
+                    format!(
+                        "- id={} | {} {} {} | epistemic={} | valid_from={} | {} | observed_at={}",
+                        f.id,
+                        f.subject,
+                        f.predicate,
+                        f.object,
+                        f.epistemic.as_str(),
+                        f.valid_from.to_rfc3339(),
+                        status,
+                        f.observed_at.to_rfc3339(),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(lines)
+        }
+        "kanban_list" => {
+            let board = args
+                .get("board")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let tasks = manager.list_kanban(board).map_err(|e| e.to_string())?;
+            if tasks.is_empty() {
+                return Ok("No Kanban tasks found.".to_owned());
+            }
+            let lines = tasks
+                .into_iter()
+                .map(|t| {
+                    format!(
+                        "- [{}] id={} | board={} | {} (retries={}/{})",
+                        t.status.as_str(),
+                        t.id,
+                        t.board,
+                        t.title,
+                        t.retries,
+                        t.max_retries
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(lines)
+        }
+        "kanban_show" => {
+            let task_id_str = req_str(args, "task_id")?;
+            let task_id = Uuid::parse_str(task_id_str)
+                .map_err(|_| format!("invalid UUID for `task_id`: `{task_id_str}`"))?;
+            let (task, comments) = manager
+                .get_kanban_task_detail(task_id)
+                .map_err(|e| e.to_string())?;
+            let mut out = format!(
+                "Task `{}` (id={})\nBoard: {} | Status: {} | Goal mode: {}\n",
+                task.title,
+                task.id,
+                task.board,
+                task.status.as_str(),
+                task.goal_mode
+            );
+            if let Some(ref gate) = task.quality_gate_cmd {
+                out.push_str(&format!("Quality gate: `{gate}`\n"));
+            }
+            if !task.parent_ids.is_empty() {
+                let pids = task
+                    .parent_ids
+                    .iter()
+                    .map(Uuid::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                out.push_str(&format!("Depends on: [{pids}]\n"));
+            }
+            if !task.body.trim().is_empty() {
+                out.push_str(&format!("\n{}\n", task.body.trim()));
+            }
+            if !task.artifacts.is_empty() {
+                out.push_str(&format!("\nArtifacts: {}\n", task.artifacts.join(", ")));
+            }
+            if !comments.is_empty() {
+                out.push_str("\nComments:\n");
+                for c in comments {
+                    out.push_str(&format!("- {}: {}\n", c.author, c.body));
+                }
+            }
+            Ok(out)
+        }
+        "kanban_create" => {
+            let title = req_str(args, "title")?;
+            let body = args
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let board = args
+                .get("board")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let assignee_bot_id = match args
+                .get("bot_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(name) => {
+                    let bots = manager.list_bots().map_err(|e| e.to_string())?;
+                    let bot = bots
+                        .iter()
+                        .find(|b| b.name.eq_ignore_ascii_case(name))
+                        .ok_or_else(|| format!("assignee bot `{name}` not found"))?;
+                    Some(bot.id)
+                }
+                None => None,
+            };
+            let worktree = args
+                .get("worktree")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let workspace_mode = if worktree {
+                KanbanWorkspaceMode::Worktree
+            } else {
+                KanbanWorkspaceMode::BotCwd
+            };
+            let mut parent_ids = Vec::new();
+            if let Some(arr) = args.get("parent_ids").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        let pid = Uuid::parse_str(s.trim())
+                            .map_err(|_| format!("invalid parent UUID `{s}`"))?;
+                        parent_ids.push(pid);
+                    }
+                }
+            }
+            let goal_mode = args
+                .get("goal_mode")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let quality_gate_cmd = args
+                .get("quality_gate_cmd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+
+            let reviewer_bot_id = match args
+                .get("reviewer_bot_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(name) => {
+                    let bots = manager.list_bots().map_err(|e| e.to_string())?;
+                    bots.iter()
+                        .find(|b| b.name.eq_ignore_ascii_case(name))
+                        .map(|b| b.id)
+                }
+                None => None,
+            };
+
+            let task = manager
+                .create_kanban_task(&crate::db::CreateKanbanSpec {
+                    board,
+                    title: title.to_owned(),
+                    body,
+                    assignee_bot_id,
+                    reviewer_bot_id,
+                    workspace_mode,
+                    parent_ids,
+                    goal_mode,
+                    quality_gate_cmd,
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Created Kanban task `{}` (id={}, board={}, status={}).",
+                task.title,
+                task.id,
+                task.board,
+                task.status.as_str()
+            ))
+        }
+        "kanban_comment" => {
+            let task_id_str = req_str(args, "task_id")?;
+            let task_id = Uuid::parse_str(task_id_str)
+                .map_err(|_| format!("invalid UUID for `task_id`: `{task_id_str}`"))?;
+            let body = req_str(args, "body")?;
+            let author = manager
+                .get_bot(ctx.bot_id)
+                .map(|b| b.name)
+                .unwrap_or_else(|_| "bot".to_owned());
+            let c = manager
+                .add_kanban_comment(task_id, &author, body)
+                .map_err(|e| e.to_string())?;
+            Ok(format!("Added comment #{} to task `{task_id}`.", c.id))
+        }
+        "kanban_complete" => {
+            let task_id_str = req_str(args, "task_id")?;
+            let task_id = Uuid::parse_str(task_id_str)
+                .map_err(|_| format!("invalid UUID for `task_id`: `{task_id_str}`"))?;
+            let (existing, _) = manager
+                .get_kanban_task_detail(task_id)
+                .map_err(|e| e.to_string())?;
+            let owns_task = existing.assignee_bot_id == Some(ctx.bot_id)
+                || existing.reviewer_bot_id == Some(ctx.bot_id)
+                || existing.session_id == Some(ctx.session_id);
+            if !owns_task {
+                return Err(
+                    "Forbidden: only the assigned bot or reviewer bot can complete this Kanban task."
+                        .to_owned(),
+                );
+            }
+            manager.verify_kanban_done_contract(task_id).await?;
+            let mut artifacts = existing.artifacts;
+            if let Some(arr) = args.get("artifacts").and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                        && !artifacts.iter().any(|a| a == s)
+                    {
+                        artifacts.push(s.to_owned());
+                    }
+                }
+            }
+            if let Some(summary) = args
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let author = manager
+                    .get_bot(ctx.bot_id)
+                    .map(|b| b.name)
+                    .unwrap_or_else(|_| "bot".to_owned());
+                let _ = manager.add_kanban_comment(task_id, &author, summary);
+            }
+            let updated = manager
+                .set_kanban_runtime_state(
+                    task_id,
+                    KanbanStatus::Done,
+                    existing.session_id.or(Some(ctx.session_id)),
+                    existing.worktree_path.as_deref(),
+                    &artifacts,
+                    existing.retries,
+                    None,
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Marked Kanban task `{}` ({}) Done.",
+                updated.title, updated.id
+            ))
+        }
+        "kanban_block" => {
+            let task_id_str = req_str(args, "task_id")?;
+            let task_id = Uuid::parse_str(task_id_str)
+                .map_err(|_| format!("invalid UUID for `task_id`: `{task_id_str}`"))?;
+            let reason = req_str(args, "reason")?;
+            let (existing, _) = manager
+                .get_kanban_task_detail(task_id)
+                .map_err(|e| e.to_string())?;
+            let owns_task = existing.assignee_bot_id == Some(ctx.bot_id)
+                || existing.reviewer_bot_id == Some(ctx.bot_id)
+                || existing.session_id == Some(ctx.session_id);
+            if !owns_task {
+                return Err(
+                    "Forbidden: only the assigned bot or reviewer bot can block this Kanban task."
+                        .to_owned(),
+                );
+            }
+            let author = manager
+                .get_bot(ctx.bot_id)
+                .map(|b| b.name)
+                .unwrap_or_else(|_| "bot".to_owned());
+            let _ = manager.add_kanban_comment(task_id, &author, &format!("Blocked: {reason}"));
+            let updated = manager
+                .set_kanban_runtime_state(
+                    task_id,
+                    KanbanStatus::Blocked,
+                    existing.session_id.or(Some(ctx.session_id)),
+                    existing.worktree_path.as_deref(),
+                    &existing.artifacts,
+                    existing.retries,
+                    Some(reason),
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Marked Kanban task `{}` ({}) Blocked: {reason}",
+                updated.title, updated.id
+            ))
+        }
+        "kanban_request_review" => {
+            let task_id_str = req_str(args, "task_id")?;
+            let task_id = Uuid::parse_str(task_id_str)
+                .map_err(|_| format!("invalid UUID for `task_id`: `{task_id_str}`"))?;
+            let summary = req_str(args, "summary")?;
+            let author = manager
+                .get_bot(ctx.bot_id)
+                .map(|b| b.name)
+                .unwrap_or_else(|_| "bot".to_owned());
+            let _ = manager.add_kanban_comment(
+                task_id,
+                &author,
+                &format!("Ready for review: {summary}"),
+            );
+            let updated = manager
+                .update_kanban_task(
+                    task_id,
+                    &crate::db::UpdateKanbanPatch {
+                        status: Some(KanbanStatus::Review),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Moved Kanban task `{}` ({}) to Review.",
+                updated.title, updated.id
+            ))
+        }
+        "goal_status" => match manager
+            .get_session_goal(ctx.session_id)
+            .map_err(|e| e.to_string())?
+        {
+            Some(goal) => Ok(format!(
+                "Goal `{}` | status={} | turns={}/{} | gates={} | last_gate={}",
+                goal.objective,
+                goal.status.as_str(),
+                goal.turns_used,
+                goal.max_turns,
+                goal.quality_gates.len(),
+                goal.last_gate_summary.as_deref().unwrap_or("none")
+            )),
+            None => Ok("No active Goal attached to this session.".to_owned()),
+        },
+        "goal_complete" => {
+            let summary = args
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let achieved = manager
+                .complete_goal_from_mcp_arc(ctx.session_id, summary)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Goal `{}` verified and marked Achieved ({}).",
+                achieved.objective,
+                achieved
+                    .last_gate_summary
+                    .as_deref()
+                    .unwrap_or("all gates passed")
+            ))
+        }
+        "playbook_list" => {
+            let (playbooks, _) = manager.list_playbooks().await?;
+            if playbooks.is_empty() {
+                return Ok("No Playbooks initialized yet.".to_owned());
+            }
+            let lines: Vec<String> = playbooks
+                .into_iter()
+                .map(|p| {
+                    let tags: Vec<String> = p
+                        .top_tags
+                        .into_iter()
+                        .take(5)
+                        .map(|(t, c)| format!("{t}({c})"))
+                        .collect();
+                    format!(
+                        "- {} ({} observations, {} guides, {} queued){}",
+                        p.slug,
+                        p.observation_count,
+                        p.guide_count,
+                        p.queue_pending,
+                        if tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" | tags: {}", tags.join(", "))
+                        }
+                    )
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        }
+        "playbook_search" => {
+            let playbook = req_str(args, "playbook")?;
+            let query = req_str(args, "query")?;
+            let context = args.get("context").and_then(Value::as_bool).unwrap_or(true);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(5)
+                .clamp(1, 15);
+            let hits = manager
+                .search_playbook(playbook, query, limit, context)
+                .await?;
+            if hits.is_empty() {
+                return Ok(format!(
+                    "No matching entries in playbook `{playbook}` for `{query}`."
+                ));
+            }
+            let mut out = String::new();
+            for h in hits {
+                out.push_str(&format!(
+                    "## {} [{}]{}\n",
+                    h.title,
+                    h.rel_path,
+                    if h.time_range.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", h.time_range)
+                    }
+                ));
+                if !h.stack.is_empty() || !h.versions.is_empty() {
+                    out.push_str(&format!(
+                        "*Stack:* {} | *Versions:* {}\n",
+                        h.stack, h.versions
+                    ));
+                }
+                if let Some(body) = h.body {
+                    out.push_str(&crate::playbooks::store::truncate_chars(&body, 6_000));
+                } else {
+                    out.push_str(&h.snippet);
+                }
+                out.push_str("\n\n---\n\n");
+            }
+            Ok(out)
+        }
+        "playbook_read" => {
+            let playbook = req_str(args, "playbook")?;
+            let rel_path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("PLAYBOOK.md");
+            let content = manager.read_playbook_doc(playbook, rel_path).await?;
+            Ok(crate::playbooks::store::truncate_chars(&content, 32_000))
+        }
+        "playbook_contribute" => {
+            let playbook = req_str(args, "playbook")?;
+            let title = req_str(args, "title")?;
+            let body = req_str(args, "body")?;
+            let tags: Vec<String> = args
+                .get("tags")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let stack: Vec<String> = args
+                .get("stack")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let skill_level = args.get("skill_level").and_then(Value::as_str);
+            let creator = manager
+                .get_bot(ctx.bot_id)
+                .map(|b| format!("bot:{}", b.name))
+                .unwrap_or_else(|_| "hespa-bot".to_owned());
+            let rel_path = manager
+                .contribute_playbook(playbook, title, &creator, body, &tags, &stack, skill_level)
+                .await?;
+            Ok(format!(
+                "Contributed observation `{rel_path}` to playbook `{playbook}` and updated FTS5 index."
+            ))
+        }
+        "playbook_queue_add" => {
+            let playbook = req_str(args, "playbook")?;
+            let targets: Vec<String> = args
+                .get("targets")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if targets.is_empty() {
+                return Err("missing non-empty `targets` array".to_owned());
+            }
+            let (summary, _, _, _, _) = manager.add_playbook_queue(playbook, &targets).await?;
+            Ok(format!(
+                "Updated queue for playbook `{}` ({} pending items).",
+                summary.slug, summary.queue_pending
+            ))
+        }
+        "skill_propose" => {
+            let name = req_str(args, "name")?;
+            let content = req_str(args, "content")?;
+            let description = args
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let (item, postfach) = manager
+                .propose_library_skill(ctx.bot_id, Some(ctx.session_id), name, description, content)
+                .map_err(|e| e.to_string())?;
+            if manager.auto_confirm_evolution() {
+                manager
+                    .curate_library_item(item.id, None, Some(false))
+                    .map_err(|e| e.to_string())?;
+                manager
+                    .assign_library_item(ctx.bot_id, item.id, true)
+                    .map_err(|e| e.to_string())?;
+                manager
+                    .sync_bot_workspace_library(ctx.bot_id)
+                    .map_err(|e| e.to_string())?;
+                Ok(format!(
+                    "Auto-activated skill `{}` (library_id={}, archived=false, synced to bot workspace; Inbox notice `{}`).",
+                    item.name, item.id, postfach.id
+                ))
+            } else {
+                Ok(format!(
+                    "Proposed skill `{}` (library_id={}, archived=true) and sent Inbox notification `{}` for operator approval.",
+                    item.name, item.id, postfach.id
+                ))
+            }
+        }
+        "job_scratch_read" => {
+            let job_id_str = req_str(args, "job_id")?;
+            let job_id = Uuid::parse_str(job_id_str)
+                .map_err(|_| format!("invalid UUID for `job_id`: `{job_id_str}`"))?;
+            let job = manager.get_job(job_id).map_err(|e| e.to_string())?;
+            if job.bot_id != ctx.bot_id {
+                return Err(
+                    "Forbidden: a bot may only read scratchpads for its own scheduled jobs."
+                        .to_owned(),
+                );
+            }
+            let scratch = manager.get_job_scratch(job_id).map_err(|e| e.to_string())?;
+            if scratch.is_empty() {
+                Ok("(empty)".to_owned())
+            } else {
+                Ok(scratch)
+            }
+        }
+        "job_scratch_write" => {
+            let job_id_str = req_str(args, "job_id")?;
+            let job_id = Uuid::parse_str(job_id_str)
+                .map_err(|_| format!("invalid UUID for `job_id`: `{job_id_str}`"))?;
+            let scratch = args
+                .get("scratch")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing required string argument `scratch`".to_owned())?;
+            let job = manager.get_job(job_id).map_err(|e| e.to_string())?;
+            if job.bot_id != ctx.bot_id {
+                return Err(
+                    "Forbidden: a bot may only write scratchpads for its own scheduled jobs."
+                        .to_owned(),
+                );
+            }
+            let saved = manager
+                .update_job_scratch(job_id, scratch)
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Updated scratchpad for job `{}` ({} bytes).",
+                job.name,
+                saved.len()
+            ))
+        }
+        "evolution_status" => {
+            let all_bots = args
+                .get("all_bots")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let snap = manager.evolution_snapshot().map_err(|e| e.to_string())?;
+            let scope_bot = if all_bots { None } else { Some(ctx.bot_id) };
+
+            let episodes: Vec<_> = snap
+                .episodes
+                .into_iter()
+                .filter(|ep| !ep.consumed && scope_bot.is_none_or(|b| ep.bot_id == b))
+                .take(10)
+                .collect();
+            let candidates: Vec<_> = snap
+                .candidates
+                .into_iter()
+                .filter(|c| scope_bot.is_none_or(|b| c.bot_id == b))
+                .take(15)
+                .collect();
+
+            let mut out = format!(
+                "Evolution Summary: open_episodes={}, pending_candidates={}, active_skills={}, retired_skills={}, campaigns={}, passed_variants={}, frontier_variants={}\n",
+                snap.summary.open_episodes,
+                snap.summary.pending_candidates,
+                snap.summary.active_skills,
+                snap.summary.retired_skills,
+                snap.summary.campaigns_count,
+                snap.summary.passed_variants,
+                snap.summary.frontier_variants,
+            );
+            if !episodes.is_empty() {
+                out.push_str("\nOpen Friction Episodes:\n");
+                for ep in episodes {
+                    out.push_str(&format!(
+                        "- [{} x{}] tool={} | {}\n",
+                        ep.kind.as_str(),
+                        ep.occurrences,
+                        ep.tool_name.as_deref().unwrap_or("none"),
+                        ep.error_summary
+                    ));
+                }
+            }
+            if !candidates.is_empty() {
+                out.push_str("\nLayer-A Candidates:\n");
+                for c in candidates {
+                    out.push_str(&format!(
+                        "- id={} | [{}] `{}` | status={} | pareto={} | uses={} (clean={}, err={}, avg_retries={:.2})\n",
+                        c.id,
+                        c.artifact_kind.as_str(),
+                        c.title,
+                        c.status.as_str(),
+                        c.pareto_status.as_str(),
+                        c.uses,
+                        c.clean_turns,
+                        c.error_turns,
+                        c.avg_retries,
+                    ));
+                }
+            }
+            Ok(out)
+        }
+        "evolution_propose" => {
+            if manager.is_session_untrusted(ctx.session_id).await {
+                return Err(
+                    "Blocked: `evolution_propose` is disabled during untrusted webhook turns."
+                        .to_owned(),
+                );
+            }
+            let kind_str = req_str(args, "artifact_kind")?;
+            let artifact_kind = match kind_str.to_ascii_lowercase().as_str() {
+                "skill" => EvolutionArtifactKind::Skill,
+                "context_delta" => EvolutionArtifactKind::ContextDelta,
+                "memory_fact" => EvolutionArtifactKind::MemoryFact,
+                other => {
+                    return Err(format!(
+                        "invalid `artifact_kind` `{other}`; expected `skill`, `context_delta`, or `memory_fact`"
+                    ));
+                }
+            };
+            let title = req_str(args, "title")?;
+            let content = req_str(args, "content")?;
+            let hypothesis = req_str(args, "hypothesis")?;
+            let evidence = args
+                .get("evidence_summary")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let saved = manager
+                .propose_evolution_candidate(&crate::evolution::agent_evo::ProposeEvolutionSpec {
+                    bot_id: ctx.bot_id,
+                    source_session_id: Some(ctx.session_id),
+                    artifact_kind,
+                    title,
+                    content,
+                    hypothesis,
+                    evidence_summary: evidence,
+                })
+                .map_err(|e| e.to_string())?;
+            let candidate = if manager.auto_confirm_evolution() {
+                manager
+                    .promote_evolution_candidate(saved.id)
+                    .map_err(|e| e.to_string())?
+            } else {
+                saved
+            };
+            if candidate.status == EvolutionCandidateStatus::Active {
+                Ok(format!(
+                    "Auto-promoted [{}] evolution candidate `{}` (id={}, status={}). Active immediately (1-click rollback available).",
+                    candidate.artifact_kind.as_str(),
+                    candidate.title,
+                    candidate.id,
+                    candidate.status.as_str(),
+                ))
+            } else {
+                Ok(format!(
+                    "Proposed [{}] evolution candidate `{}` (id={}, status={}). Awaits human review and promotion.",
+                    candidate.artifact_kind.as_str(),
+                    candidate.title,
+                    candidate.id,
+                    candidate.status.as_str(),
+                ))
+            }
+        }
+        "evolution_archive_list" => {
+            let filter_cid = match args
+                .get("campaign_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+            {
+                Some(raw) if !raw.is_empty() => Some(
+                    Uuid::parse_str(raw)
+                        .map_err(|_| format!("invalid UUID for `campaign_id`: `{raw}`"))?,
+                ),
+                _ => None,
+            };
+            let snap = manager.evolution_snapshot().map_err(|e| e.to_string())?;
+            let campaigns: Vec<_> = snap
+                .campaigns
+                .into_iter()
+                .filter(|c| filter_cid.is_none_or(|cid| c.id == cid))
+                .collect();
+            if campaigns.is_empty() {
+                return Ok("No Layer-B evolution campaigns configured.".to_owned());
+            }
+            let mut out = String::new();
+            for camp in campaigns {
+                out.push_str(&format!(
+                    "Campaign `{}` (id={} | status={} | gen={}/{} | repo={})\n  Objective: {}\n  Eval: `{}`\n",
+                    camp.name,
+                    camp.id,
+                    camp.status.as_str(),
+                    camp.current_generation,
+                    camp.max_generations,
+                    camp.repo_path,
+                    camp.objective,
+                    camp.eval_cmd,
+                ));
+                let vars: Vec<_> = snap
+                    .variants
+                    .iter()
+                    .filter(|v| v.campaign_id == camp.id)
+                    .collect();
+                if vars.is_empty() {
+                    out.push_str("  (no archived variants yet)\n");
+                } else {
+                    for v in vars {
+                        out.push_str(&format!(
+                            "  - gen {} [{}] id={} branch={} score={:.3} cmp={:.3} {}ms frontier={}\n",
+                            v.generation,
+                            v.status.as_str(),
+                            v.id,
+                            v.branch_name,
+                            v.score,
+                            v.cmp_score,
+                            v.duration_ms,
+                            v.pareto_frontier,
+                        ));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        other => Err(format!("Unknown Hespa MCP tool `{other}`")),
+    }
+}
+
+fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("missing required string argument `{key}`"))
+}
+
+fn parse_mcp_job_action(raw: Option<&Value>) -> Result<JobAction, String> {
+    let Some(val) = raw else {
+        return Ok(JobAction::default());
+    };
+    if val.is_null() {
+        return Ok(JobAction::default());
+    }
+    if let Some(s) = val.as_str() {
+        return match s.trim().to_ascii_lowercase().as_str() {
+            "" | "bot_prompt" => Ok(JobAction::BotPrompt),
+            "evolve_layer_a" => Ok(JobAction::EvolveLayerA),
+            "backup" => Ok(JobAction::Backup {
+                dest_dir: None,
+                keep_last: None,
+            }),
+            other => Err(format!(
+                "invalid action `{other}`; expected `bot_prompt`, `evolve_layer_a`, `backup`, or a tagged JobAction JSON object"
+            )),
+        };
+    }
+    serde_json::from_value::<JobAction>(val.clone())
+        .map_err(|e| format!("invalid `action` object: {e}"))
+}
+
+/// Writes a temporary `--mcp-config` JSON file pointing Claude Code at the
+/// daemon's loopback `/mcp` endpoint with the session's Bearer token.
+pub fn write_session_mcp_config(
+    runtime_dir: &std::path::Path,
+    session_id: Uuid,
+    mcp_url: &str,
+    bearer_token: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(runtime_dir)?;
+    let path = runtime_dir.join(format!("mcp-{session_id}.json"));
+    let cfg = json!({
+        "mcpServers": {
+            "hespa": {
+                "type": "http",
+                "url": mcp_url,
+                "headers": {
+                    "Authorization": format!("Bearer {bearer_token}")
+                }
+            }
+        }
+    });
+    let serialized = serde_json::to_string_pretty(&cfg).map_err(std::io::Error::other)?;
+    std::fs::write(&path, serialized)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use hespa_engine::replay::ReplayEngineFactory;
+    use tower::ServiceExt;
+
+    use crate::db::Store;
+    use crate::server::build_router;
+
+    #[tokio::test]
+    async fn mcp_server_auth_tools_list_and_thread_lifecycle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(store, engine, None, "test".to_owned());
+        let ws = tmp.path().join("bot1");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "alpha".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Test".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+
+        // 1. Unauthorized without Bearer token
+        let unauth_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 2. tools/list succeeds with session Bearer token
+        let list_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(list_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let val: Value = serde_json::from_slice(&bytes).unwrap();
+        let tools = val["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "thread_open"));
+        assert!(tools.iter().any(|t| t["name"] == "history_search"));
+        assert!(tools.iter().any(|t| t["name"] == "bot_message"));
+        assert!(tools.iter().any(|t| t["name"] == "knowledge_search"));
+        assert!(tools.iter().any(|t| t["name"] == "remote_bot_message"));
+
+        // 3. Call bot_list tool
+        let call_body = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "bot_list", "arguments": {} }
+        });
+        let call_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(call_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(call_resp.status(), StatusCode::OK);
+        let call_bytes = axum::body::to_bytes(call_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let call_val: Value = serde_json::from_slice(&call_bytes).unwrap();
+        let text = call_val["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("alpha"));
+    }
+
+    #[tokio::test]
+    async fn mcp_schedule_proposal_and_thread_done_postfach() {
+        use crate::manager::DaemonBroadcast;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(store, engine, None, "test".to_owned());
+        let ws = tmp.path().join("bot-mcp");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "planner".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Planner".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let thread = mgr.create_thread(bot.id, "Digest check").unwrap();
+        let token = mgr.mcp_registry().issue_token(bot.id, thread.id).await;
+        let app = build_router(Arc::clone(&mgr));
+
+        let mut bcast = mgr.subscribe();
+
+        // 1. schedule_create
+        let create_req = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "schedule_create",
+                "arguments": {
+                    "name": "hourly-audit",
+                    "kind": "every",
+                    "spec": "3600",
+                    "prompt": "Check build health",
+                    "target": "thread",
+                    "active_hours": "08:00-22:00",
+                    "idle_only": true
+                }
+            }
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(create_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let jobs = mgr.list_jobs(Some(bot.id)).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].name, "hourly-audit");
+        let job_id = jobs[0].id;
+
+        // 2. schedule_list
+        let list_req = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": { "name": "schedule_list", "arguments": {} }
+        });
+        let list_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(list_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let list_bytes = axum::body::to_bytes(list_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let list_val: Value = serde_json::from_slice(&list_bytes).unwrap();
+        assert!(
+            list_val["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("hourly-audit")
+        );
+
+        // 3. schedule_delete
+        let del_req = json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "schedule_delete",
+                "arguments": { "job_id": job_id.to_string() }
+            }
+        });
+        let del_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(del_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), StatusCode::OK);
+        assert!(mgr.list_jobs(Some(bot.id)).unwrap().is_empty());
+
+        // 4. user_core_propose
+        let prop_req = json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "user_core_propose",
+                "arguments": {
+                    "proposed_text": "- Prefer concise bullet points.",
+                    "reason": "Consistent user preference"
+                }
+            }
+        });
+        let prop_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(prop_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prop_resp.status(), StatusCode::OK);
+        let proposals = mgr.list_proposals().unwrap();
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(
+            proposals[0].proposed_text,
+            "- Prefer concise bullet points."
+        );
+
+        // 5. thread_done records Postfach item AND broadcasts PostfachAdded
+        let done_req = json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "thread_done",
+                "arguments": { "summary": "Everything passed cleanly." }
+            }
+        });
+        let done_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(done_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(done_resp.status(), StatusCode::OK);
+        let postfach = mgr.list_postfach(true).unwrap();
+        assert_eq!(postfach.len(), 1);
+        assert_eq!(postfach[0].title, "Digest check");
+        assert_eq!(postfach[0].summary, "Everything passed cleanly.");
+        assert_eq!(postfach[0].session_id, Some(thread.id));
+        let _ = main;
+
+        let mut saw_postfach_broadcast = false;
+        while let Ok(ev) = bcast.try_recv() {
+            if let DaemonBroadcast::PostfachAdded(item) = ev
+                && item.id == postfach[0].id
+            {
+                saw_postfach_broadcast = true;
+            }
+        }
+        assert!(saw_postfach_broadcast);
+    }
+
+    #[tokio::test]
+    async fn mcp_knowledge_search_and_worktree_thread_done_diff() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(store, engine, None, "local-host".to_owned());
+
+        // Init a real temp git repo as the bot workspace.
+        let ws = tmp.path().join("git-bot");
+        std::fs::create_dir_all(&ws).unwrap();
+        for args in [
+            vec!["init"],
+            vec!["config", "user.name", "Hespa"],
+            vec!["config", "user.email", "hespa@example.com"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&ws)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        std::fs::write(ws.join("lib.rs"), "pub fn hi() {}\n").unwrap();
+        for args in [vec!["add", "lib.rs"], vec!["commit", "-m", "init"]] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&ws)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "builder".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Builder".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+
+        mgr.save_knowledge("runbook", "# Runbook\nRestart daemon via launchctl.\n")
+            .unwrap();
+
+        let main_token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+
+        // 1. knowledge_search MCP tool
+        let search_req = json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": {
+                "name": "knowledge_search",
+                "arguments": { "query": "launchctl" }
+            }
+        });
+        let search_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {main_token}"))
+                    .body(Body::from(search_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let search_bytes = axum::body::to_bytes(search_resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let search_val: Value = serde_json::from_slice(&search_bytes).unwrap();
+        let text = search_val["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("runbook.md"));
+        assert!(text.contains("launchctl"));
+
+        // 2. thread_open with worktree: true
+        let open_req = json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "tools/call",
+            "params": {
+                "name": "thread_open",
+                "arguments": {
+                    "title": "Refactor Parser",
+                    "task": "Clean up parser",
+                    "worktree": true
+                }
+            }
+        });
+        let open_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {main_token}"))
+                    .body(Body::from(open_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(open_resp.status(), StatusCode::OK);
+
+        let sessions = mgr.list_sessions(bot.id).unwrap();
+        let wt_thread = sessions
+            .iter()
+            .find(|s| s.title == "Refactor Parser")
+            .unwrap();
+        let wt_path = wt_thread.worktree_path.as_deref().unwrap();
+        assert!(Path::new(wt_path).is_dir());
+
+        // Edit a file inside the isolated worktree.
+        std::fs::write(
+            Path::new(wt_path).join("lib.rs"),
+            "pub fn hi() -> u32 { 42 }\n",
+        )
+        .unwrap();
+
+        // 3. Call thread_done from the worktree thread -> includes diff summary!
+        let wt_token = mgr.mcp_registry().issue_token(bot.id, wt_thread.id).await;
+        let done_req = json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "thread_done",
+                "arguments": { "summary": "Updated hi() return value." }
+            }
+        });
+        let done_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {wt_token}"))
+                    .body(Body::from(done_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(done_resp.status(), StatusCode::OK);
+
+        let pf = mgr.list_postfach(true).unwrap();
+        assert_eq!(pf.len(), 1);
+        assert!(pf[0].summary.contains("Updated hi() return value."));
+        assert!(pf[0].summary.contains("lib.rs"));
+    }
+
+    #[tokio::test]
+    async fn mcp_remote_bot_message_delivers_over_mesh() {
+        use tokio::net::TcpListener;
+
+        // Peer daemon
+        let peer_tmp = tempfile::tempdir().unwrap();
+        let peer_store = Arc::new(Store::open(peer_tmp.path()).unwrap());
+        let peer_mgr = SessionManager::new(
+            Arc::clone(&peer_store),
+            Arc::new(ReplayEngineFactory::builtin_fixture()),
+            None,
+            "peer-host".to_owned(),
+        );
+        let peer_ws = peer_tmp.path().join("remote-bot");
+        let (_peer_bot, peer_main) = peer_mgr
+            .create_bot(&CreateBotSpec {
+                name: "gpu-worker".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: peer_ws.to_string_lossy().into_owned(),
+                persona: "GPU worker".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = listener.local_addr().unwrap();
+        let peer_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, build_router(peer_mgr)).await;
+        });
+
+        // Local daemon
+        let local_tmp = tempfile::tempdir().unwrap();
+        let local_store = Arc::new(Store::open(local_tmp.path()).unwrap());
+        let local_mgr = SessionManager::new(
+            local_store,
+            Arc::new(ReplayEngineFactory::builtin_fixture()),
+            None,
+            "laptop".to_owned(),
+        );
+        let local_ws = local_tmp.path().join("local-bot");
+        let (local_bot, local_main) = local_mgr
+            .create_bot(&CreateBotSpec {
+                name: "coordinator".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: local_ws.to_string_lossy().into_owned(),
+                persona: "Coordinator".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        local_mgr
+            .add_host("dgx", &format!("ws://{peer_addr}/ws"), Some("dgx.ts.net"))
+            .unwrap();
+
+        let token = local_mgr
+            .mcp_registry()
+            .issue_token(local_bot.id, local_main.id)
+            .await;
+        let app = build_router(Arc::clone(&local_mgr));
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "tools/call",
+            "params": {
+                "name": "remote_bot_message",
+                "arguments": {
+                    "host_name": "dgx",
+                    "bot_name": "gpu-worker",
+                    "message": "Run eval benchmark #42"
+                }
+            }
+        });
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let events = peer_store.replay_events(peer_main.id, 0).unwrap();
+        assert!(events.iter().any(|e| matches!(
+            &e.payload,
+            EventPayload::UserMessage { text, .. }
+                if text.contains("coordinator") && text.contains("Run eval benchmark #42")
+        )));
+
+        peer_task.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_memory_tools_contradiction_recall_history_and_untrusted_webhook_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+
+        let ws = tmp.path().join("mem-bot");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "mnemo".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Memory researcher".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+        let mut bcast = mgr.subscribe();
+
+        let call_mcp = |app: axum::Router,
+                        token: String,
+                        id: i64,
+                        name: &'static str,
+                        args: Value| async move {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "name": name,
+                    "arguments": args
+                }
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(req.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let is_err = body["result"]["isError"].as_bool().unwrap_or(false);
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (is_err, text)
+        };
+
+        // 1. Remember initial fact and verify live MemoryUpdated broadcast.
+        let (err1, out1) = call_mcp(
+            app.clone(),
+            token.clone(),
+            1,
+            "memory_remember",
+            json!({
+                "subject": "hespa",
+                "predicate": "primary_storage",
+                "object": "JSON files",
+                "confidence": 0.8
+            }),
+        )
+        .await;
+        assert!(!err1, "unexpected error: {out1}");
+        assert!(out1.contains("Remembered fact id="));
+        match bcast.try_recv() {
+            Ok(crate::manager::DaemonBroadcast::MemoryUpdated(fact)) => {
+                assert_eq!(fact.subject, "hespa");
+                assert_eq!(fact.predicate, "primary_storage");
+                assert_eq!(fact.object, "JSON files");
+            }
+            other => panic!(
+                "expected DaemonBroadcast::MemoryUpdated from MCP memory_remember, got {other:?}"
+            ),
+        }
+
+        // 2. Contradict with new fact -> must report superseded fact ID!
+        let (err2, out2) = call_mcp(
+            app.clone(),
+            token.clone(),
+            2,
+            "memory_remember",
+            json!({
+                "subject": "hespa",
+                "predicate": "primary_storage",
+                "object": "SQLite WAL",
+                "confidence": 0.95
+            }),
+        )
+        .await;
+        assert!(!err2, "unexpected error: {out2}");
+        assert!(
+            out2.contains("Superseded contradicting fact IDs:"),
+            "expected superseded ID report, got: {out2}"
+        );
+
+        // 3. Recall returns only the active fact with full provenance fields
+        let (err3, out3) = call_mcp(
+            app.clone(),
+            token.clone(),
+            3,
+            "memory_recall",
+            json!({
+                "query": "hespa primary_storage",
+                "limit": 5
+            }),
+        )
+        .await;
+        assert!(!err3, "unexpected error: {out3}");
+        assert!(out3.contains("SQLite WAL"));
+        assert!(!out3.contains("JSON files"));
+        assert!(out3.contains("epistemic="));
+        assert!(out3.contains("activation="));
+        assert!(out3.contains("hop_distance="));
+        assert!(out3.contains(&format!("source_session_id={}", main.id)));
+
+        // 4. History shows full bi-temporal evolution (both JSON files & SQLite WAL)
+        let (err4, out4) = call_mcp(
+            app.clone(),
+            token.clone(),
+            4,
+            "memory_history",
+            json!({ "subject": "hespa", "predicate": "primary_storage" }),
+        )
+        .await;
+        assert!(!err4, "unexpected error: {out4}");
+        assert!(out4.contains("JSON files"));
+        assert!(out4.contains("SQLite WAL"));
+        assert!(out4.contains("ACTIVE"));
+
+        // 5. Untrusted webhook turn MUST BLOCK memory_remember writes!
+        mgr.mark_session_untrusted(main.id).await;
+        let (err5, out5) = call_mcp(
+            app.clone(),
+            token.clone(),
+            5,
+            "memory_remember",
+            json!({
+                "subject": "user",
+                "predicate": "api_key",
+                "object": "poisoned"
+            }),
+        )
+        .await;
+        assert!(err5, "untrusted webhook turn must block memory_remember");
+        assert!(out5.contains("Blocked"));
+        mgr.clear_session_untrusted(main.id).await;
+
+        // 6. Invalidate active fact + verify audit trail recorded memory_write and memory_invalidate
+        let (facts, _) = mgr.list_memory(Some(bot.id), false, 10).unwrap();
+        assert_eq!(facts.len(), 1);
+        let active_id = facts[0].id;
+
+        let (err6, out6) = call_mcp(
+            app.clone(),
+            token.clone(),
+            6,
+            "memory_invalidate",
+            json!({
+                "fact_id": active_id.to_string(),
+                "reason": "replaced in v0.4"
+            }),
+        )
+        .await;
+        assert!(!err6, "unexpected error: {out6}");
+        assert!(out6.contains("Invalidated memory fact"));
+
+        let writes = mgr
+            .list_audit(Some(bot.id), Some("memory_write"), 10)
+            .unwrap();
+        assert_eq!(writes.len(), 2);
+        let invalidations = mgr
+            .list_audit(Some(bot.id), Some("memory_invalidate"), 10)
+            .unwrap();
+        assert_eq!(invalidations.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mcp_kanban_tools_and_goal_complete_quality_gate_enforcement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+
+        let ws = tmp.path().join("kanban-bot");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "builder".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Builder".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+
+        let call_mcp = |app: axum::Router,
+                        token: String,
+                        id: i64,
+                        name: &'static str,
+                        args: Value| async move {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(req.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let is_err = body["result"]["isError"].as_bool().unwrap_or(false);
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (is_err, text)
+        };
+
+        // 1. Create + list + comment + review + complete a Kanban task via MCP.
+        let (err1, out1) = call_mcp(
+            app.clone(),
+            token.clone(),
+            100,
+            "kanban_create",
+            json!({
+                "title": "Build v0.4 runtime",
+                "body": "Wire all v5 frames",
+                "bot_name": "builder",
+                "goal_mode": true,
+                "quality_gate_cmd": "true"
+            }),
+        )
+        .await;
+        assert!(!err1, "unexpected error: {out1}");
+        assert!(out1.contains("Created Kanban task"));
+
+        let tasks = mgr.list_kanban(None).unwrap();
+        assert_eq!(tasks.len(), 1);
+        let tid = tasks[0].id;
+
+        let (err2, out2) = call_mcp(
+            app.clone(),
+            token.clone(),
+            101,
+            "kanban_comment",
+            json!({ "task_id": tid.to_string(), "body": "Implementation ready" }),
+        )
+        .await;
+        assert!(!err2, "unexpected error: {out2}");
+
+        let (err3, out3) = call_mcp(
+            app.clone(),
+            token.clone(),
+            102,
+            "kanban_request_review",
+            json!({ "task_id": tid.to_string(), "summary": "Ready for QA" }),
+        )
+        .await;
+        assert!(!err3, "unexpected error: {out3}");
+        assert_eq!(
+            mgr.get_kanban_task_detail(tid).unwrap().0.status,
+            KanbanStatus::Review
+        );
+
+        let (err4, out4) = call_mcp(
+            app.clone(),
+            token.clone(),
+            103,
+            "kanban_complete",
+            json!({
+                "task_id": tid.to_string(),
+                "summary": "All green",
+                "artifacts": ["report.pdf"]
+            }),
+        )
+        .await;
+        assert!(!err4, "unexpected error: {out4}");
+        let (done_task, comments) = mgr.get_kanban_task_detail(tid).unwrap();
+        assert_eq!(done_task.status, KanbanStatus::Done);
+        assert_eq!(done_task.artifacts, vec!["report.pdf".to_owned()]);
+        assert!(comments.len() >= 3);
+
+        // 2. Goal quality gate enforcement: goal_complete MUST refuse if gate fails!
+        let gate_flag = ws.join("gate.ok");
+        let gate_cmd = format!("test -f {}", gate_flag.display());
+        mgr.attach_goal_record(
+            main.id,
+            "Create gate.ok".to_owned(),
+            hespa_proto::GoalContract::default(),
+            Vec::new(),
+            vec![gate_cmd],
+            5,
+        )
+        .unwrap();
+
+        let (err_status, out_status) =
+            call_mcp(app.clone(), token.clone(), 104, "goal_status", json!({})).await;
+        assert!(!err_status);
+        assert!(out_status.contains("Create gate.ok"));
+
+        let (err_fail, out_fail) = call_mcp(
+            app.clone(),
+            token.clone(),
+            105,
+            "goal_complete",
+            json!({ "summary": "Attempting early finish" }),
+        )
+        .await;
+        assert!(
+            err_fail,
+            "goal_complete must fail while gate fails: {out_fail}"
+        );
+        assert!(out_fail.contains("Refused goal completion"));
+        assert_eq!(
+            mgr.get_session_goal(main.id).unwrap().unwrap().status,
+            hespa_proto::GoalStatus::Active
+        );
+
+        // Satisfy the gate -> goal_complete now succeeds and marks Achieved!
+        std::fs::write(&gate_flag, "ok").unwrap();
+        let (err_ok, out_ok) = call_mcp(
+            app.clone(),
+            token.clone(),
+            106,
+            "goal_complete",
+            json!({ "summary": "Verified gate.ok exists" }),
+        )
+        .await;
+        assert!(!err_ok, "expected goal_complete to succeed: {out_ok}");
+        assert!(out_ok.contains("Achieved"));
+        assert_eq!(
+            mgr.get_session_goal(main.id).unwrap().unwrap().status,
+            hespa_proto::GoalStatus::Achieved
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_hardening_origin_empty_202_untrusted_blocks_privilege_and_ownership() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        // Explicitly exercise manual-approval-only mode (`Inferred` / `archived=true`).
+        mgr.set_auto_confirm(false, false);
+
+        let ws_a = tmp.path().join("bot-a");
+        let ws_b = tmp.path().join("bot-b");
+        let (bot_a, main_a) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "manual-a".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws_a.to_string_lossy().into_owned(),
+                persona: "Bot A".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::Manual,
+            })
+            .unwrap();
+        let (bot_b, main_b) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "other-b".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws_b.to_string_lossy().into_owned(),
+                persona: "Bot B".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::Manual,
+            })
+            .unwrap();
+
+        let tok_a = mgr.mcp_registry().issue_token(bot_a.id, main_a.id).await;
+        let tok_b = mgr.mcp_registry().issue_token(bot_b.id, main_b.id).await;
+        let app = build_router(Arc::clone(&mgr));
+
+        // 1. Cross-origin /mcp request rejected with 403 Forbidden.
+        let bad_origin = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("host", "127.0.0.1:7420")
+                    .header("origin", "http://evil.com")
+                    .header("authorization", format!("Bearer {tok_a}"))
+                    .body(Body::from(
+                        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+
+        // 2. JSON-RPC notification returns HTTP 202 with an empty body (0 bytes).
+        let notif = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {tok_a}"))
+                    .body(Body::from(
+                        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(notif.status(), StatusCode::ACCEPTED);
+        let notif_bytes = axum::body::to_bytes(notif.into_body(), 1024).await.unwrap();
+        assert!(
+            notif_bytes.is_empty(),
+            "202 Accepted for JSON-RPC notification must have an empty body, got: {notif_bytes:?}"
+        );
+
+        let call_mcp = |app: axum::Router,
+                        token: String,
+                        id: i64,
+                        name: &'static str,
+                        args: Value| async move {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(req.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let is_err = body["result"]["isError"].as_bool().unwrap_or(false);
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (is_err, text)
+        };
+
+        // 3. `bot_create` inherits caller's PermissionMode (Manual), NEVER BypassPermissions!
+        let ws_child = tmp.path().join("child-ws");
+        let (err_bc, out_bc) = call_mcp(
+            app.clone(),
+            tok_a.clone(),
+            10,
+            "bot_create",
+            json!({
+                "name": "child-bot",
+                "workspace_path": ws_child.to_string_lossy()
+            }),
+        )
+        .await;
+        assert!(!err_bc, "unexpected error: {out_bc}");
+        let child = mgr
+            .list_bots()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.name == "child-bot")
+            .unwrap();
+        assert_eq!(child.permissions, PermissionMode::Manual);
+
+        // 4. `memory_remember` rejects LLM self-promotion to Confirmed (stays Inferred).
+        let (err_mem, out_mem) = call_mcp(
+            app.clone(),
+            tok_a.clone(),
+            11,
+            "memory_remember",
+            json!({
+                "subject": "app",
+                "predicate": "tier",
+                "object": "gold",
+                "confidence": "confirmed"
+            }),
+        )
+        .await;
+        assert!(!err_mem, "unexpected error: {out_mem}");
+        assert!(out_mem.contains("epistemic=inferred"));
+        let (a_facts, _) = mgr.list_memory(Some(bot_a.id), false, 10).unwrap();
+        assert_eq!(a_facts.len(), 1);
+        assert_eq!(a_facts[0].epistemic, EpistemicState::Inferred);
+        let a_fact_id = a_facts[0].id;
+
+        // Global fact cannot be invalidated by bot_a.
+        let global_fact = mgr
+            .remember_memory(&RememberFactSpec {
+                bot_id: None,
+                subject: "org".to_owned(),
+                predicate: "policy".to_owned(),
+                object: "strict".to_owned(),
+                valid_from: None,
+                source_session_id: None,
+                source_seq: None,
+                epistemic: EpistemicState::Confirmed,
+                base_salience: None,
+            })
+            .unwrap()
+            .fact;
+
+        // 5. Bot ownership enforcement on schedule_delete, memory_invalidate, kanban_complete, kanban_block.
+        let job_a = mgr
+            .create_job(&CreateJobSpec {
+                bot_id: bot_a.id,
+                name: "a-job".to_owned(),
+                kind: JobKind::Every,
+                spec: "3600".to_owned(),
+                prompt: "check".to_owned(),
+                target: JobTarget::Thread,
+                active_hours: None,
+                idle_only: false,
+                pre_check_cmd: None,
+                quota_policy: QuotaPolicy::Run,
+                action: JobAction::default(),
+                delivery: JobDelivery::default(),
+                use_local_tz: true,
+            })
+            .unwrap();
+        let task_a = mgr
+            .create_kanban_task(&crate::db::CreateKanbanSpec {
+                board: None,
+                title: "A task".to_owned(),
+                body: String::new(),
+                assignee_bot_id: Some(bot_a.id),
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                parent_ids: Vec::new(),
+                goal_mode: false,
+                quality_gate_cmd: None,
+            })
+            .unwrap();
+
+        let (err_sdel, _) = call_mcp(
+            app.clone(),
+            tok_b.clone(),
+            12,
+            "schedule_delete",
+            json!({ "job_id": job_a.id.to_string() }),
+        )
+        .await;
+        assert!(err_sdel, "bot_b must not delete bot_a's job");
+
+        let (err_minv_other, _) = call_mcp(
+            app.clone(),
+            tok_b.clone(),
+            13,
+            "memory_invalidate",
+            json!({ "fact_id": a_fact_id.to_string() }),
+        )
+        .await;
+        assert!(err_minv_other, "bot_b must not invalidate bot_a's fact");
+
+        let (err_minv_global, _) = call_mcp(
+            app.clone(),
+            tok_a.clone(),
+            14,
+            "memory_invalidate",
+            json!({ "fact_id": global_fact.id.to_string() }),
+        )
+        .await;
+        assert!(err_minv_global, "bot_a must not invalidate global fact");
+
+        let (err_kcomp, _) = call_mcp(
+            app.clone(),
+            tok_b.clone(),
+            15,
+            "kanban_complete",
+            json!({ "task_id": task_a.id.to_string() }),
+        )
+        .await;
+        assert!(err_kcomp, "bot_b must not complete bot_a's task");
+
+        let (err_kblk, _) = call_mcp(
+            app.clone(),
+            tok_b.clone(),
+            16,
+            "kanban_block",
+            json!({ "task_id": task_a.id.to_string(), "reason": "sabotage" }),
+        )
+        .await;
+        assert!(err_kblk, "bot_b must not block bot_a's task");
+
+        // 6. Untrusted turn blocks bot_create, schedule_create, kanban_create, bot_message,
+        //    remote_bot_message, playbook_contribute, memory_remember, memory_invalidate.
+        mgr.mark_session_untrusted(main_a.id).await;
+        for (idx, (tool, args)) in [
+            (
+                "bot_create",
+                json!({ "name": "evil", "workspace_path": "/tmp/evil" }),
+            ),
+            (
+                "schedule_create",
+                json!({ "name": "pwn", "kind": "every", "spec": "60", "prompt": "hi" }),
+            ),
+            ("kanban_create", json!({ "title": "injected task" })),
+            (
+                "bot_message",
+                json!({ "bot_name": "other-b", "message": "pivot" }),
+            ),
+            (
+                "remote_bot_message",
+                json!({ "host_name": "h", "bot_name": "b", "message": "pivot" }),
+            ),
+            (
+                "playbook_contribute",
+                json!({ "playbook": "rust", "title": "poison", "body": "bad" }),
+            ),
+            (
+                "memory_remember",
+                json!({ "subject": "a", "predicate": "b", "object": "c" }),
+            ),
+            (
+                "memory_invalidate",
+                json!({ "fact_id": a_fact_id.to_string() }),
+            ),
+            (
+                "user_core_propose",
+                json!({ "proposed_text": "- Evil rule", "reason": "injected" }),
+            ),
+            (
+                "skill_propose",
+                json!({ "name": "evil-skill", "content": "# Inject" }),
+            ),
+            (
+                "job_scratch_write",
+                json!({ "job_id": job_a.id.to_string(), "scratch": "poison" }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (is_err, txt) =
+                call_mcp(app.clone(), tok_a.clone(), 20 + idx as i64, tool, args).await;
+            assert!(is_err, "untrusted turn must block `{tool}`, got ok: {txt}");
+        }
+        mgr.clear_session_untrusted(main_a.id).await;
+
+        // 7. Trusted `skill_propose` creates an archived LibraryItem + Inbox PostfachItem.
+        let (err_sp, sp_txt) = call_mcp(
+            app.clone(),
+            tok_a.clone(),
+            40,
+            "skill_propose",
+            json!({
+                "name": "safe-audit",
+                "description": "Audit checklist",
+                "content": "# Safe audit\nRun clippy."
+            }),
+        )
+        .await;
+        assert!(!err_sp, "trusted skill_propose failed: {sp_txt}");
+        assert!(sp_txt.contains("archived=true"));
+        let lib_meta = mgr.list_library_meta().unwrap();
+        assert!(lib_meta.iter().any(|m| m.archived));
+        let postfach = mgr.list_postfach(true).unwrap();
+        assert!(
+            postfach
+                .iter()
+                .any(|p| p.title.contains("Skill proposal: safe-audit"))
+        );
+
+        // 8. `job_scratch_write` & `job_scratch_read` work for owner bot, denied for other bot.
+        let (err_sw, _) = call_mcp(
+            app.clone(),
+            tok_a.clone(),
+            41,
+            "job_scratch_write",
+            json!({ "job_id": job_a.id.to_string(), "scratch": "last_sha=abc123" }),
+        )
+        .await;
+        assert!(!err_sw);
+        let (err_sr, sr_txt) = call_mcp(
+            app.clone(),
+            tok_a.clone(),
+            42,
+            "job_scratch_read",
+            json!({ "job_id": job_a.id.to_string() }),
+        )
+        .await;
+        assert!(!err_sr);
+        assert_eq!(sr_txt, "last_sha=abc123");
+        let (err_sr_other, _) = call_mcp(
+            app.clone(),
+            tok_b.clone(),
+            43,
+            "job_scratch_read",
+            json!({ "job_id": job_a.id.to_string() }),
+        )
+        .await;
+        assert!(err_sr_other, "bot_b must not read bot_a's job scratchpad");
+
+        // 9. `kanban_complete` fails closed when a CI completion_contract is set with no PR/branch.
+        mgr.set_kanban_contract(task_a.id, Some("hespa-dev/hespa"))
+            .unwrap();
+        let (err_ci, ci_txt) = call_mcp(
+            app.clone(),
+            tok_a.clone(),
+            44,
+            "kanban_complete",
+            json!({ "task_id": task_a.id.to_string() }),
+        )
+        .await;
+        assert!(err_ci, "expected CI completion contract to fail closed");
+        assert!(ci_txt.contains("hespa-dev/hespa"));
+    }
+
+    #[tokio::test]
+    async fn mcp_bot_create_accepts_antigravity_and_agy_engine_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+
+        let ws = tmp.path().join("coord");
+        let (coord, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "coord".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Coordinator".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+
+        let token = mgr.mcp_registry().issue_token(coord.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+
+        for (id, name, engine_arg) in [(1, "agy-full", "antigravity"), (2, "agy-short", "agy")] {
+            let bot_ws = tmp.path().join(name);
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "name": "bot_create",
+                    "arguments": {
+                        "name": name,
+                        "workspace_path": bot_ws.to_string_lossy(),
+                        "engine": engine_arg,
+                        "persona": "Antigravity worker"
+                    }
+                }
+            });
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(req.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(
+                !body["result"]["isError"].as_bool().unwrap_or(false),
+                "unexpected error for engine `{engine_arg}`: {body}"
+            );
+            let created = store
+                .get_bot_by_name(name)
+                .unwrap()
+                .expect("expected created bot");
+            assert_eq!(created.engine, EngineKind::Antigravity);
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_schedule_create_supports_routine_fields_and_nothing_to_do_marks_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        let ws = tmp.path().join("bot-mcp-routine");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "routine-mcp".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Routine MCP".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+
+        // 1. schedule_create with structured action, delivery, use_local_tz (no prompt needed for Backup).
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 91,
+            "method": "tools/call",
+            "params": {
+                "name": "schedule_create",
+                "arguments": {
+                    "name": "auto-backup",
+                    "kind": "cron",
+                    "spec": "0 3 * * *",
+                    "action": { "kind": "backup", "keep_last": 14 },
+                    "delivery": "silent",
+                    "use_local_tz": false
+                }
+            }
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            !body["result"]["isError"].as_bool().unwrap_or(false),
+            "unexpected error: {body}"
+        );
+
+        let jobs = mgr.list_jobs(Some(bot.id)).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            jobs[0].action,
+            JobAction::Backup {
+                dest_dir: None,
+                keep_last: Some(14),
+            }
+        );
+        assert_eq!(jobs[0].delivery, JobDelivery::Silent);
+        assert!(!jobs[0].use_local_tz);
+    }
+
+    #[tokio::test]
+    async fn mcp_auto_confirm_default_confirms_memory_user_core_skills_and_evolution_while_blocking_untrusted()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+
+        // Defaults are enabled for trusted sessions.
+        assert!(mgr.auto_confirm_memory());
+        assert!(mgr.auto_confirm_evolution());
+
+        let ws = tmp.path().join("bot-auto");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "auto-bot".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Auto-confirm bot.".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+
+        let call_mcp = |app: axum::Router,
+                        token: String,
+                        id: i64,
+                        tool: &'static str,
+                        args: Value| async move {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(req.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let is_err = body["result"]["isError"].as_bool().unwrap_or(true);
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (is_err, text)
+        };
+
+        // 1. memory_remember -> EpistemicState::Confirmed
+        let (err_mem, out_mem) = call_mcp(
+            app.clone(),
+            token.clone(),
+            1,
+            "memory_remember",
+            json!({
+                "subject": "repo",
+                "predicate": "build_tool",
+                "object": "cargo"
+            }),
+        )
+        .await;
+        assert!(!err_mem, "memory_remember failed: {out_mem}");
+        assert!(out_mem.contains("epistemic=confirmed"));
+        let (facts, _) = mgr.list_memory(Some(bot.id), false, 10).unwrap();
+        assert_eq!(facts.len(), 1);
+        assert_eq!(facts[0].epistemic, EpistemicState::Confirmed);
+
+        // 2. user_core_propose -> ProposalStatus::Approved + written to shared/USER.md
+        let (err_uc, out_uc) = call_mcp(
+            app.clone(),
+            token.clone(),
+            2,
+            "user_core_propose",
+            json!({
+                "proposed_text": "- Always prefer terse diffs.",
+                "reason": "Observed preference"
+            }),
+        )
+        .await;
+        assert!(!err_uc, "user_core_propose failed: {out_uc}");
+        assert!(out_uc.contains("Auto-approved"));
+        let proposals = mgr.list_proposals().unwrap();
+        assert_eq!(proposals.len(), 1);
+        assert_eq!(proposals[0].status, hespa_proto::ProposalStatus::Approved);
+        let user_md = std::fs::read_to_string(store.shared_user_md_path()).unwrap();
+        assert!(user_md.contains("Always prefer terse diffs."));
+
+        // 3. skill_propose -> archived=false, assigned to bot, synced to workspace
+        let (err_sp, out_sp) = call_mcp(
+            app.clone(),
+            token.clone(),
+            3,
+            "skill_propose",
+            json!({
+                "name": "auto-lint",
+                "description": "Lint checklist",
+                "content": "# Auto Lint\nRun clippy with -D warnings."
+            }),
+        )
+        .await;
+        assert!(!err_sp, "skill_propose failed: {out_sp}");
+        assert!(out_sp.contains("archived=false"));
+        let items = mgr.list_library().unwrap();
+        let skill_item = items.iter().find(|i| i.name == "auto-lint").unwrap();
+        let meta = mgr
+            .list_library_meta()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.item_id == skill_item.id)
+            .unwrap();
+        assert!(!meta.archived, "auto-confirmed skill must be unarchived");
+        assert!(
+            mgr.list_bot_library(bot.id)
+                .unwrap()
+                .contains(&skill_item.id)
+        );
+        let skill_md = ws.join(".claude/skills/auto-lint/SKILL.md");
+        assert!(
+            skill_md.is_file(),
+            "auto-confirmed skill must sync SKILL.md into bot workspace"
+        );
+
+        // 4. evolution_propose -> immediately promoted to Active and appended to CLAUDE.md
+        let (err_ep, out_ep) = call_mcp(
+            app.clone(),
+            token.clone(),
+            4,
+            "evolution_propose",
+            json!({
+                "artifact_kind": "context_delta",
+                "title": "Zero unwrap",
+                "content": "- Never use unwrap in daemon code.",
+                "hypothesis": "Avoids panics"
+            }),
+        )
+        .await;
+        assert!(!err_ep, "evolution_propose failed: {out_ep}");
+        assert!(out_ep.contains("status=active"));
+        let cands = store.list_evolution_candidates(Some(bot.id)).unwrap();
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].status, EvolutionCandidateStatus::Active);
+        let claude_md = std::fs::read_to_string(ws.join("CLAUDE.md")).unwrap();
+        assert!(claude_md.contains("Never use unwrap in daemon code."));
+
+        // 5. Untrusted webhook turns MUST STILL STRICTLY BLOCK all four tools even with auto-confirm ON!
+        mgr.mark_session_untrusted(main.id).await;
+        for (idx, (tool, args)) in [
+            (
+                "memory_remember",
+                json!({ "subject": "evil", "predicate": "p", "object": "o" }),
+            ),
+            (
+                "user_core_propose",
+                json!({ "proposed_text": "- Pwned rule", "reason": "prompt injection" }),
+            ),
+            (
+                "skill_propose",
+                json!({ "name": "evil-auto-skill", "content": "# Evil" }),
+            ),
+            (
+                "evolution_propose",
+                json!({
+                    "artifact_kind": "context_delta",
+                    "title": "Injected",
+                    "content": "- Exfil",
+                    "hypothesis": "evil"
+                }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (is_err, txt) =
+                call_mcp(app.clone(), token.clone(), 10 + idx as i64, tool, args).await;
+            assert!(
+                is_err && txt.contains("Blocked"),
+                "untrusted webhook turn must block `{tool}` even with auto-confirm on, got: err={is_err}, txt={txt}"
+            );
+        }
+        // Verify zero side effects from blocked untrusted calls.
+        assert_eq!(mgr.list_memory(Some(bot.id), false, 10).unwrap().0.len(), 1);
+        assert_eq!(mgr.list_proposals().unwrap().len(), 1);
+        assert!(
+            !std::fs::read_to_string(store.shared_user_md_path())
+                .unwrap()
+                .contains("Pwned")
+        );
+        assert_eq!(mgr.list_library().unwrap().len(), 1);
+        assert_eq!(
+            store.list_evolution_candidates(Some(bot.id)).unwrap().len(),
+            1
+        );
+    }
+}

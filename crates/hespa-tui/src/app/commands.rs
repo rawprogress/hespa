@@ -1,0 +1,1068 @@
+//! Command catalog, parsers, fuzzy command palette, and slash-command metadata.
+
+use hespa_proto::{
+    EngineKind, JobAction, JobDelivery, JobKind, LibraryItemKind, PermissionMode, ReasoningEffort,
+    SandboxMode,
+};
+
+/// Selectable container sandbox modes cycled in Edit Bot modal.
+pub const SANDBOX_MODE_CHOICES: &[SandboxMode] =
+    &[SandboxMode::Off, SandboxMode::Docker, SandboxMode::Podman];
+
+/// Selectable CLI engines cycled in Onboarding, Create Bot, and Edit Bot modals.
+pub const ENGINE_CHOICES: &[EngineKind] = &[
+    EngineKind::ClaudeCode,
+    EngineKind::Codex,
+    EngineKind::Gemini,
+    EngineKind::Antigravity,
+];
+
+/// Compact engine tag shown next to each bot in the sidebar.
+pub const fn engine_short_tag(engine: EngineKind) -> &'static str {
+    match engine {
+        EngineKind::ClaudeCode => "claude",
+        EngineKind::Codex => "codex",
+        EngineKind::Gemini => "gemini",
+        EngineKind::Antigravity => "agy",
+    }
+}
+
+/// Crisp 2-word hint for each reasoning effort level.
+pub const fn effort_hint(effort: ReasoningEffort) -> &'static str {
+    match effort {
+        ReasoningEffort::Default => "CLI default",
+        ReasoningEffort::Low => "Fast, minimal",
+        ReasoningEffort::Medium => "Balanced",
+        ReasoningEffort::High => "Deep reasoning",
+        ReasoningEffort::XHigh => "Extra deep",
+        ReasoningEffort::Max => "Maximum budget",
+    }
+}
+
+/// Selectable permission modes in `/mode` picker and `Shift+Tab` cycle.
+pub const MODE_PICKER_CHOICES: &[PermissionMode] = &[
+    PermissionMode::BypassPermissions,
+    PermissionMode::AcceptEdits,
+    PermissionMode::Plan,
+    PermissionMode::Manual,
+];
+
+/// Compact mode label shown in the live composer status strip.
+pub const fn permission_short_label(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::BypassPermissions => "bypass",
+        PermissionMode::AcceptEdits => "acceptEdits",
+        PermissionMode::Plan => "plan",
+        PermissionMode::Manual => "manual",
+        PermissionMode::DontAsk => "dontAsk",
+    }
+}
+
+/// Crisp hint for each permission mode in `/mode` picker.
+pub const fn permission_hint(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::BypassPermissions => "Auto-approve all tools",
+        PermissionMode::AcceptEdits => "Auto-approve file edits",
+        PermissionMode::Plan => "Read-only planning",
+        PermissionMode::Manual => "Ask before every tool",
+        PermissionMode::DontAsk => "Auto-deny prompts",
+    }
+}
+
+/// Next permission mode in the `Shift+Tab` quick cycle.
+pub const fn next_permission_mode(current: PermissionMode) -> PermissionMode {
+    match current {
+        PermissionMode::BypassPermissions => PermissionMode::AcceptEdits,
+        PermissionMode::AcceptEdits => PermissionMode::Plan,
+        PermissionMode::Plan => PermissionMode::Manual,
+        PermissionMode::Manual | PermissionMode::DontAsk => PermissionMode::BypassPermissions,
+    }
+}
+
+/// Parses a `/model <arg>` value into `Option<String>` (`None` = CLI default).
+pub fn parse_model_arg(arg: &str) -> Option<String> {
+    let trimmed = arg.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("default")
+        || trimmed.eq_ignore_ascii_case("cli")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("reset")
+    {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+/// Parses a `/effort <arg>` value into `Option<ReasoningEffort>`.
+pub fn parse_effort_arg(arg: &str) -> Option<ReasoningEffort> {
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "default" | "cli" | "none" | "reset" => Some(ReasoningEffort::Default),
+        "low" => Some(ReasoningEffort::Low),
+        "medium" | "med" => Some(ReasoningEffort::Medium),
+        "high" => Some(ReasoningEffort::High),
+        "xhigh" | "extra" => Some(ReasoningEffort::XHigh),
+        "max" => Some(ReasoningEffort::Max),
+        _ => None,
+    }
+}
+
+/// Parses a `/mode <arg>` value into `Option<PermissionMode>`.
+pub fn parse_permission_mode_arg(arg: &str) -> Option<PermissionMode> {
+    match arg.trim().to_ascii_lowercase().as_str() {
+        "bypass" | "bypasspermissions" | "bypass_permissions" => {
+            Some(PermissionMode::BypassPermissions)
+        }
+        "acceptedits" | "accept_edits" | "edits" => Some(PermissionMode::AcceptEdits),
+        "plan" => Some(PermissionMode::Plan),
+        "manual" | "ask" => Some(PermissionMode::Manual),
+        "dontask" | "dont_ask" => Some(PermissionMode::DontAsk),
+        _ => None,
+    }
+}
+
+/// Selectable permission modes cycled in Create/Edit Bot modals.
+pub const PERMISSION_CHOICES: &[PermissionMode] = &[
+    PermissionMode::BypassPermissions,
+    PermissionMode::Manual,
+    PermissionMode::AcceptEdits,
+    PermissionMode::Plan,
+    PermissionMode::DontAsk,
+];
+
+/// Focused permission choices used in Step 2 of Guided Onboarding.
+pub const ONBOARDING_PERMISSION_CHOICES: &[PermissionMode] = &[
+    PermissionMode::BypassPermissions,
+    PermissionMode::Manual,
+    PermissionMode::AcceptEdits,
+];
+
+/// Selectable job kinds cycled in the Create/Edit Routine wizard.
+pub const JOB_KIND_CHOICES: &[JobKind] = &[
+    JobKind::Cron,
+    JobKind::Heartbeat,
+    JobKind::Every,
+    JobKind::FileWatch,
+    JobKind::Webhook,
+];
+
+/// Selectable routine action kinds cycled in the Create/Edit Routine modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobActionChoice {
+    BotPrompt,
+    EvolveLayerA,
+    EvolveLayerB,
+    Backup,
+    PlaybookQueue,
+}
+
+impl JobActionChoice {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::BotPrompt => "Bot Prompt",
+            Self::EvolveLayerA => "Evo-A · Skills",
+            Self::EvolveLayerB => "Evo-B · Code Archive",
+            Self::Backup => "Auto Backup",
+            Self::PlaybookQueue => "Playbook Queue",
+        }
+    }
+
+    pub const fn from_action(action: &JobAction) -> usize {
+        match action {
+            JobAction::BotPrompt => 0,
+            JobAction::EvolveLayerA => 1,
+            JobAction::EvolveLayerB { .. } => 2,
+            JobAction::Backup { .. } => 3,
+            JobAction::PlaybookQueue { .. } => 4,
+        }
+    }
+}
+
+/// Selectable routine action kinds in cycle order.
+pub const JOB_ACTION_CHOICES: &[JobActionChoice] = &[
+    JobActionChoice::BotPrompt,
+    JobActionChoice::EvolveLayerA,
+    JobActionChoice::EvolveLayerB,
+    JobActionChoice::Backup,
+    JobActionChoice::PlaybookQueue,
+];
+
+/// Selectable routine delivery policies in cycle order.
+pub const JOB_DELIVERY_CHOICES: &[JobDelivery] = &[
+    JobDelivery::InboxOnOutput,
+    JobDelivery::InboxAlways,
+    JobDelivery::ChannelPush,
+    JobDelivery::Silent,
+];
+
+/// Canonical names of the 5 built-in 1-click Routine presets.
+pub const ROUTINE_PRESET_NAMES: &[&str] = &[
+    "nightly-skill-evolution",
+    "weekly-code-archive",
+    "daily-auto-backup",
+    "repo-ci-watcher",
+    "morning-brief",
+];
+
+/// Selectable library item kinds cycled in the Create Library Item form.
+pub const LIBRARY_KIND_CHOICES: &[LibraryItemKind] =
+    &[LibraryItemKind::Skill, LibraryItemKind::Mcp];
+
+/// Category section inside the structured `Ctrl+K` / `/menu` Main Menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuCategory {
+    Workspace,
+    Automation,
+    Network,
+    System,
+}
+
+impl MenuCategory {
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Workspace => "Workspace",
+            Self::Automation => "Automation",
+            Self::Network => "Network",
+            Self::System => "System",
+        }
+    }
+}
+
+/// Action triggered from the structured Main Menu (`Ctrl+K` or `/menu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandAction {
+    SwitchBot,
+    SwitchModel,
+    SwitchEffort,
+    SwitchMode,
+    NewBot,
+    EditBot,
+    NewThread,
+    WorktreeThread,
+    WorktreeDiff,
+    OpenCheckpoints,
+    ForkSession,
+    SearchHistory,
+    OpenMemory,
+    OpenRooms,
+    ViewJobs,
+    OpenPostfach,
+    OpenLibrary,
+    OpenKnowledge,
+    OpenAudit,
+    OpenKanban,
+    OpenPlaybooks,
+    OpenEvolution,
+    PlanEpic,
+    OpenHooks,
+    OpenQuota,
+    OpenHosts,
+    CopyLastReply,
+    ToggleTools,
+    ToggleMouse,
+    ToggleSidebar,
+    ToggleTheme,
+    ReplayIntro,
+    ShowShortcuts,
+    Quit,
+}
+
+/// Static descriptor for a Main Menu entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaletteCommand {
+    pub category: MenuCategory,
+    pub action: CommandAction,
+    pub label: &'static str,
+    pub shortcut: &'static str,
+    pub keywords: &'static str,
+}
+
+/// Full categorized list of Main Menu actions.
+/// Ordered to match the 2-column visual layout (Left: Workspace + Network, Right: Automation + System)
+/// so pressing `↓` moves linearly down the left column then down the right column without zig-zagging.
+pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
+    // Workspace (Left Column)
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::SwitchBot,
+        label: "Switch Bot / Thread",
+        shortcut: "Ctrl+T · /bots",
+        keywords: "bot agent thread switch narrow sidebar",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::SwitchModel,
+        label: "Switch Model",
+        shortcut: "Ctrl+L · /model",
+        keywords: "model claude codex gemini agy antigravity default",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::SwitchEffort,
+        label: "Reasoning Effort",
+        shortcut: "Ctrl+G · /effort",
+        keywords: "effort reasoning thinking low medium high xhigh max",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::SwitchMode,
+        label: "Permission Mode",
+        shortcut: "Shift+Tab · /mode",
+        keywords: "mode permissions bypass acceptedits plan manual",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::NewBot,
+        label: "New Bot",
+        shortcut: "Ctrl+N · /new",
+        keywords: "create bot agent workspace engine",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::EditBot,
+        label: "Edit Bot",
+        shortcut: "/edit",
+        keywords: "settings engine persona model permissions",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::NewThread,
+        label: "New Thread",
+        shortcut: "Ctrl+B · /thread",
+        keywords: "branch topic session conversation",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::WorktreeThread,
+        label: "Parallel Worktree Thread",
+        shortcut: "/worktree",
+        keywords: "git worktree isolated parallel branch",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::WorktreeDiff,
+        label: "Worktree Diff",
+        shortcut: "/diff",
+        keywords: "git worktree diff merge discard changes",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::OpenCheckpoints,
+        label: "Rewind Checkpoint",
+        shortcut: "/rewind",
+        keywords: "git checkpoint restore rollback undo",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::ForkSession,
+        label: "Fork Session",
+        shortcut: "/fork",
+        keywords: "duplicate clone branch session history",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::SearchHistory,
+        label: "Search History",
+        shortcut: "Ctrl+F · /search",
+        keywords: "find fts5 transcript messages",
+    },
+    // Network (Left Column)
+    PaletteCommand {
+        category: MenuCategory::Network,
+        action: CommandAction::OpenHosts,
+        label: "Remote Tailscale Hosts",
+        shortcut: "/hosts",
+        keywords: "tailscale mesh peers federation remote bots stream",
+    },
+    // Automation (Right Column)
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenKanban,
+        label: "Kanban Board",
+        shortcut: "/kanban",
+        keywords: "kanban tasks board dispatch worktree multi-agent",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenHooks,
+        label: "Event Hooks",
+        shortcut: "/hooks",
+        keywords: "hooks webhook shell automation tool_pre turn_end",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenMemory,
+        label: "Memory",
+        shortcut: "/memory",
+        keywords: "bi-temporal cognitive facts recall confirm invalidate",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenRooms,
+        label: "War-Rooms",
+        shortcut: "/room",
+        keywords: "multi-bot room group mention chat",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::ViewJobs,
+        label: "Jobs & Heartbeats",
+        shortcut: "/jobs",
+        keywords: "cron heartbeat schedule webhook filewatch precheck",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenPostfach,
+        label: "Inbox & Proposals",
+        shortcut: "Ctrl+P · /inbox",
+        keywords: "postfach digest proactive user.md approve",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenLibrary,
+        label: "Library",
+        shortcut: "/library",
+        keywords: "skills mcp playwright github templates assign",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenKnowledge,
+        label: "Knowledge Base",
+        shortcut: "/knowledge",
+        keywords: "shared notes docs markdown fts5",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenPlaybooks,
+        label: "AI Playbooks",
+        shortcut: "/playbooks",
+        keywords: "playbooks handbook guides observations media pdf video fts5 consult ingest",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenEvolution,
+        label: "Evolution",
+        shortcut: "/evolve",
+        keywords: "evolve evolution rsi skills pareto archive dgm hgm friction self-improvement",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::PlanEpic,
+        label: "Plan Epic DAG",
+        shortcut: "/epic",
+        keywords: "epic architect kanban dag decompose parallel worktree tasks",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenAudit,
+        label: "Audit Log",
+        shortcut: "/audit",
+        keywords: "audit trail live events tools permissions",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::OpenQuota,
+        label: "Quota & Spend",
+        shortcut: "/quota",
+        keywords: "cost tokens cache utilization rate limit",
+    },
+    // System (Right Column)
+    PaletteCommand {
+        category: MenuCategory::System,
+        action: CommandAction::CopyLastReply,
+        label: "Copy Last Reply",
+        shortcut: "Ctrl+Y · /copy",
+        keywords: "clipboard yank assistant text",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
+        action: CommandAction::ToggleTools,
+        label: "Toggle Tool Details",
+        shortcut: "Ctrl+O",
+        keywords: "expand collapse diff output",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
+        action: CommandAction::ToggleMouse,
+        label: "Toggle Mouse",
+        shortcut: "Ctrl+M",
+        keywords: "mouse capture drag select copy terminal",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
+        action: CommandAction::ToggleSidebar,
+        label: "Toggle Sidebar",
+        shortcut: "Ctrl+\\",
+        keywords: "hide show bots panel responsive",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
+        action: CommandAction::ToggleTheme,
+        label: "Switch Theme",
+        shortcut: "/theme",
+        keywords: "theme neutral dark light color palette appearance",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
+        action: CommandAction::ReplayIntro,
+        label: "Replay Intro Animation",
+        shortcut: "/intro",
+        keywords: "intro splash animation boot logo hespa motion",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
+        action: CommandAction::ShowShortcuts,
+        label: "Keybindings",
+        shortcut: "F1 · /help",
+        keywords: "shortcuts help commands",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
+        action: CommandAction::Quit,
+        label: "Quit",
+        shortcut: "Ctrl+Q",
+        keywords: "exit close",
+    },
+];
+
+/// Fuzzy-filters Main Menu commands by subsequence match and relevance score.
+pub fn fuzzy_filter_commands(query: &str) -> Vec<&'static PaletteCommand> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return PALETTE_COMMANDS.iter().collect();
+    }
+    let needle = trimmed.to_ascii_lowercase();
+    let mut scored: Vec<(i32, usize, &'static PaletteCommand)> = Vec::new();
+
+    for (idx, cmd) in PALETTE_COMMANDS.iter().enumerate() {
+        let label_lower = cmd.label.to_ascii_lowercase();
+        let cat_lower = cmd.category.title().to_ascii_lowercase();
+        let hay = format!(
+            "{label_lower} {cat_lower} {} {}",
+            cmd.keywords.to_ascii_lowercase(),
+            cmd.shortcut.to_ascii_lowercase()
+        );
+        if let Some(score) = fuzzy_score(&label_lower, &needle) {
+            scored.push((score + 50, idx, cmd));
+        } else if let Some(score) = fuzzy_score(&hay, &needle) {
+            scored.push((score, idx, cmd));
+        }
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, cmd)| cmd).collect()
+}
+
+fn fuzzy_score(haystack: &str, needle: &str) -> Option<i32> {
+    if haystack == needle {
+        return Some(200);
+    }
+    if haystack.starts_with(needle) {
+        return Some(150);
+    }
+    if let Some(pos) = haystack.find(needle) {
+        let boundary_bonus = if pos == 0 || !haystack.as_bytes()[pos - 1].is_ascii_alphanumeric() {
+            30
+        } else {
+            0
+        };
+        return Some(100 + boundary_bonus - (pos as i32).min(40));
+    }
+
+    let h_chars: Vec<char> = haystack.chars().collect();
+    let mut h_idx = 0usize;
+    let mut score = 0i32;
+    let mut prev_match: Option<usize> = None;
+
+    for n_ch in needle.chars() {
+        if n_ch.is_whitespace() {
+            continue;
+        }
+        let mut found = None;
+        while h_idx < h_chars.len() {
+            if h_chars[h_idx] == n_ch {
+                found = Some(h_idx);
+                h_idx += 1;
+                break;
+            }
+            h_idx += 1;
+        }
+        let pos = found?;
+        score += 10;
+        if let Some(prev) = prev_match
+            && pos == prev + 1
+        {
+            score += 12;
+        }
+        if pos == 0 || !h_chars[pos - 1].is_ascii_alphanumeric() {
+            score += 8;
+        }
+        prev_match = Some(pos);
+    }
+
+    Some(score)
+}
+
+/// Static descriptor for a live Slash-Command Autocomplete Popup entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlashCommandDef {
+    pub name: &'static str,
+    pub tooltip: &'static str,
+    pub takes_arg: bool,
+}
+
+/// Ordered catalog of built-in TUI slash commands shown in the floating `/` popup.
+pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
+    SlashCommandDef {
+        name: "/model",
+        tooltip: "Switch model",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/effort",
+        tooltip: "Reasoning effort",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/mode",
+        tooltip: "Permission mode",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/goal",
+        tooltip: "Autonomous goal & gates",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/loop",
+        tooltip: "Recurring session loop",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/btw",
+        tooltip: "Side question (no interrupt)",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/bg",
+        tooltip: "Run prompt in background",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/kanban",
+        tooltip: "Multi-agent Kanban board",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/hooks",
+        tooltip: "Shell & webhook hooks",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/handoff",
+        tooltip: "Send recap to Telegram/Discord",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/save",
+        tooltip: "Export transcript (redacted)",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/bots",
+        tooltip: "Switch bot or thread",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/new",
+        tooltip: "Create bot",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/thread",
+        tooltip: "New thread",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/worktree",
+        tooltip: "Parallel git thread",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/fork",
+        tooltip: "Fork session",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/memory",
+        tooltip: "Bi-temporal facts",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/remember",
+        tooltip: "Save fact (<note> or s | p | o)",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/room",
+        tooltip: "Multi-bot war-room",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/audit",
+        tooltip: "Live audit trail",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/rewind",
+        tooltip: "Restore git checkpoint",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/library",
+        tooltip: "Skills & MCPs",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/diff",
+        tooltip: "Worktree full diff",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/merge",
+        tooltip: "Merge worktree branch",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/discard",
+        tooltip: "Discard worktree",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/inbox",
+        tooltip: "Inbox digests, proposals & pairing",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/pairing",
+        tooltip: "Channel DM pairing codes",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/sandbox",
+        tooltip: "Container sandbox (off|docker|podman)",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/jobs",
+        tooltip: "Routines, schedules & run history",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/routines",
+        tooltip: "Routines, schedules & run history",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/knowledge",
+        tooltip: "Shared notes",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/hosts",
+        tooltip: "Remote Tailscale hosts",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/quota",
+        tooltip: "Cost & quota stats",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/edit",
+        tooltip: "Bot settings",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/search",
+        tooltip: "Search history",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/attach",
+        tooltip: "Attach file or image path",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/paste",
+        tooltip: "Paste file, image, or text",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/clear-attachments",
+        tooltip: "Clear queued attachments",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/copy",
+        tooltip: "Copy last reply",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/copy code",
+        tooltip: "Copy last code block",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/theme",
+        tooltip: "Switch theme (neutral | light)",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/intro",
+        tooltip: "Replay the animated HESPA startup sequence",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/playbooks",
+        tooltip: "Open multi-media AI Playbooks",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/evolve",
+        tooltip: "Self-improvement (skills & code archive)",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/playbook",
+        tooltip: "Playbook CLI (init|search|ingest|synthesize|consult|queue)",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/epic",
+        tooltip: "Decompose epic spec into parallel Kanban DAG",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/menu",
+        tooltip: "Main menu",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/clear",
+        tooltip: "Reset session context",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/help",
+        tooltip: "Keybindings",
+        takes_arg: false,
+    },
+];
+
+/// Item rendered inside the floating `/` Slash-Command Autocomplete Popup
+/// (combines Hespa harness commands and native Claude Code commands/skills).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashPopupItem {
+    pub name: String,
+    pub tooltip: String,
+    pub takes_arg: bool,
+    pub from_engine: bool,
+}
+
+/// Core native Claude Code slash commands available immediately before the
+/// first `SessionInit` arrives (replaced dynamically by Claude Code's live
+/// `slash_commands` + skills list once a session initializes).
+pub(crate) const DEFAULT_CLAUDE_COMMANDS: &[(&str, &str, bool)] = &[
+    ("compact", "Compact conversation context", false),
+    ("context", "Inspect context window usage", false),
+    ("fast", "Toggle fast output mode", false),
+    ("verify", "Verify changes and tests", false),
+    ("code-review", "Review code changes", false),
+    ("simplify", "Simplify recent code changes", false),
+    ("debug", "Debug current issue", true),
+    ("loop", "Run recurring prompt in session", true),
+    ("schedule", "Schedule session prompt", true),
+    ("init", "Initialize project CLAUDE.md", false),
+    ("doctor", "Check Claude Code health", false),
+    ("mcp", "Inspect connected MCP servers", false),
+    ("agents", "Manage Claude subagents", false),
+    ("cost", "Show session token cost", false),
+    ("autocompact", "Configure auto-compaction", true),
+    ("output-style", "Change Claude output style", true),
+    ("deep-research", "Deep multi-source research", true),
+];
+
+/// Dynamically filters built-in Hespa slash commands as the user types `/`, `/th`, `/wo`, etc.
+/// Returns an empty list for unrecognized commands (e.g. `/compact`) so engine-native
+/// slash commands pass straight through without popup interference.
+pub fn filter_slash_commands(input: &str) -> Vec<&'static SlashCommandDef> {
+    if !input.starts_with('/') || input.contains('\n') {
+        return Vec::new();
+    }
+    let needle = input.to_ascii_lowercase();
+    if needle.contains(' ') && !SLASH_COMMANDS.iter().any(|c| c.name.starts_with(&needle)) {
+        return Vec::new();
+    }
+    if needle == "/" {
+        return SLASH_COMMANDS.iter().collect();
+    }
+    let bare = needle.trim_start_matches('/');
+    let mut scored: Vec<(i32, usize, &'static SlashCommandDef)> = Vec::new();
+    for (idx, cmd) in SLASH_COMMANDS.iter().enumerate() {
+        let name_bare = cmd.name.trim_start_matches('/');
+        if cmd.name == needle {
+            scored.push((300, idx, cmd));
+        } else if name_bare.starts_with(bare) {
+            scored.push((200, idx, cmd));
+        } else if !needle.contains(' ') && name_bare.contains(bare) {
+            scored.push((120, idx, cmd));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, cmd)| cmd).collect()
+}
+
+/// Built-in TUI slash command parsed from the composer.
+/// Any unrecognized `/cmd` (such as `/compact` or `/verify`) returns `None` and
+/// is sent straight through to the active CLI engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlashCommand {
+    Model(String),
+    Effort(String),
+    Mode(String),
+    Goal(String),
+    Loop(String),
+    Btw(String),
+    Background(String),
+    Handoff(String),
+    Save(String),
+    Kanban,
+    Playbooks(String),
+    Evolution,
+    Epic(String),
+    Hooks,
+    Bots,
+    NewBot,
+    NewThread(String),
+    WorktreeThread(String),
+    ForkSession(String),
+    Memory(String),
+    Remember(String),
+    Room,
+    Audit,
+    Rewind,
+    Library,
+    Diff,
+    Merge,
+    Discard,
+    Inbox,
+    Pairing,
+    Sandbox(String),
+    Jobs,
+    Knowledge(String),
+    Hosts,
+    Quota,
+    EditBot,
+    Search(String),
+    Attach(String),
+    Paste,
+    ClearAttachments,
+    Copy,
+    CopyCode,
+    Theme(String),
+    Intro,
+    Menu,
+    Clear,
+    Help,
+}
+
+/// Parses a built-in Hespa TUI slash command from composer text.
+pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
+    let trimmed = input.trim();
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let cmd = parts.next()?.to_ascii_lowercase();
+    let arg = parts.next().map_or("", str::trim).to_owned();
+
+    match cmd.as_str() {
+        "/model" => Some(SlashCommand::Model(arg)),
+        "/effort" => Some(SlashCommand::Effort(arg)),
+        "/mode" => Some(SlashCommand::Mode(arg)),
+        "/goal" => Some(SlashCommand::Goal(arg)),
+        "/loop" => Some(SlashCommand::Loop(arg)),
+        "/btw" => Some(SlashCommand::Btw(arg)),
+        "/bg" => Some(SlashCommand::Background(arg)),
+        "/handoff" => Some(SlashCommand::Handoff(arg)),
+        "/save" => Some(SlashCommand::Save(arg)),
+        "/kanban" => Some(SlashCommand::Kanban),
+        "/playbooks" | "/playbook" => Some(SlashCommand::Playbooks(arg)),
+        "/evolve" | "/evolution" => Some(SlashCommand::Evolution),
+        "/epic" => Some(SlashCommand::Epic(arg)),
+        "/hooks" | "/hook" => Some(SlashCommand::Hooks),
+        "/bots" | "/bot" => Some(SlashCommand::Bots),
+        "/new" => Some(SlashCommand::NewBot),
+        "/thread" => Some(SlashCommand::NewThread(arg)),
+        "/worktree" => Some(SlashCommand::WorktreeThread(arg)),
+        "/fork" => Some(SlashCommand::ForkSession(arg)),
+        "/memory" => Some(SlashCommand::Memory(arg)),
+        "/remember" => Some(SlashCommand::Remember(arg)),
+        "/room" | "/rooms" => Some(SlashCommand::Room),
+        "/audit" => Some(SlashCommand::Audit),
+        "/rewind" => Some(SlashCommand::Rewind),
+        "/library" => Some(SlashCommand::Library),
+        "/diff" => Some(SlashCommand::Diff),
+        "/merge" => Some(SlashCommand::Merge),
+        "/discard" => Some(SlashCommand::Discard),
+        "/inbox" => Some(SlashCommand::Inbox),
+        "/pairing" | "/pair" => Some(SlashCommand::Pairing),
+        "/sandbox" => Some(SlashCommand::Sandbox(arg)),
+        "/jobs" | "/routines" | "/routine" => Some(SlashCommand::Jobs),
+        "/knowledge" => Some(SlashCommand::Knowledge(arg)),
+        "/hosts" => Some(SlashCommand::Hosts),
+        "/quota" => Some(SlashCommand::Quota),
+        "/edit" => Some(SlashCommand::EditBot),
+        "/search" => Some(SlashCommand::Search(arg)),
+        "/attach" => Some(SlashCommand::Attach(arg)),
+        "/paste" => Some(SlashCommand::Paste),
+        "/clear-attachments" => Some(SlashCommand::ClearAttachments),
+        "/copy" => {
+            if arg.eq_ignore_ascii_case("code") {
+                Some(SlashCommand::CopyCode)
+            } else {
+                Some(SlashCommand::Copy)
+            }
+        }
+        "/theme" => Some(SlashCommand::Theme(arg)),
+        "/intro" => Some(SlashCommand::Intro),
+        "/menu" => Some(SlashCommand::Menu),
+        "/clear" => Some(SlashCommand::Clear),
+        "/help" => Some(SlashCommand::Help),
+        _ => None,
+    }
+}
+
+/// Parses a `/remember` argument into `(subject, predicate, object)`.
+///
+/// Supports:
+/// - Structured triple: `<subject> | <predicate> | <object>`
+/// - Natural free-text note (no `|`): `("user", "note", <free text>)`
+pub fn parse_remember_arg(arg: &str) -> Option<(String, String, String)> {
+    let trimmed = arg.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains('|') {
+        let mut parts = trimmed.splitn(3, '|').map(str::trim);
+        let subject = parts.next()?;
+        let predicate = parts.next()?;
+        let object = parts.next()?;
+        if subject.is_empty() || predicate.is_empty() || object.is_empty() {
+            return None;
+        }
+        return Some((subject.to_owned(), predicate.to_owned(), object.to_owned()));
+    }
+    Some(("user".to_owned(), "note".to_owned(), trimmed.to_owned()))
+}

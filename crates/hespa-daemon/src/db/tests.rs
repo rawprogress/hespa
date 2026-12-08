@@ -1,0 +1,2132 @@
+use std::fs;
+
+use chrono::Utc;
+use hespa_proto::{
+    Attachment, AuthMode, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec, EngineKind,
+    EventPayload, InboxMode, JobKind, JobTarget, KanbanStatus, KanbanWorkspaceMode,
+    LibraryItemKind, PermissionMode, ProposalStatus, QuotaPolicy, ReasoningEffort, TurnUsage,
+    UpdateBotSpec,
+};
+use rusqlite::{Connection, params};
+use uuid::Uuid;
+
+use super::{CreateKanbanSpec, DbError, Store, USER_CORE_MAX_BYTES, migrations, persona_filename};
+
+#[test]
+fn single_owner_lock_rejects_second_daemon() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _store1 = Store::open(tmp.path()).unwrap();
+    let err = Store::open(tmp.path()).unwrap_err();
+    assert!(matches!(err, DbError::AlreadyLocked(_)));
+}
+
+#[test]
+fn bot_events_fts_and_idempotent_inbox() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("bot-a");
+    let (bot, main) = store
+        .create_bot(&CreateBotSpec {
+            name: "coder".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Pragmatic Rust engineer.".to_owned(),
+            model: Some("opus".to_owned()),
+            effort: ReasoningEffort::High,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    assert_eq!(bot.effort, ReasoningEffort::High);
+    assert_eq!(store.get_bot(bot.id).unwrap().effort, ReasoningEffort::High);
+
+    assert!(ws.join("CLAUDE.md").exists());
+
+    let delivery = Uuid::new_v4();
+    assert!(
+        store
+            .enqueue_inbox(main.id, delivery, "build parser", InboxMode::Queue, &[])
+            .unwrap()
+            .is_some()
+    );
+    // Duplicate delivery_id is ignored idempotently.
+    assert!(
+        store
+            .enqueue_inbox(main.id, delivery, "build parser", InboxMode::Queue, &[])
+            .unwrap()
+            .is_none()
+    );
+
+    let ev = store
+        .append_event(
+            main.id,
+            bot.id,
+            EventPayload::AssistantText {
+                text: "Implemented deterministic stream-json parser.".to_owned(),
+                thinking_duration_ms: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(ev.seq, 1);
+
+    let hits = store
+        .search_history("deterministic", Some(bot.id), 10)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].seq, 1);
+
+    // Punctuated queries (hyphens / quotes) gracefully fall back instead of failing FTS5 syntax.
+    let hyphen_hits = store
+        .search_history("stream-json", Some(bot.id), 10)
+        .unwrap();
+    assert_eq!(hyphen_hits.len(), 1);
+    assert_eq!(hyphen_hits[0].seq, 1);
+}
+
+#[test]
+fn migrate_v1_to_v2_creates_backup_and_new_tables() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("hespa.db");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE bots (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                engine TEXT NOT NULL,
+                model TEXT,
+                auth_mode_json TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                persona TEXT NOT NULL,
+                permissions TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                engine_session_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                parent_id TEXT,
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                engine_started INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                ts TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                UNIQUE(session_id, seq)
+            );
+            CREATE VIRTUAL TABLE events_fts USING fts5(
+                session_id UNINDEXED, bot_id UNINDEXED, seq UNINDEXED, ts UNINDEXED, content
+            );
+            CREATE TABLE inbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                delivery_id TEXT NOT NULL UNIQUE,
+                text TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;
+            ",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(tmp.path()).unwrap();
+
+    // Backup file should exist from v1 -> v2 upgrade.
+    let has_backup = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    assert!(has_backup, "expected pre-migration backup file");
+
+    // Schema version must now be 6 and all v2..v6 tables operational.
+    let version: i64 = store
+        .lock_conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, migrations::CURRENT_SCHEMA_VERSION);
+    assert!(store.list_jobs(None).unwrap().is_empty());
+    assert!(store.list_postfach(false).unwrap().is_empty());
+    assert!(store.list_proposals().unwrap().is_empty());
+    assert!(store.list_library().unwrap().is_empty());
+    assert!(store.list_hosts().unwrap().is_empty());
+    assert!(store.list_rooms().unwrap().is_empty());
+    assert!(store.list_audit(None, None, 10).unwrap().is_empty());
+}
+
+#[test]
+fn update_bot_respects_hand_edited_claude_md() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("bot-edit");
+    let (bot, _) = store
+        .create_bot(&CreateBotSpec {
+            name: "editor".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Initial persona".to_owned(),
+            model: Some("sonnet".to_owned()),
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::Manual,
+        })
+        .unwrap();
+
+    // 1. Untouched CLAUDE.md updates when persona changes.
+    let updated = store
+        .update_bot(
+            bot.id,
+            &UpdateBotSpec {
+                engine: Some(EngineKind::Codex),
+                persona: Some("Updated persona".to_owned()),
+                model: Some(None),
+                effort: Some(ReasoningEffort::XHigh),
+                permissions: Some(PermissionMode::AcceptEdits),
+                auth_mode: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.engine, EngineKind::Codex);
+    assert_eq!(updated.persona, "Updated persona");
+    assert_eq!(updated.model, None);
+    assert_eq!(updated.effort, ReasoningEffort::XHigh);
+    assert_eq!(updated.permissions, PermissionMode::AcceptEdits);
+    let md_after_first = fs::read_to_string(ws.join("CLAUDE.md")).unwrap();
+    assert!(md_after_first.contains("Updated persona"));
+
+    // 2. Hand-edited CLAUDE.md is preserved across subsequent persona updates.
+    let custom_md = "# Custom User Notes\nDo not clobber me.\n";
+    fs::write(ws.join("CLAUDE.md"), custom_md).unwrap();
+    store
+        .update_bot(
+            bot.id,
+            &UpdateBotSpec {
+                persona: Some("Third persona".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(fs::read_to_string(ws.join("CLAUDE.md")).unwrap(), custom_md);
+}
+
+#[test]
+fn create_and_update_bot_seeds_agents_md_for_antigravity_and_codex() {
+    assert_eq!(persona_filename(EngineKind::ClaudeCode), "CLAUDE.md");
+    assert_eq!(persona_filename(EngineKind::Codex), "AGENTS.md");
+    assert_eq!(persona_filename(EngineKind::Antigravity), "AGENTS.md");
+    assert_eq!(persona_filename(EngineKind::Gemini), "GEMINI.md");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+
+    // 1. Antigravity bot seeds AGENTS.md (not CLAUDE.md) and respects hand edits.
+    let ws_agy = tmp.path().join("bot-agy");
+    let (agy_bot, _) = store
+        .create_bot(&CreateBotSpec {
+            name: "agy-helper".to_owned(),
+            engine: EngineKind::Antigravity,
+            workspace_path: ws_agy.to_string_lossy().into_owned(),
+            persona: "Antigravity specialist".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    assert!(ws_agy.join("AGENTS.md").exists());
+    assert!(!ws_agy.join("CLAUDE.md").exists());
+    assert!(
+        fs::read_to_string(ws_agy.join("AGENTS.md"))
+            .unwrap()
+            .contains("Antigravity specialist")
+    );
+
+    store
+        .update_bot(
+            agy_bot.id,
+            &UpdateBotSpec {
+                persona: Some("Updated Antigravity persona".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        fs::read_to_string(ws_agy.join("AGENTS.md"))
+            .unwrap()
+            .contains("Updated Antigravity persona")
+    );
+
+    let custom_agents = "# Hand-edited AGENTS.md\nKeep this intact.\n";
+    fs::write(ws_agy.join("AGENTS.md"), custom_agents).unwrap();
+    store
+        .update_bot(
+            agy_bot.id,
+            &UpdateBotSpec {
+                persona: Some("Should not overwrite".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(ws_agy.join("AGENTS.md")).unwrap(),
+        custom_agents
+    );
+
+    // 2. Codex bot seeds AGENTS.md (not CLAUDE.md).
+    let ws_codex = tmp.path().join("bot-codex");
+    store
+        .create_bot(&CreateBotSpec {
+            name: "codex-helper".to_owned(),
+            engine: EngineKind::Codex,
+            workspace_path: ws_codex.to_string_lossy().into_owned(),
+            persona: "Codex specialist".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    assert!(ws_codex.join("AGENTS.md").exists());
+    assert!(!ws_codex.join("CLAUDE.md").exists());
+    assert!(
+        fs::read_to_string(ws_codex.join("AGENTS.md"))
+            .unwrap()
+            .contains("Codex specialist")
+    );
+
+    // 3. Gemini bot seeds GEMINI.md.
+    let ws_gemini = tmp.path().join("bot-gemini");
+    store
+        .create_bot(&CreateBotSpec {
+            name: "gemini-helper".to_owned(),
+            engine: EngineKind::Gemini,
+            workspace_path: ws_gemini.to_string_lossy().into_owned(),
+            persona: "Gemini specialist".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    assert!(ws_gemini.join("GEMINI.md").exists());
+    assert!(!ws_gemini.join("CLAUDE.md").exists());
+
+    // 4. Switching engine (without editing persona) seeds the new engine's file if absent,
+    //    and preserves an already hand-edited target file.
+    let ws_switch = tmp.path().join("bot-switch");
+    let (switch_bot, _) = store
+        .create_bot(&CreateBotSpec {
+            name: "switcher".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws_switch.to_string_lossy().into_owned(),
+            persona: "Portable engineer".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    assert!(ws_switch.join("CLAUDE.md").exists());
+    assert!(!ws_switch.join("AGENTS.md").exists());
+
+    store
+        .update_bot(
+            switch_bot.id,
+            &UpdateBotSpec {
+                engine: Some(EngineKind::Antigravity),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(ws_switch.join("AGENTS.md").exists());
+    assert!(
+        fs::read_to_string(ws_switch.join("AGENTS.md"))
+            .unwrap()
+            .contains("Portable engineer")
+    );
+
+    let custom_gemini = "# Custom GEMINI.md\n";
+    fs::write(ws_switch.join("GEMINI.md"), custom_gemini).unwrap();
+    store
+        .update_bot(
+            switch_bot.id,
+            &UpdateBotSpec {
+                engine: Some(EngineKind::Gemini),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(ws_switch.join("GEMINI.md")).unwrap(),
+        custom_gemini
+    );
+}
+
+#[test]
+fn user_core_proposal_approval_and_4kb_budget_rejection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("bot-core");
+    let (bot, main) = store
+        .create_bot(&CreateBotSpec {
+            name: "archivist".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Archivist".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+
+    // Approve a small preference -> appended with provenance comment.
+    let p1 = store
+        .create_proposal(
+            bot.id,
+            Some(main.id),
+            "- Always prefer Rust 2024 idioms.",
+            "User repeated this preference three times.",
+        )
+        .unwrap();
+    assert_eq!(p1.status, ProposalStatus::Pending);
+
+    let approved = store.resolve_proposal(p1.id, true).unwrap();
+    assert_eq!(approved.status, ProposalStatus::Approved);
+    let user_md = fs::read_to_string(store.shared_user_md_path()).unwrap();
+    assert!(user_md.contains("<!-- approved from bot archivist on "));
+    assert!(user_md.contains("- Always prefer Rust 2024 idioms."));
+
+    // Propose an oversized block that exceeds 4,096 bytes -> rejected with budget error.
+    let huge = "x".repeat(USER_CORE_MAX_BYTES);
+    let p2 = store
+        .create_proposal(bot.id, Some(main.id), &huge, "Too big")
+        .unwrap();
+    let err = store.resolve_proposal(p2.id, true).unwrap_err();
+    assert!(matches!(err, DbError::UserCoreBudgetExceeded { .. }));
+
+    // Proposal remains pending after budget failure, and USER.md was not bloated.
+    assert_eq!(
+        store.get_proposal(p2.id).unwrap().status,
+        ProposalStatus::Pending
+    );
+    assert!(
+        fs::read_to_string(store.shared_user_md_path())
+            .unwrap()
+            .len()
+            <= USER_CORE_MAX_BYTES
+    );
+
+    // Rejecting works cleanly.
+    let rejected = store.resolve_proposal(p2.id, false).unwrap();
+    assert_eq!(rejected.status, ProposalStatus::Rejected);
+}
+
+#[test]
+fn jobs_postfach_library_and_hosts_crud() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("bot-ops");
+    let (bot, main) = store
+        .create_bot(&CreateBotSpec {
+            name: "ops".to_owned(),
+            engine: EngineKind::Gemini,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Ops".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    assert_eq!(store.get_bot(bot.id).unwrap().engine, EngineKind::Gemini);
+
+    let agy_ws = tmp.path().join("bot-agy");
+    let (agy_bot, _) = store
+        .create_bot(&CreateBotSpec {
+            name: "agy-ops".to_owned(),
+            engine: EngineKind::Antigravity,
+            workspace_path: agy_ws.to_string_lossy().into_owned(),
+            persona: "Antigravity".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    assert_eq!(
+        store.get_bot(agy_bot.id).unwrap().engine,
+        EngineKind::Antigravity
+    );
+
+    // Jobs + webhook lookup
+    let webhook = store
+        .create_job(&CreateJobSpec {
+            bot_id: bot.id,
+            name: "ci-hook".to_owned(),
+            kind: JobKind::Webhook,
+            spec: "github-ci".to_owned(),
+            prompt: "Inspect CI failure".to_owned(),
+            target: JobTarget::Thread,
+            active_hours: None,
+            idle_only: false,
+            pre_check_cmd: None,
+            quota_policy: QuotaPolicy::SkipWhenHigh,
+            action: hespa_proto::JobAction::default(),
+            delivery: hespa_proto::JobDelivery::default(),
+            use_local_tz: true,
+        })
+        .unwrap();
+    let secret = webhook.webhook_secret.as_deref().unwrap();
+    assert!(
+        store
+            .get_job_by_webhook(webhook.id, secret)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .get_job_by_webhook(webhook.id, "wrong")
+            .unwrap()
+            .is_none()
+    );
+
+    let toggled = store.toggle_job(webhook.id, false).unwrap();
+    assert!(!toggled.enabled);
+    assert!(
+        store
+            .get_job_by_webhook(webhook.id, secret)
+            .unwrap()
+            .is_none()
+    );
+
+    // Postfach
+    let pf = store
+        .add_postfach(bot.id, Some(main.id), "Nightly Check", "All tests green")
+        .unwrap();
+    assert_eq!(store.list_postfach(true).unwrap().len(), 1);
+    let read_pf = store.mark_postfach_read(pf.id).unwrap();
+    assert!(read_pf.read);
+    assert!(store.list_postfach(true).unwrap().is_empty());
+
+    // Library
+    let skill = store
+        .create_library_item(&CreateLibraryItemSpec {
+            kind: LibraryItemKind::Skill,
+            name: "code-review".to_owned(),
+            description: "Review checklist".to_owned(),
+            content: "# Review\nCheck edge cases.".to_owned(),
+        })
+        .unwrap();
+    store.assign_library_item(bot.id, skill.id, true).unwrap();
+    assert_eq!(store.list_bot_library_ids(bot.id).unwrap(), vec![skill.id]);
+    assert_eq!(store.list_bot_library_items(bot.id).unwrap().len(), 1);
+
+    // Hosts
+    let host = store
+        .add_host(
+            "mac-mini",
+            "ws://mac-mini.ts.net:7420/ws",
+            Some("mac-mini.ts.net"),
+        )
+        .unwrap();
+    assert_eq!(store.list_hosts().unwrap().len(), 1);
+    store.remove_host(host.id).unwrap();
+    assert!(store.list_hosts().unwrap().is_empty());
+}
+
+#[test]
+fn migrate_v2_to_v3_adds_columns_preserves_data_and_creates_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("hespa.db");
+    let bot_id = Uuid::new_v4();
+    let main_id = Uuid::new_v4();
+    let job_id = Uuid::new_v4();
+    let now = Utc::now().to_rfc3339();
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE bots (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                engine TEXT NOT NULL,
+                model TEXT,
+                auth_mode_json TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                persona TEXT NOT NULL,
+                permissions TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                engine_session_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                parent_id TEXT,
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                engine_started INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                ts TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                UNIQUE(session_id, seq)
+            );
+            CREATE VIRTUAL TABLE events_fts USING fts5(
+                session_id UNINDEXED, bot_id UNINDEXED, seq UNINDEXED, ts UNINDEXED, content
+            );
+            CREATE TABLE inbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                delivery_id TEXT NOT NULL UNIQUE,
+                text TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                spec TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                target TEXT NOT NULL,
+                active_hours TEXT,
+                idle_only INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                webhook_secret TEXT,
+                next_run_at TEXT,
+                last_run_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE postfach (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE user_core_proposals (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                proposed_text TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE library_items (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(kind, name)
+            );
+            CREATE TABLE bot_library (
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                item_id TEXT NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+                assigned_at TEXT NOT NULL,
+                PRIMARY KEY (bot_id, item_id)
+            );
+            CREATE TABLE hosts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                ws_url TEXT NOT NULL,
+                tailscale_name TEXT,
+                created_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 2;
+            ",
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO bots (id, name, engine, model, auth_mode_json, workspace_path, persona, permissions, created_at)
+             VALUES (?1, 'legacy', 'codex', NULL, '{\"kind\":\"subscription\"}', '/tmp/legacy', '', '\"bypassPermissions\"', ?2)",
+            params![bot_id.to_string(), now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, unread_count, last_seq, engine_started, created_at, updated_at)
+             VALUES (?1, ?2, 'main', ?3, 'Main', 'idle', NULL, 0, 0, 0, ?4, ?4)",
+            params![main_id.to_string(), bot_id.to_string(), Uuid::new_v4().to_string(), now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO jobs (id, bot_id, name, kind, spec, prompt, target, active_hours, idle_only, enabled, webhook_secret, next_run_at, last_run_at, created_at)
+             VALUES (?1, ?2, 'legacy-beat', 'heartbeat', '300', 'Check', 'thread', NULL, 0, 1, NULL, NULL, NULL, ?3)",
+            params![job_id.to_string(), bot_id.to_string(), now],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(tmp.path()).unwrap();
+
+    let has_backup = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    assert!(
+        has_backup,
+        "expected timestamped backup before v2->v3 migration"
+    );
+
+    let version: i64 = store
+        .lock_conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, migrations::CURRENT_SCHEMA_VERSION);
+
+    let bot = store.get_bot(bot_id).unwrap();
+    assert_eq!(bot.engine, EngineKind::Codex);
+    assert_eq!(bot.effort, ReasoningEffort::Default);
+    let session = store.get_session(main_id).unwrap();
+    assert_eq!(session.worktree_path, None);
+    assert_eq!(store.fork_from_engine_session_id(main_id).unwrap(), None);
+
+    let job = store.get_job(job_id).unwrap();
+    assert_eq!(job.pre_check_cmd, None);
+    assert_eq!(job.quota_policy, QuotaPolicy::SkipWhenHigh);
+}
+
+#[test]
+fn fork_session_worktree_attachments_and_quota_stats() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("bot-v3");
+    let (bot, main) = store
+        .create_bot(&CreateBotSpec {
+            name: "v3bot".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Engineer".to_owned(),
+            model: Some("opus".to_owned()),
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+
+    // Thread with worktree_path
+    let wt_thread = store
+        .create_thread_with_worktree(bot.id, "Feature A", Some("/tmp/wt-feature-a"))
+        .unwrap();
+    assert_eq!(
+        wt_thread.worktree_path.as_deref(),
+        Some("/tmp/wt-feature-a")
+    );
+
+    // Fork session stores parent engine_session_id
+    let forked = store
+        .create_forked_session(main.id, "Alt Experiment")
+        .unwrap();
+    assert_eq!(forked.parent_id, Some(main.id));
+    assert_ne!(forked.engine_session_id, main.engine_session_id);
+    assert_eq!(
+        store.fork_from_engine_session_id(forked.id).unwrap(),
+        Some(main.engine_session_id)
+    );
+
+    // Inbox attachments roundtrip
+    let att = vec![Attachment::Image {
+        path: "/tmp/shot.png".to_owned(),
+        media_type: "image/png".to_owned(),
+    }];
+    let delivery = Uuid::new_v4();
+    let enqueued = store
+        .enqueue_inbox(
+            main.id,
+            delivery,
+            "Inspect screenshot",
+            InboxMode::Queue,
+            &att,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(enqueued.attachments, att);
+    let claimed = store.claim_next_inbox(main.id).unwrap().unwrap();
+    assert_eq!(claimed.attachments, att);
+
+    // Quota stats from TurnComplete events
+    store
+        .append_event(
+            main.id,
+            bot.id,
+            EventPayload::TurnComplete {
+                usage: TurnUsage {
+                    input_tokens: 100,
+                    output_tokens: 50,
+                    cache_read_tokens: 400,
+                    cache_creation_tokens: 0,
+                    thinking_tokens: 0,
+                    cost_usd: 0.12,
+                    duration_ms: 900,
+                },
+                is_error: false,
+                result_text: Some("done".to_owned()),
+            },
+        )
+        .unwrap();
+    store
+        .append_event(
+            wt_thread.id,
+            bot.id,
+            EventPayload::TurnComplete {
+                usage: TurnUsage {
+                    input_tokens: 100,
+                    output_tokens: 25,
+                    cache_read_tokens: 400,
+                    cache_creation_tokens: 0,
+                    thinking_tokens: 0,
+                    cost_usd: 0.08,
+                    duration_ms: 400,
+                },
+                is_error: false,
+                result_text: None,
+            },
+        )
+        .unwrap();
+
+    let stats = store.compute_quota_stats(80.0, Some(42.5)).unwrap();
+    assert_eq!(stats.utilization_pct, Some(42.5));
+    assert!((stats.throttle_pct - 80.0).abs() < 1e-6);
+    assert!((stats.total_cost_usd - 0.20).abs() < 1e-6);
+    // cache_read = 800, denom = 200 + 800 = 1000 => 0.80
+    assert!((stats.cache_hit_ratio - 0.80).abs() < 1e-6);
+    assert_eq!(stats.bot_costs.len(), 1);
+    assert_eq!(stats.bot_costs[0].bot_name, "v3bot");
+    assert_eq!(stats.bot_costs[0].turns, 2);
+    assert_eq!(stats.bot_costs[0].input_tokens, 200);
+    assert_eq!(stats.bot_costs[0].output_tokens, 75);
+    assert_eq!(stats.bot_costs[0].cache_read_tokens, 800);
+}
+
+#[test]
+fn migrate_v3_to_v4_creates_backup_and_supports_rooms_checkpoints_audit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("hespa.db");
+    let bot_id = Uuid::new_v4();
+    let main_id = Uuid::new_v4();
+    let now = Utc::now().to_rfc3339();
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE bots (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                engine TEXT NOT NULL,
+                model TEXT,
+                auth_mode_json TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                persona TEXT NOT NULL,
+                permissions TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                engine_session_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                parent_id TEXT,
+                worktree_path TEXT,
+                fork_from_engine_session_id TEXT,
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                engine_started INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                ts TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                UNIQUE(session_id, seq)
+            );
+            CREATE VIRTUAL TABLE events_fts USING fts5(
+                session_id UNINDEXED, bot_id UNINDEXED, seq UNINDEXED, ts UNINDEXED, content
+            );
+            CREATE TABLE inbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                delivery_id TEXT NOT NULL UNIQUE,
+                text TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                spec TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                target TEXT NOT NULL,
+                active_hours TEXT,
+                idle_only INTEGER NOT NULL DEFAULT 0,
+                pre_check_cmd TEXT,
+                quota_policy TEXT NOT NULL DEFAULT 'skip_when_high',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                webhook_secret TEXT,
+                next_run_at TEXT,
+                last_run_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE postfach (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE user_core_proposals (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                proposed_text TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE library_items (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(kind, name)
+            );
+            CREATE TABLE bot_library (
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                item_id TEXT NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+                assigned_at TEXT NOT NULL,
+                PRIMARY KEY (bot_id, item_id)
+            );
+            CREATE TABLE hosts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                ws_url TEXT NOT NULL,
+                tailscale_name TEXT,
+                created_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 3;
+            ",
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO bots (id, name, engine, model, auth_mode_json, workspace_path, persona, permissions, created_at)
+             VALUES (?1, 'v3bot', 'claude_code', NULL, '{\"kind\":\"subscription\"}', '/tmp/v3bot', '', '\"bypassPermissions\"', ?2)",
+            params![bot_id.to_string(), now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, fork_from_engine_session_id, unread_count, last_seq, engine_started, created_at, updated_at)
+             VALUES (?1, ?2, 'main', ?3, 'Main', 'idle', NULL, NULL, NULL, 0, 0, 0, ?4, ?4)",
+            params![main_id.to_string(), bot_id.to_string(), Uuid::new_v4().to_string(), now],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(tmp.path()).unwrap();
+
+    let has_backup = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    assert!(has_backup, "expected pre-migration backup for v3->v4");
+
+    let version: i64 = store
+        .lock_conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, migrations::CURRENT_SCHEMA_VERSION);
+
+    // Rooms & room_messages CRUD
+    let room = store.create_room("war-room", &[bot_id]).unwrap();
+    assert_eq!(store.list_rooms().unwrap().len(), 1);
+    let msg = store
+        .add_room_message(room.id, "user", None, "Status update?")
+        .unwrap();
+    assert_eq!(msg.sender, "user");
+    let reply = store
+        .add_room_message(room.id, "v3bot", Some(bot_id), "All green.")
+        .unwrap();
+    assert_eq!(reply.sender_bot_id, Some(bot_id));
+    assert_eq!(store.list_room_messages(room.id).unwrap().len(), 2);
+    assert_eq!(
+        store.recent_room_messages(room.id, 1).unwrap()[0].text,
+        "All green."
+    );
+    store.delete_room(room.id).unwrap();
+    assert!(store.list_rooms().unwrap().is_empty());
+
+    // Checkpoints CRUD
+    let cp = store
+        .create_checkpoint(
+            main_id,
+            5,
+            "abcdef123456",
+            Some("stash123"),
+            "Before refactor",
+        )
+        .unwrap();
+    assert_eq!(
+        store.get_checkpoint(cp.id).unwrap().git_head,
+        "abcdef123456"
+    );
+    assert_eq!(store.list_checkpoints(main_id).unwrap().len(), 1);
+
+    // Audit log CRUD + filtering
+    store
+        .record_audit(Some(bot_id), Some(main_id), "memory_write", "saved fact")
+        .unwrap();
+    store
+        .record_audit(None, None, "rewind", "rewound session")
+        .unwrap();
+    assert_eq!(store.list_audit(None, None, 10).unwrap().len(), 2);
+    assert_eq!(
+        store
+            .list_audit(Some(bot_id), Some("memory_write"), 10)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn migrate_v4_to_v5_adds_effort_column_preserves_backup_and_updates_effort() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("hespa.db");
+    let bot_id = Uuid::new_v4();
+    let main_id = Uuid::new_v4();
+    let now = Utc::now().to_rfc3339();
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE bots (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                engine TEXT NOT NULL,
+                model TEXT,
+                auth_mode_json TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                persona TEXT NOT NULL,
+                permissions TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                engine_session_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                parent_id TEXT,
+                worktree_path TEXT,
+                fork_from_engine_session_id TEXT,
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                engine_started INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                ts TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                UNIQUE(session_id, seq)
+            );
+            CREATE VIRTUAL TABLE events_fts USING fts5(
+                session_id UNINDEXED, bot_id UNINDEXED, seq UNINDEXED, ts UNINDEXED, content
+            );
+            CREATE TABLE inbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                delivery_id TEXT NOT NULL UNIQUE,
+                text TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                spec TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                target TEXT NOT NULL,
+                active_hours TEXT,
+                idle_only INTEGER NOT NULL DEFAULT 0,
+                pre_check_cmd TEXT,
+                quota_policy TEXT NOT NULL DEFAULT 'skip_when_high',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                webhook_secret TEXT,
+                next_run_at TEXT,
+                last_run_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE postfach (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE user_core_proposals (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                proposed_text TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE library_items (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(kind, name)
+            );
+            CREATE TABLE bot_library (
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                item_id TEXT NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+                assigned_at TEXT NOT NULL,
+                PRIMARY KEY (bot_id, item_id)
+            );
+            CREATE TABLE hosts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                ws_url TEXT NOT NULL,
+                tailscale_name TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE rooms (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                bot_ids_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE room_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                sender TEXT NOT NULL,
+                sender_bot_id TEXT,
+                text TEXT NOT NULL,
+                ts TEXT NOT NULL
+            );
+            CREATE TABLE checkpoints (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                git_head TEXT NOT NULL,
+                stash_ref TEXT,
+                label TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                bot_id TEXT,
+                session_id TEXT,
+                kind TEXT NOT NULL,
+                summary TEXT NOT NULL
+            );
+            PRAGMA user_version = 4;
+            ",
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO bots (id, name, engine, model, auth_mode_json, workspace_path, persona, permissions, created_at)
+             VALUES (?1, 'v4bot', 'claude_code', 'opus', '{\"kind\":\"subscription\"}', '/tmp/v4bot', '', '\"bypassPermissions\"', ?2)",
+            params![bot_id.to_string(), now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, fork_from_engine_session_id, unread_count, last_seq, engine_started, created_at, updated_at)
+             VALUES (?1, ?2, 'main', ?3, 'Main', 'idle', NULL, NULL, NULL, 0, 0, 0, ?4, ?4)",
+            params![main_id.to_string(), bot_id.to_string(), Uuid::new_v4().to_string(), now],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(tmp.path()).unwrap();
+
+    let has_backup = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    assert!(has_backup, "expected pre-migration backup for v4->v5");
+
+    let version: i64 = store
+        .lock_conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, migrations::CURRENT_SCHEMA_VERSION);
+
+    let migrated = store.get_bot(bot_id).unwrap();
+    assert_eq!(migrated.name, "v4bot");
+    assert_eq!(migrated.model.as_deref(), Some("opus"));
+    assert_eq!(migrated.effort, ReasoningEffort::Default);
+
+    // Updating effort persists cleanly across reads.
+    let updated = store
+        .update_bot(
+            bot_id,
+            &UpdateBotSpec {
+                effort: Some(ReasoningEffort::Max),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.effort, ReasoningEffort::Max);
+    assert_eq!(
+        store.get_bot_by_name("v4bot").unwrap().unwrap().effort,
+        ReasoningEffort::Max
+    );
+}
+
+#[test]
+fn migrate_v5_to_v6_creates_backup_and_supports_v6_tables() {
+    use hespa_proto::{
+        DeliverableKind, GoalContract, GoalStatus, HookAction, HookConfig, HookEvent, KanbanStatus,
+        KanbanWorkspaceMode, LoopStatus, SessionGoal, SessionLoop,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("hespa.db");
+    let bot_id = Uuid::new_v4();
+    let main_id = Uuid::new_v4();
+    let now = Utc::now().to_rfc3339();
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE bots (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                engine TEXT NOT NULL,
+                model TEXT,
+                effort TEXT NOT NULL DEFAULT 'default',
+                auth_mode_json TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                persona TEXT NOT NULL,
+                permissions TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                engine_session_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL,
+                parent_id TEXT,
+                worktree_path TEXT,
+                fork_from_engine_session_id TEXT,
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                last_seq INTEGER NOT NULL DEFAULT 0,
+                engine_started INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                ts TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                UNIQUE(session_id, seq)
+            );
+            CREATE VIRTUAL TABLE events_fts USING fts5(
+                session_id UNINDEXED, bot_id UNINDEXED, seq UNINDEXED, ts UNINDEXED, content
+            );
+            CREATE TABLE inbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                delivery_id TEXT NOT NULL UNIQUE,
+                text TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                attachments_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                spec TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                target TEXT NOT NULL,
+                active_hours TEXT,
+                idle_only INTEGER NOT NULL DEFAULT 0,
+                pre_check_cmd TEXT,
+                quota_policy TEXT NOT NULL DEFAULT 'skip_when_high',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                webhook_secret TEXT,
+                next_run_at TEXT,
+                last_run_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE postfach (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE user_core_proposals (
+                id TEXT PRIMARY KEY,
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                proposed_text TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE library_items (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(kind, name)
+            );
+            CREATE TABLE bot_library (
+                bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+                item_id TEXT NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+                assigned_at TEXT NOT NULL,
+                PRIMARY KEY (bot_id, item_id)
+            );
+            CREATE TABLE hosts (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                ws_url TEXT NOT NULL,
+                tailscale_name TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE rooms (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                bot_ids_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE room_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                sender TEXT NOT NULL,
+                sender_bot_id TEXT,
+                text TEXT NOT NULL,
+                ts TEXT NOT NULL
+            );
+            CREATE TABLE checkpoints (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                git_head TEXT NOT NULL,
+                stash_ref TEXT,
+                label TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                bot_id TEXT,
+                session_id TEXT,
+                kind TEXT NOT NULL,
+                summary TEXT NOT NULL
+            );
+            PRAGMA user_version = 5;
+            ",
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO bots (id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at)
+             VALUES (?1, 'v5bot', 'claude_code', 'opus', 'high', '{\"kind\":\"subscription\"}', '/tmp/v5bot', '', '\"bypassPermissions\"', ?2)",
+            params![bot_id.to_string(), now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, fork_from_engine_session_id, unread_count, last_seq, engine_started, created_at, updated_at)
+             VALUES (?1, ?2, 'main', ?3, 'Main', 'idle', NULL, NULL, NULL, 0, 0, 0, ?4, ?4)",
+            params![main_id.to_string(), bot_id.to_string(), Uuid::new_v4().to_string(), now],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(tmp.path()).unwrap();
+    let has_backup = fs::read_dir(tmp.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    assert!(has_backup, "expected pre-migration backup for v5->v6");
+
+    let version: i64 = store
+        .lock_conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, migrations::CURRENT_SCHEMA_VERSION);
+
+    // Goal CRUD
+    let now_dt = Utc::now();
+    let goal = SessionGoal {
+        id: Uuid::new_v4(),
+        session_id: main_id,
+        objective: "Ship v0.4".to_owned(),
+        contract: GoalContract::default(),
+        subgoals: vec!["Add tests".to_owned()],
+        quality_gates: vec!["true".to_owned()],
+        max_turns: 5,
+        turns_used: 0,
+        status: GoalStatus::Active,
+        last_gate_summary: None,
+        created_at: now_dt,
+        updated_at: now_dt,
+    };
+    store.upsert_session_goal(&goal).unwrap();
+    assert_eq!(store.list_active_goals().unwrap().len(), 1);
+
+    // Loop CRUD
+    let lp = SessionLoop {
+        id: Uuid::new_v4(),
+        session_id: main_id,
+        prompt: "Check CI".to_owned(),
+        interval_secs: None,
+        current_delay_secs: 60,
+        max_ticks: 10,
+        ticks_fired: 0,
+        next_run_at: now_dt,
+        status: LoopStatus::Active,
+        last_reply_hash: None,
+        created_at: now_dt,
+        updated_at: now_dt,
+    };
+    store.upsert_session_loop(&lp).unwrap();
+    assert_eq!(store.list_active_loops().unwrap().len(), 1);
+
+    // Kanban + dependencies + promotion + comments
+    let parent = store
+        .create_kanban_task(&super::CreateKanbanSpec {
+            board: None,
+            title: "Parent task".to_owned(),
+            body: "First".to_owned(),
+            assignee_bot_id: Some(bot_id),
+            reviewer_bot_id: None,
+            workspace_mode: KanbanWorkspaceMode::BotCwd,
+            parent_ids: Vec::new(),
+            goal_mode: false,
+            quality_gate_cmd: None,
+        })
+        .unwrap();
+    let child = store
+        .create_kanban_task(&super::CreateKanbanSpec {
+            board: None,
+            title: "Child task".to_owned(),
+            body: "Depends on parent".to_owned(),
+            assignee_bot_id: Some(bot_id),
+            reviewer_bot_id: None,
+            workspace_mode: KanbanWorkspaceMode::Worktree,
+            parent_ids: vec![parent.id],
+            goal_mode: true,
+            quality_gate_cmd: Some("cargo test".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(store.count_open_kanban_tasks().unwrap(), 2);
+
+    // Only parent should promote while parent is not Done.
+    let promoted1 = store.promote_ready_kanban_tasks(None).unwrap();
+    assert_eq!(promoted1.len(), 1);
+    assert_eq!(promoted1[0].id, parent.id);
+    assert_eq!(
+        store.get_kanban_task(child.id).unwrap().status,
+        KanbanStatus::Todo
+    );
+
+    // Completing parent unlocks child.
+    store
+        .update_kanban_task(
+            parent.id,
+            &super::UpdateKanbanPatch {
+                status: Some(KanbanStatus::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let promoted2 = store.promote_ready_kanban_tasks(None).unwrap();
+    assert_eq!(promoted2.len(), 1);
+    assert_eq!(promoted2[0].id, child.id);
+
+    store
+        .add_kanban_comment(child.id, "v5bot", "Starting work")
+        .unwrap();
+    assert_eq!(store.list_kanban_comments(child.id).unwrap().len(), 1);
+
+    // Hooks + Deliverables
+    let hook = store
+        .upsert_hook(&HookConfig {
+            id: "h1".to_owned(),
+            name: "Notify".to_owned(),
+            enabled: true,
+            events: vec![HookEvent::GoalAchieved],
+            action: HookAction::Shell {
+                command: "echo ok".to_owned(),
+                timeout_secs: 5,
+            },
+        })
+        .unwrap();
+    assert_eq!(store.count_hooks().unwrap(), 1);
+    assert_eq!(store.get_hook(&hook.id).unwrap().name, "Notify");
+
+    let deliv = store
+        .register_deliverable(
+            Some(main_id),
+            "/tmp/report.pdf",
+            "report.pdf",
+            DeliverableKind::Document,
+            "application/pdf",
+            1024,
+        )
+        .unwrap();
+    assert_eq!(
+        store.get_deliverable(&deliv.id).unwrap().filename,
+        "report.pdf"
+    );
+}
+
+#[test]
+fn kanban_branch_lookup_requires_exact_worktree_leaf_and_supports_pr_url() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("repo");
+    let (bot, main) = store
+        .create_bot(&CreateBotSpec {
+            name: "branch-bot".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Test".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::Manual,
+        })
+        .unwrap();
+
+    let task = store
+        .create_kanban_task(&CreateKanbanSpec {
+            board: None,
+            title: "Fix OAuth".to_owned(),
+            body: String::new(),
+            assignee_bot_id: Some(bot.id),
+            reviewer_bot_id: None,
+            workspace_mode: KanbanWorkspaceMode::Worktree,
+            parent_ids: Vec::new(),
+            goal_mode: false,
+            quality_gate_cmd: None,
+        })
+        .unwrap();
+    store
+        .set_kanban_runtime_state(
+            task.id,
+            KanbanStatus::Running,
+            Some(main.id),
+            Some("/repos/app/.hespa-worktrees/fix-oauth-deadbeef"),
+            &[],
+            0,
+            None,
+        )
+        .unwrap();
+    store
+        .set_kanban_pr_url(task.id, "https://github.com/acme/app/pull/42")
+        .unwrap();
+
+    // Substring slugs MUST NOT match!
+    assert!(store.find_kanban_task_by_branch("fix").unwrap().is_none());
+    assert!(
+        store
+            .find_kanban_task_by_branch("hespa/fix-oauth")
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.find_kanban_task_by_branch("app").unwrap().is_none());
+
+    // Exact worktree leaf / hespa/<leaf> matches cleanly.
+    assert_eq!(
+        store
+            .find_kanban_task_by_branch("hespa/fix-oauth-deadbeef")
+            .unwrap()
+            .map(|t| t.id),
+        Some(task.id)
+    );
+    assert_eq!(
+        store
+            .find_kanban_task_by_pr_url("https://github.com/acme/app/pull/42/")
+            .unwrap()
+            .map(|t| t.id),
+        Some(task.id)
+    );
+    assert!(
+        store
+            .find_kanban_task_by_pr_url("https://github.com/acme/app/pull/420")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn v9_schema_online_backup_sandbox_auth_pairing_scratch_contracts_and_curation() {
+    use chrono::Duration;
+    use hespa_proto::{ChannelKind, SandboxMode};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+
+    let version: i64 = store
+        .lock_conn()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, migrations::CURRENT_SCHEMA_VERSION);
+
+    let ws = tmp.path().join("bot-v9");
+    let (bot, _) = store
+        .create_bot(&CreateBotSpec {
+            name: "sandboxed".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Engineer".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+
+    // 1. Bot sandbox persistence
+    let sb = store
+        .set_bot_sandbox(bot.id, SandboxMode::Docker, Some("ubuntu:24.04"), true)
+        .unwrap();
+    assert_eq!(sb.mode, SandboxMode::Docker);
+    assert_eq!(sb.image.as_deref(), Some("ubuntu:24.04"));
+    assert!(sb.network_none);
+    assert_eq!(store.get_bot_sandbox(bot.id).unwrap(), sb);
+    assert_eq!(store.list_bot_sandboxes().unwrap().len(), 1);
+
+    // 2. Host auth token env persistence
+    let host = store
+        .add_host("mac-studio", "ws://100.64.0.10:7420/ws", Some("mac-studio"))
+        .unwrap();
+    assert_eq!(
+        store
+            .set_host_auth(host.id, Some("MAC_STUDIO_TOKEN"))
+            .unwrap()
+            .as_deref(),
+        Some("MAC_STUDIO_TOKEN")
+    );
+    assert_eq!(
+        store.get_host_auth_env(host.id).unwrap().as_deref(),
+        Some("MAC_STUDIO_TOKEN")
+    );
+    assert!(store.set_host_auth(host.id, Some("BAD-ENV NAME")).is_err());
+
+    // 3. Job scratchpad + 64 KiB cap
+    let job = store
+        .create_job(&CreateJobSpec {
+            bot_id: bot.id,
+            name: "nightly-check".to_owned(),
+            kind: JobKind::Every,
+            spec: "3600".to_owned(),
+            prompt: "Check CI".to_owned(),
+            target: JobTarget::Thread,
+            active_hours: None,
+            idle_only: false,
+            pre_check_cmd: None,
+            quota_policy: QuotaPolicy::SkipWhenHigh,
+            action: hespa_proto::JobAction::default(),
+            delivery: hespa_proto::JobDelivery::default(),
+            use_local_tz: true,
+        })
+        .unwrap();
+    assert_eq!(store.get_job_scratch(job.id).unwrap(), "");
+    store.update_job_scratch(job.id, "cursor=1042").unwrap();
+    assert_eq!(store.get_job_scratch(job.id).unwrap(), "cursor=1042");
+    let oversized = "x".repeat(super::JOB_SCRATCH_MAX_BYTES + 1);
+    assert!(store.update_job_scratch(job.id, &oversized).is_err());
+
+    // 4. Kanban CI completion contract + OWNER/REPO validation
+    let task = store
+        .create_kanban_task(&CreateKanbanSpec {
+            board: None,
+            title: "Ship v0.4".to_owned(),
+            body: String::new(),
+            assignee_bot_id: Some(bot.id),
+            reviewer_bot_id: None,
+            workspace_mode: KanbanWorkspaceMode::Worktree,
+            parent_ids: Vec::new(),
+            goal_mode: false,
+            quality_gate_cmd: None,
+        })
+        .unwrap();
+    assert!(
+        store
+            .set_kanban_contract(task.id, Some("bad repo"))
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .set_kanban_contract(task.id, Some("hespa-dev/hespa"))
+            .unwrap()
+            .as_deref(),
+        Some("hespa-dev/hespa")
+    );
+    assert_eq!(
+        store.list_kanban_contracts().unwrap(),
+        vec![(task.id, "hespa-dev/hespa".to_owned())]
+    );
+
+    // 5. Channel DM pairing codes: 8-char unambiguous alphabet, TTL auto-purge, rate limit
+    let now = Utc::now();
+    let p1 = store
+        .create_pairing_code(ChannelKind::Telegram, "4242", "Alice", now)
+        .unwrap();
+    assert_eq!(p1.code.len(), 8);
+    assert!(
+        !p1.code
+            .chars()
+            .any(|c| matches!(c, '0' | 'O' | '1' | 'I' | 'L'))
+    );
+    let _p2 = store
+        .create_pairing_code(ChannelKind::Telegram, "4242", "Alice", now)
+        .unwrap();
+    let _p3 = store
+        .create_pairing_code(ChannelKind::Telegram, "4242", "Alice", now)
+        .unwrap();
+    // 4th active code within TTL hits rate limit.
+    assert!(matches!(
+        store.create_pairing_code(ChannelKind::Telegram, "4242", "Alice", now),
+        Err(DbError::RateLimited(_))
+    ));
+    // Resolving consumes code (case-insensitive).
+    let resolved = store
+        .resolve_pairing_code(&p1.code.to_ascii_lowercase(), now)
+        .unwrap();
+    assert_eq!(resolved.external_id, "4242");
+    assert!(store.resolve_pairing_code(&p1.code, now).is_err());
+    // Auto-purge after 2h leaves 0 active codes.
+    assert!(
+        store
+            .list_pairing_codes(now + Duration::hours(2))
+            .unwrap()
+            .is_empty()
+    );
+
+    // 6. Library item metadata + stale skill curation (>30d)
+    let stale_item = store
+        .create_library_item(&CreateLibraryItemSpec {
+            kind: LibraryItemKind::Skill,
+            name: "old-skill".to_owned(),
+            description: "Old".to_owned(),
+            content: "# Old".to_owned(),
+        })
+        .unwrap();
+    let pinned_item = store
+        .create_library_item(&CreateLibraryItemSpec {
+            kind: LibraryItemKind::Skill,
+            name: "pinned-skill".to_owned(),
+            description: "Pinned".to_owned(),
+            content: "# Pinned".to_owned(),
+        })
+        .unwrap();
+    store
+        .curate_library_item(pinned_item.id, Some(true), Some(false))
+        .unwrap();
+    let archived = store
+        .curate_stale_skills(now + Duration::days(35), 30)
+        .unwrap();
+    assert_eq!(archived, vec![stale_item.id]);
+    assert!(
+        store
+            .get_library_item_meta(stale_item.id)
+            .unwrap()
+            .unwrap()
+            .archived
+    );
+    assert!(
+        !store
+            .get_library_item_meta(pinned_item.id)
+            .unwrap()
+            .unwrap()
+            .archived
+    );
+
+    // 7. Atomic SQLite online backup via VACUUM INTO (including overwrite!)
+    let backup_path = tmp.path().join("backups").join("hespa-snapshot.db");
+    store.backup_to(&backup_path).unwrap();
+    assert!(backup_path.is_file());
+    // Second backup to the same path must overwrite cleanly.
+    store.backup_to(&backup_path).unwrap();
+    let backup_conn = Connection::open(&backup_path).unwrap();
+    let bot_count: i64 = backup_conn
+        .query_row("SELECT COUNT(*) FROM bots", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(bot_count, 1);
+}
+
+#[test]
+fn v11_migration_is_idempotent_and_supports_job_updates_and_run_pruning() {
+    use chrono::Duration;
+    use hespa_proto::{JobAction, JobDelivery, JobRun, JobRunOutcome, UpdateJobSpec};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("ws-v11");
+    let (bot, _) = store
+        .create_bot(&CreateBotSpec {
+            name: "routine-bot".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Routines".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+
+    // Create a routine with custom action, delivery, and timezone flag.
+    let backup_dir = tmp.path().join("custom-backups");
+    let job = store
+        .create_job(&CreateJobSpec {
+            bot_id: bot.id,
+            name: "nightly-backup".to_owned(),
+            kind: JobKind::Cron,
+            spec: "0 3 * * *".to_owned(),
+            prompt: String::new(),
+            target: JobTarget::Thread,
+            active_hours: Some("01:00-05:00".to_owned()),
+            idle_only: false,
+            pre_check_cmd: None,
+            quota_policy: QuotaPolicy::Run,
+            action: JobAction::Backup {
+                dest_dir: Some(backup_dir.to_string_lossy().into_owned()),
+                keep_last: Some(5),
+            },
+            delivery: JobDelivery::Silent,
+            use_local_tz: false,
+        })
+        .unwrap();
+
+    let loaded = store.get_job(job.id).unwrap();
+    assert_eq!(
+        loaded.action,
+        JobAction::Backup {
+            dest_dir: Some(backup_dir.to_string_lossy().into_owned()),
+            keep_last: Some(5),
+        }
+    );
+    assert_eq!(loaded.delivery, JobDelivery::Silent);
+    assert!(!loaded.use_local_tz);
+
+    // Update job in place (including clearing active_hours & changing action/delivery/use_local_tz).
+    let updated_next = Utc::now() + Duration::hours(2);
+    let updated = store
+        .update_job(
+            job.id,
+            &UpdateJobSpec {
+                name: Some("daily-evolve".to_owned()),
+                kind: Some(JobKind::Every),
+                spec: Some("7200".to_owned()),
+                active_hours: Some(None),
+                idle_only: Some(true),
+                pre_check_cmd: Some(Some("true".to_owned())),
+                action: Some(JobAction::EvolveLayerA),
+                delivery: Some(JobDelivery::ChannelPush),
+                use_local_tz: Some(true),
+                enabled: Some(false),
+                ..Default::default()
+            },
+            Some(updated_next),
+        )
+        .unwrap();
+    assert_eq!(updated.name, "daily-evolve");
+    assert_eq!(updated.kind, JobKind::Every);
+    assert_eq!(updated.spec, "7200");
+    assert_eq!(updated.active_hours, None);
+    assert!(updated.idle_only);
+    assert_eq!(updated.pre_check_cmd.as_deref(), Some("true"));
+    assert_eq!(updated.action, JobAction::EvolveLayerA);
+    assert_eq!(updated.delivery, JobDelivery::ChannelPush);
+    assert!(updated.use_local_tz);
+    assert!(!updated.enabled);
+    assert_eq!(updated.next_run_at, Some(updated_next));
+
+    // Insert + finish a job run.
+    let run_id = Uuid::new_v4();
+    let t0 = Utc::now();
+    store
+        .insert_job_run(&JobRun {
+            id: run_id,
+            job_id: job.id,
+            bot_id: bot.id,
+            trigger: "manual".to_owned(),
+            outcome: JobRunOutcome::Running,
+            session_id: None,
+            summary: String::new(),
+            started_at: t0,
+            finished_at: None,
+            duration_ms: None,
+        })
+        .unwrap();
+    let finished = store
+        .finish_job_run(
+            run_id,
+            JobRunOutcome::Succeeded,
+            None,
+            "Mined 2 episodes, proposed 1 candidate(s)",
+            42,
+        )
+        .unwrap();
+    assert_eq!(finished.outcome, JobRunOutcome::Succeeded);
+    assert_eq!(
+        finished.summary,
+        "Mined 2 episodes, proposed 1 candidate(s)"
+    );
+    assert_eq!(finished.duration_ms, Some(42));
+    assert!(finished.finished_at.is_some());
+
+    // Insert 105 more runs -> auto-pruning must retain exactly the newest 100 per job.
+    for i in 1..=105i64 {
+        let ts = t0 + Duration::seconds(i);
+        store
+            .insert_job_run(&JobRun {
+                id: Uuid::new_v4(),
+                job_id: job.id,
+                bot_id: bot.id,
+                trigger: "schedule".to_owned(),
+                outcome: JobRunOutcome::NothingToDo,
+                session_id: None,
+                summary: format!("run-{i}"),
+                started_at: ts,
+                finished_at: Some(ts),
+                duration_ms: Some(1),
+            })
+            .unwrap();
+    }
+    let all_runs = store.list_job_runs(Some(job.id), 200).unwrap();
+    assert_eq!(all_runs.len(), 100);
+    assert_eq!(all_runs[0].summary, "run-105");
+    assert_eq!(all_runs[99].summary, "run-6");
+
+    // Re-run v11 migration against an already-migrated DB (idempotency check via PRAGMA table_info).
+    drop(store);
+    {
+        let raw = Connection::open(tmp.path().join("hespa.db")).unwrap();
+        raw.execute_batch("PRAGMA user_version = 10;").unwrap();
+    }
+    let reopened = Store::open(tmp.path()).unwrap();
+    let version: i64 = reopened
+        .lock_conn()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 11);
+    assert_eq!(reopened.get_job(job.id).unwrap().name, "daily-evolve");
+    assert_eq!(
+        reopened.list_job_runs(Some(job.id), 200).unwrap().len(),
+        100
+    );
+}
+
+#[test]
+fn recover_interrupted_on_boot_fails_running_inbox_and_blocks_orphaned_kanban() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("crash-bot");
+    let (bot, main) = store
+        .create_bot(&CreateBotSpec {
+            name: "crashbot".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Resilient engineer".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+
+    // Enqueue two inbox rows: claim the first (simulating mid-turn 'running') and leave
+    // the second as truly queued 'pending'.
+    let running_item = store
+        .enqueue_inbox(
+            main.id,
+            Uuid::new_v4(),
+            "mid-turn crashed prompt",
+            InboxMode::Queue,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    let pending_item = store
+        .enqueue_inbox(
+            main.id,
+            Uuid::new_v4(),
+            "queued follow-up",
+            InboxMode::Queue,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+    let claimed = store.claim_next_inbox(main.id).unwrap().unwrap();
+    assert_eq!(claimed.id, running_item.id);
+    store
+        .update_session_status(main.id, hespa_proto::SessionStatus::Running)
+        .unwrap();
+
+    // Create two Kanban tasks: one orphaned in 'running', one already 'done'.
+    let running_task = store
+        .create_kanban_task(&CreateKanbanSpec {
+            board: Some("default".to_owned()),
+            title: "Orphaned task".to_owned(),
+            body: "Was mid-flight".to_owned(),
+            assignee_bot_id: Some(bot.id),
+            reviewer_bot_id: None,
+            workspace_mode: KanbanWorkspaceMode::BotCwd,
+            parent_ids: Vec::new(),
+            goal_mode: false,
+            quality_gate_cmd: None,
+        })
+        .unwrap();
+    store
+        .set_kanban_runtime_state(
+            running_task.id,
+            KanbanStatus::Running,
+            Some(main.id),
+            None,
+            &[],
+            0,
+            None,
+        )
+        .unwrap();
+
+    let done_task = store
+        .create_kanban_task(&CreateKanbanSpec {
+            board: Some("default".to_owned()),
+            title: "Completed task".to_owned(),
+            body: "Already finished".to_owned(),
+            assignee_bot_id: Some(bot.id),
+            reviewer_bot_id: None,
+            workspace_mode: KanbanWorkspaceMode::BotCwd,
+            parent_ids: Vec::new(),
+            goal_mode: false,
+            quality_gate_cmd: None,
+        })
+        .unwrap();
+    store
+        .set_kanban_runtime_state(done_task.id, KanbanStatus::Done, None, None, &[], 0, None)
+        .unwrap();
+
+    // Simulate restart by reopening the store and running boot recovery.
+    drop(store);
+    let reopened = Store::open(tmp.path()).unwrap();
+    let (interrupted, recovered_kanban) = reopened.recover_interrupted_on_boot().unwrap();
+
+    assert_eq!(interrupted, vec![(main.id, bot.id)]);
+    assert_eq!(recovered_kanban, 1);
+
+    // Session status reset to idle.
+    assert_eq!(
+        reopened.get_session(main.id).unwrap().status,
+        hespa_proto::SessionStatus::Idle
+    );
+
+    // Crashed 'running' inbox row is now 'failed', while queued 'pending' row stays 'pending'.
+    let running_status: String = reopened
+        .lock_conn()
+        .query_row(
+            "SELECT status FROM inbox WHERE id = ?1",
+            params![running_item.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let pending_status: String = reopened
+        .lock_conn()
+        .query_row(
+            "SELECT status FROM inbox WHERE id = ?1",
+            params![pending_item.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(running_status, "failed");
+    assert_eq!(pending_status, "pending");
+    assert_eq!(
+        reopened.list_sessions_with_pending_inbox().unwrap(),
+        vec![main.id]
+    );
+
+    // Orphaned 'running' Kanban task became 'blocked' with explanatory last_error; 'done' untouched.
+    let recovered_task = reopened.get_kanban_task(running_task.id).unwrap();
+    assert_eq!(recovered_task.status, KanbanStatus::Blocked);
+    assert_eq!(
+        recovered_task.last_error.as_deref(),
+        Some("Daemon restarted while task was running — reply or resume to continue.")
+    );
+    assert_eq!(
+        reopened.get_kanban_task(done_task.id).unwrap().status,
+        KanbanStatus::Done
+    );
+}
