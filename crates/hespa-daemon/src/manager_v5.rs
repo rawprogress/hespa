@@ -785,6 +785,11 @@ impl SessionManager {
     }
 
     fn on_kanban_task_done(&self, task: &KanbanTask) {
+        if let Some(sid) = task.session_id {
+            // Auto-archive completed Kanban worker threads so the sidebar stays calm
+            // while preserving full transcript access from Kanban Detail & Archive.
+            let _ = self.archive_session(sid, true);
+        }
         self.record_audit(
             task.assignee_bot_id,
             task.session_id,

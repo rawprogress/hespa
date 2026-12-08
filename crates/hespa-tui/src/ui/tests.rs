@@ -1031,6 +1031,8 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
         parent_id: None,
         worktree_path: None,
         unread_count: 0,
+        pinned: false,
+        archived: false,
         last_seq: 0,
         created_at: now,
         updated_at: now,
@@ -1066,6 +1068,8 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
             parent_id: Some(orig_session_id),
             worktree_path: None,
             unread_count: 0,
+            pinned: false,
+            archived: false,
             last_seq: 0,
             created_at: now,
             updated_at: now,
@@ -2138,4 +2142,69 @@ fn idle_session_unmatched_tool_call_renders_interrupted_instead_of_spinner() {
     }
     let running_out = render_to_string(110, 30, &state);
     assert!(running_out.contains("⠋ Bash · long_running_cmd"));
+}
+
+#[test]
+fn sidebar_groups_kanban_and_archive_strips_prefix_and_shows_contextual_footer() {
+    use hespa_proto::{Session, SessionKind, SessionStatus};
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    let bot_id = state.bots[0].id;
+    let now = Utc::now();
+
+    let sessions = state.sessions_by_bot.entry(bot_id).or_default();
+    if let Some(t) = sessions.iter_mut().find(|s| s.kind == SessionKind::Thread) {
+        t.pinned = true;
+    }
+    sessions.push(Session {
+        id: Uuid::new_v4(),
+        bot_id,
+        kind: SessionKind::Thread,
+        engine_session_id: Uuid::new_v4(),
+        title: "kanban: Security audit S5".to_owned(),
+        status: SessionStatus::Idle,
+        parent_id: None,
+        worktree_path: None,
+        unread_count: 2,
+        pinned: false,
+        archived: false,
+        last_seq: 0,
+        created_at: now,
+        updated_at: now,
+    });
+    sessions.push(Session {
+        id: Uuid::new_v4(),
+        bot_id,
+        kind: SessionKind::Thread,
+        engine_session_id: Uuid::new_v4(),
+        title: "kanban: Old finished task".to_owned(),
+        status: SessionStatus::Done,
+        parent_id: None,
+        worktree_path: None,
+        unread_count: 0,
+        pinned: false,
+        archived: true,
+        last_seq: 0,
+        created_at: now,
+        updated_at: now,
+    });
+
+    // Collapsed by default: shows `▸ Kanban (1) 2`, `▸ Archive (1)`, and `★ ` on pinned thread.
+    state.focus = Focus::Sidebar;
+    let collapsed = render_to_string(120, 32, &state);
+    assert!(collapsed.contains("▸ Kanban (1) 2"));
+    assert!(collapsed.contains("▸ Archive (1)"));
+    assert!(collapsed.contains("★ "));
+    assert!(!collapsed.contains("Security audit"));
+    // Contextual 1-line sidebar hints appear in footer when sidebar is focused.
+    assert!(collapsed.contains("p pin"));
+    assert!(collapsed.contains("a archive"));
+    assert!(collapsed.contains("r rename"));
+
+    // Expanding Kanban strips the redundant `kanban: ` prefix so the real task title is readable!
+    state.expanded_kanban_groups.insert(bot_id);
+    let expanded = render_to_string(120, 32, &state);
+    assert!(expanded.contains("▾ Kanban (1) 2"));
+    assert!(expanded.contains("▪ Security audit"));
+    assert!(!expanded.contains("kanban: Security"));
 }

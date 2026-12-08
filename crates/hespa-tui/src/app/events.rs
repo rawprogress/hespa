@@ -225,8 +225,16 @@ impl AppState {
                 }
                 self.status_banner = Some("Bot deleted".to_owned());
             }
-            ServerFrame::Sessions { bot_id, sessions } => {
-                let first_id = sessions.first().map(|s| s.id);
+            ServerFrame::Sessions {
+                bot_id,
+                mut sessions,
+            } => {
+                super::sort_sessions_in_place(&mut sessions);
+                let first_id = sessions
+                    .iter()
+                    .find(|s| !s.archived)
+                    .or_else(|| sessions.first())
+                    .map(|s| s.id);
                 let current_valid = self
                     .selected_session_id
                     .is_some_and(|sid| sessions.iter().any(|s| s.id == sid));
@@ -236,11 +244,13 @@ impl AppState {
                 }
             }
             ServerFrame::SessionUpdated { session } => {
-                let is_new_thread = session.kind == SessionKind::Thread
-                    && !self
-                        .sessions_by_bot
-                        .get(&session.bot_id)
-                        .is_some_and(|list| list.iter().any(|s| s.id == session.id));
+                let prev = self
+                    .sessions_by_bot
+                    .get(&session.bot_id)
+                    .and_then(|list| list.iter().find(|s| s.id == session.id))
+                    .cloned();
+                let is_new_thread = session.kind == SessionKind::Thread && prev.is_none();
+                let newly_archived = prev.as_ref().is_some_and(|p| !p.archived) && session.archived;
                 let sid = session.id;
                 let bid = session.bot_id;
                 let title = session.title.clone();
@@ -250,6 +260,18 @@ impl AppState {
                     *existing = session;
                 } else {
                     list.push(session);
+                }
+                super::sort_sessions_in_place(list);
+                if newly_archived && self.selected_session_id == Some(sid) {
+                    let fallback = list
+                        .iter()
+                        .find(|s| s.kind == SessionKind::Main)
+                        .or_else(|| list.iter().find(|s| !s.archived))
+                        .map(|s| s.id);
+                    if let Some(next_sid) = fallback {
+                        self.selected_session_id = Some(next_sid);
+                        self.scroll_offset = 0;
+                    }
                 }
                 if is_new_thread {
                     if self.selected_session_id.is_none()
@@ -264,6 +286,32 @@ impl AppState {
                         format!("New thread `{title}` created")
                     });
                 }
+            }
+            ServerFrame::SessionDeleted { bot_id, session_id } => {
+                if let Some(list) = self.sessions_by_bot.get_mut(&bot_id) {
+                    list.retain(|s| s.id != session_id);
+                }
+                self.events_by_session.remove(&session_id);
+                self.stream_buffer.remove(&session_id);
+                self.thinking_buffer.remove(&session_id);
+                self.pending_permissions.remove(&session_id);
+                self.goals_by_session.remove(&session_id);
+                self.loops_by_session.remove(&session_id);
+                self.checkpoints_by_session.remove(&session_id);
+                if self.selected_session_id == Some(session_id) {
+                    self.selected_session_id = self
+                        .sessions_by_bot
+                        .get(&bot_id)
+                        .and_then(|list| {
+                            list.iter()
+                                .find(|s| s.kind == SessionKind::Main)
+                                .or_else(|| list.iter().find(|s| !s.archived))
+                                .or_else(|| list.first())
+                        })
+                        .map(|s| s.id);
+                    self.scroll_offset = 0;
+                }
+                self.status_banner = Some("Thread deleted".to_owned());
             }
             ServerFrame::Replay {
                 session_id,

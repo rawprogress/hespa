@@ -625,6 +625,15 @@ fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
+                Ok(DaemonBroadcast::SessionDeleted { bot_id, session_id }) => {
+                    if out_bcast
+                        .send(ServerFrame::SessionDeleted { bot_id, session_id })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Ok(DaemonBroadcast::BotCreated { bot, main_session }) => {
                     if out_bcast
                         .send(ServerFrame::BotCreated { bot, main_session })
@@ -950,6 +959,26 @@ async fn dispatch_frame(
             .map_err(|e| e.to_string()),
         ClientFrame::ForkSession { session_id, title } => manager
             .fork_session(session_id, &title)
+            .map(|_| None)
+            .map_err(|e| e.to_string()),
+        ClientFrame::RenameSession { session_id, title } => manager
+            .rename_session(session_id, &title)
+            .map(|_| None)
+            .map_err(|e| e.to_string()),
+        ClientFrame::PinSession { session_id, pinned } => manager
+            .pin_session(session_id, pinned)
+            .map(|_| None)
+            .map_err(|e| e.to_string()),
+        ClientFrame::ArchiveSession {
+            session_id,
+            archived,
+        } => manager
+            .archive_session(session_id, archived)
+            .map(|_| None)
+            .map_err(|e| e.to_string()),
+        ClientFrame::DeleteSession { session_id } => manager
+            .delete_session(session_id)
+            .await
             .map(|_| None)
             .map_err(|e| e.to_string()),
         ClientFrame::Subscribe {

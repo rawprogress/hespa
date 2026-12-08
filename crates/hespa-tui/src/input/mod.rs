@@ -18,8 +18,10 @@ use uuid::Uuid;
 use actions::{
     activate_empty_action, activate_sidebar_entry, activate_top_nav_tab, copy_code_block_by_idx,
     copy_last_reply, cycle_active_bot_mode, execute_slash_command, open_create_thread_modal,
-    open_deliverable_path, open_menu, open_postfach, open_search_modal, paste_from_clipboard,
-    send_engine_slash_command, send_permission_decision, toggle_mouse_capture, toggle_sidebar,
+    open_delete_session_modal, open_deliverable_path, open_menu, open_postfach,
+    open_rename_session_modal, open_search_modal, paste_from_clipboard, send_engine_slash_command,
+    send_permission_decision, toggle_archive_session, toggle_mouse_capture, toggle_pin_session,
+    toggle_sidebar,
 };
 use modals_core::handle_modal_key;
 use modals_v04::kanban_move_vertical;
@@ -28,7 +30,7 @@ use crate::app::{
     AppState, ChatRowTarget, EvolutionTab, Focus, HooksModalMode, HostsModalMode,
     KanbanDetailInputMode, KanbanModalMode, KnowledgeModalMode, LibraryModalMode, MemoryModalMode,
     Modal, PermissionRejectDraft, PlaybookModalMode, PlaybookModalTab, RoomsModalMode,
-    attachment_from_disk_path, extract_at_ref_token, fuzzy_filter_commands,
+    SidebarEntry, attachment_from_disk_path, extract_at_ref_token, fuzzy_filter_commands,
     parse_pasted_file_paths, parse_slash_command,
 };
 
@@ -86,7 +88,9 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
                 persona.push_str(&single_line);
             }
         }
-        Modal::CreateThread { title, .. } | Modal::ForkSession { title } => {
+        Modal::CreateThread { title, .. }
+        | Modal::ForkSession { title }
+        | Modal::RenameSession { title, .. } => {
             title.push_str(&single_line);
         }
         Modal::Search { query, .. } => {
@@ -338,6 +342,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::EffortPicker { .. }
         | Modal::ModePicker { .. }
         | Modal::ConfirmDeleteBot { .. }
+        | Modal::ConfirmDeleteSession { .. }
         | Modal::Postfach { .. }
         | Modal::Jobs { .. }
         | Modal::Audit { .. }
@@ -456,11 +461,18 @@ pub async fn handle_mouse(
                         let entries = state.sidebar_entries();
                         if row_idx < entries.len() {
                             state.sidebar_cursor = row_idx;
-                            if state.modal.is_full_canvas() {
+                            let is_group = matches!(
+                                entries.get(row_idx),
+                                Some(
+                                    SidebarEntry::KanbanGroup { .. }
+                                        | SidebarEntry::ArchiveGroup { .. }
+                                )
+                            );
+                            if !is_group && state.modal.is_full_canvas() {
                                 state.modal = Modal::None;
                                 state.trigger_view_sweep();
                             }
-                            activate_sidebar_entry(state, client_tx).await;
+                            activate_sidebar_entry(state, client_tx, true).await;
                             return;
                         }
                     }
@@ -1365,8 +1377,10 @@ pub async fn handle_key(
         return false;
     }
 
-    // Direct single-key permission responses (`y` / `a` / `n`) when composer is empty.
+    // Direct single-key permission responses (`y` / `a` / `n`) when chat/composer is focused
+    // and composer is empty (never steal sidebar keys like `a` for archive!).
     if key.modifiers.is_empty()
+        && state.focus != Focus::Sidebar
         && state.composer.is_empty()
         && let Some(perm) = state.active_pending_permission().cloned()
     {
@@ -1430,6 +1444,7 @@ pub async fn handle_key(
                 Focus::Chat => Focus::Composer,
                 Focus::Composer => {
                     if sidebar_shown {
+                        sync_sidebar_cursor_to_active(state);
                         Focus::Sidebar
                     } else {
                         Focus::Chat
@@ -1445,6 +1460,7 @@ pub async fn handle_key(
                     Focus::Sidebar => Focus::Composer,
                     Focus::Chat => {
                         if sidebar_shown {
+                            sync_sidebar_cursor_to_active(state);
                             Focus::Sidebar
                         } else {
                             Focus::Composer
@@ -1617,6 +1633,21 @@ async fn request_context_ref_completions(
     }
 }
 
+fn sync_sidebar_cursor_to_active(state: &mut AppState) {
+    let entries = state.sidebar_entries();
+    if let Some(pos) = entries.iter().position(|e| match e {
+        SidebarEntry::SessionRow { session_id, .. } => {
+            state.selected_session_id == Some(*session_id)
+        }
+        SidebarEntry::BotHeader { bot_idx, .. } => {
+            state.selected_session_id.is_none() && *bot_idx == state.selected_bot_idx
+        }
+        SidebarEntry::KanbanGroup { .. } | SidebarEntry::ArchiveGroup { .. } => false,
+    }) {
+        state.sidebar_cursor = pos;
+    }
+}
+
 async fn handle_sidebar_key(
     key: KeyEvent,
     state: &mut AppState,
@@ -1633,24 +1664,93 @@ async fn handle_sidebar_key(
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
             state.sidebar_cursor = state.sidebar_cursor.saturating_sub(1);
-            activate_sidebar_entry(state, client_tx).await;
+            activate_sidebar_entry(state, client_tx, false).await;
         }
         KeyCode::Down | KeyCode::Char('j') => {
             if state.sidebar_cursor + 1 < entries.len() {
                 state.sidebar_cursor += 1;
-                activate_sidebar_entry(state, client_tx).await;
+                activate_sidebar_entry(state, client_tx, false).await;
             }
         }
         KeyCode::Enter => {
-            activate_sidebar_entry(state, client_tx).await;
-            state.focus = Focus::Composer;
+            let toggled_group = activate_sidebar_entry(state, client_tx, true).await;
+            if !toggled_group {
+                state.focus = Focus::Composer;
+            }
+        }
+        KeyCode::Char(' ') => {
+            activate_sidebar_entry(state, client_tx, true).await;
+        }
+        KeyCode::Right | KeyCode::Char('l') => {
+            if let Some(entry) = entries.get(state.sidebar_cursor) {
+                match *entry {
+                    SidebarEntry::KanbanGroup { bot_id, .. } => {
+                        state.expanded_kanban_groups.insert(bot_id);
+                    }
+                    SidebarEntry::ArchiveGroup { bot_id, .. } => {
+                        state.expanded_archive_groups.insert(bot_id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        KeyCode::Left | KeyCode::Char('h') => {
+            if let Some(entry) = entries.get(state.sidebar_cursor) {
+                match *entry {
+                    SidebarEntry::KanbanGroup { bot_id, .. } => {
+                        state.expanded_kanban_groups.remove(&bot_id);
+                    }
+                    SidebarEntry::ArchiveGroup { bot_id, .. } => {
+                        state.expanded_archive_groups.remove(&bot_id);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        KeyCode::Char('p') => {
+            if let Some(SidebarEntry::SessionRow { session_id, .. }) =
+                entries.get(state.sidebar_cursor)
+            {
+                toggle_pin_session(*session_id, state, client_tx).await;
+            }
+        }
+        KeyCode::Char('a') => {
+            if let Some(SidebarEntry::SessionRow { session_id, .. }) =
+                entries.get(state.sidebar_cursor)
+            {
+                toggle_archive_session(*session_id, state, client_tx).await;
+            }
+        }
+        KeyCode::Char('r') => {
+            if let Some(SidebarEntry::SessionRow { session_id, .. }) =
+                entries.get(state.sidebar_cursor)
+            {
+                open_rename_session_modal(*session_id, state);
+            }
+        }
+        KeyCode::Char('x') => {
+            if let Some(SidebarEntry::SessionRow { session_id, .. }) =
+                entries.get(state.sidebar_cursor)
+            {
+                open_delete_session_modal(*session_id, state);
+            }
         }
         KeyCode::Char('d') | KeyCode::Delete => {
-            if let Some(bot) = state.active_bot() {
-                state.modal = Modal::ConfirmDeleteBot {
-                    bot_id: bot.id,
-                    bot_name: bot.name.clone(),
-                };
+            if let Some(entry) = entries.get(state.sidebar_cursor) {
+                match *entry {
+                    SidebarEntry::SessionRow { session_id, .. } => {
+                        open_delete_session_modal(session_id, state);
+                    }
+                    SidebarEntry::BotHeader { bot_idx, .. } => {
+                        if let Some(bot) = state.bots.get(bot_idx) {
+                            state.modal = Modal::ConfirmDeleteBot {
+                                bot_id: bot.id,
+                                bot_name: bot.name.clone(),
+                            };
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         _ => {}

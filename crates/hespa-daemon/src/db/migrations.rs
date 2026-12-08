@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 11;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 12;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -598,6 +598,25 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
                 ON job_runs(job_id, started_at DESC);
 
             PRAGMA user_version = 11;
+            COMMIT;
+            ",
+        );
+        conn.execute_batch(&sql)?;
+        user_version = 11;
+    }
+
+    if user_version < 12 {
+        let existing_cols = table_columns(conn, "sessions")?;
+        let mut sql = String::from("BEGIN IMMEDIATE;\n");
+        if !existing_cols.contains("pinned") {
+            sql.push_str("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;\n");
+        }
+        if !existing_cols.contains("archived") {
+            sql.push_str("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;\n");
+        }
+        sql.push_str(
+            "
+            PRAGMA user_version = 12;
             COMMIT;
             ",
         );

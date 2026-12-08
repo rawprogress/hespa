@@ -98,6 +98,8 @@ export interface Session {
   parent_id: string | null;
   worktree_path: string | null;
   unread_count: number;
+  pinned?: boolean;
+  archived?: boolean;
   last_seq: number;
   created_at: string;
   updated_at: string;
@@ -891,6 +893,10 @@ export interface EvolutionSummary {
 
 export type ClientFrame =
   | { type: "clear_session"; session_id: string }
+  | { type: "rename_session"; session_id: string; title: string }
+  | { type: "pin_session"; session_id: string; pinned: boolean }
+  | { type: "archive_session"; session_id: string; archived: boolean }
+  | { type: "delete_session"; session_id: string }
   | {
       type: "set_bot_sandbox";
       bot_id: string;
@@ -983,4 +989,5 @@ export type ServerFrame =
   | { type: "evolution_candidate_updated"; candidate: EvolutionCandidate }
   | { type: "evolution_variant_updated"; variant: EvolutionVariant }
   | { type: "evolution_summary_updated"; summary: EvolutionSummary }
-  | { type: "auto_confirm_settings"; memory: boolean; evolution: boolean };
+  | { type: "auto_confirm_settings"; memory: boolean; evolution: boolean }
+  | { type: "session_deleted"; bot_id: string; session_id: string };

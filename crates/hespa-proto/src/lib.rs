@@ -779,6 +779,10 @@ pub struct Session {
     pub worktree_path: Option<String>,
     pub unread_count: u32,
     pub last_seq: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub archived: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -1675,6 +1679,25 @@ pub enum ClientFrame {
         session_id: Uuid,
         title: String,
     },
+    /// Rename an existing thread/session cleanly.
+    RenameSession {
+        session_id: Uuid,
+        title: String,
+    },
+    /// Pin or unpin a thread at the top of its bot's sidebar list.
+    PinSession {
+        session_id: Uuid,
+        pinned: bool,
+    },
+    /// Archive or unarchive a non-main thread (moves it into/out of the collapsible Archive group).
+    ArchiveSession {
+        session_id: Uuid,
+        archived: bool,
+    },
+    /// Permanently delete a non-main thread and its event history.
+    DeleteSession {
+        session_id: Uuid,
+    },
     Subscribe {
         session_id: Uuid,
         after_seq: i64,
@@ -2291,6 +2314,10 @@ pub enum ServerFrame {
     },
     SessionUpdated {
         session: Session,
+    },
+    SessionDeleted {
+        bot_id: Uuid,
+        session_id: Uuid,
     },
     Replay {
         session_id: Uuid,

@@ -2183,4 +2183,75 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn parses_session_lifecycle_subcommands() -> Result<()> {
+        let sid = Uuid::new_v4();
+        let sid_str = sid.to_string();
+
+        let ren = Cli::try_parse_from(["hespa", "session", "rename", &sid_str, "Release prep"])?;
+        assert!(matches!(
+            ren.command,
+            Some(Commands::Session {
+                action: SessionAction::Rename {
+                    session_id,
+                    ref title,
+                }
+            }) if session_id == sid && title == "Release prep"
+        ));
+
+        let pin = Cli::try_parse_from(["hespa", "session", "pin", &sid_str])?;
+        assert!(matches!(
+            pin.command,
+            Some(Commands::Session {
+                action: SessionAction::Pin {
+                    session_id,
+                    unpin: false,
+                }
+            }) if session_id == sid
+        ));
+
+        let unpin = Cli::try_parse_from(["hespa", "session", "pin", &sid_str, "--unpin"])?;
+        assert!(matches!(
+            unpin.command,
+            Some(Commands::Session {
+                action: SessionAction::Pin {
+                    session_id,
+                    unpin: true,
+                }
+            }) if session_id == sid
+        ));
+
+        let arch = Cli::try_parse_from(["hespa", "session", "archive", &sid_str])?;
+        assert!(matches!(
+            arch.command,
+            Some(Commands::Session {
+                action: SessionAction::Archive {
+                    session_id,
+                    unarchive: false,
+                }
+            }) if session_id == sid
+        ));
+
+        let unarch = Cli::try_parse_from(["hespa", "session", "archive", &sid_str, "--unarchive"])?;
+        assert!(matches!(
+            unarch.command,
+            Some(Commands::Session {
+                action: SessionAction::Archive {
+                    session_id,
+                    unarchive: true,
+                }
+            }) if session_id == sid
+        ));
+
+        let del = Cli::try_parse_from(["hespa", "session", "delete", &sid_str])?;
+        assert!(matches!(
+            del.command,
+            Some(Commands::Session {
+                action: SessionAction::Delete { session_id }
+            }) if session_id == sid
+        ));
+
+        Ok(())
+    }
 }

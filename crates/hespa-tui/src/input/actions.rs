@@ -944,10 +944,11 @@ pub(super) async fn select_bot_by_idx(
 pub(super) async fn activate_sidebar_entry(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
-) {
+    toggle_groups: bool,
+) -> bool {
     let entries = state.sidebar_entries();
     let Some(entry) = entries.get(state.sidebar_cursor).cloned() else {
-        return;
+        return false;
     };
     let was_remote = state.active_remote.is_some();
     let prev_sid = if !was_remote {
@@ -955,16 +956,31 @@ pub(super) async fn activate_sidebar_entry(
     } else {
         None
     };
-    state.active_remote = None;
-    state.pending_remote_connect = None;
-    state.permission_reject = None;
     match entry {
+        SidebarEntry::KanbanGroup { bot_id, .. } => {
+            if toggle_groups && !state.expanded_kanban_groups.remove(&bot_id) {
+                state.expanded_kanban_groups.insert(bot_id);
+            }
+            return true;
+        }
+        SidebarEntry::ArchiveGroup { bot_id, .. } => {
+            if toggle_groups && !state.expanded_archive_groups.remove(&bot_id) {
+                state.expanded_archive_groups.insert(bot_id);
+            }
+            return true;
+        }
         SidebarEntry::BotHeader { bot_idx, .. } => {
+            state.active_remote = None;
+            state.pending_remote_connect = None;
+            state.permission_reject = None;
             if state.selected_bot_idx != bot_idx || was_remote {
                 select_bot_by_idx(bot_idx, state, client_tx).await;
             }
         }
         SidebarEntry::SessionRow { session_id, .. } => {
+            state.active_remote = None;
+            state.pending_remote_connect = None;
+            state.permission_reject = None;
             if state.selected_session_id != Some(session_id) || was_remote {
                 state.selected_session_id = Some(session_id);
                 state.scroll_offset = 0;
@@ -981,6 +997,192 @@ pub(super) async fn activate_sidebar_entry(
                 }
             }
         }
+    }
+    false
+}
+
+pub(super) fn find_session_in_state(state: &AppState, session_id: Uuid) -> Option<&Session> {
+    state
+        .sessions_by_bot
+        .values()
+        .flat_map(|list| list.iter())
+        .find(|s| s.id == session_id)
+}
+
+pub(super) fn open_rename_session_modal(session_id: Uuid, state: &mut AppState) {
+    let Some(sess) = find_session_in_state(state, session_id) else {
+        state.status_banner = Some("Select a thread first".to_owned());
+        return;
+    };
+    state.modal = Modal::RenameSession {
+        session_id,
+        title: sess.title.clone(),
+    };
+    state.trigger_modal_scrim();
+}
+
+pub(super) fn open_delete_session_modal(session_id: Uuid, state: &mut AppState) {
+    let Some(sess) = find_session_in_state(state, session_id) else {
+        state.status_banner = Some("Select a thread first".to_owned());
+        return;
+    };
+    if sess.kind == SessionKind::Main {
+        state.status_banner = Some("Main session cannot be deleted".to_owned());
+        return;
+    }
+    state.modal = Modal::ConfirmDeleteSession {
+        session_id,
+        title: sess.title.clone(),
+    };
+    state.trigger_modal_scrim();
+}
+
+pub(super) async fn rename_session_now(
+    session_id: Uuid,
+    title: String,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let trimmed = title.trim().to_owned();
+    if trimmed.is_empty() {
+        state.status_banner = Some("Title cannot be empty".to_owned());
+        return;
+    }
+    if state.demo_mode {
+        for list in state.sessions_by_bot.values_mut() {
+            if let Some(s) = list.iter_mut().find(|s| s.id == session_id) {
+                s.title = trimmed.clone();
+                s.updated_at = chrono::Utc::now();
+                crate::app::sort_sessions_in_place(list);
+                break;
+            }
+        }
+        state.status_banner = Some(format!("Renamed to `{trimmed}`"));
+    } else if let Some(tx) = client_tx {
+        let _ = tx
+            .send(ClientFrame::RenameSession {
+                session_id,
+                title: trimmed.clone(),
+            })
+            .await;
+        state.status_banner = Some(format!("Renamed to `{trimmed}`"));
+    }
+}
+
+pub(super) async fn toggle_pin_session(
+    session_id: Uuid,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(sess) = find_session_in_state(state, session_id) else {
+        state.status_banner = Some("Select a thread first".to_owned());
+        return;
+    };
+    let next_pinned = !sess.pinned;
+    let label = if next_pinned { "Pinned" } else { "Unpinned" };
+    if state.demo_mode {
+        for list in state.sessions_by_bot.values_mut() {
+            if let Some(s) = list.iter_mut().find(|s| s.id == session_id) {
+                s.pinned = next_pinned;
+                crate::app::sort_sessions_in_place(list);
+                break;
+            }
+        }
+        state.status_banner = Some(format!("{label} thread"));
+    } else if let Some(tx) = client_tx {
+        let _ = tx
+            .send(ClientFrame::PinSession {
+                session_id,
+                pinned: next_pinned,
+            })
+            .await;
+        state.status_banner = Some(format!("{label} thread"));
+    }
+}
+
+pub(super) async fn toggle_archive_session(
+    session_id: Uuid,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(sess) = find_session_in_state(state, session_id).cloned() else {
+        state.status_banner = Some("Select a thread first".to_owned());
+        return;
+    };
+    if sess.kind == SessionKind::Main {
+        state.status_banner = Some("Main session cannot be archived".to_owned());
+        return;
+    }
+    let next_archived = !sess.archived;
+    let label = if next_archived {
+        "Archived"
+    } else {
+        "Restored"
+    };
+    if state.demo_mode {
+        if let Some(list) = state.sessions_by_bot.get_mut(&sess.bot_id) {
+            if let Some(s) = list.iter_mut().find(|s| s.id == session_id) {
+                s.archived = next_archived;
+                if next_archived {
+                    s.pinned = false;
+                }
+            }
+            crate::app::sort_sessions_in_place(list);
+            if next_archived && state.selected_session_id == Some(session_id) {
+                state.selected_session_id = list
+                    .iter()
+                    .find(|s| s.kind == SessionKind::Main)
+                    .or_else(|| list.iter().find(|s| !s.archived))
+                    .map(|s| s.id);
+                state.scroll_offset = 0;
+            }
+        }
+        state.status_banner = Some(format!("{label} thread"));
+    } else if let Some(tx) = client_tx {
+        let _ = tx
+            .send(ClientFrame::ArchiveSession {
+                session_id,
+                archived: next_archived,
+            })
+            .await;
+        state.status_banner = Some(format!("{label} thread"));
+    }
+}
+
+pub(super) async fn delete_session_now(
+    session_id: Uuid,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(sess) = find_session_in_state(state, session_id).cloned() else {
+        return;
+    };
+    if sess.kind == SessionKind::Main {
+        state.status_banner = Some("Main session cannot be deleted".to_owned());
+        return;
+    }
+    if state.demo_mode {
+        if let Some(list) = state.sessions_by_bot.get_mut(&sess.bot_id) {
+            list.retain(|s| s.id != session_id);
+        }
+        state.events_by_session.remove(&session_id);
+        state.stream_buffer.remove(&session_id);
+        state.thinking_buffer.remove(&session_id);
+        if state.selected_session_id == Some(session_id) {
+            state.selected_session_id = state
+                .sessions_by_bot
+                .get(&sess.bot_id)
+                .and_then(|list| {
+                    list.iter()
+                        .find(|s| s.kind == SessionKind::Main)
+                        .or_else(|| list.first())
+                })
+                .map(|s| s.id);
+            state.scroll_offset = 0;
+        }
+        state.status_banner = Some("Thread deleted".to_owned());
+    } else if let Some(tx) = client_tx {
+        let _ = tx.send(ClientFrame::DeleteSession { session_id }).await;
     }
 }
 
@@ -1171,6 +1373,8 @@ pub(super) async fn execute_slash_command(
                             parent_id: state.selected_session_id,
                             worktree_path: None,
                             unread_count: 0,
+                            pinned: false,
+                            archived: false,
                             last_seq: 0,
                             created_at: now,
                             updated_at: now,
@@ -1272,6 +1476,38 @@ pub(super) async fn execute_slash_command(
                 open_fork_modal(state);
             } else {
                 fork_session_now(title, state, client_tx).await;
+            }
+        }
+        SlashCommand::PinSession => {
+            if let Some(sid) = state.selected_session_id {
+                toggle_pin_session(sid, state, client_tx).await;
+            } else {
+                state.status_banner = Some("Select a thread first".to_owned());
+            }
+        }
+        SlashCommand::ArchiveSession => {
+            if let Some(sid) = state.selected_session_id {
+                toggle_archive_session(sid, state, client_tx).await;
+            } else {
+                state.status_banner = Some("Select a thread first".to_owned());
+            }
+        }
+        SlashCommand::RenameSession(title) => {
+            if let Some(sid) = state.selected_session_id {
+                if title.trim().is_empty() {
+                    open_rename_session_modal(sid, state);
+                } else {
+                    rename_session_now(sid, title, state, client_tx).await;
+                }
+            } else {
+                state.status_banner = Some("Select a thread first".to_owned());
+            }
+        }
+        SlashCommand::DeleteSession => {
+            if let Some(sid) = state.selected_session_id {
+                open_delete_session_modal(sid, state);
+            } else {
+                state.status_banner = Some("Select a thread first".to_owned());
             }
         }
         SlashCommand::Memory(query) => open_memory(query, state, client_tx).await,
@@ -1567,6 +1803,8 @@ pub(super) async fn create_thread_now(
                 parent_id,
                 worktree_path: wt_path,
                 unread_count: 0,
+                pinned: false,
+                archived: false,
                 last_seq: 0,
                 created_at: now,
                 updated_at: now,
@@ -1630,6 +1868,8 @@ pub(super) async fn fork_session_now(
                 parent_id: Some(session_id),
                 worktree_path: None,
                 unread_count: 0,
+                pinned: false,
+                archived: false,
                 last_seq,
                 created_at: now,
                 updated_at: now,
@@ -1671,6 +1911,8 @@ pub(super) fn create_demo_bot_from_spec(state: &mut AppState, spec: CreateBotSpe
         parent_id: None,
         worktree_path: None,
         unread_count: 0,
+        pinned: false,
+        archived: false,
         last_seq: 0,
         created_at: now,
         updated_at: now,

@@ -3776,3 +3776,175 @@ async fn kanban_detail_reply_and_resume_paste_and_scroll() {
         }) if tid == task_id && body == "Note A\nNote B\nNote C"
     ));
 }
+
+#[tokio::test]
+async fn sidebar_one_key_actions_group_toggles_and_slash_commands() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let bot_id = state.bots[0].id;
+    let now = chrono::Utc::now();
+
+    let kanban_id = Uuid::new_v4();
+    let thread_id = state.sessions_by_bot[&bot_id]
+        .iter()
+        .find(|s| s.kind == hespa_proto::SessionKind::Thread)
+        .expect("demo thread")
+        .id;
+    state
+        .sessions_by_bot
+        .entry(bot_id)
+        .or_default()
+        .push(hespa_proto::Session {
+            id: kanban_id,
+            bot_id,
+            kind: hespa_proto::SessionKind::Thread,
+            engine_session_id: Uuid::new_v4(),
+            title: "kanban: Fix sidebar".to_owned(),
+            status: hespa_proto::SessionStatus::Idle,
+            parent_id: None,
+            worktree_path: None,
+            unread_count: 1,
+            pinned: false,
+            archived: false,
+            last_seq: 0,
+            created_at: now,
+            updated_at: now,
+        });
+
+    let (tx, mut rx) = mpsc::channel(32);
+    state.focus = Focus::Sidebar;
+
+    // Locate KanbanGroup row and toggle expand/collapse with Enter (stays in Focus::Sidebar).
+    let entries = state.sidebar_entries();
+    let kanban_row = entries
+        .iter()
+        .position(|e| matches!(e, crate::app::SidebarEntry::KanbanGroup { .. }))
+        .expect("KanbanGroup row present");
+    state.sidebar_cursor = kanban_row;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.expanded_kanban_groups.contains(&bot_id));
+    assert_eq!(state.focus, Focus::Sidebar);
+
+    // Left collapses it again.
+    handle_key(
+        KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(!state.expanded_kanban_groups.contains(&bot_id));
+
+    // Select the regular thread row in the sidebar and exercise p / a / r / x.
+    let entries = state.sidebar_entries();
+    let thread_row = entries
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                crate::app::SidebarEntry::SessionRow { session_id, .. } if *session_id == thread_id
+            )
+        })
+        .expect("thread row present");
+    state.sidebar_cursor = thread_row;
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::PinSession {
+            session_id,
+            pinned: true
+        }) if session_id == thread_id
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ArchiveSession {
+            session_id,
+            archived: true
+        }) if session_id == thread_id
+    ));
+
+    // `r` opens RenameSession modal, typing + Enter emits RenameSession.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::RenameSession { session_id, .. } if session_id == thread_id
+    ));
+    if let Modal::RenameSession { title, .. } = &mut state.modal {
+        *title = "Clean thread".to_owned();
+    }
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RenameSession {
+            session_id,
+            ref title
+        }) if session_id == thread_id && title == "Clean thread"
+    ));
+
+    // `x` opens ConfirmDeleteSession, `y` emits DeleteSession.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::ConfirmDeleteSession { session_id, .. } if session_id == thread_id
+    ));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::DeleteSession { session_id }) if session_id == thread_id
+    ));
+
+    // Slash commands `/rename`, `/pin`, `/archive` also dispatch cleanly from Composer.
+    state.focus = Focus::Composer;
+    state.selected_session_id = Some(thread_id);
+    state.composer_set("/rename Sprint review");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RenameSession {
+            session_id,
+            ref title
+        }) if session_id == thread_id && title == "Sprint review"
+    ));
+}
