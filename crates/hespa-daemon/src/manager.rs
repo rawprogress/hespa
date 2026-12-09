@@ -1298,18 +1298,20 @@ impl SessionManager {
     ///
     /// Fails closed when the bot's sandbox configuration cannot be read.
     pub async fn shell_exec_for_bot(&self, bot_id: Uuid) -> Result<ShellExec, ManagerError> {
+        let bot = self.store.get_bot(bot_id)?;
         let bot_sandbox = self.store.get_bot_sandbox(bot_id)?;
         let default_image = self.default_sandbox_image().await;
         Ok(ShellExec::from_sandbox(SandboxSpec {
             mode: bot_sandbox.mode,
             image: bot_sandbox.image.or(default_image),
             network_none: bot_sandbox.network_none,
-        }))
+        })
+        .with_host_unrestricted(bot.permissions == hespa_proto::PermissionMode::BypassPermissions))
     }
 
     /// Runs `job`'s `pre_check_cmd` in the bot workspace (sandboxed when the bot is).
     ///
-    /// A pre-check written by an agent (MCP `schedule_create`) is refused on the host once
+    /// A pre-check written by an agent (MCP `schedule_create`) is refused in every mode once
     /// the authoring session carries the untrusted taint.
     pub async fn run_job_pre_check(
         &self,
@@ -1334,7 +1336,9 @@ impl SessionManager {
             // Unknown provenance: treat as agent-authored and tainted (fail closed).
             Err(_) => (CommandOrigin::Agent, true),
         };
-        if let Err(reason) = exec.authorize(origin, tainted, &format!("pre_check_cmd `{cmd}`")) {
+        if let Err(reason) =
+            exec.authorize_persistent(origin, tainted, &format!("pre_check_cmd `{cmd}`"))
+        {
             return PreCheckOutcome::Refused(reason);
         }
         let workspace = self

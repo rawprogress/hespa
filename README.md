@@ -268,7 +268,7 @@ playbooks = ["rust", "postgres"]
 # preview_cmd = "pnpm dev --port $HESPA_PORT"
 ```
 
-`worktree_setup`, `default_gates`, quality gates and job pre-checks run inside the bot's container when it has a `docker`/`podman` sandbox. On the host, commands written by an agent (MCP or `.hespa.toml`) are refused for sessions that ingested untrusted content.
+`worktree_setup`, `default_gates`, quality gates and job pre-checks run inside the bot's container when it has a `docker`/`podman` sandbox. On the host, commands written by an agent (MCP or `.hespa.toml`) are refused for sessions that ingested untrusted content, unless the bot runs in `bypassPermissions` (job pre-checks written by such a session are always refused).
 
 ---
 

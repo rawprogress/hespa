@@ -5,9 +5,13 @@
 //!   with the same hardening flags, image, workspace bind mount and network policy as the
 //!   bot's engine container. A missing container runtime fails closed.
 //! - **Host bots**: commands run through `sh -c` with the allowlisted engine environment
-//!   (no daemon secrets). Commands authored by an agent (MCP `schedule_create` /
-//!   `kanban_create`, the agent-writable `.hespa.toml`) are refused for sessions that
-//!   carry the untrusted taint; operator-set commands keep working.
+//!   (no daemon secrets). Gates and `worktree_setup` authored by an agent (MCP
+//!   `kanban_create`, the agent-writable `.hespa.toml`) are refused for sessions that carry
+//!   the untrusted taint unless the bot runs in `bypassPermissions` (its own shell tool is
+//!   already unrestricted, so refusing would add no security). Operator-set commands keep
+//!   working.
+//! - **Agent-written job pre-checks** persist beyond the turn as recurring jobs, so they are
+//!   refused in every mode once the authoring session is tainted.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -32,6 +36,9 @@ pub enum CommandOrigin {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellExec {
     sandbox: Option<SandboxSpec>,
+    /// The bot runs with `bypassPermissions`: its engine shell tool already has unrestricted
+    /// host access, so host gates add no privilege.
+    host_unrestricted: bool,
     /// Container runtime binary override (tests); `None` uses `docker` / `podman` on `PATH`.
     runtime: Option<String>,
 }
@@ -41,6 +48,7 @@ impl ShellExec {
     pub const fn host() -> Self {
         Self {
             sandbox: None,
+            host_unrestricted: false,
             runtime: None,
         }
     }
@@ -52,9 +60,17 @@ impl ShellExec {
         } else {
             Self {
                 sandbox: Some(spec),
+                host_unrestricted: false,
                 runtime: None,
             }
         }
+    }
+
+    /// Marks a host bot whose engine runs with `bypassPermissions`.
+    #[must_use]
+    pub const fn with_host_unrestricted(mut self, unrestricted: bool) -> Self {
+        self.host_unrestricted = unrestricted;
+        self
     }
 
     /// Uses `runtime` (a binary name or path) instead of the mode's default runtime.
@@ -68,7 +84,9 @@ impl ShellExec {
         self.sandbox.is_some()
     }
 
-    /// Refuses agent-authored commands on the host when the session is tainted.
+    /// Refuses agent-authored commands on the host when the session is tainted and the
+    /// bot's own shell tool is permission-gated (not `bypassPermissions`), because the
+    /// daemon running them would skip those permission prompts.
     ///
     /// Sandboxed bots always pass: their commands never touch the host.
     pub fn authorize(
@@ -77,13 +95,36 @@ impl ShellExec {
         tainted: bool,
         what: &str,
     ) -> Result<(), String> {
-        if self.is_sandboxed() || origin == CommandOrigin::Operator || !tainted {
+        if self.is_sandboxed()
+            || self.host_unrestricted
+            || origin == CommandOrigin::Operator
+            || !tainted
+        {
             return Ok(());
         }
         Err(format!(
             "Refused to run {what} on the host: it was written by an agent and this session \
              has ingested untrusted external content. Enable a docker/podman sandbox for the \
              bot, or set the command yourself from the CLI, TUI or Web."
+        ))
+    }
+
+    /// Like [`Self::authorize`] for commands that persist beyond the turn (recurring job
+    /// pre-checks): agent-authored ones are refused in every mode once their authoring
+    /// session is tainted.
+    pub fn authorize_persistent(
+        &self,
+        origin: CommandOrigin,
+        tainted: bool,
+        what: &str,
+    ) -> Result<(), String> {
+        if origin == CommandOrigin::Operator || !tainted {
+            return Ok(());
+        }
+        Err(format!(
+            "Refused to run {what}: it was written by an agent in a session that has \
+             ingested untrusted external content. Set the command yourself from the CLI, \
+             TUI or Web."
         ))
     }
 
@@ -170,6 +211,26 @@ pub(crate) mod tests {
                 .authorize(CommandOrigin::Agent, true, "gate")
                 .is_ok()
         );
+
+        // `bypassPermissions` host bots already have an unrestricted shell tool.
+        let bypass = ShellExec::host().with_host_unrestricted(true);
+        assert!(bypass.authorize(CommandOrigin::Agent, true, "gate").is_ok());
+
+        // Persistent commands (job pre-checks) are refused in every mode.
+        for exec in [&host, &sandboxed, &bypass] {
+            assert!(
+                exec.authorize_persistent(CommandOrigin::Agent, true, "pre-check")
+                    .is_err()
+            );
+            assert!(
+                exec.authorize_persistent(CommandOrigin::Agent, false, "pre-check")
+                    .is_ok()
+            );
+            assert!(
+                exec.authorize_persistent(CommandOrigin::Operator, true, "pre-check")
+                    .is_ok()
+            );
+        }
     }
 
     #[test]
@@ -258,7 +319,10 @@ pub(crate) mod tests {
     use crate::manager::SessionManager;
     use crate::scheduler::PreCheckOutcome;
 
-    async fn setup(tmp: &Path) -> (Arc<SessionManager>, Uuid, Session) {
+    async fn setup(
+        tmp: &Path,
+        permissions: PermissionMode,
+    ) -> (Arc<SessionManager>, Uuid, Session) {
         let store = Arc::new(crate::db::Store::open(tmp).unwrap());
         let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
         let mgr = SessionManager::new(store, engine, None, "test".to_owned());
@@ -272,7 +336,7 @@ pub(crate) mod tests {
                 model: None,
                 effort: ReasoningEffort::Default,
                 auth_mode: AuthMode::Subscription,
-                permissions: PermissionMode::BypassPermissions,
+                permissions,
             })
             .unwrap();
         (mgr, bot.id, main)
@@ -299,10 +363,10 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn shell_exec_for_bot_follows_bot_sandbox_and_default_image() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mgr, bot_id, _main) = setup(tmp.path()).await;
+        let (mgr, bot_id, _main) = setup(tmp.path(), PermissionMode::BypassPermissions).await;
         assert_eq!(
             mgr.shell_exec_for_bot(bot_id).await.unwrap(),
-            ShellExec::host()
+            ShellExec::host().with_host_unrestricted(true)
         );
 
         mgr.set_default_sandbox_image(Some("ghcr.io/example/default:1".to_owned()))
@@ -317,6 +381,7 @@ pub(crate) mod tests {
                 image: Some("ghcr.io/example/default:1".to_owned()),
                 network_none: true,
             })
+            .with_host_unrestricted(true)
         );
     }
 
@@ -324,7 +389,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn agent_pre_check_is_refused_once_its_session_is_tainted() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mgr, bot_id, main) = setup(tmp.path()).await;
+        // Even a `bypassPermissions` bot refuses: the pre-check outlives the turn.
+        let (mgr, bot_id, main) = setup(tmp.path(), PermissionMode::BypassPermissions).await;
         let agent_marker = tmp.path().join("agent-ran");
         let agent_cmd = format!("touch {}", agent_marker.display());
 
@@ -383,7 +449,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn agent_goal_gates_are_refused_in_tainted_sessions_operator_gates_run() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mgr, _bot_id, main) = setup(tmp.path()).await;
+        let (mgr, _bot_id, main) = setup(tmp.path(), PermissionMode::Manual).await;
         let marker = tmp.path().join("gate-ran");
         let gate = format!("touch {}", marker.display());
         mgr.mark_session_untrusted(main.id).await;
@@ -420,10 +486,31 @@ pub(crate) mod tests {
         assert!(marker.exists(), "operator gate must still run");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agent_goal_gates_run_on_host_for_bypass_bots_in_tainted_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mgr, _bot_id, main) = setup(tmp.path(), PermissionMode::BypassPermissions).await;
+        let marker = tmp.path().join("bypass-gate-ran");
+        mgr.mark_session_untrusted(main.id).await;
+        mgr.attach_goal_record(
+            main.id,
+            "agent gates".to_owned(),
+            hespa_proto::GoalContract::default(),
+            Vec::new(),
+            vec![format!("touch {}", marker.display())],
+            5,
+            true,
+        )
+        .unwrap();
+        mgr.complete_goal_from_mcp(main.id, "done").await.unwrap();
+        assert!(marker.exists(), "bypass bots keep running agent gates");
+    }
+
     #[tokio::test]
     async fn kanban_gate_provenance_is_persisted() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mgr, bot_id, _main) = setup(tmp.path()).await;
+        let (mgr, bot_id, _main) = setup(tmp.path(), PermissionMode::Manual).await;
         let spec = |gate: Option<&str>, from_agent: bool| crate::db::CreateKanbanSpec {
             board: None,
             title: "t".to_owned(),

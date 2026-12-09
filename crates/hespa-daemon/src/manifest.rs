@@ -241,7 +241,7 @@ preview_cmd = "pnpm dev --port $HESPA_PORT"
     }
 
     #[tokio::test]
-    async fn worktree_setup_is_refused_on_host_for_untrusted_sessions() {
+    async fn worktree_setup_is_refused_on_permission_gated_hosts_for_untrusted_sessions() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         let wt = dir.path().join("wt");
@@ -260,6 +260,18 @@ preview_cmd = "pnpm dev --port $HESPA_PORT"
             .unwrap_err();
         assert!(err.contains("Refused"), "{err}");
         assert!(!wt.join("pwned").exists(), "setup must not run on the host");
+
+        // `bypassPermissions` host bots already have an unrestricted shell: setup runs.
+        manifest
+            .bootstrap_worktree(
+                &repo,
+                &wt,
+                &ShellExec::host().with_host_unrestricted(true),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(wt.join("pwned").exists());
 
         // A manifest without setup commands needs no refusal (symlinks only).
         let empty = RepoManifest::default();
