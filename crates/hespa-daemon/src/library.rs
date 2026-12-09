@@ -35,6 +35,7 @@ pub const MANAGED_SKILL_MARKER: &str = "<!-- hespa:managed -->";
 const MANAGED_MCPS_TRACKER: &str = ".hespa-managed-mcps.json";
 const MAX_REMOTE_SKILL_BYTES: usize = 512 * 1024;
 const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(45);
+const RAW_SKILL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Parsed `agentskills.io` YAML frontmatter metadata from a `SKILL.md` document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -374,9 +375,11 @@ fn binary_in_path(bin: &str) -> bool {
 }
 
 /// Validates a remote skill source URL against SSRF rules:
-/// - Must use `https://`
-/// - Rejects loopback, private RFC1918/ULA, link-local/IMDS (`169.254.169.254`),
-///   unspecified, multicast, `localhost`, `*.local`, `*.internal` hosts.
+/// - Must use `https://` and must not embed credentials
+/// - Rejects `localhost`, `*.local`, `*.internal` and metadata host names
+/// - Rejects non-public IP literals (loopback, RFC 1918, link-local/IMDS, CGNAT, …)
+///
+/// Host names are additionally resolved, validated and pinned at fetch time.
 pub fn validate_skill_source_url(raw_url: &str) -> Result<reqwest::Url, String> {
     let trimmed = raw_url.trim();
     let parsed = reqwest::Url::parse(trimmed)
@@ -389,111 +392,69 @@ pub fn validate_skill_source_url(raw_url: &str) -> Result<reqwest::Url, String> 
     }
     let host = parsed
         .host_str()
-        .ok_or_else(|| "skill source URL is missing a hostname".to_owned())?
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-
-    if host.is_empty()
-        || host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
-        || host == "metadata.google.internal"
-    {
-        return Err(format!("blocked private/local host `{host}`"));
-    }
-
+        .ok_or_else(|| "skill source URL is missing a hostname".to_owned())?;
+    crate::net_guard::check_host_name(host)?;
     if let Ok(ip) = host
         .trim_start_matches('[')
         .trim_end_matches(']')
         .parse::<IpAddr>()
-        && is_blocked_ip(ip)
+        && crate::net_guard::is_blocked_ip(ip)
     {
         return Err(format!("blocked private/loopback IP address `{ip}`"));
     }
-
     Ok(parsed)
 }
 
-fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ip(IpAddr::V4(mapped));
-            }
-            let seg0 = v6.segments()[0];
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg0 & 0xfe00) == 0xfc00 // ULA fc00::/7
-                || (seg0 & 0xffc0) == 0xfe80 // link-local fe80::/10
-        }
-    }
-}
-
-async fn verify_host_dns_public(url: &reqwest::Url) -> Result<(), String> {
-    let Some(host) = url.host_str() else {
-        return Err("missing host in skill source URL".to_owned());
+/// Normalizes an optional supply-chain pin. Pins must be complete: a full 64-hex
+/// SHA-256 content digest for raw `SKILL.md` URLs, or a full 40-hex (SHA-1) or
+/// 64-hex (SHA-256 object format) commit id for Git repositories. Abbreviated
+/// prefixes are rejected because they can be brute-forced into a collision.
+fn normalize_skill_pin(
+    pinned_sha: Option<&str>,
+    is_raw_markdown: bool,
+) -> Result<Option<String>, String> {
+    let Some(pin) = pinned_sha
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+    else {
+        return Ok(None);
     };
-    let port = url.port_or_known_default().unwrap_or(443);
-    let addrs = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|err| format!("failed resolving host `{host}`: {err}"))?;
-    let mut saw_any = false;
-    for addr in addrs {
-        saw_any = true;
-        if is_blocked_ip(addr.ip()) {
-            return Err(format!(
-                "blocked SSRF destination `{host}` resolved to non-public IP `{}`",
-                addr.ip()
-            ));
-        }
+    let is_hex = pin.bytes().all(|b| b.is_ascii_hexdigit());
+    let valid_len = if is_raw_markdown {
+        pin.len() == 64
+    } else {
+        pin.len() == 40 || pin.len() == 64
+    };
+    if !is_hex || !valid_len {
+        return Err(if is_raw_markdown {
+            format!(
+                "pinned_sha `{pin}` must be the full 64-character hexadecimal SHA-256 of the file"
+            )
+        } else {
+            format!("pinned_sha `{pin}` must be the full 40-character hexadecimal commit id")
+        });
     }
-    if !saw_any {
-        return Err(format!("DNS returned no addresses for `{host}`"));
-    }
-    Ok(())
+    Ok(Some(pin))
 }
 
 /// Fetches a `SKILL.md` from a raw HTTPS URL or HTTPS Git repository with SSRF
-/// validation and optional SHA verification (content SHA-256 for raw HTTPS files,
-/// commit SHA for Git repos).
+/// validation (DNS pinning, no unvalidated redirects) and optional full-length pin
+/// verification (content SHA-256 for raw HTTPS files, commit id for Git repos).
 pub async fn fetch_remote_skill(
-    client: &reqwest::Client,
     source_url: &str,
     pinned_sha: Option<&str>,
 ) -> Result<FetchedSkill, String> {
     let url = validate_skill_source_url(source_url)?;
-    verify_host_dns_public(&url).await?;
-
-    let clean_sha = pinned_sha
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase());
-    if let Some(ref sha) = clean_sha
-        && (sha.len() < 7 || sha.len() > 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
-        return Err(format!(
-            "pinned_sha `{sha}` must be 7-64 hexadecimal characters"
-        ));
-    }
 
     let path_lower = url.path().to_ascii_lowercase();
     let is_raw_markdown = path_lower.ends_with(".md") || path_lower.ends_with(".markdown");
+    let clean_sha = normalize_skill_pin(pinned_sha, is_raw_markdown)?;
 
     let (content, resolved_sha) = if is_raw_markdown {
-        fetch_raw_skill_https(client, &url, clean_sha.as_deref()).await?
+        fetch_raw_skill_https(&url, clean_sha.as_deref()).await?
     } else {
-        fetch_skill_from_git_repo(url.as_str(), clean_sha.as_deref()).await?
+        fetch_skill_from_git_repo(&url, clean_sha.as_deref()).await?
     };
 
     let fm = parse_skill_frontmatter(&content);
@@ -517,49 +478,38 @@ pub async fn fetch_remote_skill(
 }
 
 async fn fetch_raw_skill_https(
-    client: &reqwest::Client,
     url: &reqwest::Url,
     pinned_sha: Option<&str>,
 ) -> Result<(String, Option<String>), String> {
-    let resp = client
-        .get(url.clone())
-        .send()
-        .await
-        .map_err(|err| format!("failed downloading skill from `{url}`: {err}"))?;
+    let opts = crate::net_guard::GuardOptions::new(&["https"], RAW_SKILL_TIMEOUT);
+    let (resp, final_url) = crate::net_guard::guarded_get(url.as_str(), opts).await?;
     if !resp.status().is_success() {
         return Err(format!(
-            "skill download from `{url}` failed with HTTP {}",
+            "skill download from `{final_url}` failed with HTTP {}",
             resp.status()
         ));
     }
-    // Re-validate final URL after any redirect.
-    let final_url = resp.url().clone();
-    validate_skill_source_url(final_url.as_str())?;
-
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|err| format!("failed reading skill response body: {err}"))?;
+    let bytes = crate::net_guard::read_bounded(
+        resp,
+        MAX_REMOTE_SKILL_BYTES,
+        RAW_SKILL_TIMEOUT,
+        "downloaded SKILL.md",
+    )
+    .await?;
     if bytes.is_empty() {
         return Err("downloaded SKILL.md is empty".to_owned());
-    }
-    if bytes.len() > MAX_REMOTE_SKILL_BYTES {
-        return Err(format!(
-            "downloaded SKILL.md exceeds {} KiB safety limit",
-            MAX_REMOTE_SKILL_BYTES / 1024
-        ));
     }
 
     let digest = sha256_hex(&bytes);
     if let Some(expected) = pinned_sha
-        && !digest.starts_with(expected)
+        && digest != expected
     {
         return Err(format!(
-            "SHA-256 mismatch for `{url}`: expected prefix `{expected}`, got `{digest}`"
+            "SHA-256 mismatch for `{url}`: expected `{expected}`, got `{digest}`"
         ));
     }
 
-    let text = String::from_utf8(bytes.to_vec())
+    let text = String::from_utf8(bytes)
         .map_err(|_| "downloaded SKILL.md is not valid UTF-8".to_owned())?;
     Ok((text, Some(digest)))
 }
@@ -572,10 +522,93 @@ impl Drop for TempDirGuard {
     }
 }
 
+/// Minimum Git version supporting `http.curloptResolve`, which pins clone traffic
+/// to the pre-validated addresses.
+const MIN_GIT_FOR_PINNED_CLONE: (u32, u32) = (2, 37);
+
+fn parse_git_version(output: &str) -> Option<(u32, u32)> {
+    let version = output.trim().strip_prefix("git version ")?;
+    let mut parts = version.split(|c: char| !c.is_ascii_digit());
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// Builds the `-c` overrides that pin a clone/fetch of `url` to `addrs`, forbid
+/// redirects, non-HTTPS transports and proxies.
+fn pinned_git_config(url: &reqwest::Url, addrs: &[std::net::SocketAddr]) -> Vec<String> {
+    let mut cfg = vec![
+        "http.followRedirects=false".to_owned(),
+        "protocol.allow=never".to_owned(),
+        "protocol.https.allow=always".to_owned(),
+        "http.proxy=".to_owned(),
+        "credential.helper=".to_owned(),
+        "submodule.recurse=false".to_owned(),
+    ];
+    if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default())
+        && host.parse::<IpAddr>().is_err()
+        && !host.starts_with('[')
+    {
+        let ips = addrs
+            .iter()
+            .map(|a| match a.ip() {
+                IpAddr::V4(v4) => v4.to_string(),
+                IpAddr::V6(v6) => format!("[{v6}]"),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        cfg.push(format!("http.curloptResolve={host}:{port}:{ips}"));
+    }
+    cfg
+}
+
+fn pinned_git(dir: &Path, pin_cfg: &[String]) -> Command {
+    let mut cmd = crate::git_cmd::hardened_git(dir);
+    for kv in pin_cfg {
+        cmd.arg("-c").arg(kv);
+    }
+    for var in [
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "GIT_PROXY_COMMAND",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 async fn fetch_skill_from_git_repo(
-    repo_url: &str,
+    url: &reqwest::Url,
     pinned_sha: Option<&str>,
 ) -> Result<(String, Option<String>), String> {
+    let repo_url = url.as_str();
+    let version_out = Command::new("git")
+        .arg("--version")
+        .output()
+        .await
+        .map_err(|err| format!("`git` is required to install skills from a repository: {err}"))?;
+    let version_text = String::from_utf8_lossy(&version_out.stdout);
+    match parse_git_version(&version_text) {
+        Some(v) if v >= MIN_GIT_FOR_PINNED_CLONE => {}
+        _ => {
+            return Err(format!(
+                "installing skills from a Git repository requires git >= {}.{} (found `{}`); \
+                 use a raw https:// SKILL.md URL instead",
+                MIN_GIT_FOR_PINNED_CLONE.0,
+                MIN_GIT_FOR_PINNED_CLONE.1,
+                version_text.trim()
+            ));
+        }
+    }
+
+    // Resolve once, validate every address, then pin git's libcurl to them.
+    let addrs = crate::net_guard::resolve_public_addrs(url, &["https"]).await?;
+    let pin_cfg = pinned_git_config(url, &addrs);
+
     let tmp_root = std::env::temp_dir().join(format!("hespa-skill-{}", Uuid::new_v4().simple()));
     fs::create_dir_all(&tmp_root)
         .map_err(|err| format!("failed creating temp directory for skill clone: {err}"))?;
@@ -583,17 +616,16 @@ async fn fetch_skill_from_git_repo(
     let clone_dir = tmp_root.join("repo");
     let clone_str = clone_dir.to_string_lossy().into_owned();
 
-    let mut clone_cmd = Command::new("git");
+    let mut clone_cmd = pinned_git(&tmp_root, &pin_cfg);
     clone_cmd
         .arg("clone")
         .arg("--depth")
         .arg("1")
         .arg("--no-tags")
+        .arg("--no-recurse-submodules")
         .arg("--")
         .arg(repo_url)
-        .arg(&clone_str)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .kill_on_drop(true);
+        .arg(&clone_str);
 
     let out = timeout(GIT_CLONE_TIMEOUT, clone_cmd.output())
         .await
@@ -607,22 +639,19 @@ async fn fetch_skill_from_git_repo(
     if let Some(sha) = pinned_sha {
         let fetch_out = timeout(
             GIT_CLONE_TIMEOUT,
-            Command::new("git")
-                .args(["-C", &clone_str, "fetch", "--depth", "1", "origin", sha])
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .kill_on_drop(true)
+            pinned_git(&clone_dir, &pin_cfg)
+                .args(["fetch", "--depth", "1", "--no-tags", "origin", sha])
                 .output(),
         )
         .await
-        .map_err(|_| format!("git fetch timed out for pinned SHA `{sha}`"))?
+        .map_err(|_| format!("git fetch timed out for pinned commit `{sha}`"))?
         .map_err(|err| format!("failed running git fetch: {err}"))?;
 
         if fetch_out.status.success() {
             let co_out = timeout(
                 GIT_CLONE_TIMEOUT,
-                Command::new("git")
-                    .args(["-C", &clone_str, "checkout", "--detach", "FETCH_HEAD"])
-                    .kill_on_drop(true)
+                pinned_git(&clone_dir, &pin_cfg)
+                    .args(["checkout", "--detach", "FETCH_HEAD"])
                     .output(),
             )
             .await
@@ -635,8 +664,8 @@ async fn fetch_skill_from_git_repo(
         }
     }
 
-    let head_out = Command::new("git")
-        .args(["-C", &clone_str, "rev-parse", "HEAD"])
+    let head_out = pinned_git(&clone_dir, &pin_cfg)
+        .args(["rev-parse", "HEAD"])
         .output()
         .await
         .map_err(|err| format!("failed reading git HEAD: {err}"))?;
@@ -645,17 +674,21 @@ async fn fetch_skill_from_git_repo(
         .to_ascii_lowercase();
 
     if let Some(expected) = pinned_sha
-        && !head_sha.starts_with(expected)
+        && head_sha != expected
     {
         return Err(format!(
-            "git commit SHA mismatch for `{repo_url}`: expected prefix `{expected}`, got `{head_sha}`"
+            "git commit mismatch for `{repo_url}`: expected `{expected}`, got `{head_sha}`"
         ));
     }
 
     let skill_path = find_skill_md_in_dir(&clone_dir)
         .ok_or_else(|| format!("no `SKILL.md` found in repository `{repo_url}`"))?;
-    let meta = fs::metadata(&skill_path)
+    // Never follow a symlinked SKILL.md out of the clone (e.g. to `~/.ssh/...`).
+    let meta = fs::symlink_metadata(&skill_path)
         .map_err(|err| format!("failed reading SKILL.md metadata: {err}"))?;
+    if !meta.file_type().is_file() {
+        return Err("repository SKILL.md must be a regular file, not a symlink".to_owned());
+    }
     if usize::try_from(meta.len()).unwrap_or(usize::MAX) > MAX_REMOTE_SKILL_BYTES {
         return Err(format!(
             "repository SKILL.md exceeds {} KiB safety limit",
@@ -676,9 +709,16 @@ async fn fetch_skill_from_git_repo(
     Ok((content, resolved))
 }
 
+/// Locates `SKILL.md` at the clone root or one directory below it. Symlinks are
+/// never followed, so a repository cannot point the daemon at files outside the clone.
 fn find_skill_md_in_dir(root: &Path) -> Option<PathBuf> {
+    let is_regular_file = |p: &Path| {
+        fs::symlink_metadata(p)
+            .map(|m| m.file_type().is_file())
+            .unwrap_or(false)
+    };
     let direct = root.join("SKILL.md");
-    if direct.is_file() {
+    if is_regular_file(&direct) {
         return Some(direct);
     }
     let Ok(entries) = fs::read_dir(root) else {
@@ -686,19 +726,17 @@ fn find_skill_md_in_dir(root: &Path) -> Option<PathBuf> {
     };
     let mut subdirs = Vec::new();
     for entry in entries.flatten() {
+        let is_real_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         let p = entry.path();
-        if p.is_dir() && p.file_name().and_then(|n| n.to_str()) != Some(".git") {
+        if is_real_dir && p.file_name().and_then(|n| n.to_str()) != Some(".git") {
             subdirs.push(p);
         }
     }
     subdirs.sort();
-    for dir in subdirs {
-        let candidate = dir.join("SKILL.md");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    subdirs
+        .into_iter()
+        .map(|dir| dir.join("SKILL.md"))
+        .find(|candidate| is_regular_file(candidate))
 }
 
 fn derive_skill_name_from_url(url: &reqwest::Url) -> String {
@@ -1187,6 +1225,83 @@ requires:
         assert!(
             validate_skill_source_url("https://raw.githubusercontent.com/org/repo/main/SKILL.md")
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn skill_pins_must_be_full_length() {
+        let sha256 = "a".repeat(64);
+        let commit = "b".repeat(40);
+        // Raw SKILL.md: only a full SHA-256 digest.
+        assert_eq!(
+            normalize_skill_pin(Some(&sha256.to_uppercase()), true).unwrap(),
+            Some(sha256.clone())
+        );
+        assert!(normalize_skill_pin(Some("abc1234"), true).is_err());
+        assert!(normalize_skill_pin(Some(&commit), true).is_err());
+        assert!(normalize_skill_pin(Some(&"g".repeat(64)), true).is_err());
+        // Git repository: full SHA-1 or SHA-256 commit id.
+        assert_eq!(
+            normalize_skill_pin(Some(&commit), false).unwrap(),
+            Some(commit.clone())
+        );
+        assert!(normalize_skill_pin(Some(&sha256), false).is_ok());
+        assert!(normalize_skill_pin(Some("deadbeef"), false).is_err());
+        assert!(normalize_skill_pin(Some(&"c".repeat(39)), false).is_err());
+        // No pin is fine.
+        assert_eq!(normalize_skill_pin(None, true).unwrap(), None);
+        assert_eq!(normalize_skill_pin(Some("  "), false).unwrap(), None);
+    }
+
+    #[test]
+    fn ssrf_validator_blocks_cgnat_and_internal_hosts() {
+        assert!(validate_skill_source_url("https://100.100.100.100/SKILL.md").is_err());
+        assert!(validate_skill_source_url("https://metadata.google.internal/x").is_err());
+        assert!(validate_skill_source_url("https://[::ffff:127.0.0.1]/SKILL.md").is_err());
+    }
+
+    #[test]
+    fn git_version_gate_and_pinned_clone_config() {
+        assert_eq!(parse_git_version("git version 2.54.0\n"), Some((2, 54)));
+        assert_eq!(
+            parse_git_version("git version 2.39.5 (Apple Git-154)"),
+            Some((2, 39))
+        );
+        assert!(parse_git_version("git version 2.30.1").unwrap() < MIN_GIT_FOR_PINNED_CLONE);
+        assert_eq!(parse_git_version("nonsense"), None);
+
+        let url = reqwest::Url::parse("https://example.com/org/repo").unwrap();
+        let addrs: Vec<std::net::SocketAddr> = vec![
+            "93.184.216.34:443".parse().unwrap(),
+            "[2606:2800:220:1:248:1893:25c8:1946]:443".parse().unwrap(),
+        ];
+        let cfg = pinned_git_config(&url, &addrs);
+        assert!(cfg.contains(&"http.followRedirects=false".to_owned()));
+        assert!(cfg.contains(&"protocol.allow=never".to_owned()));
+        assert!(cfg.contains(
+            &"http.curloptResolve=example.com:443:93.184.216.34,[2606:2800:220:1:248:1893:25c8:1946]"
+                .to_owned()
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_skill_md_never_follows_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("SKILL.md"), "secret").unwrap();
+        let clone = tmp.path().join("clone");
+        fs::create_dir_all(&clone).unwrap();
+        std::os::unix::fs::symlink(outside.join("SKILL.md"), clone.join("SKILL.md")).unwrap();
+        std::os::unix::fs::symlink(&outside, clone.join("linked-dir")).unwrap();
+        assert_eq!(find_skill_md_in_dir(&clone), None);
+
+        fs::create_dir_all(clone.join("real")).unwrap();
+        fs::write(clone.join("real").join("SKILL.md"), "ok").unwrap();
+        assert_eq!(
+            find_skill_md_in_dir(&clone),
+            Some(clone.join("real").join("SKILL.md"))
         );
     }
 

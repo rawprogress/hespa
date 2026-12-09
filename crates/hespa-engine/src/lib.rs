@@ -13,6 +13,7 @@ pub mod pin;
 pub mod replay;
 pub mod router;
 pub mod sandbox;
+pub mod secure_file;
 pub(crate) mod util;
 
 pub use antigravity::AntigravityEngineFactory;

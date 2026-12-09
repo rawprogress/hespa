@@ -383,7 +383,8 @@ pub enum LibraryAction {
     Install {
         url: String,
 
-        /// Optional SHA-256 / Git commit SHA pin for supply-chain verification.
+        /// Optional supply-chain pin: the full 64-hex SHA-256 of a raw `SKILL.md`, or the full
+        /// 40-hex Git commit id of a repository. Abbreviated pins are rejected.
         #[arg(long)]
         sha: Option<String>,
     },

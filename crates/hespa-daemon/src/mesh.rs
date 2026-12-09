@@ -1,12 +1,13 @@
 //! Live Tailscale multi-host mesh federation client.
 //!
 //! Connects to registered peer Hespa daemons over WebSocket (`tokio-tungstenite`),
-//! attaches `Authorization: Bearer <token>` when configured via the host's
-//! `auth_token_env` or fallback `HESPA_AUTH_TOKEN`, completes the `Hello` handshake
+//! attaches `Authorization: Bearer <token>` only when a per-peer token is configured
+//! via the host's `auth_token_env` (`hespa host auth`), completes the `Hello` handshake
 //! with strict timeouts so offline hosts never hang, fetches remote bot rosters,
 //! and delivers cross-host messages idempotently.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -25,24 +26,51 @@ use uuid::Uuid;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Resolves the Bearer auth token for a remote peer host from `auth_token_env`
-/// (falling back to `HESPA_AUTH_TOKEN` when unset).
-pub fn resolve_peer_auth_token(auth_token_env: Option<&str>) -> Option<String> {
-    if let Some(env_name) = auth_token_env.map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(val) = std::env::var(env_name)
-    {
-        let trimmed = val.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
+/// Resolves the Bearer auth token for the remote peer `host_name` from that peer's
+/// `auth_token_env` (configured with `hespa host auth`).
+///
+/// The daemon's own `HESPA_AUTH_TOKEN` is deliberately never used as a fallback:
+/// presenting our own credential to a peer would hand it full access to this daemon.
+/// Without a per-peer token, no `Authorization` header is sent and a warning is
+/// logged once per host.
+pub fn resolve_peer_auth_token(host_name: &str, auth_token_env: Option<&str>) -> Option<String> {
+    resolve_peer_auth_token_with(host_name, auth_token_env, |name| std::env::var(name).ok())
+}
+
+fn resolve_peer_auth_token_with(
+    host_name: &str,
+    auth_token_env: Option<&str>,
+    lookup_env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let env_name = auth_token_env.map(str::trim).filter(|s| !s.is_empty());
+    let token = env_name
+        .and_then(lookup_env)
+        .map(|val| val.trim().to_owned())
+        .filter(|val| !val.is_empty());
+    if token.is_none() && first_missing_token_warning(host_name) {
+        match env_name {
+            Some(name) => warn!(
+                host = %host_name,
+                env = %name,
+                "peer auth token env var is unset or empty; connecting without Authorization"
+            ),
+            None => warn!(
+                host = %host_name,
+                "no auth token configured for peer (`hespa host auth`); connecting without Authorization"
+            ),
         }
     }
-    if let Ok(fallback) = std::env::var("HESPA_AUTH_TOKEN") {
-        let trimmed = fallback.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
-        }
+    token
+}
+
+/// Returns `true` the first time it is called for `host_name` in this process.
+fn first_missing_token_warning(host_name: &str) -> bool {
+    static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let warned = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+    match warned.lock() {
+        Ok(mut set) => set.insert(host_name.to_owned()),
+        Err(_) => false,
     }
-    None
 }
 
 /// Builds a WebSocket handshake `Request` for `ws_url`, attaching
@@ -98,7 +126,8 @@ impl MeshClient {
         auth_envs: &HashMap<Uuid, String>,
     ) -> Vec<RemoteHostState> {
         let futs = hosts.iter().map(|host| {
-            let token = resolve_peer_auth_token(auth_envs.get(&host.id).map(String::as_str));
+            let token =
+                resolve_peer_auth_token(&host.name, auth_envs.get(&host.id).map(String::as_str));
             async move { self.fetch_host_state(host, token.as_deref()).await }
         });
         futures_util::future::join_all(futs).await
@@ -210,11 +239,6 @@ async fn fetch_host_bots(
 
 /// Connects to a remote peer daemon, resolves `bot_name`'s Main session, sends
 /// `ClientFrame::SendMessage` with an idempotent `delivery_id`, and returns once accepted.
-pub async fn send_remote_message(ws_url: &str, bot_name: &str, text: &str) -> Result<Uuid, String> {
-    let token = resolve_peer_auth_token(None);
-    send_remote_message_with_auth(ws_url, token.as_deref(), bot_name, text).await
-}
-
 pub async fn send_remote_message_with_auth(
     ws_url: &str,
     auth_token: Option<&str>,
@@ -302,11 +326,6 @@ pub async fn send_remote_message_with_auth(
 }
 
 /// Lists sessions for `bot_id` on a remote peer daemon.
-pub async fn list_remote_sessions(ws_url: &str, bot_id: Uuid) -> Result<Vec<Session>, String> {
-    let token = resolve_peer_auth_token(None);
-    list_remote_sessions_with_auth(ws_url, token.as_deref(), bot_id).await
-}
-
 pub async fn list_remote_sessions_with_auth(
     ws_url: &str,
     auth_token: Option<&str>,
@@ -333,11 +352,6 @@ pub async fn list_remote_sessions_with_auth(
 }
 
 /// Sends a single `ClientFrame` to a remote peer daemon and confirms acceptance via Ping/Pong.
-pub async fn send_remote_frame(ws_url: &str, frame: ClientFrame) -> Result<(), String> {
-    let token = resolve_peer_auth_token(None);
-    send_remote_frame_with_auth(ws_url, token.as_deref(), frame).await
-}
-
 pub async fn send_remote_frame_with_auth(
     ws_url: &str,
     auth_token: Option<&str>,
@@ -360,16 +374,6 @@ pub async fn send_remote_frame_with_auth(
 }
 
 /// Opens a live remote session subscription stream over WebSocket.
-pub async fn open_remote_stream(
-    host_name: &str,
-    ws_url: &str,
-    session_id: Uuid,
-    after_seq: i64,
-) -> Result<(mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>), String> {
-    let token = resolve_peer_auth_token(None);
-    open_remote_stream_with_auth(host_name, ws_url, token.as_deref(), session_id, after_seq).await
-}
-
 pub async fn open_remote_stream_with_auth(
     host_name: &str,
     ws_url: &str,
@@ -506,5 +510,48 @@ mod tests {
 
         let no_auth = build_ws_request("ws://127.0.0.1:7420/ws", None).unwrap();
         assert!(no_auth.headers().get(header::AUTHORIZATION).is_none());
+    }
+
+    fn fake_env(name: &str) -> Option<String> {
+        match name {
+            "HESPA_AUTH_TOKEN" => Some("our-own-daemon-token".to_owned()),
+            "PEER_EDGE_TOKEN" => Some("  edge-peer-token \n".to_owned()),
+            "PEER_EMPTY_TOKEN" => Some("   ".to_owned()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn peer_token_comes_only_from_the_peer_specific_env_var() {
+        assert_eq!(
+            resolve_peer_auth_token_with("edge", Some("PEER_EDGE_TOKEN"), fake_env).as_deref(),
+            Some("edge-peer-token")
+        );
+    }
+
+    #[test]
+    fn peer_token_never_falls_back_to_our_own_daemon_token() {
+        // No per-peer env configured: must not present HESPA_AUTH_TOKEN to the peer.
+        assert_eq!(resolve_peer_auth_token_with("a", None, fake_env), None);
+        assert_eq!(
+            resolve_peer_auth_token_with("b", Some("  "), fake_env),
+            None
+        );
+        // Configured but unset/empty env: still no fallback.
+        assert_eq!(
+            resolve_peer_auth_token_with("c", Some("PEER_MISSING_TOKEN"), fake_env),
+            None
+        );
+        assert_eq!(
+            resolve_peer_auth_token_with("d", Some("PEER_EMPTY_TOKEN"), fake_env),
+            None
+        );
+    }
+
+    #[test]
+    fn missing_token_warning_is_emitted_once_per_host() {
+        assert!(first_missing_token_warning("warn-once-host"));
+        assert!(!first_missing_token_warning("warn-once-host"));
+        assert!(first_missing_token_warning("warn-once-other-host"));
     }
 }

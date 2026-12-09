@@ -936,6 +936,7 @@ version = "0.4.1"
 dependencies = [
  "futures-util",
  "hespa-proto",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
@@ -989,6 +990,7 @@ dependencies = [
  "hespa-engine",
  "hespa-memory",
  "hespa-proto",
+ "libc",
  "minisign-verify",
  "notify",
  "reqwest",

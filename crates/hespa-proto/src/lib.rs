@@ -335,6 +335,11 @@ pub struct HespaConfig {
     /// GEPA Pareto auto-rollback still retires any active skill that regresses.
     #[serde(default = "default_true")]
     pub auto_confirm_evolution: bool,
+    /// Let MCP `history_search` with `all_bots: true` read other bots' chat history
+    /// (default `false`: a bot only ever searches its own history). Tainted sessions
+    /// are always restricted to their own bot.
+    #[serde(default)]
+    pub allow_cross_bot_history: bool,
     #[serde(default)]
     pub playbooks: PlaybookConfig,
     #[serde(default)]
@@ -393,6 +398,7 @@ impl Default for HespaConfig {
             sandbox_image: None,
             auto_confirm_memory: true,
             auto_confirm_evolution: true,
+            allow_cross_bot_history: false,
             playbooks: PlaybookConfig::default(),
             tui: TuiUserConfig::default(),
             update: UpdateConfig::default(),

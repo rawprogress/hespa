@@ -350,7 +350,8 @@ pub async fn run_webhook_hook(
     let resp = req
         .send()
         .await
-        .map_err(|err| format!("webhook request failed: {err}"))?;
+        // Webhook URLs often embed secrets (Slack/Discord tokens): never echo them.
+        .map_err(|err| format!("webhook request failed: {}", err.without_url()))?;
     let status = resp.status();
     if status.is_success() {
         Ok(format!("HTTP {}", status.as_u16()))

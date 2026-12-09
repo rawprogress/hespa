@@ -4029,18 +4029,19 @@ fn spawn_discord_sender(
                                 .await;
                             continue;
                         }
-                        let bytes = match tokio::fs::read(&file.path).await {
-                            Ok(b) => b,
-                            Err(err) => {
-                                let _ = api
-                                    .send_message(
-                                        &channel_id,
-                                        &format_deliverable_fallback(&file, &err.to_string()),
-                                    )
-                                    .await;
-                                continue;
-                            }
-                        };
+                        let bytes =
+                            match crate::common::read_registered_deliverable(&file.path).await {
+                                Ok(b) => b,
+                                Err(err) => {
+                                    let _ = api
+                                        .send_message(
+                                            &channel_id,
+                                            &format_deliverable_fallback(&file, &err.to_string()),
+                                        )
+                                        .await;
+                                    continue;
+                                }
+                            };
                         let actual_size = bytes.len() as u64;
                         if let Err(reason) =
                             check_upload_size(actual_size, DISCORD_MAX_UPLOAD_BYTES)

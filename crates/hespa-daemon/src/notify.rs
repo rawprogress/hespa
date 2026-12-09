@@ -102,18 +102,37 @@ impl Notifier {
             }
         }
 
+        // The topic in the URL path acts as a shared secret: never log it.
+        let endpoint = redact_ntfy_url(url);
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {
-                debug!(%url, "sent ntfy push notification");
+                debug!(%endpoint, "sent ntfy push notification");
             }
             Ok(resp) => {
-                warn!(%url, status = %resp.status(), "ntfy push notification returned non-2xx");
+                warn!(%endpoint, status = %resp.status(), "ntfy push notification returned non-2xx");
             }
             Err(err) => {
-                warn!(%url, error = %err, "failed sending ntfy push notification");
+                warn!(%endpoint, error = %err.without_url(), "failed sending ntfy push notification");
             }
         }
     }
+}
+
+/// Redacts an `ntfy` URL for logs and status output: keeps only scheme, host and
+/// port. The topic (path), query and any embedded credentials are secrets, since
+/// anyone who knows the topic can read or publish notifications.
+pub fn redact_ntfy_url(url: &str) -> String {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return "<invalid ntfy URL>".to_owned();
+    };
+    let host = parsed.host_str().unwrap_or("?");
+    let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let has_secret_part = !parsed.path().trim_matches('/').is_empty()
+        || parsed.query().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some();
+    let suffix = if has_secret_part { "/<redacted>" } else { "" };
+    format!("{}://{host}{port}{suffix}", parsed.scheme())
 }
 
 /// Escapes an arbitrary string for safe embedding inside an AppleScript double-quoted literal.
@@ -269,5 +288,20 @@ mod tests {
         assert_eq!(body, "Build finished with 0 warnings");
 
         server.abort();
+    }
+
+    #[test]
+    fn ntfy_url_is_redacted_for_logs() {
+        assert_eq!(
+            redact_ntfy_url("https://ntfy.sh/my-secret-topic-123"),
+            "https://ntfy.sh/<redacted>"
+        );
+        assert_eq!(
+            redact_ntfy_url("https://user:pw@push.example.org:8443/alerts?auth=abc"),
+            "https://push.example.org:8443/<redacted>"
+        );
+        assert_eq!(redact_ntfy_url("https://ntfy.sh/"), "https://ntfy.sh");
+        assert_eq!(redact_ntfy_url("not a url"), "<invalid ntfy URL>");
+        assert!(!redact_ntfy_url("http://10.0.0.2/secret-topic").contains("secret-topic"));
     }
 }

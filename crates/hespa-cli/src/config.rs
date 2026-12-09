@@ -313,7 +313,11 @@ pub fn config_summary_json(
         "quota_throttle_pct": cfg.quota_throttle_pct,
         "notifications": {
             "desktop": cfg.notifications.desktop,
-            "ntfy_url": cfg.notifications.ntfy_url,
+            "ntfy_url": cfg
+                .notifications
+                .ntfy_url
+                .as_deref()
+                .map(hespa_daemon::notify::redact_ntfy_url),
         },
         "telegram_configured": cfg.telegram.is_some(),
         "discord_configured": cfg.discord.is_some(),
@@ -323,6 +327,7 @@ pub fn config_summary_json(
         "secret_cmd_configured": cfg.secret_cmd.is_some(),
         "auto_confirm_memory": cfg.auto_confirm_memory,
         "auto_confirm_evolution": cfg.auto_confirm_evolution,
+        "allow_cross_bot_history": cfg.allow_cross_bot_history,
     })
 }
 
@@ -368,7 +373,10 @@ pub fn print_config(
     println!(
         "Notifications  : desktop={}, ntfy={}",
         cfg.notifications.desktop,
-        cfg.notifications.ntfy_url.as_deref().unwrap_or("off")
+        cfg.notifications
+            .ntfy_url
+            .as_deref()
+            .map_or_else(|| "off".to_owned(), hespa_daemon::notify::redact_ntfy_url)
     );
     println!(
         "Telegram       : {}",
@@ -423,6 +431,14 @@ pub fn print_config(
             "on"
         } else {
             "off"
+        }
+    );
+    println!(
+        "Cross-bot MCP  : history_search all_bots={}",
+        if cfg.allow_cross_bot_history {
+            "allowed"
+        } else {
+            "own bot only"
         }
     );
     Ok(())

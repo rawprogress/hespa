@@ -2259,7 +2259,7 @@ impl SessionManager {
         source_url: &str,
         pinned_sha: Option<&str>,
     ) -> Result<(hespa_proto::LibraryItem, Vec<hespa_proto::LibraryItemMeta>), ManagerError> {
-        let fetched = crate::library::fetch_remote_skill(&self.http_client, source_url, pinned_sha)
+        let fetched = crate::library::fetch_remote_skill(source_url, pinned_sha)
             .await
             .map_err(|msg| ManagerError::Db(DbError::InvalidInput(msg)))?;
 

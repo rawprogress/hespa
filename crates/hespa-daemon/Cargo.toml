@@ -21,6 +21,7 @@ croner.workspace = true
 directories.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
+libc.workspace = true
 minisign-verify.workspace = true
 notify.workspace = true
 reqwest.workspace = true

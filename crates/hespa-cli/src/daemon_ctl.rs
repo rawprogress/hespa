@@ -21,7 +21,7 @@ use hespa_tui::TuiConfig;
 use hespa_tui::theme::Theme;
 use serde_json::json;
 use tokio::net::TcpStream;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::config::{host_name, make_theme_saver, pid_file_path, resolve_secret_value};
 use crate::ops::detect_binary;
@@ -161,6 +161,11 @@ pub async fn run_daemon(
         .find(|e| e.engine == EngineKind::ClaudeCode)
         .and_then(|e| e.version.clone());
 
+    // The data directory holds the auth token, SQLite stores (webhook secrets, chat
+    // history) and per-session MCP tokens: keep it owner-only.
+    if let Err(err) = hespa_engine::secure_file::create_private_dir_all(data_dir) {
+        warn!(error = %err, dir = %data_dir.display(), "failed restricting data directory to owner");
+    }
     let store = Arc::new(Store::open(data_dir).context("failed to open Hespa SQLite store")?);
 
     let pid_path = pid_file_path(data_dir);
@@ -178,6 +183,7 @@ pub async fn run_daemon(
         .await;
     manager.set_playbooks_config(cfg.playbooks.clone()).await;
     manager.set_auto_confirm(cfg.auto_confirm_memory, cfg.auto_confirm_evolution);
+    manager.set_allow_cross_bot_history(cfg.allow_cross_bot_history);
 
     // Self-updater: checks GitHub Releases on a jittered schedule (opt-out via
     // `[update]` or HESPA_DISABLE_UPDATE_CHECK / HESPA_DISABLE_AUTOUPDATE).

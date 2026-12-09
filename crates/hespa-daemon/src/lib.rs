@@ -20,6 +20,7 @@ mod manager_v5;
 pub mod manifest;
 pub mod mcp;
 pub mod mesh;
+pub(crate) mod net_guard;
 pub mod notify;
 pub mod openai_api;
 pub mod playbooks;
@@ -1132,7 +1133,9 @@ mod tests {
         let deliv = store
             .register_deliverable(
                 Some(main.id),
-                &ws_dir.join("report.pdf").to_string_lossy(),
+                &std::fs::canonicalize(ws_dir.join("report.pdf"))
+                    .unwrap()
+                    .to_string_lossy(),
                 "report.pdf",
                 DeliverableKind::Document,
                 "application/pdf",
@@ -1142,7 +1145,9 @@ mod tests {
         let svg_deliv = store
             .register_deliverable(
                 Some(main.id),
-                &ws_dir.join("diagram.svg").to_string_lossy(),
+                &std::fs::canonicalize(ws_dir.join("diagram.svg"))
+                    .unwrap()
+                    .to_string_lossy(),
                 "diagram.svg",
                 DeliverableKind::Image,
                 "image/svg+xml",
@@ -1152,7 +1157,9 @@ mod tests {
         let png_deliv = store
             .register_deliverable(
                 Some(main.id),
-                &ws_dir.join("chart.png").to_string_lossy(),
+                &std::fs::canonicalize(ws_dir.join("chart.png"))
+                    .unwrap()
+                    .to_string_lossy(),
                 "chart.png",
                 DeliverableKind::Image,
                 "image/png",
