@@ -1,0 +1,1007 @@
+//! Session-level CLI commands mirroring TUI slash commands: `hespa diff`, `merge`,
+//! `discard`, `pr`, `rewind`, `follow` and `copy`.
+
+use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use anyhow::{Result, bail};
+use hespa_proto::{
+    Checkpoint, ClientFrame, EventPayload, PendingPermission, ServerFrame, SessionEvent,
+    WorktreeActionKind, WorktreeDiffFile,
+};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::client::{WsStream, connect_and_hello, recv_frame, send_frame};
+use crate::commands::EventPrinter;
+use crate::resolve::{ResolvedSession, normalize_prefix, resolve_session, short_id};
+
+/// Default number of history events `hespa follow` prints before tailing.
+pub const DEFAULT_FOLLOW_HISTORY: u32 = 20;
+
+/// Durable events scanned for the last reply before falling back to the full history.
+const COPY_SCAN_WINDOW: i64 = 200;
+
+/// Waits for the reply `pick` accepts, skipping unrelated pushes (session updates,
+/// events, broadcasts) and failing on an error frame.
+async fn await_reply<T>(
+    ws: &mut WsStream,
+    mut pick: impl FnMut(ServerFrame) -> Option<T>,
+) -> Result<T> {
+    loop {
+        let frame = recv_frame(ws).await?;
+        if let ServerFrame::Error { message, .. } = &frame {
+            bail!("{message}");
+        }
+        if let Some(value) = pick(frame) {
+            return Ok(value);
+        }
+    }
+}
+
+/// `bot/title (abcd1234)` label used in prompts and messages.
+fn session_label(resolved: &ResolvedSession) -> String {
+    format!(
+        "{}/{} ({})",
+        resolved.bot.name,
+        resolved.session.title,
+        short_id(resolved.session.id)
+    )
+}
+
+fn require_worktree(resolved: &ResolvedSession) -> Result<()> {
+    if resolved.session.worktree_path.is_none() {
+        bail!(
+            "session {} has no Git worktree (create one with `hespa session create <bot> <title> --worktree`)",
+            session_label(resolved)
+        );
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Confirmation
+// ---------------------------------------------------------------------------
+
+/// How a destructive command obtains consent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmPolicy {
+    /// `--yes` was given.
+    Proceed,
+    /// Ask on the terminal.
+    Ask,
+    /// No `--yes` and stdin is not a terminal: refuse.
+    Refuse,
+}
+
+pub fn confirmation_policy(yes: bool, stdin_is_tty: bool) -> ConfirmPolicy {
+    if yes {
+        ConfirmPolicy::Proceed
+    } else if stdin_is_tty {
+        ConfirmPolicy::Ask
+    } else {
+        ConfirmPolicy::Refuse
+    }
+}
+
+/// `y` / `yes` (any case) confirm; everything else declines.
+pub fn is_affirmative(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Applies the confirmation policy. `Ok(false)` means the user declined.
+async fn confirm(yes: bool, verb: &str, question: String) -> Result<bool> {
+    match confirmation_policy(yes, io::stdin().is_terminal()) {
+        ConfirmPolicy::Proceed => Ok(true),
+        ConfirmPolicy::Refuse => {
+            bail!("refusing to {verb} without confirmation: pass --yes (stdin is not a terminal)")
+        }
+        ConfirmPolicy::Ask => Ok(crate::prompts_cli::read_line(format!("{question} [y/N] "))
+            .await
+            .is_some_and(|answer| is_affirmative(&answer))),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// hespa diff
+// ---------------------------------------------------------------------------
+
+struct DiffReply {
+    branch: String,
+    base_branch: String,
+    files: Vec<WorktreeDiffFile>,
+    pr_url: Option<String>,
+}
+
+async fn fetch_diff(ws: &mut WsStream, session_id: Uuid) -> Result<DiffReply> {
+    send_frame(ws, &ClientFrame::WorktreeDiffFiles { session_id }).await?;
+    await_reply(ws, |frame| match frame {
+        ServerFrame::WorktreeDiffFiles {
+            session_id: sid,
+            branch,
+            base_branch,
+            files,
+            pr_url,
+        } if sid == session_id => Some(DiffReply {
+            branch,
+            base_branch,
+            files,
+            pr_url,
+        }),
+        _ => None,
+    })
+    .await
+}
+
+/// `3 files changed, +12 -4` summary of a worktree diff.
+pub fn diff_summary(files: &[WorktreeDiffFile]) -> String {
+    let additions: u64 = files.iter().map(|f| u64::from(f.additions)).sum();
+    let deletions: u64 = files.iter().map(|f| u64::from(f.deletions)).sum();
+    let noun = if files.len() == 1 { "file" } else { "files" };
+    format!("{} {noun} changed, +{additions} -{deletions}", files.len())
+}
+
+/// One aligned `M   path  +3 -1` line per file.
+pub fn diff_stat_lines(files: &[WorktreeDiffFile]) -> Vec<String> {
+    let width = files
+        .iter()
+        .map(|f| f.path.chars().count())
+        .max()
+        .unwrap_or(0);
+    files
+        .iter()
+        .map(|f| {
+            format!(
+                "{:<3} {:<width$}  +{} -{}",
+                f.status, f.path, f.additions, f.deletions
+            )
+        })
+        .collect()
+}
+
+pub async fn run_diff(url: &str, session: &str, stat: bool, json_output: bool) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    let resolved = resolve_session(&mut ws, session).await?;
+    require_worktree(&resolved)?;
+    let mut diff = fetch_diff(&mut ws, resolved.session.id).await?;
+
+    if json_output {
+        if stat {
+            for f in &mut diff.files {
+                f.patch.clear();
+            }
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "session_id": resolved.session.id,
+                "branch": diff.branch,
+                "base_branch": diff.base_branch,
+                "pr_url": diff.pr_url,
+                "summary": diff_summary(&diff.files),
+                "files": diff.files,
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!(
+        "{} → {}: {}",
+        diff.branch,
+        diff.base_branch,
+        diff_summary(&diff.files)
+    );
+    if let Some(pr) = &diff.pr_url {
+        println!("PR: {pr}");
+    }
+    if diff.files.is_empty() {
+        return Ok(());
+    }
+    for line in diff_stat_lines(&diff.files) {
+        println!("  {line}");
+    }
+    if stat {
+        return Ok(());
+    }
+    for f in &diff.files {
+        println!();
+        if f.patch.trim().is_empty() {
+            println!("--- {} ({}, no textual patch)", f.path, f.status);
+        } else {
+            print!("{}", f.patch);
+            if !f.patch.ends_with('\n') {
+                println!();
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// hespa merge / discard
+// ---------------------------------------------------------------------------
+
+/// `hespa merge` (`--rebase`) and `hespa discard`: confirms, then runs the worktree action.
+pub async fn run_worktree_change(
+    url: &str,
+    session: &str,
+    action: WorktreeActionKind,
+    yes: bool,
+    json_output: bool,
+) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    let resolved = resolve_session(&mut ws, session).await?;
+    require_worktree(&resolved)?;
+    let session_id = resolved.session.id;
+    let label = session_label(&resolved);
+
+    let (verb, consequence) = match action {
+        WorktreeActionKind::Merge => ("merge", "merge it into"),
+        WorktreeActionKind::RebaseMerge => ("rebase-merge", "rebase it onto and merge it into"),
+        WorktreeActionKind::Discard => (
+            "discard",
+            "permanently delete the worktree and its branch instead of merging into",
+        ),
+        WorktreeActionKind::Diff | WorktreeActionKind::CreatePr => {
+            bail!("unsupported worktree change: {action:?}")
+        }
+    };
+
+    let question = if confirmation_policy(yes, io::stdin().is_terminal()) == ConfirmPolicy::Ask {
+        let diff = fetch_diff(&mut ws, session_id).await?;
+        for line in diff_stat_lines(&diff.files) {
+            eprintln!("  {line}");
+        }
+        format!(
+            "{} {label}: {} on {}; {consequence} {}?",
+            capitalize(verb),
+            diff_summary(&diff.files),
+            diff.branch,
+            diff.base_branch
+        )
+    } else {
+        String::new()
+    };
+    if !confirm(yes, verb, question).await? {
+        eprintln!("Aborted.");
+        return Ok(());
+    }
+
+    send_frame(&mut ws, &ClientFrame::WorktreeAction { session_id, action }).await?;
+    let output = await_reply(&mut ws, |frame| match frame {
+        ServerFrame::WorktreeActionResult {
+            session_id: sid,
+            output,
+            ..
+        } if sid == session_id => Some(output),
+        _ => None,
+    })
+    .await?;
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "session_id": session_id,
+                "action": action,
+                "output": output,
+            }))?
+        );
+    } else {
+        let output = output.trim();
+        if !output.is_empty() {
+            println!("{output}");
+        }
+        let done = match action {
+            WorktreeActionKind::Discard => "Discarded",
+            _ => "Merged",
+        };
+        eprintln!("{done} worktree of {label}.");
+    }
+    Ok(())
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+// ---------------------------------------------------------------------------
+// hespa pr
+// ---------------------------------------------------------------------------
+
+pub async fn run_pr(
+    url: &str,
+    session: &str,
+    title: Option<String>,
+    body: Option<String>,
+    json_output: bool,
+) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    let resolved = resolve_session(&mut ws, session).await?;
+    require_worktree(&resolved)?;
+    let session_id = resolved.session.id;
+    send_frame(
+        &mut ws,
+        &ClientFrame::OpenWorktreePr {
+            session_id,
+            task_id: None,
+            title,
+            body,
+        },
+    )
+    .await?;
+    let (pr_url, output) = await_reply(&mut ws, |frame| match frame {
+        ServerFrame::WorktreePrOpened {
+            session_id: sid,
+            pr_url,
+            output,
+            ..
+        } if sid == session_id => Some((pr_url, output)),
+        _ => None,
+    })
+    .await?;
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "session_id": session_id,
+                "pr_url": pr_url,
+                "output": output,
+            }))?
+        );
+    } else {
+        let output = output.trim();
+        if !output.is_empty() && output != pr_url {
+            eprintln!("{output}");
+        }
+        println!("{pr_url}");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// hespa rewind
+// ---------------------------------------------------------------------------
+
+/// Picks a checkpoint (newest first, as listed) by 1-based index, full UUID or unique id
+/// prefix. Returns the 1-based index and the checkpoint.
+pub fn select_checkpoint<'a>(
+    checkpoints: &'a [Checkpoint],
+    selector: &str,
+) -> Result<(usize, &'a Checkpoint)> {
+    let selector = selector.trim();
+    if checkpoints.is_empty() {
+        bail!("the session has no checkpoints");
+    }
+    if let Ok(index) = selector.parse::<usize>()
+        && let Some(cp) = index.checked_sub(1).and_then(|i| checkpoints.get(i))
+    {
+        return Ok((index, cp));
+    }
+    if let Ok(id) = Uuid::parse_str(selector) {
+        return checkpoints
+            .iter()
+            .enumerate()
+            .find(|(_, cp)| cp.id == id)
+            .map(|(i, cp)| (i + 1, cp))
+            .ok_or_else(|| anyhow::anyhow!("no checkpoint with id {id}"));
+    }
+    let matches: Vec<(usize, &Checkpoint)> = normalize_prefix(selector)
+        .map(|prefix| {
+            checkpoints
+                .iter()
+                .enumerate()
+                .filter(|(_, cp)| cp.id.simple().to_string().starts_with(&prefix))
+                .map(|(i, cp)| (i + 1, cp))
+                .collect()
+        })
+        .unwrap_or_default();
+    match matches.as_slice() {
+        [single] => Ok(*single),
+        [] => bail!(
+            "no checkpoint matches `{selector}` (use an index 1..={} or a unique id prefix; list them with `hespa rewind <session> --list`)",
+            checkpoints.len()
+        ),
+        several => {
+            let list: Vec<String> = several
+                .iter()
+                .map(|(i, cp)| format!("  #{i}  {}  {}", short_id(cp.id), cp.label))
+                .collect();
+            bail!("checkpoint `{selector}` is ambiguous:\n{}", list.join("\n"))
+        }
+    }
+}
+
+fn checkpoint_line(index: usize, cp: &Checkpoint) -> String {
+    let head: String = cp.git_head.chars().take(7).collect();
+    let dirty = if cp.stash_ref.is_some() { "+dirty" } else { "" };
+    format!(
+        "#{index:<3} {}  seq={:<5} {}  {head}{dirty}  {}",
+        short_id(cp.id),
+        cp.seq,
+        cp.created_at.format("%Y-%m-%d %H:%M:%S UTC"),
+        cp.label
+    )
+}
+
+pub async fn run_rewind(
+    url: &str,
+    session: &str,
+    to: Option<String>,
+    yes: bool,
+    json_output: bool,
+) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    let resolved = resolve_session(&mut ws, session).await?;
+    let session_id = resolved.session.id;
+    let label = session_label(&resolved);
+    send_frame(&mut ws, &ClientFrame::ListCheckpoints { session_id }).await?;
+    let checkpoints = await_reply(&mut ws, |frame| match frame {
+        ServerFrame::Checkpoints {
+            session_id: sid,
+            checkpoints,
+        } if sid == session_id => Some(checkpoints),
+        _ => None,
+    })
+    .await?;
+
+    let Some(selector) = to else {
+        if json_output {
+            let rows: Vec<_> = checkpoints
+                .iter()
+                .enumerate()
+                .map(|(i, cp)| json!({ "index": i + 1, "checkpoint": cp }))
+                .collect();
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        } else if checkpoints.is_empty() {
+            println!("No checkpoints for {label}.");
+        } else {
+            println!("Checkpoints of {label} (newest first):");
+            for (i, cp) in checkpoints.iter().enumerate() {
+                println!("  {}", checkpoint_line(i + 1, cp));
+            }
+            println!("Rewind with `hespa rewind {session} --to <#|id-prefix>`.");
+        }
+        return Ok(());
+    };
+
+    let (index, checkpoint) = select_checkpoint(&checkpoints, &selector)?;
+    let workspace = resolved
+        .session
+        .worktree_path
+        .as_deref()
+        .unwrap_or(resolved.bot.workspace_path.as_str());
+    let question = format!(
+        "Rewind {label} to checkpoint {}? Files in {workspace} are restored to that state.",
+        checkpoint_line(index, checkpoint)
+    );
+    if !confirm(yes, "rewind", question).await? {
+        eprintln!("Aborted.");
+        return Ok(());
+    }
+    let checkpoint_id = checkpoint.id;
+    send_frame(
+        &mut ws,
+        &ClientFrame::RewindCheckpoint {
+            session_id,
+            checkpoint_id,
+        },
+    )
+    .await?;
+    let message = await_reply(&mut ws, |frame| match frame {
+        ServerFrame::RewindResult {
+            session_id: sid,
+            message,
+            ..
+        } if sid == session_id => Some(message),
+        _ => None,
+    })
+    .await?;
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "session_id": session_id,
+                "checkpoint_id": checkpoint_id,
+                "message": message,
+            }))?
+        );
+    } else {
+        println!("{}", message.trim());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// hespa follow
+// ---------------------------------------------------------------------------
+
+/// `after_seq` for a subscription that replays the last `history` durable events
+/// (`0` = live events only).
+pub fn history_start(last_seq: i64, history: u32) -> i64 {
+    last_seq.saturating_sub(i64::from(history)).max(0)
+}
+
+fn prompt_notice(perm: &PendingPermission, session_id: Uuid) -> String {
+    format!(
+        "{}\n[prompt] answer with `hespa answer {} --request {}` or in TUI/Web",
+        crate::prompts_cli::render_prompt(
+            &perm.tool_name,
+            perm.description.as_deref(),
+            &perm.input,
+            &perm.suggestions
+        ),
+        short_id(session_id),
+        perm.request_id
+    )
+}
+
+struct Follower {
+    session_id: Uuid,
+    json: bool,
+    printer: EventPrinter,
+}
+
+impl Follower {
+    /// Prints one event. Prompts from history are only noted; live ones show how to answer.
+    fn event(&mut self, event: &SessionEvent, live: bool) -> Result<()> {
+        if self.json {
+            println!("{}", serde_json::to_string(event)?);
+            return Ok(());
+        }
+        match &event.payload {
+            EventPayload::UserMessage {
+                text, attachments, ..
+            } => {
+                println!();
+                for line in text.lines() {
+                    println!("> {line}");
+                }
+                if !attachments.is_empty() {
+                    println!("> [{} attachment(s)]", attachments.len());
+                }
+                println!();
+            }
+            EventPayload::PermissionRequest {
+                request_id,
+                tool_use_id,
+                tool_name,
+                description,
+                input,
+                suggestions,
+            } if live => {
+                let perm = PendingPermission {
+                    request_id: request_id.clone(),
+                    session_id: self.session_id,
+                    tool_use_id: tool_use_id.clone(),
+                    tool_name: tool_name.clone(),
+                    description: description.clone(),
+                    input: input.clone(),
+                    suggestions: suggestions.clone(),
+                    created_at: event.ts,
+                };
+                eprintln!("{}", prompt_notice(&perm, self.session_id));
+            }
+            EventPayload::PermissionRequest { tool_name, .. } => {
+                eprintln!("[prompt] {tool_name}");
+            }
+            payload => {
+                self.printer.print(payload);
+            }
+        }
+        Ok(())
+    }
+
+    fn pending(&self, perm: &PendingPermission) -> Result<()> {
+        if self.json {
+            println!(
+                "{}",
+                serde_json::to_string(&json!({ "pending_permission": perm }))?
+            );
+        } else {
+            eprintln!("{}", prompt_notice(perm, self.session_id));
+        }
+        Ok(())
+    }
+}
+
+pub async fn run_follow(url: &str, session: &str, history: u32, json_output: bool) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    let resolved = resolve_session(&mut ws, session).await?;
+    let session_id = resolved.session.id;
+    if !json_output {
+        eprintln!("[following {} — Ctrl+C to stop]", session_label(&resolved));
+    }
+    send_frame(
+        &mut ws,
+        &ClientFrame::Subscribe {
+            session_id,
+            after_seq: history_start(resolved.session.last_seq, history),
+        },
+    )
+    .await?;
+
+    let mut follower = Follower {
+        session_id,
+        json: json_output,
+        printer: EventPrinter::default(),
+    };
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    loop {
+        tokio::select! {
+            _ = &mut ctrl_c => break,
+            frame = recv_frame(&mut ws) => match frame? {
+                ServerFrame::Replay {
+                    session_id: sid,
+                    events,
+                    pending_permissions,
+                } if sid == session_id => {
+                    for event in &events {
+                        follower.event(event, false)?;
+                    }
+                    for perm in &pending_permissions {
+                        follower.pending(perm)?;
+                    }
+                }
+                ServerFrame::Event { event } if event.session_id == session_id => {
+                    follower.event(&event, true)?;
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                _ => {}
+            },
+        }
+    }
+    if !json_output {
+        eprintln!("\n[stopped following]");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// hespa copy
+// ---------------------------------------------------------------------------
+
+/// Text of the last non-empty assistant reply in `events`.
+pub fn last_assistant_reply(events: &[SessionEvent]) -> Option<&str> {
+    events.iter().rev().find_map(|ev| match &ev.payload {
+        EventPayload::AssistantText { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+        _ => None,
+    })
+}
+
+async fn replay_events(
+    ws: &mut WsStream,
+    session_id: Uuid,
+    after_seq: i64,
+) -> Result<Vec<SessionEvent>> {
+    send_frame(
+        ws,
+        &ClientFrame::Subscribe {
+            session_id,
+            after_seq,
+        },
+    )
+    .await?;
+    await_reply(ws, |frame| match frame {
+        ServerFrame::Replay {
+            session_id: sid,
+            events,
+            ..
+        } if sid == session_id => Some(events),
+        _ => None,
+    })
+    .await
+}
+
+/// A clipboard writer command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipboardTool {
+    pub program: &'static str,
+    pub args: &'static [&'static str],
+}
+
+const PBCOPY: ClipboardTool = ClipboardTool {
+    program: "pbcopy",
+    args: &[],
+};
+const WL_COPY: ClipboardTool = ClipboardTool {
+    program: "wl-copy",
+    args: &[],
+};
+const XCLIP: ClipboardTool = ClipboardTool {
+    program: "xclip",
+    args: &["-selection", "clipboard"],
+};
+const XSEL: ClipboardTool = ClipboardTool {
+    program: "xsel",
+    args: &["--clipboard", "--input"],
+};
+
+/// Clipboard tools to try, most native first.
+pub fn clipboard_candidates(macos: bool, wayland: bool) -> Vec<ClipboardTool> {
+    if macos {
+        vec![PBCOPY, WL_COPY, XCLIP, XSEL]
+    } else if wayland {
+        vec![WL_COPY, XCLIP, XSEL]
+    } else {
+        vec![XCLIP, XSEL, WL_COPY]
+    }
+}
+
+fn find_in_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+}
+
+fn pipe_to(program: &Path, args: &[&str], text: &str) -> bool {
+    let Ok(mut child) = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(text.as_bytes()).is_ok());
+    child.wait().is_ok_and(|status| status.success()) && written
+}
+
+/// Copies `text` with the first available clipboard tool on `PATH`; returns its name.
+fn copy_to_clipboard(text: &str) -> Option<&'static str> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    clipboard_candidates(cfg!(target_os = "macos"), wayland)
+        .into_iter()
+        .find(|tool| find_in_path(tool.program).is_some_and(|path| pipe_to(&path, tool.args, text)))
+        .map(|tool| tool.program)
+}
+
+pub async fn run_copy(url: &str, session: &str, print_only: bool, json_output: bool) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    let resolved = resolve_session(&mut ws, session).await?;
+    let session_id = resolved.session.id;
+    let window_start = resolved
+        .session
+        .last_seq
+        .saturating_sub(COPY_SCAN_WINDOW)
+        .max(0);
+    let mut events = replay_events(&mut ws, session_id, window_start).await?;
+    if last_assistant_reply(&events).is_none() && window_start > 0 {
+        events = replay_events(&mut ws, session_id, 0).await?;
+    }
+    let Some(text) = last_assistant_reply(&events) else {
+        bail!("no assistant reply in {} yet", session_label(&resolved));
+    };
+
+    if print_only {
+        print!("{text}");
+        if !text.ends_with('\n') {
+            println!();
+        }
+        return Ok(());
+    }
+    let copied_with = copy_to_clipboard(text);
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "session_id": session_id,
+                "copied_with": copied_with,
+                "text": text,
+            }))?
+        );
+        return Ok(());
+    }
+    match copied_with {
+        Some(tool) => eprintln!(
+            "Copied the last reply of {} ({} chars) with {tool}.",
+            session_label(&resolved),
+            text.chars().count()
+        ),
+        None => {
+            println!("{text}");
+            eprintln!(
+                "note: no clipboard tool found on PATH (pbcopy, wl-copy, xclip or xsel); printed the reply instead"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+
+    use super::*;
+
+    fn checkpoint(id: &str, label: &str) -> Result<Checkpoint> {
+        Ok(Checkpoint {
+            id: Uuid::parse_str(id)?,
+            session_id: Uuid::nil(),
+            seq: 1,
+            git_head: "0123456789abcdef".to_owned(),
+            stash_ref: None,
+            label: label.to_owned(),
+            created_at: Utc::now(),
+        })
+    }
+
+    fn checkpoints() -> Result<Vec<Checkpoint>> {
+        Ok(vec![
+            checkpoint("aaaa1111-0000-4000-8000-000000000001", "newest")?,
+            checkpoint("aaaa2222-0000-4000-8000-000000000002", "middle")?,
+            checkpoint("bbbb0000-0000-4000-8000-000000000003", "oldest")?,
+        ])
+    }
+
+    #[test]
+    fn selects_checkpoint_by_index_uuid_and_prefix() -> Result<()> {
+        let cps = checkpoints()?;
+        assert_eq!(select_checkpoint(&cps, "1")?.1.label, "newest");
+        assert_eq!(select_checkpoint(&cps, " 3 ")?.0, 3);
+        assert_eq!(
+            select_checkpoint(&cps, "aaaa2222-0000-4000-8000-000000000002")?
+                .1
+                .label,
+            "middle"
+        );
+        assert_eq!(select_checkpoint(&cps, "BBBB")?, (3, &cps[2]));
+        assert_eq!(select_checkpoint(&cps, "aaaa1")?.1.label, "newest");
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_selection_errors_are_clear() -> Result<()> {
+        let cps = checkpoints()?;
+        let ambiguous = select_checkpoint(&cps, "aaaa").err().map(|e| e.to_string());
+        assert!(
+            ambiguous
+                .as_deref()
+                .is_some_and(|e| e.contains("ambiguous") && e.contains("#1") && e.contains("#2")),
+            "{ambiguous:?}"
+        );
+        let out_of_range = select_checkpoint(&cps, "4").err().map(|e| e.to_string());
+        assert!(
+            out_of_range.as_deref().is_some_and(|e| e.contains("1..=3")),
+            "{out_of_range:?}"
+        );
+        assert!(select_checkpoint(&cps, "0").is_err());
+        assert!(select_checkpoint(&[], "1").is_err());
+        assert!(select_checkpoint(&cps, "cccc0000-0000-4000-8000-000000000009").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn confirmation_policy_requires_yes_without_a_terminal() {
+        assert_eq!(confirmation_policy(true, false), ConfirmPolicy::Proceed);
+        assert_eq!(confirmation_policy(true, true), ConfirmPolicy::Proceed);
+        assert_eq!(confirmation_policy(false, true), ConfirmPolicy::Ask);
+        assert_eq!(confirmation_policy(false, false), ConfirmPolicy::Refuse);
+        assert!(is_affirmative("y"));
+        assert!(is_affirmative(" YES \n"));
+        assert!(!is_affirmative(""));
+        assert!(!is_affirmative("n"));
+        assert!(!is_affirmative("yep"));
+    }
+
+    fn diff_file(path: &str, status: &str, additions: u32, deletions: u32) -> WorktreeDiffFile {
+        WorktreeDiffFile {
+            path: path.to_owned(),
+            status: status.to_owned(),
+            additions,
+            deletions,
+            patch: String::new(),
+        }
+    }
+
+    #[test]
+    fn diff_stat_formatting_aligns_and_sums() {
+        let files = vec![
+            diff_file("src/lib.rs", "M", 10, 2),
+            diff_file("README.md", "A", 3, 0),
+            diff_file("new.txt", "??", 1, 0),
+        ];
+        assert_eq!(diff_summary(&files), "3 files changed, +14 -2");
+        assert_eq!(
+            diff_stat_lines(&files),
+            vec![
+                "M   src/lib.rs  +10 -2",
+                "A   README.md   +3 -0",
+                "??  new.txt     +1 -0",
+            ]
+        );
+        assert_eq!(diff_summary(&files[..1]), "1 file changed, +10 -2");
+        assert_eq!(diff_summary(&[]), "0 files changed, +0 -0");
+        assert!(diff_stat_lines(&[]).is_empty());
+    }
+
+    fn event(seq: i64, payload: EventPayload) -> SessionEvent {
+        SessionEvent {
+            seq,
+            session_id: Uuid::nil(),
+            ts: Utc::now(),
+            payload,
+        }
+    }
+
+    #[test]
+    fn last_reply_is_the_latest_non_empty_assistant_text() {
+        let events = vec![
+            event(
+                1,
+                EventPayload::AssistantText {
+                    text: "first".to_owned(),
+                    thinking_duration_ms: None,
+                },
+            ),
+            event(
+                2,
+                EventPayload::AssistantText {
+                    text: "second".to_owned(),
+                    thinking_duration_ms: None,
+                },
+            ),
+            event(
+                3,
+                EventPayload::AssistantText {
+                    text: "  ".to_owned(),
+                    thinking_duration_ms: None,
+                },
+            ),
+            event(
+                4,
+                EventPayload::UserMessage {
+                    delivery_id: Uuid::nil(),
+                    text: "thanks".to_owned(),
+                    attachments: Vec::new(),
+                    steered: false,
+                },
+            ),
+        ];
+        assert_eq!(last_assistant_reply(&events), Some("second"));
+        assert_eq!(last_assistant_reply(&events[3..]), None);
+        assert_eq!(last_assistant_reply(&[]), None);
+    }
+
+    #[test]
+    fn follow_history_start_never_goes_negative() {
+        assert_eq!(history_start(100, 20), 80);
+        assert_eq!(history_start(5, 20), 0);
+        assert_eq!(history_start(42, 0), 42);
+        assert_eq!(history_start(0, DEFAULT_FOLLOW_HISTORY), 0);
+    }
+
+    #[test]
+    fn clipboard_candidates_prefer_the_native_tool() {
+        let names = |tools: Vec<ClipboardTool>| -> Vec<&str> {
+            tools.into_iter().map(|t| t.program).collect()
+        };
+        assert_eq!(
+            names(clipboard_candidates(true, false)),
+            ["pbcopy", "wl-copy", "xclip", "xsel"]
+        );
+        assert_eq!(
+            names(clipboard_candidates(false, true)),
+            ["wl-copy", "xclip", "xsel"]
+        );
+        assert_eq!(
+            names(clipboard_candidates(false, false)),
+            ["xclip", "xsel", "wl-copy"]
+        );
+    }
+
+    #[test]
+    fn capitalize_first_letter() {
+        assert_eq!(capitalize("merge"), "Merge");
+        assert_eq!(capitalize(""), "");
+    }
+}

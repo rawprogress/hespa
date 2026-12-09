@@ -108,7 +108,7 @@ pub fn short_id(id: Uuid) -> String {
 
 /// Normalizes a possible id prefix: lowercase hex without hyphens, or `None` when the
 /// input is not hex or shorter than [`MIN_PREFIX_LEN`].
-fn normalize_prefix(input: &str) -> Option<String> {
+pub(crate) fn normalize_prefix(input: &str) -> Option<String> {
     let cleaned: String = input
         .chars()
         .filter(|c| *c != '-')

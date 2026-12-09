@@ -9,6 +9,7 @@ mod backup;
 mod client;
 mod commands;
 mod commands_evo;
+mod commands_session;
 mod commands_v04;
 mod config;
 mod daemon_ctl;
@@ -190,6 +191,97 @@ enum Commands {
         /// Reason for `deny`, or feedback for `keep-planning`.
         #[arg(long)]
         reason: Option<String>,
+    },
+
+    /// Show the file-by-file Git worktree diff of a thread against its base branch.
+    Diff {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Only print the per-file summary (status, path, +/-), no patches.
+        #[arg(long)]
+        stat: bool,
+    },
+
+    /// Merge a worktree thread into its base branch (asks for confirmation).
+    Merge {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Rebase the worktree branch onto the base branch before merging.
+        #[arg(long)]
+        rebase: bool,
+
+        /// Do not ask for confirmation (required when stdin is not a terminal).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+
+    /// Discard a worktree thread's worktree and branch without merging (asks for confirmation).
+    Discard {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Do not ask for confirmation (required when stdin is not a terminal).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+
+    /// Open a GitHub pull request for a worktree thread and print its URL (needs `gh`
+    /// on the daemon host).
+    Pr {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Pull request title (defaults to the thread title).
+        #[arg(long)]
+        title: Option<String>,
+
+        /// Pull request body.
+        #[arg(long)]
+        body: Option<String>,
+    },
+
+    /// List a session's turn checkpoints or rewind its files to one (asks for confirmation).
+    ///
+    /// Without `--to` the checkpoints are listed, newest first, numbered from 1.
+    Rewind {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// List checkpoints (the default without `--to`).
+        #[arg(long, conflicts_with = "to")]
+        list: bool,
+
+        /// Checkpoint to restore: 1-based index from `--list` (1 = newest), checkpoint
+        /// UUID or unique id prefix.
+        #[arg(long)]
+        to: Option<String>,
+
+        /// Do not ask for confirmation (required when stdin is not a terminal).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+
+    /// Tail a session live (replies, tool calls, prompts, turn summaries) until Ctrl+C.
+    Follow {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Number of recent history events to print first (0 = live events only).
+        #[arg(long, default_value_t = commands_session::DEFAULT_FOLLOW_HISTORY)]
+        history: u32,
+    },
+
+    /// Copy a session's last assistant reply to the clipboard (pbcopy, wl-copy, xclip or
+    /// xsel; prints it when none is available).
+    Copy {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Print the reply to stdout instead of copying it.
+        #[arg(long)]
+        print: bool,
     },
 
     /// Full-text search across persisted session history (SQLite FTS5).
@@ -668,6 +760,45 @@ async fn main() -> Result<()> {
             decision,
             reason,
         }) => prompts_cli::run_answer(&ws_url, &session, request, &answers, decision, reason).await,
+        Some(Commands::Diff { session, stat }) => {
+            commands_session::run_diff(&ws_url, &session, stat, json_output).await
+        }
+        Some(Commands::Merge {
+            session,
+            rebase,
+            yes,
+        }) => {
+            let action = if rebase {
+                hespa_proto::WorktreeActionKind::RebaseMerge
+            } else {
+                hespa_proto::WorktreeActionKind::Merge
+            };
+            commands_session::run_worktree_change(&ws_url, &session, action, yes, json_output).await
+        }
+        Some(Commands::Discard { session, yes }) => {
+            commands_session::run_worktree_change(
+                &ws_url,
+                &session,
+                hespa_proto::WorktreeActionKind::Discard,
+                yes,
+                json_output,
+            )
+            .await
+        }
+        Some(Commands::Pr {
+            session,
+            title,
+            body,
+        }) => commands_session::run_pr(&ws_url, &session, title, body, json_output).await,
+        Some(Commands::Rewind {
+            session, to, yes, ..
+        }) => commands_session::run_rewind(&ws_url, &session, to, yes, json_output).await,
+        Some(Commands::Follow { session, history }) => {
+            commands_session::run_follow(&ws_url, &session, history, json_output).await
+        }
+        Some(Commands::Copy { session, print }) => {
+            commands_session::run_copy(&ws_url, &session, print, json_output).await
+        }
         Some(Commands::Search { query, limit }) => {
             commands::run_search(&ws_url, &query, limit, json_output).await
         }
@@ -2575,6 +2706,102 @@ mod tests {
             .map(|e| e.to_string())
             .unwrap_or_default();
         assert!(help.contains(SESSION_REF_HELP), "{help}");
+        Ok(())
+    }
+
+    #[test]
+    fn parses_worktree_session_commands() -> Result<()> {
+        let diff = Cli::try_parse_from(["hespa", "--json", "diff", "coder/Refactor", "--stat"])?;
+        assert!(diff.json);
+        assert!(matches!(
+            diff.command,
+            Some(Commands::Diff { ref session, stat: true }) if session == "coder/Refactor"
+        ));
+
+        let merge = Cli::try_parse_from(["hespa", "merge", "1a2b", "--rebase", "--yes"])?;
+        assert!(matches!(
+            merge.command,
+            Some(Commands::Merge { ref session, rebase: true, yes: true }) if session == "1a2b"
+        ));
+        let merge = Cli::try_parse_from(["hespa", "merge", "Refactor"])?;
+        assert!(matches!(
+            merge.command,
+            Some(Commands::Merge {
+                rebase: false,
+                yes: false,
+                ..
+            })
+        ));
+
+        let discard = Cli::try_parse_from(["hespa", "discard", "Refactor", "-y"])?;
+        assert!(matches!(
+            discard.command,
+            Some(Commands::Discard { yes: true, .. })
+        ));
+
+        let pr = Cli::try_parse_from([
+            "hespa", "pr", "Refactor", "--title", "Fix auth", "--body", "Details",
+        ])?;
+        assert!(matches!(
+            pr.command,
+            Some(Commands::Pr {
+                title: Some(ref t),
+                body: Some(ref b),
+                ..
+            }) if t == "Fix auth" && b == "Details"
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["hespa", "pr", "Refactor"])?.command,
+            Some(Commands::Pr {
+                title: None,
+                body: None,
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_rewind_follow_and_copy() -> Result<()> {
+        let list = Cli::try_parse_from(["hespa", "rewind", "coder", "--list"])?;
+        assert!(matches!(
+            list.command,
+            Some(Commands::Rewind {
+                list: true,
+                to: None,
+                yes: false,
+                ..
+            })
+        ));
+        let to = Cli::try_parse_from(["hespa", "rewind", "coder", "--to", "2", "--yes"])?;
+        assert!(matches!(
+            to.command,
+            Some(Commands::Rewind {
+                to: Some(ref t),
+                yes: true,
+                ..
+            }) if t == "2"
+        ));
+        assert!(Cli::try_parse_from(["hespa", "rewind", "coder", "--list", "--to", "1"]).is_err());
+
+        let follow = Cli::try_parse_from(["hespa", "follow", "coder"])?;
+        assert!(matches!(
+            follow.command,
+            Some(Commands::Follow { history, .. })
+                if history == commands_session::DEFAULT_FOLLOW_HISTORY
+        ));
+        let follow = Cli::try_parse_from(["hespa", "follow", "coder", "--history", "0"])?;
+        assert!(matches!(
+            follow.command,
+            Some(Commands::Follow { history: 0, .. })
+        ));
+
+        let copy = Cli::try_parse_from(["hespa", "copy", "coder", "--print"])?;
+        assert!(matches!(
+            copy.command,
+            Some(Commands::Copy { ref session, print: true }) if session == "coder"
+        ));
+        assert!(Cli::try_parse_from(["hespa", "copy"]).is_err());
         Ok(())
     }
 }

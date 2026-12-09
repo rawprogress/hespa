@@ -224,7 +224,7 @@ pub fn answers_from_args(
 }
 
 /// Reads one line from stdin (off the async runtime). `None` on EOF.
-async fn read_line(prompt: String) -> Option<String> {
+pub(crate) async fn read_line(prompt: String) -> Option<String> {
     eprint!("{prompt}");
     let _ = io::stderr().flush();
     tokio::task::spawn_blocking(|| {
