@@ -429,14 +429,19 @@ fn workspace_sub_breadcrumb(state: &AppState) -> Option<String> {
             let label = state.kanban_board_filter.as_deref().unwrap_or("all boards");
             Some(format!("{label} · {open} open"))
         }
-        crate::app::Modal::Playbooks { .. } => state.active_playbook.clone(),
-        crate::app::Modal::Evolution { .. } => Some(format!(
+        crate::app::Modal::Playbooks { .. } => {
+            Some(experimental_crumb(state.active_playbook.as_deref()))
+        }
+        crate::app::Modal::Evolution { .. } => Some(experimental_crumb(Some(&format!(
             "{} active · {} frontier",
             state.evolution_summary.active_skills, state.evolution_summary.frontier_variants
-        )),
+        )))),
         crate::app::Modal::DiffView { title, .. } => Some(truncate(title, 28)),
         crate::app::Modal::Memory { .. } => Some(format!("{} facts", state.memory_facts.len())),
-        crate::app::Modal::Rooms { .. } => Some(format!("{} rooms", state.rooms.len())),
+        crate::app::Modal::Rooms { .. } => Some(experimental_crumb(Some(&format!(
+            "{} rooms",
+            state.rooms.len()
+        )))),
         crate::app::Modal::Jobs { .. } => Some(format!("{} jobs", state.jobs.len())),
         crate::app::Modal::Hooks { .. } => Some(format!("{} hooks", state.hooks.len())),
         crate::app::Modal::Postfach { .. } => {
@@ -444,6 +449,15 @@ fn workspace_sub_breadcrumb(state: &AppState) -> Option<String> {
             Some(format!("{unread} unread"))
         }
         _ => None,
+    }
+}
+
+/// Breadcrumb for features that are shipped but still experimental (Playbooks, Evolution,
+/// War-Rooms), so users know their behavior may change.
+fn experimental_crumb(detail: Option<&str>) -> String {
+    match detail.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => format!("experimental · {d}"),
+        None => "experimental".to_owned(),
     }
 }
 

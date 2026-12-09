@@ -407,7 +407,7 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         category: MenuCategory::Automation,
         action: CommandAction::OpenRooms,
-        label: "War-Rooms",
+        label: "War-Rooms (experimental)",
         shortcut: "/room",
         keywords: "multi-bot room group mention chat",
     },
@@ -442,14 +442,14 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     PaletteCommand {
         category: MenuCategory::Automation,
         action: CommandAction::OpenPlaybooks,
-        label: "AI Playbooks",
+        label: "AI Playbooks (experimental)",
         shortcut: "/playbooks",
         keywords: "playbooks handbook guides observations media pdf video fts5 consult ingest",
     },
     PaletteCommand {
         category: MenuCategory::Automation,
         action: CommandAction::OpenEvolution,
-        label: "Evolution",
+        label: "Evolution (experimental)",
         shortcut: "/evolve",
         keywords: "evolve evolution rsi skills pareto archive dgm hgm friction self-improvement",
     },
@@ -743,7 +743,7 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/room",
-        tooltip: "Multi-bot war-room",
+        tooltip: "Multi-bot war-room (experimental)",
         takes_arg: false,
     },
     SlashCommandDef {
@@ -863,17 +863,17 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/playbooks",
-        tooltip: "Open multi-media AI Playbooks",
+        tooltip: "Open multi-media AI Playbooks (experimental)",
         takes_arg: false,
     },
     SlashCommandDef {
         name: "/evolve",
-        tooltip: "Self-improvement (skills & code archive)",
+        tooltip: "Self-improvement: skills & code archive (experimental)",
         takes_arg: false,
     },
     SlashCommandDef {
         name: "/playbook",
-        tooltip: "Playbook CLI (init|search|ingest|synthesize|consult|queue)",
+        tooltip: "Playbook CLI (init|search|ingest|synthesize|consult|queue) (experimental)",
         takes_arg: true,
     },
     SlashCommandDef {

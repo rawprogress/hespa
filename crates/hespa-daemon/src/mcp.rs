@@ -370,7 +370,7 @@ fn core_tool_definitions() -> Value {
         },
         {
             "name": "user_core_propose",
-            "description": "Propose a concise, durable addition to shared/USER.md. Proposals require explicit user approval and never modify USER.md directly.",
+            "description": "Propose a concise, durable addition to shared/USER.md. With `auto_confirm_memory` (default on) the addition is appended right away and recorded in the Inbox; with it off, the proposal waits in the Inbox for operator approval. Disabled during untrusted turns.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -637,7 +637,7 @@ fn v04_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "skill_propose",
-            "description": "Propose a reusable portable SKILL.md for the Hespa Library. Stored archived by default and routed to the human Inbox for review/approval before activation.",
+            "description": "Propose a reusable portable SKILL.md for the Hespa Library. With `auto_confirm_evolution` (default on) the skill is activated for this bot right away and recorded in the Inbox; with it off, it is stored archived until the operator approves it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
