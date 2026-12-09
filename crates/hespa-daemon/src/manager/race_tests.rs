@@ -708,3 +708,78 @@ async fn boot_fails_job_runs_left_running_by_a_crashed_daemon() {
     assert_eq!(untouched.outcome, JobRunOutcome::Succeeded);
     assert!(untouched.finished_at.is_none());
 }
+
+#[tokio::test]
+async fn openai_completion_on_a_busy_session_returns_its_own_answer() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+
+    let h = harness().await;
+    let sid = h.session.id;
+    h.mgr
+        .send_message(
+            sid,
+            Uuid::new_v4(),
+            "long task".to_owned(),
+            InboxMode::Queue,
+        )
+        .await
+        .unwrap();
+    wait_for_sends(&h.factory, 1).await;
+
+    let app = crate::server::build_router(Arc::clone(&h.mgr));
+    let token = h.mgr.auth_token();
+    let request = tokio::spawn(async move {
+        let body = serde_json::json!({
+            "model": "hespa/racer",
+            "messages": [{"role": "user", "content": "quick question"}],
+            "stream": false
+        })
+        .to_string();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    });
+
+    // The API request is queued behind the running turn...
+    let store = Arc::clone(&h.store);
+    wait_until("the API prompt is queued", || {
+        let queued = store
+            .replay_events(sid, 0)
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e.payload, EventPayload::UserMessage { .. }))
+            .count()
+            == 2;
+        async move { queued }
+    })
+    .await;
+
+    // ...so the running turn's answer must not be returned to it.
+    h.factory.reply(0, "answer for the long task").await;
+    let sends = wait_for_sends(&h.factory, 2).await;
+    assert_eq!(sends[1].text, "quick question");
+    h.factory.reply(0, "answer for the quick question").await;
+
+    let (status, body) = request.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["choices"][0]["message"]["content"],
+        "answer for the quick question"
+    );
+}

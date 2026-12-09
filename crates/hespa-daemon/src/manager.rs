@@ -141,6 +141,19 @@ pub enum DaemonBroadcast {
         evolution: bool,
     },
     UpdateStatus(Box<UpdateStatus>),
+    /// The inbox pump handed `delivery_id` to the engine as a new turn: every later
+    /// engine event of the session belongs to it until its `TurnComplete`.
+    /// Daemon-internal (used to correlate API requests); never forwarded to clients.
+    TurnDispatched {
+        session_id: Uuid,
+        delivery_id: Uuid,
+    },
+    /// The inbox item `delivery_id` failed before its turn started. Daemon-internal.
+    DeliveryFailed {
+        session_id: Uuid,
+        delivery_id: Uuid,
+        message: String,
+    },
 }
 
 struct RoomDispatchTarget {
@@ -2900,6 +2913,11 @@ impl SessionManager {
                 }
                 self.active_turn_text.lock().await.remove(&session_id);
                 let _ = self.store.complete_inbox(item.id, false);
+                let _ = self.tx.send(DaemonBroadcast::DeliveryFailed {
+                    session_id,
+                    delivery_id: item.delivery_id,
+                    message: err.to_string(),
+                });
                 // Only this item failed: keep draining the rest of the session's queue.
                 let _ = self.pump_tx.send(session_id);
                 let session = self.store.get_session(session_id)?;
@@ -2946,6 +2964,10 @@ impl SessionManager {
             }),
         );
 
+        let _ = self.tx.send(DaemonBroadcast::TurnDispatched {
+            session_id,
+            delivery_id: item.delivery_id,
+        });
         if let Err(err) = handle
             .send_user_message_with_attachments(item.delivery_id, &item.text, &item.attachments)
             .await
@@ -2980,6 +3002,11 @@ impl SessionManager {
             }
             self.active_turn_text.lock().await.remove(&session_id);
             let _ = self.store.complete_inbox(item.id, false);
+            let _ = self.tx.send(DaemonBroadcast::DeliveryFailed {
+                session_id,
+                delivery_id: item.delivery_id,
+                message: err.to_string(),
+            });
             // Only this item failed: keep draining the rest of the session's queue.
             let _ = self.pump_tx.send(session_id);
             {

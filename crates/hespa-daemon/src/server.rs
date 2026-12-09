@@ -940,6 +940,9 @@ fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
+                Ok(
+                    DaemonBroadcast::TurnDispatched { .. } | DaemonBroadcast::DeliveryFailed { .. },
+                ) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                     warn!(skipped, "slow client lagged broadcast channel");
                 }

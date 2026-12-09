@@ -348,6 +348,58 @@ pub async fn list_models_handler(
         .into_response()
 }
 
+/// What a broadcast means for the turn of one chat-completion request.
+enum TurnSignal {
+    /// An engine event of this request's own turn.
+    Event(EventPayload),
+    /// The request's inbox item could not be dispatched.
+    Failed(String),
+    /// Unrelated: another session, or another turn of the same session.
+    Ignore,
+}
+
+/// Follows exactly one delivery's turn on the daemon broadcast. Session events are
+/// ignored until the inbox pump dispatched this delivery, so the output and result of a
+/// turn that was already running (or queued earlier) are never attributed to it.
+struct TurnFilter {
+    session_id: Uuid,
+    delivery_id: Uuid,
+    started: bool,
+}
+
+impl TurnFilter {
+    fn new(session_id: Uuid, delivery_id: Uuid) -> Self {
+        Self {
+            session_id,
+            delivery_id,
+            started: false,
+        }
+    }
+
+    fn accept(&mut self, msg: DaemonBroadcast) -> TurnSignal {
+        match msg {
+            DaemonBroadcast::TurnDispatched {
+                session_id,
+                delivery_id,
+            } if session_id == self.session_id && delivery_id == self.delivery_id => {
+                self.started = true;
+                TurnSignal::Ignore
+            }
+            DaemonBroadcast::DeliveryFailed {
+                session_id,
+                delivery_id,
+                message,
+            } if session_id == self.session_id && delivery_id == self.delivery_id => {
+                TurnSignal::Failed(message)
+            }
+            DaemonBroadcast::Event(ev) if self.started && ev.session_id == self.session_id => {
+                TurnSignal::Event(ev.payload)
+            }
+            _ => TurnSignal::Ignore,
+        }
+    }
+}
+
 /// `POST /v1/runs` — submits a durable turn with `Idempotency-Key` deduplication.
 pub async fn create_run_handler(
     State(manager): State<Arc<SessionManager>>,
@@ -471,6 +523,9 @@ pub async fn chat_completions_handler(
         );
     }
 
+    // Only this request's own turn counts: when the session is busy, the running turn's
+    // output and result belong to another request and must never be returned here.
+    let mut turn = TurnFilter::new(session_id, delivery_id);
     let completion_id = format!("chatcmpl-{}", Uuid::new_v4().simple());
     let created = Utc::now().timestamp();
     let model_id = format!("hespa/{}", bot.name);
@@ -522,8 +577,13 @@ pub async fn chat_completions_handler(
                     }
                     msg = bcast_rx.recv() => {
                         match msg {
-                            Ok(DaemonBroadcast::Event(ev)) if ev.session_id == session_id => {
-                                match ev.payload {
+                            Ok(msg) => {
+                                let payload = match turn.accept(msg) {
+                                    TurnSignal::Event(payload) => payload,
+                                    TurnSignal::Failed(message) => EventPayload::Error { message },
+                                    TurnSignal::Ignore => continue,
+                                };
+                                match payload {
                                     EventPayload::TextDelta { text } if !text.is_empty() => {
                                         saw_delta = true;
                                         let chunk = json!({
@@ -608,7 +668,6 @@ pub async fn chat_completions_handler(
                                     _ => {}
                                 }
                             }
-                            Ok(_) => {}
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                         }
@@ -632,37 +691,40 @@ pub async fn chat_completions_handler(
 
         loop {
             match bcast_rx.recv().await {
-                Ok(DaemonBroadcast::Event(ev)) if ev.session_id == session_id => match ev.payload {
-                    EventPayload::TextDelta { text } => delta_buf.push_str(&text),
-                    EventPayload::AssistantText { text, .. } => {
-                        if !text.trim().is_empty() {
-                            assistant_chunks.push(text);
+                Ok(msg) => match turn.accept(msg) {
+                    TurnSignal::Event(payload) => match payload {
+                        EventPayload::TextDelta { text } => delta_buf.push_str(&text),
+                        EventPayload::AssistantText { text, .. } => {
+                            if !text.trim().is_empty() {
+                                assistant_chunks.push(text);
+                            }
                         }
-                    }
-                    EventPayload::TurnComplete {
-                        result_text,
-                        is_error,
-                        usage,
-                        ..
-                    } => {
-                        let content = if !assistant_chunks.is_empty() {
-                            assistant_chunks.join("\n\n")
-                        } else if !delta_buf.trim().is_empty() {
-                            delta_buf
-                        } else {
-                            result_text.unwrap_or_default()
-                        };
-                        if is_error && content.trim().is_empty() {
-                            return Err("engine turn failed".to_owned());
+                        EventPayload::TurnComplete {
+                            result_text,
+                            is_error,
+                            usage,
+                            ..
+                        } => {
+                            let content = if !assistant_chunks.is_empty() {
+                                assistant_chunks.join("\n\n")
+                            } else if !delta_buf.trim().is_empty() {
+                                delta_buf
+                            } else {
+                                result_text.unwrap_or_default()
+                            };
+                            if is_error && content.trim().is_empty() {
+                                return Err("engine turn failed".to_owned());
+                            }
+                            return Ok((content, usage.input_tokens, usage.output_tokens));
                         }
-                        return Ok((content, usage.input_tokens, usage.output_tokens));
-                    }
-                    EventPayload::Error { message } => {
-                        return Err(message);
-                    }
-                    _ => {}
+                        EventPayload::Error { message } => {
+                            return Err(message);
+                        }
+                        _ => {}
+                    },
+                    TurnSignal::Failed(message) => return Err(message),
+                    TurnSignal::Ignore => {}
                 },
-                Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                     return Err("daemon event bus closed before turn completed".to_owned());
