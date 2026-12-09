@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-09
+
 ### Added
 - **Tool-result images**: images inside tool results (MCP screenshots, `Read` of a PNG, also inside subagents) are no longer dropped. The daemon checks the format (PNG, JPEG, GIF, WebP; no SVG) and size (10 MiB), stores them under `<data_dir>/tool-images/<session_id>/` (deleted with the session, included in `hespa backup` / `hespa restore`), registers them as deliverables and emits a new `tool_image` event with the deliverable and pixel size; the base64 payload is never persisted or broadcast. Shown as inline thumbnails on the tool or agent card in the Web PWA, as `[image: name WxH] open` rows in the TUI (click or `/image` opens the system viewer; `/image` opens the lightbox in the Web PWA), as `[image]` lines in `hespa send`, as links in Markdown/HTML exports, as ACP `resource_link` content, and sent as photos/files in Telegram, Discord and Slack replies.
 - **Unified task list**: Claude Code `TodoWrite`, `TaskCreate` and `TaskUpdate` calls and Codex `todo_list` items (`item.started` / `item.updated` / `item.completed`) become one `task_list_updated` event with the complete list (`content`, `status` = `pending` / `in_progress` / `completed`, optional `active_form`). The raw tool calls are no longer shown. Rendered as one checklist per turn that updates in place (TUI, Web PWA), `[tasks n/m]` lines in `hespa send`, exports, and the ACP `plan` update.
@@ -34,6 +36,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 
 ### Fixed
+- The self-updater's staged-binary `--version` check retries briefly on Linux `ETXTBSY` ("Text file busy") instead of aborting the update.
 - The Claude model check no longer matches by substring: family aliases (`opus`, `sonnet`, `haiku`, `fable`) match only their family, full ids must match exactly (ignoring the `claude-` prefix, snapshot dates and provider decorations such as `[1m]`, `@date` or `-v1:0`), so `opus-5` no longer passes for `opus-5-5`.
 - **"Always allow" grants exactly what Claude Code suggests** for that call (for example `Bash(npm test:*)`), shown on the button, instead of switching the whole session to `acceptEdits`. When Claude offers no rule, only "Allow once" is offered. Rules Claude saves to `localSettings` persist in the workspace's `.claude/settings.local.json` as usual.
 - `hespa backup` no longer copies live SQLite files: with a running daemon the daemon writes `VACUUM INTO` snapshots of `hespa.db` and `memory.db`, otherwise the CLI takes the data-directory lock and runs `VACUUM INTO` itself. Backup errors are reported instead of being ignored.
