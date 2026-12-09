@@ -808,6 +808,14 @@ pub async fn restore_checkpoint(
         ));
     }
 
+    // Fail closed: never discard the current state without a recoverable snapshot of it.
+    let backup_ref = snapshot_before_rewind(workspace).await.map_err(|err| {
+        format!("refusing to rewind: could not snapshot the current state first: {err}")
+    })?;
+    let backup_note = format!(
+        " The previous state is saved as `{backup_ref}`; bring it back with `git restore --source={backup_ref} --worktree -- .`."
+    );
+
     let reset = run_git(workspace, &["reset", "--hard", git_head]).await?;
     if !reset.status.success() {
         let detail = git_error_detail(&reset);
@@ -822,16 +830,118 @@ pub async fn restore_checkpoint(
             if !apply_plain.status.success() {
                 let detail = git_error_detail(&apply_plain);
                 return Err(format!(
-                    "reset to `{short_head}` succeeded, but restoring dirty state `{stash}` failed: {detail}"
+                    "reset to `{short_head}` succeeded, but restoring dirty state `{stash}` failed: {detail}.{backup_note}"
                 ));
             }
         }
         Ok(format!(
-            "Rewound workspace to commit `{short_head}` and restored uncommitted snapshot."
+            "Rewound workspace to commit `{short_head}` and restored uncommitted snapshot.{backup_note}"
         ))
     } else {
-        Ok(format!("Rewound workspace to commit `{short_head}`."))
+        Ok(format!(
+            "Rewound workspace to commit `{short_head}`.{backup_note}"
+        ))
     }
+}
+
+/// Ref namespace pinning pre-rewind snapshots so `git gc` never prunes them.
+const REWIND_BACKUP_REF_PREFIX: &str = "refs/hespa/rewind-backups/";
+/// Number of pre-rewind snapshots kept per repository.
+const REWIND_BACKUPS_KEPT: usize = 20;
+
+/// Records the complete current state (HEAD plus tracked changes and untracked, non-ignored
+/// files) as a commit on top of HEAD and pins it under `refs/hespa/rewind-backups/`.
+///
+/// Uses a temporary index file, so the working tree, the real index and the stash stay
+/// untouched. Returns the new ref name. Only the newest snapshots are kept.
+async fn snapshot_before_rewind(workspace: &Path) -> Result<String, String> {
+    let git_dir_out = run_git(workspace, &["rev-parse", "--absolute-git-dir"]).await?;
+    if !git_dir_out.status.success() {
+        return Err(git_error_detail(&git_dir_out));
+    }
+    let git_dir = PathBuf::from(String::from_utf8_lossy(&git_dir_out.stdout).trim());
+    let index = git_dir.join("hespa-rewind-snapshot.index");
+    let _ = std::fs::remove_file(&index);
+    let index_str = index.to_string_lossy().into_owned();
+    let env = [("GIT_INDEX_FILE", index_str.as_str())];
+
+    let result = async {
+        let read = run_git_env(workspace, &["read-tree", "HEAD"], &env).await?;
+        if !read.status.success() {
+            return Err(git_error_detail(&read));
+        }
+        let add = run_git_env(workspace, &["add", "-A"], &env).await?;
+        if !add.status.success() {
+            return Err(git_error_detail(&add));
+        }
+        let tree_out = run_git_env(workspace, &["write-tree"], &env).await?;
+        if !tree_out.status.success() {
+            return Err(git_error_detail(&tree_out));
+        }
+        let tree = String::from_utf8_lossy(&tree_out.stdout).trim().to_owned();
+        // A fixed, generic identity: the repository may have none configured.
+        let ident = [
+            ("GIT_AUTHOR_NAME", "Hespa"),
+            ("GIT_AUTHOR_EMAIL", "hespa@localhost"),
+            ("GIT_COMMITTER_NAME", "Hespa"),
+            ("GIT_COMMITTER_EMAIL", "hespa@localhost"),
+        ];
+        let commit_out = run_git_env(
+            workspace,
+            &[
+                "commit-tree",
+                &tree,
+                "-p",
+                "HEAD",
+                "-m",
+                "Hespa safety snapshot before /rewind",
+            ],
+            &ident,
+        )
+        .await?;
+        if !commit_out.status.success() {
+            return Err(git_error_detail(&commit_out));
+        }
+        Ok(String::from_utf8_lossy(&commit_out.stdout)
+            .trim()
+            .to_owned())
+    }
+    .await;
+    let _ = std::fs::remove_file(&index);
+    let commit = result?;
+
+    let ref_name = format!(
+        "{REWIND_BACKUP_REF_PREFIX}{}",
+        chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ")
+    );
+    let pin = run_git(workspace, &["update-ref", &ref_name, &commit]).await?;
+    if !pin.status.success() {
+        return Err(git_error_detail(&pin));
+    }
+
+    // Keep only the newest snapshots (timestamped names sort chronologically).
+    if let Ok(list) = run_git(
+        workspace,
+        &[
+            "for-each-ref",
+            "--sort=-refname",
+            "--format=%(refname)",
+            REWIND_BACKUP_REF_PREFIX,
+        ],
+    )
+    .await
+        && list.status.success()
+    {
+        for old in String::from_utf8_lossy(&list.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .skip(REWIND_BACKUPS_KEPT)
+        {
+            let _ = run_git(workspace, &["update-ref", "-d", old]).await;
+        }
+    }
+    Ok(ref_name)
 }
 
 async fn current_branch(dir: &Path) -> Result<String, String> {
@@ -876,8 +986,19 @@ pub fn slugify_title(title: &str) -> String {
 }
 
 async fn run_git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    run_git_env(dir, args, &[]).await
+}
+
+async fn run_git_env(
+    dir: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<std::process::Output, String> {
     let mut cmd = crate::git_cmd::hardened_git(dir);
     cmd.args(crate::git_cmd::harden_diff_args(args));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
     timeout(GIT_TIMEOUT, cmd.output())
         .await
         .map_err(|_| format!("git {:?} timed out after {}s", args, GIT_TIMEOUT.as_secs()))?
@@ -1030,8 +1151,10 @@ mod tests {
             "dirty working tree must produce stash_ref"
         );
 
-        // Now overwrite README.md as if a bad turn broke it.
+        // Now overwrite README.md as if a bad turn broke it, and add a new untracked file
+        // the user wants to keep.
         std::fs::write(repo.join("README.md"), "BROKEN BY BAD TURN\n").unwrap();
+        std::fs::write(repo.join("notes.txt"), "work since the checkpoint\n").unwrap();
 
         let rewind_msg = restore_checkpoint(&repo, &head, stash_ref.as_deref())
             .await
@@ -1041,6 +1164,37 @@ mod tests {
             std::fs::read_to_string(repo.join("README.md")).unwrap(),
             "# Hespa Repo\nCheckpoint dirty state\n"
         );
+
+        // The pre-rewind state (tracked edits and untracked files) is pinned and recoverable.
+        assert!(rewind_msg.contains(REWIND_BACKUP_REF_PREFIX));
+        let refs = run_git(
+            &repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                REWIND_BACKUP_REF_PREFIX,
+            ],
+        )
+        .await
+        .unwrap();
+        let backup_ref = String::from_utf8_lossy(&refs.stdout).trim().to_owned();
+        assert!(backup_ref.starts_with(REWIND_BACKUP_REF_PREFIX));
+        let show = |path: &str| {
+            let r = backup_ref.clone();
+            let repo = repo.clone();
+            let spec = format!("{r}:{path}");
+            async move {
+                let out = run_git(&repo, &["show", &spec]).await.unwrap();
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            }
+        };
+        assert_eq!(show("README.md").await, "BROKEN BY BAD TURN\n");
+        assert_eq!(show("notes.txt").await, "work since the checkpoint\n");
+        // Snapshotting must not touch the real index.
+        let staged = run_git(&repo, &["diff", "--cached", "--name-only"])
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&staged.stdout).trim().is_empty());
     }
 
     #[tokio::test]

@@ -334,7 +334,9 @@ export function Composer({
       text
     );
     if (!expandedText.trim() && readyAtts.length === 0) return;
-    sendChatInput(expandedText, readyAtts);
+    // Keep the draft (text, attachments, pasted blocks) when nothing was sent, e.g. while
+    // the daemon connection is down, so the user can simply retry.
+    if (!sendChatInput(expandedText, readyAtts)) return;
     for (const att of attachments) revokePreviewUrl(att.previewUrl);
     setText("");
     setAttachments([]);
