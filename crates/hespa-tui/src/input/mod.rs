@@ -11,17 +11,16 @@ mod modals_v04;
 mod tests;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use hespa_proto::{ClientFrame, InboxMode, PermissionBehavior};
+use hespa_proto::{ClientFrame, PermissionBehavior};
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
 use actions::{
     activate_empty_action, activate_sidebar_entry, activate_top_nav_tab, copy_code_block_by_idx,
     copy_last_reply, cycle_active_bot_mode, execute_slash_command, open_create_thread_modal,
     open_delete_session_modal, open_deliverable_path, open_menu, open_postfach,
     open_rename_session_modal, open_search_modal, paste_from_clipboard, send_engine_slash_command,
-    send_permission_decision, toggle_archive_session, toggle_mouse_capture, toggle_pin_session,
-    toggle_sidebar,
+    send_permission_decision, send_user_message, toggle_archive_session, toggle_inbox_mode,
+    toggle_mouse_capture, toggle_pin_session, toggle_sidebar,
 };
 use modals_core::handle_modal_key;
 use modals_v04::kanban_move_vertical;
@@ -558,7 +557,7 @@ pub async fn handle_mouse(
                 }
             }
 
-            // 2c. Clickable model / effort / mode pills on the composer status strip.
+            // 2c. Clickable model / effort / mode / inbox-mode pills on the composer status strip.
             let strip = state.last_status_strip_area.get();
             if strip.width > 0
                 && strip.height > 0
@@ -567,7 +566,8 @@ pub async fn handle_mouse(
                 && mouse.column < strip.x.saturating_add(strip.width)
             {
                 let rel_x = mouse.column.saturating_sub(strip.x);
-                let [(m_s, m_e), (e_s, e_e), (p_s, p_e)] = state.last_status_pill_bounds.get();
+                let [(m_s, m_e), (e_s, e_e), (p_s, p_e), (i_s, i_e)] =
+                    state.last_status_pill_bounds.get();
                 if rel_x >= m_s && rel_x < m_e {
                     state.open_model_picker();
                     state.trigger_modal_scrim();
@@ -578,6 +578,9 @@ pub async fn handle_mouse(
                     return;
                 } else if rel_x >= p_s && rel_x < p_e {
                     cycle_active_bot_mode(state, client_tx).await;
+                    return;
+                } else if rel_x >= i_s && rel_x < i_e {
+                    toggle_inbox_mode(state);
                     return;
                 }
             }
@@ -1824,59 +1827,7 @@ async fn handle_composer_key(
             }
 
             let attachments = std::mem::take(&mut state.pending_attachments);
-            state.scroll_offset = 0;
-            if let Some((host_name, _, sid)) = state.active_remote.clone() {
-                if state.demo_mode {
-                    let next_seq = state.last_seq_for_session(sid) + 1;
-                    state.events_by_session.entry(sid).or_default().push(
-                        hespa_proto::SessionEvent {
-                            seq: next_seq,
-                            session_id: sid,
-                            ts: chrono::Utc::now(),
-                            payload: hespa_proto::EventPayload::UserMessage {
-                                delivery_id: Uuid::new_v4(),
-                                text,
-                                attachments,
-                            },
-                        },
-                    );
-                } else if let Some(tx) = client_tx {
-                    let _ = tx
-                        .send(ClientFrame::RemoteSendMessage {
-                            host_name,
-                            session_id: sid,
-                            delivery_id: Uuid::new_v4(),
-                            text,
-                        })
-                        .await;
-                }
-            } else if state.demo_mode {
-                if let Some(sid) = state.selected_session_id {
-                    let next_seq = state.last_seq_for_session(sid) + 1;
-                    state.events_by_session.entry(sid).or_default().push(
-                        hespa_proto::SessionEvent {
-                            seq: next_seq,
-                            session_id: sid,
-                            ts: chrono::Utc::now(),
-                            payload: hespa_proto::EventPayload::UserMessage {
-                                delivery_id: Uuid::new_v4(),
-                                text,
-                                attachments,
-                            },
-                        },
-                    );
-                }
-            } else if let (Some(sid), Some(tx)) = (state.selected_session_id, client_tx) {
-                let _ = tx
-                    .send(ClientFrame::SendMessage {
-                        session_id: sid,
-                        delivery_id: Uuid::new_v4(),
-                        text,
-                        mode: InboxMode::Queue,
-                        attachments,
-                    })
-                    .await;
-            }
+            send_user_message(text, state.inbox_mode, attachments, state, client_tx).await;
         }
         KeyCode::Backspace => {
             if state.composer.is_empty()

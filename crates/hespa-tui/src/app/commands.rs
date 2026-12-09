@@ -235,6 +235,7 @@ pub enum CommandAction {
     SwitchModel,
     SwitchEffort,
     SwitchMode,
+    ToggleSendMode,
     NewBot,
     EditBot,
     NewThread,
@@ -309,6 +310,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Permission Mode",
         shortcut: "Shift+Tab · /mode",
         keywords: "mode permissions bypass acceptedits plan manual",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::ToggleSendMode,
+        label: "Toggle Queue / Steer",
+        shortcut: "/steer · /queue",
+        keywords: "queue steer send mode inbox mid-turn interrupt",
     },
     PaletteCommand {
         category: MenuCategory::Workspace,
@@ -626,6 +634,16 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     SlashCommandDef {
         name: "/mode",
         tooltip: "Permission mode",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/steer",
+        tooltip: "Steer mode or /steer <msg>",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/queue",
+        tooltip: "Queue mode or /queue <msg>",
         takes_arg: false,
     },
     SlashCommandDef {
@@ -951,6 +969,8 @@ pub enum SlashCommand {
     Model(String),
     Effort(String),
     Mode(String),
+    Steer(String),
+    Queue(String),
     Goal(String),
     Loop(String),
     Btw(String),
@@ -1015,6 +1035,8 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/model" => Some(SlashCommand::Model(arg)),
         "/effort" => Some(SlashCommand::Effort(arg)),
         "/mode" => Some(SlashCommand::Mode(arg)),
+        "/steer" => Some(SlashCommand::Steer(arg)),
+        "/queue" => Some(SlashCommand::Queue(arg)),
         "/goal" => Some(SlashCommand::Goal(arg)),
         "/loop" => Some(SlashCommand::Loop(arg)),
         "/btw" => Some(SlashCommand::Btw(arg)),
