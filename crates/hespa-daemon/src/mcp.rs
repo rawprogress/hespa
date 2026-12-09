@@ -62,9 +62,10 @@ impl McpRegistry {
         token
     }
 
-    pub async fn revoke_session(&self, session_id: Uuid) {
-        let mut guard = self.tokens.lock().await;
-        guard.retain(|_, ctx| ctx.session_id != session_id);
+    /// Revokes exactly one token. Tokens are issued per engine process, so a late
+    /// cleanup of an old process never revokes the token of its replacement.
+    pub async fn revoke_token(&self, token: &str) {
+        self.tokens.lock().await.remove(token);
     }
 
     pub async fn resolve(&self, token: &str) -> Option<McpSessionContext> {
@@ -2330,11 +2331,14 @@ const MCP_BACKUP_REFUSED: &str =
 pub fn write_session_mcp_config(
     runtime_dir: &std::path::Path,
     session_id: Uuid,
+    process_token: Uuid,
     mcp_url: &str,
     bearer_token: &str,
 ) -> std::io::Result<std::path::PathBuf> {
     hespa_engine::secure_file::create_private_dir_all(runtime_dir)?;
-    let path = runtime_dir.join(format!("mcp-{session_id}.json"));
+    // One file per engine process: a replacement process of the same session never
+    // shares (or loses) the file of the process it replaces.
+    let path = runtime_dir.join(format!("mcp-{session_id}-{process_token}.json"));
     let cfg = json!({
         "mcpServers": {
             "hespa": {
@@ -4678,15 +4682,22 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let run = tmp.path().join("run");
         let session_id = Uuid::new_v4();
+        let process_token = Uuid::new_v4();
         // A stale world-readable file must be replaced, not written into.
         std::fs::create_dir_all(&run).unwrap();
-        let stale = run.join(format!("mcp-{session_id}.json"));
+        let stale = run.join(format!("mcp-{session_id}-{process_token}.json"));
         std::fs::write(&stale, "{}").unwrap();
         std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        let path =
-            write_session_mcp_config(&run, session_id, "http://127.0.0.1:1/mcp", "hsp_secret")
-                .unwrap();
+        let path = write_session_mcp_config(
+            &run,
+            session_id,
+            process_token,
+            "http://127.0.0.1:1/mcp",
+            "hsp_secret",
+        )
+        .unwrap();
+        assert_eq!(path, stale);
         let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         let dir_mode = std::fs::metadata(&run).unwrap().permissions().mode() & 0o777;
         assert_eq!(file_mode, 0o600);

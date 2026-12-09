@@ -2973,14 +2973,28 @@ impl SessionManager {
         let bot = self.store.get_bot(session.bot_id)?;
         let resume = self.store.is_engine_started(session_id)?;
 
-        // Wire per-session Harness-MCP config if the loopback HTTP server is bound.
+        // Identifies this engine process: its MCP token, config file, and task snapshots
+        // belong to it alone, so cleanup of an older process never touches a newer one.
+        let process_token = Uuid::new_v4();
+
+        // Wire per-process Harness-MCP config if the loopback HTTP server is bound.
         let mcp_url = self.mcp_url.read().await.clone();
+        let mut mcp_token: Option<String> = None;
         let mcp_config_path = if let Some(url) = mcp_url {
             let token = self.mcp_registry.issue_token(bot.id, session_id).await;
-            match write_session_mcp_config(&self.store.runtime_dir(), session_id, &url, &token) {
-                Ok(path) => Some(path),
+            match write_session_mcp_config(
+                &self.store.runtime_dir(),
+                session_id,
+                process_token,
+                &url,
+                &token,
+            ) {
+                Ok(path) => {
+                    mcp_token = Some(token);
+                    Some(path)
+                }
                 Err(err) => {
-                    self.mcp_registry.revoke_session(session_id).await;
+                    self.mcp_registry.revoke_token(&token).await;
                     warn!(%session_id, error = %err, "failed writing temp MCP config");
                     None
                 }
@@ -3029,20 +3043,16 @@ impl SessionManager {
         let (boxed_handle, mut rx) = match self.engine_factory.spawn(config).await {
             Ok(pair) => pair,
             Err(err) => {
-                self.mcp_registry.revoke_session(session_id).await;
-                if let Some(ref cfg_path) = mcp_config_path {
-                    let _ = std::fs::remove_file(cfg_path);
-                }
+                self.release_process_mcp(mcp_token.as_deref(), mcp_config_path.as_deref())
+                    .await;
                 return Err(ManagerError::Engine(err));
             }
         };
         let handle: Arc<dyn EngineHandle> = Arc::from(boxed_handle);
         if let Err(err) = self.store.mark_engine_started(session_id) {
             let _ = handle.stop().await;
-            self.mcp_registry.revoke_session(session_id).await;
-            if let Some(ref cfg_path) = mcp_config_path {
-                let _ = std::fs::remove_file(cfg_path);
-            }
+            self.release_process_mcp(mcp_token.as_deref(), mcp_config_path.as_deref())
+                .await;
             return Err(ManagerError::Db(err));
         }
 
@@ -3067,7 +3077,6 @@ impl SessionManager {
         let bot_id = session.bot_id;
         let handle_for_cleanup = Arc::clone(&handle);
         tokio::spawn(async move {
-            let process_token = Uuid::new_v4();
             let mut tasks = EngineTaskTracker::default();
             while let Some(payload) = rx.recv().await {
                 tasks.observe(&payload);
@@ -3089,6 +3098,10 @@ impl SessionManager {
             }
             // Close tasks this process can no longer finish, before any early return below.
             mgr.finish_orphaned_tasks(session_id, bot_id, process_token, &mut tasks)
+                .await;
+            // This process's MCP token and config file are its own: always release them,
+            // even when a newer process already replaced it (whose token stays valid).
+            mgr.release_process_mcp(mcp_token.as_deref(), mcp_config_path.as_deref())
                 .await;
             // Engine process exited: remove from warm pool & clean pending state,
             // unless a newer warm process has already replaced this session.
@@ -3137,10 +3150,6 @@ impl SessionManager {
             mgr.active_loop_turns.lock().await.remove(&session_id);
             mgr.active_turn_text.lock().await.remove(&session_id);
             mgr.active_turn_errors.lock().await.remove(&session_id);
-            mgr.mcp_registry.revoke_session(session_id).await;
-            if let Some(ref cfg_path) = mcp_config_path {
-                let _ = std::fs::remove_file(cfg_path);
-            }
             let has_warm = mgr.warm.lock().await.contains_key(&session_id);
             if !has_warm {
                 if let Ok(updated) = mgr
@@ -3160,6 +3169,16 @@ impl SessionManager {
         });
 
         Ok(handle)
+    }
+
+    /// Revokes one engine process's Harness-MCP token and deletes its config file.
+    async fn release_process_mcp(&self, token: Option<&str>, config_path: Option<&Path>) {
+        if let Some(token) = token {
+            self.mcp_registry.revoke_token(token).await;
+        }
+        if let Some(path) = config_path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     async fn handle_engine_event(
@@ -4532,9 +4551,16 @@ mod tests {
             .await;
         assert!(res.is_err());
 
-        let leaked_cfg = store.runtime_dir().join(format!("mcp-{}.json", main.id));
+        let prefix = format!("mcp-{}", main.id);
+        let leaked: Vec<_> = std::fs::read_dir(store.runtime_dir())
+            .map(|dir| {
+                dir.filter_map(Result::ok)
+                    .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                    .collect()
+            })
+            .unwrap_or_default();
         assert!(
-            !leaked_cfg.exists(),
+            leaked.is_empty(),
             "temp MCP config file must be deleted on spawn failure"
         );
     }
@@ -5980,3 +6006,6 @@ mod tests {
         assert!(!mgr.lost_tasks.lock().await.contains_key(&main.id));
     }
 }
+
+#[cfg(test)]
+mod race_tests;
