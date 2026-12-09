@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, plan_markdown};
 use hespa_proto::{
     Attachment, Bot, ChannelKind, ClientFrame, DeliverableFile, DeliverableKind,
-    EngineAvailability, EventPayload, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
-    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind,
-    TelegramConfig, UpdateBotSpec,
+    EngineAvailability, EventPayload, FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode,
+    PROTOCOL_VERSION, PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent,
+    SessionKind, TelegramConfig, UpdateBotSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,6 +37,11 @@ use crate::common::{
     parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg, parse_permission_mode_arg,
     prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo,
     truncate_chars,
+};
+use crate::interactive::{
+    PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
+    always_allow_label, compose_message, decode_prompt_action, is_answer_candidate, plan_buttons,
+    question_buttons, remote_decision_note, render_plan_text, render_question_text, withdrawn_note,
 };
 use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
@@ -76,6 +82,15 @@ const MAX_PERM_ALIASES: usize = 512;
 /// Maximum number of seen permission IDs tracked to avoid duplicate inline prompts.
 const MAX_SEEN_PERMISSIONS: usize = 1_024;
 
+/// Maximum inline button label length used for prompt buttons (keeps keyboards readable).
+pub const TELEGRAM_BUTTON_LABEL_MAX_CHARS: usize = 40;
+
+/// Plan characters shown in a plan review message (head kept, rest truncated).
+const TELEGRAM_PLAN_MAX_CHARS: usize = 3_000;
+
+/// Budget for a freshly posted question prompt (leaves room for progress lines).
+const TELEGRAM_PROMPT_BASE_MAX_CHARS: usize = 3_400;
+
 // ============================================================================
 // Pure Helpers (Auth, Routing, Chunking, Callback Data, Commands)
 // ============================================================================
@@ -111,6 +126,24 @@ pub fn split_telegram_message(text: &str, max_chars: usize) -> Vec<String> {
 /// Outbound queue chunker: Telegram-sized chunks of `text`.
 fn telegram_chunks(text: &str) -> Vec<String> {
     split_telegram_message(text, TELEGRAM_CHUNK_LIMIT)
+}
+
+/// Inline keyboard for prompt buttons: each group (question / plan) starts a new row, with
+/// at most two buttons per row so longer labels stay readable on phones.
+fn telegram_keyboard(groups: Vec<Vec<PromptButton>>) -> InlineKeyboardMarkup {
+    let inline_keyboard = groups
+        .iter()
+        .flat_map(|group| group.chunks(2))
+        .map(|row| {
+            row.iter()
+                .map(|b| InlineKeyboardButton {
+                    text: b.label.clone(),
+                    callback_data: b.data.clone(),
+                })
+                .collect()
+        })
+        .collect();
+    InlineKeyboardMarkup { inline_keyboard }
 }
 
 /// Interactive permission action encoded on Telegram inline buttons.
@@ -156,7 +189,7 @@ impl PermAction {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Once => "Allowed once",
-            Self::Always => "Allowed for session",
+            Self::Always => "Always allowed",
             Self::Deny => "Denied",
         }
     }
@@ -494,6 +527,14 @@ struct TgMessage {
     audio: Option<TgAudio>,
     #[serde(default)]
     video: Option<TgVideo>,
+    /// The message this one replies to (only its id is needed).
+    #[serde(default)]
+    reply_to_message: Option<TgReplyRef>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TgReplyRef {
+    message_id: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -803,6 +844,24 @@ impl TelegramApi {
         Ok(())
     }
 
+    /// Replaces a message's text and inline keyboard (`None` removes every button).
+    async fn edit_message_text(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: &str,
+        reply_markup: Option<&Value>,
+    ) -> Result<(), ChannelError> {
+        let body = json!({
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "text": text,
+            "reply_markup": reply_markup.cloned().unwrap_or_else(|| json!({ "inline_keyboard": [] })),
+        });
+        let _: Option<Value> = self.post_json_with_retry("editMessageText", &body).await?;
+        Ok(())
+    }
+
     async fn clear_reply_markup(&self, chat_id: i64, message_id: i64) -> Result<(), ChannelError> {
         let body = json!({
             "chat_id": chat_id,
@@ -1042,6 +1101,13 @@ enum TgOutbound {
         chat_id: i64,
         message_id: i64,
     },
+    /// Edits a prompt message: new text and keyboard (`None` removes every button).
+    EditMessage {
+        chat_id: i64,
+        message_id: i64,
+        text: String,
+        reply_markup: Option<InlineKeyboardMarkup>,
+    },
     SendTyping {
         chat_id: i64,
     },
@@ -1088,6 +1154,7 @@ enum BridgeInternal {
         request_id: String,
         chat_id: i64,
         message_id: i64,
+        prompt_text: String,
     },
     /// A queued outbound message exhausted its retry window.
     DeadLetter(Box<DeadLetter>),
@@ -1338,9 +1405,13 @@ struct BridgeState {
 
     seen_permissions: HashSet<String>,
     perm_aliases: HashMap<String, (Uuid, String)>,
-    perm_messages: HashMap<String, (i64, i64)>,
-    /// Permission requests resolved while their prompt was still queued or in flight.
-    resolved_permissions: HashSet<String>,
+    /// `request_id -> (chat_id, message_id, prompt_text)` of prompts on screen.
+    perm_messages: HashMap<String, (i64, i64, String)>,
+    /// Prompts resolved while still queued or in flight, with the note to append once they
+    /// land (`None` just removes the buttons).
+    resolved_permissions: HashMap<String, Option<String>>,
+    /// Interactive questions and plan reviews awaiting an answer.
+    prompts: PromptTracker<i64>,
 
     debouncer: CollectDebouncer<i64>,
     pairing_requested_at: HashMap<i64, Instant>,
@@ -1391,7 +1462,8 @@ impl BridgeState {
             seen_permissions: HashSet::new(),
             perm_aliases: HashMap::new(),
             perm_messages: HashMap::new(),
-            resolved_permissions: HashSet::new(),
+            resolved_permissions: HashMap::new(),
+            prompts: PromptTracker::default(),
             debouncer: CollectDebouncer::new(0),
             pairing_requested_at: HashMap::new(),
             pending_pairing_replies: HashSet::new(),
@@ -1529,6 +1601,24 @@ impl BridgeState {
             .send(TgOutbound::ClearReplyMarkup {
                 chat_id,
                 message_id,
+            })
+            .await;
+    }
+
+    async fn edit_message(
+        &self,
+        chat_id: i64,
+        message_id: i64,
+        text: String,
+        reply_markup: Option<InlineKeyboardMarkup>,
+    ) {
+        let _ = self
+            .tg_out_tx
+            .send(TgOutbound::EditMessage {
+                chat_id,
+                message_id,
+                text,
+                reply_markup,
             })
             .await;
     }
@@ -1829,6 +1919,14 @@ impl BridgeState {
             } => {
                 let prev_seq = self.session_last_seq.get(&session_id).copied().unwrap_or(0);
                 let origin_chat = self.session_origin_chat.get(&session_id).copied();
+                let pending_ids: Vec<&str> = pending_permissions
+                    .iter()
+                    .map(|p| p.request_id.as_str())
+                    .collect();
+                for stale in self.prompts.stale_for_session(session_id, &pending_ids) {
+                    self.on_permission_cancelled(stale, "no longer pending")
+                        .await;
+                }
 
                 for ev in events {
                     let is_missed = ev.seq > prev_seq;
@@ -1883,6 +1981,15 @@ impl BridgeState {
                                 )
                                 .await;
                             }
+                            EventPayload::PermissionDecision {
+                                request_id,
+                                behavior,
+                            } => {
+                                self.on_permission_decision(request_id, &behavior).await;
+                            }
+                            EventPayload::PermissionCancelled { request_id, reason } => {
+                                self.on_permission_cancelled(request_id, &reason).await;
+                            }
                             _ => {}
                         }
                     }
@@ -1896,6 +2003,7 @@ impl BridgeState {
                             &perm.tool_name,
                             perm.description.as_deref(),
                             &perm.input,
+                            &perm.suggestions,
                         )
                         .await;
                     }
@@ -2130,6 +2238,7 @@ impl BridgeState {
                 tool_name,
                 description,
                 input,
+                suggestions,
                 ..
             } => {
                 self.forward_permission_request(
@@ -2139,24 +2248,18 @@ impl BridgeState {
                     &tool_name,
                     description.as_deref(),
                     &input,
+                    &suggestions,
                 )
                 .await;
             }
-            EventPayload::PermissionDecision { request_id, .. } => {
-                if let Some((msg_chat_id, message_id)) = self.perm_messages.remove(&request_id) {
-                    self.clear_reply_markup(msg_chat_id, message_id).await;
-                } else {
-                    // Prompt still queued for retry (or in flight): drop it, and clear its
-                    // buttons should it land anyway.
-                    if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
-                        self.resolved_permissions.clear();
-                    }
-                    self.resolved_permissions.insert(request_id.clone());
-                    let _ = self
-                        .tg_out_tx
-                        .send(TgOutbound::DropPermissionPrompt { request_id })
-                        .await;
-                }
+            EventPayload::PermissionDecision {
+                request_id,
+                behavior,
+            } => {
+                self.on_permission_decision(request_id, &behavior).await;
+            }
+            EventPayload::PermissionCancelled { request_id, reason } => {
+                self.on_permission_cancelled(request_id, &reason).await;
             }
             EventPayload::Error { message } => {
                 if !message.trim().is_empty() {
@@ -2217,6 +2320,7 @@ impl BridgeState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn forward_permission_request(
         &mut self,
         chat_id: i64,
@@ -2225,6 +2329,7 @@ impl BridgeState {
         tool_name: &str,
         description: Option<&str>,
         input: &Value,
+        suggestions: &[Value],
     ) {
         if self.seen_permissions.len() >= MAX_SEEN_PERMISSIONS {
             self.seen_permissions.clear();
@@ -2233,16 +2338,82 @@ impl BridgeState {
             return;
         }
 
-        let prompt = format_permission_prompt(tool_name, description, input, false);
-        let markup = self.build_permission_keyboard(session_id, &request_id);
-        self.reply_with_markup(chat_id, prompt, markup, Some(request_id))
-            .await;
+        match PromptKind::of(tool_name, input) {
+            PromptKind::Question => {
+                let questions = parse_questions(input);
+                let base = compose_message(
+                    &render_question_text(&questions, TextStyle::Plain),
+                    None,
+                    TELEGRAM_PROMPT_BASE_MAX_CHARS,
+                );
+                let answers = vec![None; questions.len()];
+                let token = self.prompts.track(
+                    session_id,
+                    &request_id,
+                    chat_id,
+                    base.clone(),
+                    PromptBody::Question {
+                        questions: questions.clone(),
+                        answers: answers.clone(),
+                    },
+                );
+                let markup = telegram_keyboard(question_buttons(
+                    &token,
+                    &questions,
+                    &answers,
+                    TELEGRAM_BUTTON_LABEL_MAX_CHARS,
+                ));
+                self.reply_with_markup(chat_id, base, markup, Some(request_id))
+                    .await;
+            }
+            PromptKind::Plan => {
+                let base = render_plan_text(
+                    plan_markdown(input),
+                    TextStyle::Plain,
+                    TELEGRAM_PLAN_MAX_CHARS,
+                );
+                let token = self.prompts.track(
+                    session_id,
+                    &request_id,
+                    chat_id,
+                    base.clone(),
+                    PromptBody::Plan {
+                        awaiting_feedback: false,
+                    },
+                );
+                let markup = telegram_keyboard(vec![plan_buttons(&token)]);
+                self.reply_with_markup(chat_id, base, markup, Some(request_id))
+                    .await;
+            }
+            PromptKind::Permission => {
+                let mut prompt = format_permission_prompt(tool_name, description, input, false);
+                let always = describe_suggestions(suggestions).map(|desc| {
+                    let (label, line) = always_allow_label(
+                        &desc,
+                        TELEGRAM_BUTTON_LABEL_MAX_CHARS,
+                        TextStyle::Plain,
+                    );
+                    if let Some(line) = line {
+                        prompt.push_str("\n\n");
+                        prompt.push_str(&line);
+                    }
+                    label
+                });
+                let markup =
+                    self.build_permission_keyboard(session_id, &request_id, always.as_deref());
+                self.reply_with_markup(chat_id, prompt, markup, Some(request_id))
+                    .await;
+            }
+        }
     }
 
+    /// Inline keyboard for a regular permission prompt. "Always" is offered only when the
+    /// engine suggested rules (`always_label`), on its own row so its description stays readable.
     fn build_permission_keyboard(
         &mut self,
         session_id: Uuid,
         request_id: &str,
+        always_label: Option<&str>,
     ) -> InlineKeyboardMarkup {
         let longest = encode_perm_callback(PermAction::Always, session_id, request_id);
         let (once_data, always_data, deny_data) = if longest.len() <= TELEGRAM_CALLBACK_MAX_BYTES {
@@ -2270,22 +2441,266 @@ impl BridgeState {
             )
         };
 
-        InlineKeyboardMarkup {
-            inline_keyboard: vec![vec![
-                InlineKeyboardButton {
-                    text: "Allow Once".to_owned(),
-                    callback_data: once_data,
-                },
-                InlineKeyboardButton {
-                    text: "Allow Session".to_owned(),
-                    callback_data: always_data,
-                },
-                InlineKeyboardButton {
-                    text: "Deny".to_owned(),
-                    callback_data: deny_data,
-                },
-            ]],
+        let mut inline_keyboard = vec![vec![
+            InlineKeyboardButton {
+                text: "Allow Once".to_owned(),
+                callback_data: once_data,
+            },
+            InlineKeyboardButton {
+                text: "Deny".to_owned(),
+                callback_data: deny_data,
+            },
+        ]];
+        if let Some(label) = always_label {
+            inline_keyboard.push(vec![InlineKeyboardButton {
+                text: label.to_owned(),
+                callback_data: always_data,
+            }]);
         }
+        InlineKeyboardMarkup { inline_keyboard }
+    }
+
+    /// Clears a prompt resolved elsewhere (or withdrawn): edits its message with `note`
+    /// (or only removes the buttons when `note` is `None`). A prompt still queued or in flight
+    /// is dropped from the retry queue and cleared as soon as it lands.
+    async fn close_prompt_message(&mut self, request_id: String, note: Option<String>) {
+        if let Some((chat_id, message_id, text)) = self.perm_messages.remove(&request_id) {
+            match note {
+                Some(note) => {
+                    self.edit_message(
+                        chat_id,
+                        message_id,
+                        compose_message(&text, Some(&note), TELEGRAM_CHUNK_LIMIT),
+                        None,
+                    )
+                    .await;
+                }
+                None => self.clear_reply_markup(chat_id, message_id).await,
+            }
+            return;
+        }
+        if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
+            self.resolved_permissions.clear();
+        }
+        match note {
+            Some(note) => {
+                self.resolved_permissions
+                    .insert(request_id.clone(), Some(note));
+            }
+            None => {
+                self.resolved_permissions
+                    .entry(request_id.clone())
+                    .or_insert(None);
+            }
+        }
+        let _ = self
+            .tg_out_tx
+            .send(TgOutbound::DropPermissionPrompt { request_id })
+            .await;
+    }
+
+    async fn on_permission_decision(&mut self, request_id: String, behavior: &PermissionBehavior) {
+        let note = self
+            .prompts
+            .remove(&request_id)
+            .map(|p| remote_decision_note(&p, behavior, TextStyle::Plain));
+        self.close_prompt_message(request_id, note).await;
+    }
+
+    async fn on_permission_cancelled(&mut self, request_id: String, reason: &str) {
+        self.prompts.remove(&request_id);
+        self.close_prompt_message(request_id, Some(withdrawn_note(reason)))
+            .await;
+    }
+
+    /// Button press on a question or plan prompt.
+    async fn handle_prompt_callback(
+        &mut self,
+        callback_id: String,
+        chat_id: i64,
+        message_id: Option<i64>,
+        token: &str,
+        action: PromptAction,
+    ) {
+        let Some(request_id) = self.prompts.request_for_token(token) else {
+            self.answer_callback(
+                callback_id,
+                Some("This prompt expired or was already answered.".to_owned()),
+            )
+            .await;
+            if let Some(message_id) = message_id {
+                self.clear_reply_markup(chat_id, message_id).await;
+            }
+            return;
+        };
+        if let Some(message_id) = message_id {
+            self.remember_prompt_message(&request_id, chat_id, message_id);
+        }
+        let Some(update) = self
+            .prompts
+            .get_mut(&request_id)
+            .map(|p| p.apply_action(action))
+        else {
+            return;
+        };
+        let toast = match &update {
+            PromptUpdate::Answered(_) => "Answer sent.".to_owned(),
+            PromptUpdate::Progress => "Saved. Answer the remaining questions.".to_owned(),
+            PromptUpdate::PlanDecision(PermissionBehavior::AllowAlways) => {
+                "Plan approved (auto-accept edits).".to_owned()
+            }
+            PromptUpdate::PlanDecision(PermissionBehavior::AllowOnce) => {
+                "Plan approved (review edits manually).".to_owned()
+            }
+            PromptUpdate::PlanDecision(PermissionBehavior::Reject { .. }) => {
+                "Keep planning.".to_owned()
+            }
+            PromptUpdate::AwaitingFeedback => "Send your feedback as your next message.".to_owned(),
+            PromptUpdate::Invalid(hint) => hint.clone(),
+        };
+        self.answer_callback(callback_id, Some(toast)).await;
+        self.apply_prompt_update(&request_id, chat_id, update, false)
+            .await;
+    }
+
+    /// Records the on-screen message of a prompt (when the send confirmation was missed).
+    fn remember_prompt_message(&mut self, request_id: &str, chat_id: i64, message_id: i64) {
+        if self.perm_messages.contains_key(request_id) {
+            return;
+        }
+        if let Some(prompt) = self.prompts.get(request_id) {
+            let text = prompt.base_text.clone();
+            self.perm_messages
+                .insert(request_id.to_owned(), (chat_id, message_id, text));
+        }
+    }
+
+    /// Sends the daemon frame for a completed prompt and refreshes its message. `from_text`
+    /// adds a short confirmation reply (button presses get a callback toast instead).
+    async fn apply_prompt_update(
+        &mut self,
+        request_id: &str,
+        chat_id: i64,
+        update: PromptUpdate,
+        from_text: bool,
+    ) {
+        match update {
+            PromptUpdate::Answered(ref answers) => {
+                let Some(prompt) = self.prompts.remove(request_id) else {
+                    return;
+                };
+                let note = prompt.outcome_note(&update, TextStyle::Plain);
+                self.note_request_chat(chat_id);
+                self.send_ws(ClientFrame::AnswerQuestion {
+                    session_id: prompt.session_id,
+                    request_id: request_id.to_owned(),
+                    answers: answers.clone(),
+                })
+                .await;
+                self.close_prompt_message(request_id.to_owned(), Some(note))
+                    .await;
+                if from_text {
+                    self.reply(chat_id, "Answer sent.").await;
+                }
+            }
+            PromptUpdate::PlanDecision(ref behavior) => {
+                let Some(prompt) = self.prompts.remove(request_id) else {
+                    return;
+                };
+                let note = prompt.outcome_note(&update, TextStyle::Plain);
+                self.note_request_chat(chat_id);
+                self.send_ws(ClientFrame::RespondPermission {
+                    session_id: prompt.session_id,
+                    request_id: request_id.to_owned(),
+                    behavior: behavior.clone(),
+                })
+                .await;
+                self.close_prompt_message(request_id.to_owned(), Some(note))
+                    .await;
+                if from_text {
+                    self.reply(chat_id, "Feedback sent; the agent keeps planning.")
+                        .await;
+                }
+            }
+            PromptUpdate::Progress | PromptUpdate::AwaitingFeedback => {
+                self.refresh_prompt_message(request_id).await;
+                if from_text
+                    && let Some(prompt) = self.prompts.get(request_id)
+                    && let PromptBody::Question { questions, answers } = &prompt.body
+                {
+                    let waiting: Vec<String> = answers
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, a)| a.is_none())
+                        .map(|(i, _)| (i + 1).to_string())
+                        .collect();
+                    self.reply(
+                        chat_id,
+                        format!(
+                            "Saved. Still waiting for question {} of {}.",
+                            waiting.join(", "),
+                            questions.len()
+                        ),
+                    )
+                    .await;
+                }
+            }
+            PromptUpdate::Invalid(hint) => {
+                if from_text {
+                    self.reply(chat_id, hint).await;
+                }
+            }
+        }
+    }
+
+    /// Re-renders an open prompt's message with its progress and remaining buttons.
+    async fn refresh_prompt_message(&mut self, request_id: &str) {
+        let Some(prompt) = self.prompts.get(request_id) else {
+            return;
+        };
+        let Some((chat_id, message_id, _)) = self.perm_messages.get(request_id).cloned() else {
+            return;
+        };
+        let status = prompt.status_text(TextStyle::Plain);
+        let text = compose_message(&prompt.base_text, status.as_deref(), TELEGRAM_CHUNK_LIMIT);
+        let markup = match &prompt.body {
+            PromptBody::Question { questions, answers } => telegram_keyboard(question_buttons(
+                &prompt.token,
+                questions,
+                answers,
+                TELEGRAM_BUTTON_LABEL_MAX_CHARS,
+            )),
+            PromptBody::Plan { .. } => telegram_keyboard(vec![plan_buttons(&prompt.token)]),
+        };
+        self.edit_message(chat_id, message_id, text, Some(markup))
+            .await;
+    }
+
+    /// Takes a plain text message as the answer of a pending question / plan feedback in
+    /// this chat. Returns `false` (message is chat as usual) when nothing is pending here.
+    async fn try_answer_prompt(&mut self, chat_id: i64, reply_to: Option<i64>, text: &str) -> bool {
+        if self.prompts.len() == 0 || !is_answer_candidate(text) {
+            return false;
+        }
+        let replied = reply_to.and_then(|mid| {
+            self.perm_messages
+                .iter()
+                .find(|(_, (c, m, _))| *c == chat_id && *m == mid)
+                .map(|(id, _)| id.clone())
+        });
+        let Some(request_id) = self.prompts.text_target(&chat_id, replied.as_deref()) else {
+            return false;
+        };
+        let Some(update) = self
+            .prompts
+            .get_mut(&request_id)
+            .map(|p| p.apply_text(text))
+        else {
+            return false;
+        };
+        self.apply_prompt_update(&request_id, chat_id, update, true)
+            .await;
+        true
     }
 
     fn resolve_perm_callback(&self, data: &str) -> Option<PermCallback> {
@@ -2345,6 +2760,13 @@ impl BridgeState {
         };
 
         let msg_id = cb.message.as_ref().and_then(|m| m.message_id);
+
+        if let Some((token, action)) = decode_prompt_action(raw_data) {
+            let token = token.to_owned();
+            self.handle_prompt_callback(cb.id, chat_id, msg_id, &token, action)
+                .await;
+            return;
+        }
 
         let Some(parsed) = self.resolve_perm_callback(raw_data) else {
             warn!(data = %raw_data, "invalid or expired Telegram permission callback");
@@ -2462,6 +2884,11 @@ impl BridgeState {
                     .await;
             }
             self.handle_command(chat_id, cmd).await;
+            return;
+        }
+
+        let reply_to = msg.reply_to_message.as_ref().map(|r| r.message_id);
+        if self.try_answer_prompt(chat_id, reply_to, &text).await {
             return;
         }
 
@@ -2675,15 +3102,37 @@ impl BridgeState {
                 request_id,
                 chat_id,
                 message_id,
+                prompt_text,
             } => {
-                if self.resolved_permissions.remove(&request_id) {
-                    self.clear_reply_markup(chat_id, message_id).await;
+                if let Some(note) = self.resolved_permissions.remove(&request_id) {
+                    match note {
+                        Some(note) => {
+                            self.edit_message(
+                                chat_id,
+                                message_id,
+                                compose_message(&prompt_text, Some(&note), TELEGRAM_CHUNK_LIMIT),
+                                None,
+                            )
+                            .await;
+                        }
+                        None => self.clear_reply_markup(chat_id, message_id).await,
+                    }
                     return;
                 }
                 if self.perm_messages.len() >= MAX_SEEN_PERMISSIONS {
                     self.perm_messages.clear();
                 }
-                self.perm_messages.insert(request_id, (chat_id, message_id));
+                self.perm_messages
+                    .insert(request_id.clone(), (chat_id, message_id, prompt_text));
+                // Progress collected while the prompt was in flight.
+                if self
+                    .prompts
+                    .get(&request_id)
+                    .and_then(|p| p.status_text(TextStyle::Plain))
+                    .is_some()
+                {
+                    self.refresh_prompt_message(&request_id).await;
+                }
             }
             BridgeInternal::DeadLetter(dead) => {
                 warn!(
@@ -3516,7 +3965,7 @@ fn spawn_ws_supervisor(
                     protocol_version: PROTOCOL_VERSION,
                     client_name: "hespa-telegram".to_owned(),
                     client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                    features: Vec::new(),
+                    features: vec![FEATURE_INTERACTIVE_PROMPTS.to_owned()],
                 },
                 ClientFrame::ListBots,
             ];
@@ -3669,6 +4118,7 @@ async fn notify_telegram_prompt_sent(
     request_id: Option<String>,
     chat_id: i64,
     message_id: Option<i64>,
+    prompt_text: Option<&String>,
 ) {
     if let (Some(request_id), Some(message_id)) = (request_id, message_id) {
         let _ = internal_tx
@@ -3676,6 +4126,7 @@ async fn notify_telegram_prompt_sent(
                 request_id,
                 chat_id,
                 message_id,
+                prompt_text: prompt_text.map(|t| t.trim().to_owned()).unwrap_or_default(),
             })
             .await;
     }
@@ -3697,7 +4148,14 @@ async fn send_or_enqueue_telegram(
         .await
     {
         Ok(message_id) => {
-            notify_telegram_prompt_sent(internal_tx, item.request_id, chat_id, message_id).await;
+            notify_telegram_prompt_sent(
+                internal_tx,
+                item.request_id,
+                chat_id,
+                message_id,
+                chunks.last(),
+            )
+            .await;
         }
         Err(err) => {
             warn!(chat_id, error = %err, "failed to send Telegram message; enqueueing for retry");
@@ -3730,8 +4188,14 @@ async fn retry_due_telegram_entries(
         {
             Ok(message_id) => {
                 queue.mark_delivered(entry.id);
-                notify_telegram_prompt_sent(internal_tx, entry.request_id, chat_id, message_id)
-                    .await;
+                notify_telegram_prompt_sent(
+                    internal_tx,
+                    entry.request_id,
+                    chat_id,
+                    message_id,
+                    entry.pending_chunks.last(),
+                )
+                .await;
             }
             Err(err) => {
                 let outcome = queue.mark_failed(
@@ -3834,6 +4298,27 @@ fn spawn_telegram_sender(
                             message_id,
                             error = %err,
                             "failed to clear Telegram inline keyboard markup"
+                        );
+                    }
+                }
+                TgOutbound::EditMessage {
+                    chat_id,
+                    message_id,
+                    text,
+                    reply_markup,
+                } => {
+                    let markup = reply_markup
+                        .as_ref()
+                        .and_then(|m| serde_json::to_value(m).ok());
+                    if let Err(err) = api
+                        .edit_message_text(chat_id, message_id, &text, markup.as_ref())
+                        .await
+                    {
+                        debug!(
+                            chat_id,
+                            message_id,
+                            error = %err,
+                            "failed to edit Telegram prompt message"
                         );
                     }
                 }
@@ -4257,8 +4742,10 @@ mod tests {
 
         let sid = Uuid::new_v4();
         let long_req_id = format!("toolu_{}", Uuid::new_v4());
-        let keyboard = state.build_permission_keyboard(sid, &long_req_id);
-        let buttons = &keyboard.inline_keyboard[0];
+        let keyboard =
+            state.build_permission_keyboard(sid, &long_req_id, Some("Always allow Bash"));
+        let buttons: Vec<&InlineKeyboardButton> =
+            keyboard.inline_keyboard.iter().flatten().collect();
         assert_eq!(buttons.len(), 3);
         for btn in buttons {
             assert!(btn.callback_data.len() <= TELEGRAM_CALLBACK_MAX_BYTES);
@@ -4352,6 +4839,7 @@ mod tests {
             document: None,
             audio: None,
             video: None,
+            reply_to_message: None,
         };
 
         // Unauthorized group chat is silently blocked on all new commands.
@@ -4560,6 +5048,7 @@ mod tests {
             document: None,
             audio: None,
             video: None,
+            reply_to_message: None,
         };
 
         // 1. `/goal` with inline clauses -> Subscribe + SetGoal, reply on GoalUpdated.
@@ -5222,6 +5711,7 @@ mod tests {
                 document: None,
                 audio: None,
                 video: None,
+                reply_to_message: None,
             }),
             data: Some(encode_perm_callback(PermAction::Once, sid, "req-7")),
         };
@@ -5380,6 +5870,7 @@ mod tests {
             document: None,
             audio: None,
             video: None,
+            reply_to_message: None,
         };
 
         // Unauthorized DM emits CreatePairingCode and does NOT dispatch SendMessage.
@@ -5525,6 +6016,7 @@ mod tests {
             document: None,
             audio: None,
             video: None,
+            reply_to_message: None,
         };
 
         // Group member not in allowed_user_ids, and an anonymous sender: blocked.
@@ -5756,8 +6248,8 @@ mod tests {
         server.await.expect("server");
         assert!(matches!(
             internal_rx.try_recv().ok(),
-            Some(BridgeInternal::PermissionMessageSent { ref request_id, chat_id: 42, message_id: 77 })
-                if request_id == "req-9"
+            Some(BridgeInternal::PermissionMessageSent { ref request_id, chat_id: 42, message_id: 77, ref prompt_text })
+                if request_id == "req-9" && prompt_text == "Allow Bash?"
         ));
         let sent = bodies.lock().expect("lock");
         assert_eq!(sent[1]["reply_markup"], markup);
@@ -5839,6 +6331,7 @@ mod tests {
                 request_id: "req-5".to_owned(),
                 chat_id: 42,
                 message_id: 900,
+                prompt_text: "Permission requested: Bash".to_owned(),
             })
             .await;
         assert!(matches!(
@@ -5913,5 +6406,391 @@ mod tests {
             tg_out_rx.try_recv().ok(),
             Some(TgOutbound::InboxDigest { chat_id: 42, ref text }) if text.contains("nightly report")
         ));
+    }
+
+    fn tg_prompt_state() -> (
+        BridgeState,
+        mpsc::Receiver<ClientFrame>,
+        mpsc::Receiver<TgOutbound>,
+        Uuid,
+    ) {
+        let (ws_out_tx, ws_out_rx) = mpsc::channel(64);
+        let (tg_out_tx, tg_out_rx) = mpsc::channel(64);
+        let (internal_tx, _internal_rx) = mpsc::channel(64);
+        let cfg = TelegramConfig {
+            bot_token_env: "TELEGRAM_TOKEN".to_owned(),
+            allowed_chat_ids: vec![42, 43],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            whisper_cmd: None,
+            push_postfach: false,
+        };
+        let api = TelegramApi::new("tok".to_owned()).expect("api");
+        let mut state = BridgeState::new(
+            cfg,
+            PathBuf::from("/tmp/hespa-tg-test"),
+            api,
+            ws_out_tx,
+            tg_out_tx,
+            internal_tx,
+        );
+        let sid = Uuid::new_v4();
+        state.session_origin_chat.insert(sid, 42);
+        (state, ws_out_rx, tg_out_rx, sid)
+    }
+
+    fn tg_msg(
+        chat_id: i64,
+        message_id: i64,
+        text: Option<&str>,
+        reply_to: Option<i64>,
+    ) -> TgMessage {
+        TgMessage {
+            message_id: Some(message_id),
+            chat: TgChat {
+                id: chat_id,
+                chat_type: Some("private".to_owned()),
+                username: None,
+                first_name: None,
+            },
+            from: Some(TgUser { id: chat_id }),
+            text: text.map(str::to_owned),
+            caption: None,
+            photo: None,
+            voice: None,
+            document: None,
+            audio: None,
+            video: None,
+            reply_to_message: reply_to.map(|message_id| TgReplyRef { message_id }),
+        }
+    }
+
+    fn tg_press(data: &str, message_id: i64) -> TgCallbackQuery {
+        TgCallbackQuery {
+            id: format!("cb-{message_id}"),
+            from: TgUser { id: 42 },
+            message: Some(tg_msg(42, message_id, None, None)),
+            data: Some(data.to_owned()),
+        }
+    }
+
+    /// Sends a prompt event and confirms its delivery; returns the prompt text and keyboard.
+    async fn tg_post_prompt(
+        state: &mut BridgeState,
+        tg_out_rx: &mut mpsc::Receiver<TgOutbound>,
+        event: SessionEvent,
+        message_id: i64,
+    ) -> (String, InlineKeyboardMarkup) {
+        state
+            .handle_server_frame(ServerFrame::Event { event })
+            .await;
+        let Some(TgOutbound::SendMessage {
+            chat_id: 42,
+            text,
+            reply_markup: Some(markup),
+            perm_request_id: Some(request_id),
+        }) = tg_out_rx.try_recv().ok()
+        else {
+            panic!("expected a prompt with an inline keyboard");
+        };
+        state
+            .handle_internal_event(BridgeInternal::PermissionMessageSent {
+                request_id,
+                chat_id: 42,
+                message_id,
+                prompt_text: text.clone(),
+            })
+            .await;
+        (text, markup)
+    }
+
+    #[tokio::test]
+    async fn telegram_questions_mix_buttons_and_text_replies() {
+        use crate::interactive::fixtures;
+        let (mut state, mut ws_out_rx, mut tg_out_rx, sid) = tg_prompt_state();
+
+        let (text, markup) = tg_post_prompt(
+            &mut state,
+            &mut tg_out_rx,
+            fixtures::ask_event(sid, 1, "req-q"),
+            500,
+        )
+        .await;
+        assert!(text.contains("1. Color\nWhich color?\n  1. Red - Warm\n  2. Blue - Cool"));
+        assert!(text.contains("(Multiple choice: pick one or more.)"));
+        assert!(text.contains("1: 2\n2: 1,3"));
+        // Only the single-select question gets buttons; every payload fits 64 bytes.
+        assert_eq!(markup.inline_keyboard.len(), 1);
+        let row = &markup.inline_keyboard[0];
+        assert_eq!(row[0].text, "Q1: Red");
+        assert_eq!(row[1].text, "Q1: Blue");
+        assert!(
+            row.iter()
+                .all(|b| b.callback_data.len() <= TELEGRAM_CALLBACK_MAX_BYTES)
+        );
+
+        // Plain chat elsewhere is never swallowed.
+        assert!(!state.try_answer_prompt(43, None, "hello").await);
+
+        // Button for question 1: progress is shown, nothing is sent to the daemon yet.
+        state
+            .handle_callback_query(tg_press(&row[1].callback_data, 500))
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::AnswerCallback { text: Some(ref t), .. }) if t.starts_with("Saved")
+        ));
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::EditMessage { chat_id: 42, message_id: 500, ref text, reply_markup: Some(ref kb) })
+                if text.contains("1. Color: Blue") && text.contains("2. Toppings: (waiting)")
+                    && kb.inline_keyboard.is_empty()
+        ));
+        assert!(ws_out_rx.try_recv().is_err());
+
+        // Text for the remaining multi-select question completes the answers.
+        state
+            .handle_message(tg_msg(42, 501, Some("1,3"), None))
+            .await;
+        let Some(ClientFrame::AnswerQuestion {
+            session_id,
+            request_id,
+            answers,
+        }) = ws_out_rx.try_recv().ok()
+        else {
+            panic!("expected AnswerQuestion");
+        };
+        assert_eq!(session_id, sid);
+        assert_eq!(request_id, "req-q");
+        assert_eq!(answers["Which color?"], "Blue");
+        assert_eq!(answers["Which toppings?"], "Cheese, Olives");
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::EditMessage { message_id: 500, ref text, reply_markup: None, .. })
+                if text.contains("Answered:\nColor: Blue\nToppings: Cheese, Olives")
+        ));
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { chat_id: 42, ref text, .. }) if text == "Answer sent."
+        ));
+
+        // Once answered, the next message is regular chat again.
+        assert!(!state.try_answer_prompt(42, None, "thanks").await);
+
+        // Invalid multi-line reply: a hint, nothing sent.
+        let _ = tg_post_prompt(
+            &mut state,
+            &mut tg_out_rx,
+            fixtures::ask_event(sid, 2, "req-q2"),
+            510,
+        )
+        .await;
+        assert!(
+            state
+                .try_answer_prompt(42, Some(510), "no numbers here")
+                .await
+        );
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { ref text, .. }) if text.contains("question number")
+        ));
+        assert!(ws_out_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn telegram_plan_review_and_withdrawn_prompts() {
+        use crate::interactive::fixtures;
+        let (mut state, mut ws_out_rx, mut tg_out_rx, sid) = tg_prompt_state();
+
+        let (text, markup) = tg_post_prompt(
+            &mut state,
+            &mut tg_out_rx,
+            fixtures::plan_event(sid, 1, "req-p"),
+            600,
+        )
+        .await;
+        assert!(text.starts_with("Plan ready for review\n\n# Plan\n1. Write tests"));
+        let buttons: Vec<&InlineKeyboardButton> = markup.inline_keyboard.iter().flatten().collect();
+        assert_eq!(buttons.len(), 3);
+        assert_eq!(buttons[0].text, "Approve & auto-accept edits");
+        assert_eq!(buttons[2].text, "Keep planning");
+        // A plan alone does not swallow chat messages.
+        assert!(!state.try_answer_prompt(42, None, "hello").await);
+
+        // "Keep planning" asks for feedback; the next message is that feedback.
+        state
+            .handle_callback_query(tg_press(&buttons[2].callback_data, 600))
+            .await;
+        let _ = tg_out_rx.try_recv(); // callback toast
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::EditMessage { message_id: 600, ref text, reply_markup: Some(_), .. })
+                if text.contains("Keep planning: send your feedback")
+        ));
+        state
+            .handle_message(tg_msg(42, 601, Some("Add tests first"), None))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::RespondPermission { ref request_id, behavior: PermissionBehavior::Reject { reason: Some(ref r) }, .. })
+                if request_id == "req-p" && r == "Add tests first"
+        ));
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::EditMessage { message_id: 600, ref text, reply_markup: None, .. })
+                if text.ends_with("Keep planning. Feedback: Add tests first")
+        ));
+        let _ = tg_out_rx.try_recv(); // confirmation
+
+        // Approve buttons map to AllowAlways / AllowOnce.
+        let (_, markup) = tg_post_prompt(
+            &mut state,
+            &mut tg_out_rx,
+            fixtures::plan_event(sid, 2, "req-p2"),
+            610,
+        )
+        .await;
+        state
+            .handle_callback_query(tg_press(&markup.inline_keyboard[0][0].callback_data, 610))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::RespondPermission { ref request_id, behavior: PermissionBehavior::AllowAlways, .. })
+                if request_id == "req-p2"
+        ));
+        while tg_out_rx.try_recv().is_ok() {}
+
+        // Withdrawn by the engine: buttons cleared with a note, text no longer captured.
+        let _ = tg_post_prompt(
+            &mut state,
+            &mut tg_out_rx,
+            fixtures::ask_event(sid, 3, "req-c"),
+            620,
+        )
+        .await;
+        state
+            .handle_server_frame(ServerFrame::Event {
+                event: fixtures::cancelled_event(sid, 4, "req-c"),
+            })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::EditMessage { message_id: 620, ref text, reply_markup: None, .. })
+                if text.ends_with("Withdrawn (interrupted).")
+        ));
+        assert!(!state.try_answer_prompt(42, None, "1: 1").await);
+
+        // Withdrawn while still in flight: the queued retry is dropped and the message is
+        // cleared once it lands.
+        state
+            .handle_server_frame(ServerFrame::Event {
+                event: fixtures::ask_event(sid, 5, "req-f"),
+            })
+            .await;
+        let _ = tg_out_rx.try_recv();
+        state
+            .handle_server_frame(ServerFrame::Event {
+                event: fixtures::cancelled_event(sid, 6, "req-f"),
+            })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::DropPermissionPrompt { ref request_id }) if request_id == "req-f"
+        ));
+        state
+            .handle_internal_event(BridgeInternal::PermissionMessageSent {
+                request_id: "req-f".to_owned(),
+                chat_id: 42,
+                message_id: 630,
+                prompt_text: "question".to_owned(),
+            })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::EditMessage { message_id: 630, ref text, reply_markup: None, .. })
+                if text == "question\n\nWithdrawn (interrupted)."
+        ));
+    }
+
+    #[tokio::test]
+    async fn telegram_always_button_only_with_suggestions() {
+        use crate::interactive::fixtures;
+        let (mut state, _ws_out_rx, mut tg_out_rx, sid) = tg_prompt_state();
+
+        let (_, markup) = tg_post_prompt(
+            &mut state,
+            &mut tg_out_rx,
+            fixtures::bash_event(sid, 1, "req-a", false),
+            700,
+        )
+        .await;
+        let labels: Vec<&str> = markup
+            .inline_keyboard
+            .iter()
+            .flatten()
+            .map(|b| b.text.as_str())
+            .collect();
+        assert_eq!(labels, ["Allow Once", "Deny"]);
+
+        let (_, markup) = tg_post_prompt(
+            &mut state,
+            &mut tg_out_rx,
+            fixtures::bash_event(sid, 2, "req-b", true),
+            701,
+        )
+        .await;
+        assert_eq!(markup.inline_keyboard.len(), 2);
+        assert_eq!(
+            markup.inline_keyboard[1][0].text,
+            "Always allow Bash(npm test:*)"
+        );
+        assert!(
+            markup.inline_keyboard[1][0]
+                .callback_data
+                .starts_with("perm:always:")
+        );
+
+        // Resolved in another client: plain permissions just lose their buttons.
+        state
+            .handle_server_frame(ServerFrame::Event {
+                event: fixtures::decision_event(sid, 3, "req-b"),
+            })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::ClearReplyMarkup {
+                chat_id: 42,
+                message_id: 701
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn telegram_replay_withdraws_prompts_the_daemon_forgot() {
+        use crate::interactive::fixtures;
+        let (mut state, _ws_out_rx, mut tg_out_rx, sid) = tg_prompt_state();
+        let _ = tg_post_prompt(
+            &mut state,
+            &mut tg_out_rx,
+            fixtures::ask_event(sid, 1, "req-r"),
+            800,
+        )
+        .await;
+        assert!(state.prompts.get("req-r").is_some());
+
+        // After a daemon restart the replay lists no pending prompt: stop capturing text.
+        state
+            .handle_server_frame(ServerFrame::Replay {
+                session_id: sid,
+                events: Vec::new(),
+                pending_permissions: Vec::new(),
+            })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::EditMessage { message_id: 800, ref text, reply_markup: None, .. })
+                if text.ends_with("Withdrawn (no longer pending).")
+        ));
+        assert!(!state.try_answer_prompt(42, None, "1: 1").await);
     }
 }

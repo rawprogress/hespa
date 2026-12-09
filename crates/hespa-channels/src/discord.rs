@@ -12,10 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, plan_markdown};
 use hespa_proto::{
     Attachment, Bot, ChannelKind, ClientFrame, DeliverableFile, DiscordConfig, EngineAvailability,
-    EventPayload, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION, PermissionBehavior,
-    PostfachItem, ServerFrame, Session, SessionEvent, SessionKind, UpdateBotSpec,
+    EventPayload, FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
+    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind,
+    UpdateBotSpec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -37,6 +39,12 @@ use crate::common::{
     parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg, parse_loop_arg,
     parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
     resolve_daemon_auth_token, sanitize_filename,
+};
+use crate::interactive::{
+    ButtonStyle, PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
+    always_allow_label, compose_message, decode_prompt_action, is_answer_candidate,
+    permission_decision_label, plan_buttons, question_buttons, remote_decision_note,
+    render_plan_text, render_question_text, withdrawn_note,
 };
 use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
@@ -73,6 +81,19 @@ const MAX_PERM_ALIASES: usize = 512;
 
 /// Maximum number of seen permission IDs tracked to avoid duplicate button prompts.
 const MAX_SEEN_PERMISSIONS: usize = 1_024;
+
+/// Discord button label max length (80 chars).
+pub const DISCORD_BUTTON_LABEL_MAX_CHARS: usize = 80;
+
+/// Discord limits a message to 5 action rows of 5 buttons each.
+const DISCORD_MAX_ACTION_ROWS: usize = 5;
+const DISCORD_MAX_BUTTONS_PER_ROW: usize = 5;
+
+/// Plan characters shown in a plan review message (head kept, rest truncated).
+const DISCORD_PLAN_MAX_CHARS: usize = 1_200;
+
+/// Budget for a freshly posted question prompt (leaves room for progress lines).
+const DISCORD_PROMPT_BASE_MAX_CHARS: usize = 1_500;
 
 /// Discord Gateway close codes that are unrecoverable and MUST stop reconnect loops.
 ///
@@ -260,6 +281,55 @@ pub fn parse_command(text: &str) -> Option<DiscordCommand> {
     }
 }
 
+/// Discord action rows for prompt buttons: each group (question / plan) starts a new row,
+/// within Discord's limits of 5 rows with 5 buttons each (overflowing options stay
+/// answerable by number in a text reply).
+fn discord_components(groups: Vec<Vec<PromptButton>>) -> Value {
+    let rows: Vec<Value> = groups
+        .iter()
+        .flat_map(|group| group.chunks(DISCORD_MAX_BUTTONS_PER_ROW))
+        .take(DISCORD_MAX_ACTION_ROWS)
+        .map(|row| {
+            let buttons: Vec<Value> = row
+                .iter()
+                .map(|b| {
+                    json!({
+                        "type": 2,
+                        "style": match b.style {
+                            ButtonStyle::Primary => 1,
+                            ButtonStyle::Secondary => 2,
+                        },
+                        "label": b.label,
+                        "custom_id": b.data,
+                    })
+                })
+                .collect();
+            json!({ "type": 1, "components": buttons })
+        })
+        .collect();
+    Value::Array(rows)
+}
+
+/// Current buttons of an open question / plan prompt.
+fn prompt_components(prompt: &crate::interactive::PendingPrompt<String>) -> Value {
+    match &prompt.body {
+        PromptBody::Question { questions, answers } => discord_components(question_buttons(
+            &prompt.token,
+            questions,
+            answers,
+            DISCORD_BUTTON_LABEL_MAX_CHARS,
+        )),
+        PromptBody::Plan { .. } => discord_components(vec![plan_buttons(&prompt.token)]),
+    }
+}
+
+/// Interaction to answer with an `UPDATE_MESSAGE` response.
+#[derive(Debug)]
+struct InteractionReply {
+    id: String,
+    token: String,
+}
+
 /// Interactive permission action encoded on Discord Message ActionRow buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiscordPermAction {
@@ -303,7 +373,7 @@ impl DiscordPermAction {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Once => "Allowed once",
-            Self::Always => "Allowed for session",
+            Self::Always => "Always allowed",
             Self::Deny => "Denied",
         }
     }
@@ -508,6 +578,16 @@ pub struct DiscordMessageCreate {
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<DiscordAttachment>,
+    /// Set when the message replies to another message.
+    #[serde(default)]
+    pub message_reference: Option<DiscordMessageReference>,
+}
+
+/// Reference to the message a Discord message replies to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DiscordMessageReference {
+    #[serde(default)]
+    pub message_id: Option<String>,
 }
 
 /// Parses a raw Discord Gateway JSON frame and returns `Some(msg)` if it is a
@@ -758,11 +838,13 @@ impl DiscordApi {
         Ok(last_msg_id)
     }
 
-    async fn clear_message_components(
+    /// Edits a message's content (when given) and replaces its components.
+    async fn edit_message(
         &self,
         channel_id: &str,
         message_id: &str,
         content: Option<&str>,
+        components: &Value,
     ) -> Result<(), ChannelError> {
         let url = format!(
             "{}/channels/{channel_id}/messages/{message_id}",
@@ -770,7 +852,7 @@ impl DiscordApi {
         );
         let auth_header = format!("Bot {}", self.token.as_str());
         let mut obj = serde_json::Map::new();
-        obj.insert("components".to_owned(), json!([]));
+        obj.insert("components".to_owned(), components.clone());
         if let Some(text) = content {
             obj.insert("content".to_owned(), json!(text));
         }
@@ -820,13 +902,14 @@ impl DiscordApi {
         interaction_id: &str,
         interaction_token: &str,
         content: &str,
+        components: Option<&Value>,
     ) -> Result<(), ChannelError> {
         let url = self.interaction_callback_url(interaction_id, interaction_token);
         let body = json!({
             "type": 7,
             "data": {
                 "content": content,
-                "components": []
+                "components": components.cloned().unwrap_or_else(|| json!([]))
             }
         });
         let _ = self
@@ -1112,10 +1195,19 @@ enum DiscordOutbound {
         message_id: String,
         content: Option<String>,
     },
+    /// Updates the message a button belongs to; `components: None` removes every button.
     InteractionUpdate {
         interaction_id: String,
         interaction_token: String,
         content: String,
+        components: Option<Value>,
+    },
+    /// Edits a prompt message outside an interaction (text-reply progress).
+    EditMessage {
+        channel_id: String,
+        message_id: String,
+        content: String,
+        components: Value,
     },
     InteractionEphemeral {
         interaction_id: String,
@@ -1441,9 +1533,12 @@ struct DiscordBridgeState {
 
     seen_permissions: HashSet<String>,
     perm_aliases: HashMap<String, (Uuid, String)>,
+    /// `request_id -> (channel_id, message_id, prompt_text)` of prompts on screen.
     perm_messages: HashMap<String, (String, String, String)>,
-    /// Decision labels of permissions resolved while their prompt was queued or in flight.
+    /// Notes (decision / withdrawn) of prompts resolved while queued or in flight.
     resolved_permissions: HashMap<String, String>,
+    /// Interactive questions and plan reviews awaiting an answer.
+    prompts: PromptTracker<String>,
 
     debouncer: CollectDebouncer<String>,
     pairing_requested_at: HashMap<String, Instant>,
@@ -1495,6 +1590,7 @@ impl DiscordBridgeState {
             perm_aliases: HashMap::new(),
             perm_messages: HashMap::new(),
             resolved_permissions: HashMap::new(),
+            prompts: PromptTracker::default(),
             debouncer: CollectDebouncer::new(0),
             pairing_requested_at: HashMap::new(),
             pending_pairing_replies: HashSet::new(),
@@ -1892,6 +1988,14 @@ impl DiscordBridgeState {
             } => {
                 let prev_seq = self.session_last_seq.get(&session_id).copied().unwrap_or(0);
                 let origin_channel = self.session_origin_channel.get(&session_id).cloned();
+                let pending_ids: Vec<&str> = pending_permissions
+                    .iter()
+                    .map(|p| p.request_id.as_str())
+                    .collect();
+                for stale in self.prompts.stale_for_session(session_id, &pending_ids) {
+                    self.on_permission_cancelled(stale, "no longer pending")
+                        .await;
+                }
 
                 for ev in events {
                     let is_missed = ev.seq > prev_seq;
@@ -1946,6 +2050,15 @@ impl DiscordBridgeState {
                                 )
                                 .await;
                             }
+                            EventPayload::PermissionDecision {
+                                request_id,
+                                behavior,
+                            } => {
+                                self.on_permission_decision(request_id, &behavior).await;
+                            }
+                            EventPayload::PermissionCancelled { request_id, reason } => {
+                                self.on_permission_cancelled(request_id, &reason).await;
+                            }
                             _ => {}
                         }
                     }
@@ -1960,6 +2073,7 @@ impl DiscordBridgeState {
                             &perm.tool_name,
                             perm.description.as_deref(),
                             &perm.input,
+                            &perm.suggestions,
                         )
                         .await;
                     }
@@ -2197,6 +2311,7 @@ impl DiscordBridgeState {
                 tool_name,
                 description,
                 input,
+                suggestions,
                 ..
             } => {
                 self.forward_permission_request(
@@ -2206,6 +2321,7 @@ impl DiscordBridgeState {
                     &tool_name,
                     description.as_deref(),
                     &input,
+                    &suggestions,
                 )
                 .await;
             }
@@ -2213,35 +2329,10 @@ impl DiscordBridgeState {
                 request_id,
                 behavior,
             } => {
-                let label = match behavior {
-                    PermissionBehavior::AllowOnce => "Allowed once",
-                    PermissionBehavior::AllowAlways => "Allowed for session",
-                    PermissionBehavior::Reject { .. } => "Denied",
-                };
-                if let Some((msg_channel, msg_id, prompt_text)) =
-                    self.perm_messages.remove(&request_id)
-                {
-                    let _ = self
-                        .discord_out_tx
-                        .send(DiscordOutbound::ClearPermissionButtons {
-                            channel_id: msg_channel,
-                            message_id: msg_id,
-                            content: Some(format!("{prompt_text}\n\n**Decision:** {label}")),
-                        })
-                        .await;
-                } else {
-                    // Prompt still queued for retry (or in flight): drop it, and clear its
-                    // buttons should it land anyway.
-                    if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
-                        self.resolved_permissions.clear();
-                    }
-                    self.resolved_permissions
-                        .insert(request_id.clone(), label.to_owned());
-                    let _ = self
-                        .discord_out_tx
-                        .send(DiscordOutbound::DropPermissionPrompt { request_id })
-                        .await;
-                }
+                self.on_permission_decision(request_id, &behavior).await;
+            }
+            EventPayload::PermissionCancelled { request_id, reason } => {
+                self.on_permission_cancelled(request_id, &reason).await;
             }
             EventPayload::Error { message } => {
                 if !message.trim().is_empty() {
@@ -2305,6 +2396,7 @@ impl DiscordBridgeState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn forward_permission_request(
         &mut self,
         channel_id: &str,
@@ -2313,6 +2405,7 @@ impl DiscordBridgeState {
         tool_name: &str,
         description: Option<&str>,
         input: &Value,
+        suggestions: &[Value],
     ) {
         if self.seen_permissions.len() >= MAX_SEEN_PERMISSIONS {
             self.seen_permissions.clear();
@@ -2321,20 +2414,88 @@ impl DiscordBridgeState {
             return;
         }
 
-        let prompt = format_permission_prompt(tool_name, description, input, true);
-        let components = self.build_permission_components(session_id, &request_id);
+        let (text, components) = match PromptKind::of(tool_name, input) {
+            PromptKind::Question => {
+                let questions = parse_questions(input);
+                let base = compose_message(
+                    &render_question_text(&questions, TextStyle::Discord),
+                    None,
+                    DISCORD_PROMPT_BASE_MAX_CHARS,
+                );
+                let answers = vec![None; questions.len()];
+                let token = self.prompts.track(
+                    session_id,
+                    &request_id,
+                    channel_id.to_owned(),
+                    base.clone(),
+                    PromptBody::Question {
+                        questions: questions.clone(),
+                        answers: answers.clone(),
+                    },
+                );
+                let components = discord_components(question_buttons(
+                    &token,
+                    &questions,
+                    &answers,
+                    DISCORD_BUTTON_LABEL_MAX_CHARS,
+                ));
+                (base, components)
+            }
+            PromptKind::Plan => {
+                let base = render_plan_text(
+                    plan_markdown(input),
+                    TextStyle::Discord,
+                    DISCORD_PLAN_MAX_CHARS,
+                );
+                let token = self.prompts.track(
+                    session_id,
+                    &request_id,
+                    channel_id.to_owned(),
+                    base.clone(),
+                    PromptBody::Plan {
+                        awaiting_feedback: false,
+                    },
+                );
+                (base, discord_components(vec![plan_buttons(&token)]))
+            }
+            PromptKind::Permission => {
+                let mut prompt = format_permission_prompt(tool_name, description, input, true);
+                let always = describe_suggestions(suggestions).map(|desc| {
+                    let (label, line) = always_allow_label(
+                        &desc,
+                        DISCORD_BUTTON_LABEL_MAX_CHARS,
+                        TextStyle::Discord,
+                    );
+                    if let Some(line) = line {
+                        prompt.push_str("\n\n");
+                        prompt.push_str(&line);
+                    }
+                    label
+                });
+                let components =
+                    self.build_permission_components(session_id, &request_id, always.as_deref());
+                (prompt, components)
+            }
+        };
         let _ = self
             .discord_out_tx
             .send(DiscordOutbound::PermissionPrompt {
                 channel_id: channel_id.to_owned(),
                 request_id,
-                text: prompt,
+                text,
                 components,
             })
             .await;
     }
 
-    fn build_permission_components(&mut self, session_id: Uuid, request_id: &str) -> Value {
+    /// Buttons for a regular permission prompt. "Always" is offered only when the engine
+    /// suggested rules (`always_label` describes them).
+    fn build_permission_components(
+        &mut self,
+        session_id: Uuid,
+        request_id: &str,
+        always_label: Option<&str>,
+    ) -> Value {
         let longest = encode_perm_custom_id(DiscordPermAction::Always, session_id, request_id);
         let (once_id, always_id, deny_id) = if longest.len() <= DISCORD_CUSTOM_ID_MAX_CHARS {
             (
@@ -2361,29 +2522,309 @@ impl DiscordBridgeState {
             )
         };
 
-        json!([{
-            "type": 1,
-            "components": [
-                {
-                    "type": 2,
-                    "style": 3,
-                    "label": "Allow",
-                    "custom_id": once_id
-                },
-                {
-                    "type": 2,
-                    "style": 1,
-                    "label": "Allow Session",
-                    "custom_id": always_id
-                },
-                {
-                    "type": 2,
-                    "style": 4,
-                    "label": "Deny",
-                    "custom_id": deny_id
+        let mut buttons = vec![json!({
+            "type": 2,
+            "style": 3,
+            "label": "Allow",
+            "custom_id": once_id
+        })];
+        if let Some(label) = always_label {
+            buttons.push(json!({
+                "type": 2,
+                "style": 1,
+                "label": label,
+                "custom_id": always_id
+            }));
+        }
+        buttons.push(json!({
+            "type": 2,
+            "style": 4,
+            "label": "Deny",
+            "custom_id": deny_id
+        }));
+        json!([{ "type": 1, "components": buttons }])
+    }
+
+    /// Clears a prompt resolved elsewhere (or withdrawn): edits its message with `note` and
+    /// removes the buttons. A prompt still queued or in flight is dropped from the retry
+    /// queue and cleared as soon as it lands.
+    async fn close_prompt_message(&mut self, request_id: String, note: String) {
+        if let Some((channel_id, message_id, text)) = self.perm_messages.remove(&request_id) {
+            let _ = self
+                .discord_out_tx
+                .send(DiscordOutbound::ClearPermissionButtons {
+                    channel_id,
+                    message_id,
+                    content: Some(compose_message(&text, Some(&note), DISCORD_CHUNK_LIMIT)),
+                })
+                .await;
+            return;
+        }
+        if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
+            self.resolved_permissions.clear();
+        }
+        self.resolved_permissions.insert(request_id.clone(), note);
+        let _ = self
+            .discord_out_tx
+            .send(DiscordOutbound::DropPermissionPrompt { request_id })
+            .await;
+    }
+
+    async fn on_permission_decision(&mut self, request_id: String, behavior: &PermissionBehavior) {
+        let note = match self.prompts.remove(&request_id) {
+            Some(prompt) => remote_decision_note(&prompt, behavior, TextStyle::Discord),
+            None => format!("**Decision:** {}", permission_decision_label(behavior)),
+        };
+        if self.resolved_permissions.contains_key(&request_id)
+            && !self.perm_messages.contains_key(&request_id)
+        {
+            // Answered from this channel while the prompt was in flight: keep that note.
+            return;
+        }
+        self.close_prompt_message(request_id, note).await;
+    }
+
+    async fn on_permission_cancelled(&mut self, request_id: String, reason: &str) {
+        self.prompts.remove(&request_id);
+        self.close_prompt_message(request_id, withdrawn_note(reason))
+            .await;
+    }
+
+    /// Button press on a question or plan prompt.
+    async fn handle_prompt_interaction(
+        &mut self,
+        interaction: DiscordInteractionCreate,
+        channel_id: String,
+        token: &str,
+        action: PromptAction,
+    ) {
+        let Some(request_id) = self.prompts.request_for_token(token) else {
+            let _ = self
+                .discord_out_tx
+                .send(DiscordOutbound::InteractionEphemeral {
+                    interaction_id: interaction.id,
+                    interaction_token: interaction.token,
+                    content: "This prompt expired or was already answered.".to_owned(),
+                })
+                .await;
+            return;
+        };
+        if let Some(message) = interaction.message.as_ref()
+            && !self.perm_messages.contains_key(&request_id)
+            && let Some(prompt) = self.prompts.get(&request_id)
+        {
+            self.perm_messages.insert(
+                request_id.clone(),
+                (
+                    channel_id.clone(),
+                    message.id.clone(),
+                    prompt.base_text.clone(),
+                ),
+            );
+        }
+        let Some(update) = self
+            .prompts
+            .get_mut(&request_id)
+            .map(|p| p.apply_action(action))
+        else {
+            return;
+        };
+        if let PromptUpdate::Invalid(hint) = update {
+            let _ = self
+                .discord_out_tx
+                .send(DiscordOutbound::InteractionEphemeral {
+                    interaction_id: interaction.id,
+                    interaction_token: interaction.token,
+                    content: hint,
+                })
+                .await;
+            return;
+        }
+        let respond = InteractionReply {
+            id: interaction.id,
+            token: interaction.token,
+        };
+        self.apply_prompt_update(&request_id, &channel_id, update, Some(respond))
+            .await;
+    }
+
+    /// Sends the daemon frame for a completed prompt and refreshes its message: through the
+    /// interaction response for button presses, or by editing the message (plus a short
+    /// confirmation reply) for text replies.
+    async fn apply_prompt_update(
+        &mut self,
+        request_id: &str,
+        channel_id: &str,
+        update: PromptUpdate,
+        interaction: Option<InteractionReply>,
+    ) {
+        let from_text = interaction.is_none();
+        let frame = match &update {
+            PromptUpdate::Answered(answers) => {
+                let Some(prompt) = self.prompts.get(request_id) else {
+                    return;
+                };
+                Some(ClientFrame::AnswerQuestion {
+                    session_id: prompt.session_id,
+                    request_id: request_id.to_owned(),
+                    answers: answers.clone(),
+                })
+            }
+            PromptUpdate::PlanDecision(behavior) => {
+                let Some(prompt) = self.prompts.get(request_id) else {
+                    return;
+                };
+                Some(ClientFrame::RespondPermission {
+                    session_id: prompt.session_id,
+                    request_id: request_id.to_owned(),
+                    behavior: behavior.clone(),
+                })
+            }
+            PromptUpdate::Progress | PromptUpdate::AwaitingFeedback => None,
+            PromptUpdate::Invalid(hint) => {
+                if from_text {
+                    self.reply(channel_id, hint.clone()).await;
                 }
-            ]
-        }])
+                return;
+            }
+        };
+
+        if let Some(frame) = frame {
+            let Some(prompt) = self.prompts.remove(request_id) else {
+                return;
+            };
+            let note = prompt.outcome_note(&update, TextStyle::Discord);
+            self.note_request_channel(channel_id);
+            self.send_ws(frame).await;
+            match interaction {
+                Some(reply) => {
+                    let base = self
+                        .perm_messages
+                        .remove(request_id)
+                        .map_or(prompt.base_text, |(_, _, text)| text);
+                    self.mark_resolved_locally(request_id);
+                    let _ = self
+                        .discord_out_tx
+                        .send(DiscordOutbound::InteractionUpdate {
+                            interaction_id: reply.id,
+                            interaction_token: reply.token,
+                            content: compose_message(&base, Some(&note), DISCORD_CHUNK_LIMIT),
+                            components: None,
+                        })
+                        .await;
+                }
+                None => {
+                    self.close_prompt_message(request_id.to_owned(), note).await;
+                    self.mark_resolved_locally(request_id);
+                    let text = match update {
+                        PromptUpdate::PlanDecision(PermissionBehavior::Reject { .. }) => {
+                            "Feedback sent; the agent keeps planning."
+                        }
+                        PromptUpdate::PlanDecision(_) => "Plan decision sent.",
+                        _ => "Answer sent.",
+                    };
+                    self.reply(channel_id, text).await;
+                }
+            }
+            return;
+        }
+
+        // Still open: re-render progress and remaining buttons.
+        let Some(prompt) = self.prompts.get(request_id) else {
+            return;
+        };
+        let status = prompt.status_text(TextStyle::Discord);
+        let content = compose_message(&prompt.base_text, status.as_deref(), DISCORD_CHUNK_LIMIT);
+        let components = prompt_components(prompt);
+        let waiting = match &prompt.body {
+            PromptBody::Question { questions, answers } => {
+                let open: Vec<String> = answers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.is_none())
+                    .map(|(i, _)| (i + 1).to_string())
+                    .collect();
+                Some(format!(
+                    "Saved. Still waiting for question {} of {}.",
+                    open.join(", "),
+                    questions.len()
+                ))
+            }
+            PromptBody::Plan { .. } => None,
+        };
+        match interaction {
+            Some(reply) => {
+                let _ = self
+                    .discord_out_tx
+                    .send(DiscordOutbound::InteractionUpdate {
+                        interaction_id: reply.id,
+                        interaction_token: reply.token,
+                        content,
+                        components: Some(components),
+                    })
+                    .await;
+            }
+            None => {
+                if let Some((msg_channel, message_id, _)) = self.perm_messages.get(request_id) {
+                    let _ = self
+                        .discord_out_tx
+                        .send(DiscordOutbound::EditMessage {
+                            channel_id: msg_channel.clone(),
+                            message_id: message_id.clone(),
+                            content,
+                            components,
+                        })
+                        .await;
+                }
+                if let Some(waiting) = waiting {
+                    self.reply(channel_id, waiting).await;
+                }
+            }
+        }
+    }
+
+    /// A prompt answered from this channel: a late `PermissionDecision` must not overwrite
+    /// the answer note (and a still in-flight prompt is cleared when it lands).
+    fn mark_resolved_locally(&mut self, request_id: &str) {
+        if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
+            self.resolved_permissions.clear();
+        }
+        self.resolved_permissions
+            .entry(request_id.to_owned())
+            .or_insert_with(|| "**Answered.**".to_owned());
+    }
+
+    /// Takes a plain text message as the answer of a pending question / plan feedback in
+    /// this channel. Returns `false` (message is chat as usual) when nothing is pending here.
+    async fn try_answer_prompt(
+        &mut self,
+        channel_id: &str,
+        reply_to: Option<&str>,
+        text: &str,
+    ) -> bool {
+        if self.prompts.len() == 0 || !is_answer_candidate(text) {
+            return false;
+        }
+        let replied = reply_to.and_then(|mid| {
+            self.perm_messages
+                .iter()
+                .find(|(_, (c, m, _))| c == channel_id && m == mid)
+                .map(|(id, _)| id.clone())
+        });
+        let chat = channel_id.to_owned();
+        let Some(request_id) = self.prompts.text_target(&chat, replied.as_deref()) else {
+            return false;
+        };
+        let Some(update) = self
+            .prompts
+            .get_mut(&request_id)
+            .map(|p| p.apply_text(text))
+        else {
+            return false;
+        };
+        self.apply_prompt_update(&request_id, channel_id, update, None)
+            .await;
+        true
     }
 
     fn resolve_perm_custom_id(&self, data: &str) -> Option<DiscordPermCallback> {
@@ -2433,6 +2874,14 @@ impl DiscordBridgeState {
             return;
         };
 
+        if let Some((token, action)) = decode_prompt_action(custom_id) {
+            let token = token.to_owned();
+            let channel_id = channel_id.clone();
+            self.handle_prompt_interaction(interaction, channel_id, &token, action)
+                .await;
+            return;
+        }
+
         let Some(parsed) = self.resolve_perm_custom_id(custom_id) else {
             warn!(
                 custom_id,
@@ -2472,6 +2921,7 @@ impl DiscordBridgeState {
                 interaction_id: interaction.id,
                 interaction_token: interaction.token,
                 content: updated_content,
+                components: None,
             })
             .await;
     }
@@ -2512,6 +2962,17 @@ impl DiscordBridgeState {
                     .await;
             }
             self.handle_command(&msg.channel_id, cmd).await;
+            return;
+        }
+
+        let reply_to = msg
+            .message_reference
+            .as_ref()
+            .and_then(|r| r.message_id.as_deref());
+        if self
+            .try_answer_prompt(&msg.channel_id, reply_to, trimmed)
+            .await
+        {
             return;
         }
 
@@ -2623,13 +3084,17 @@ impl DiscordBridgeState {
                 message_id,
                 prompt_text,
             } => {
-                if let Some(label) = self.resolved_permissions.remove(&request_id) {
+                if let Some(note) = self.resolved_permissions.remove(&request_id) {
                     let _ = self
                         .discord_out_tx
                         .send(DiscordOutbound::ClearPermissionButtons {
                             channel_id,
                             message_id,
-                            content: Some(format!("{prompt_text}\n\n**Decision:** {label}")),
+                            content: Some(compose_message(
+                                &prompt_text,
+                                Some(&note),
+                                DISCORD_CHUNK_LIMIT,
+                            )),
                         })
                         .await;
                     return;
@@ -3486,7 +3951,7 @@ fn spawn_ws_supervisor(
                     protocol_version: PROTOCOL_VERSION,
                     client_name: "hespa-discord".to_owned(),
                     client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                    features: Vec::new(),
+                    features: vec![FEATURE_INTERACTIVE_PROMPTS.to_owned()],
                 },
                 ClientFrame::ListBots,
             ];
@@ -4087,7 +4552,7 @@ fn spawn_discord_sender(
                     content,
                 } => {
                     if let Err(err) = api
-                        .clear_message_components(&channel_id, &message_id, content.as_deref())
+                        .edit_message(&channel_id, &message_id, content.as_deref(), &json!([]))
                         .await
                     {
                         debug!(
@@ -4098,13 +4563,37 @@ fn spawn_discord_sender(
                         );
                     }
                 }
+                DiscordOutbound::EditMessage {
+                    channel_id,
+                    message_id,
+                    content,
+                    components,
+                } => {
+                    if let Err(err) = api
+                        .edit_message(&channel_id, &message_id, Some(&content), &components)
+                        .await
+                    {
+                        debug!(
+                            channel_id = %channel_id,
+                            message_id = %message_id,
+                            error = %err,
+                            "failed to edit Discord prompt message"
+                        );
+                    }
+                }
                 DiscordOutbound::InteractionUpdate {
                     interaction_id,
                     interaction_token,
                     content,
+                    components,
                 } => {
                     if let Err(err) = api
-                        .respond_interaction_update(&interaction_id, &interaction_token, &content)
+                        .respond_interaction_update(
+                            &interaction_id,
+                            &interaction_token,
+                            &content,
+                            components.as_ref(),
+                        )
                         .await
                     {
                         warn!(
@@ -4674,6 +5163,7 @@ mod tests {
                     bot: Some(false),
                 },
                 content: "@coder hello".to_owned(),
+                message_reference: None,
                 attachments: Vec::new(),
             })
             .await;
@@ -4692,6 +5182,7 @@ mod tests {
                     bot: Some(false),
                 },
                 content: "@coder run tests".to_owned(),
+                message_reference: None,
                 attachments: Vec::new(),
             })
             .await;
@@ -4746,6 +5237,7 @@ mod tests {
                     bot: Some(false),
                 },
                 content: "/thread @coder Sprint review".to_owned(),
+                message_reference: None,
                 attachments: Vec::new(),
             })
             .await;
@@ -4767,6 +5259,7 @@ mod tests {
                     bot: Some(false),
                 },
                 content: "/bots".to_owned(),
+                message_reference: None,
                 attachments: Vec::new(),
             })
             .await;
@@ -4856,6 +5349,7 @@ mod tests {
                 bot: Some(false),
             },
             content: content.to_owned(),
+            message_reference: None,
             attachments: Vec::new(),
         };
 
@@ -5096,6 +5590,7 @@ mod tests {
                 bot: Some(false),
             },
             content: content.to_owned(),
+            message_reference: None,
             attachments: Vec::new(),
         };
 
@@ -5437,6 +5932,7 @@ mod tests {
                     bot: Some(false),
                 },
                 content: String::new(),
+                message_reference: None,
                 attachments: vec![DiscordAttachment {
                     id: "att_big".to_owned(),
                     filename: "video.mp4".to_owned(),
@@ -5513,7 +6009,13 @@ mod tests {
                 "tool_use_id": "tu-1",
                 "tool_name": "Bash",
                 "description": "Run cargo test",
-                "input": { "command": "cargo test" }
+                "input": { "command": "cargo test" },
+                "suggestions": [{
+                    "type": "addRules",
+                    "rules": [{ "toolName": "Bash", "ruleContent": "cargo test:*" }],
+                    "behavior": "allow",
+                    "destination": "localSettings"
+                }]
             }
         }))
         .expect("PermissionRequest should deserialize");
@@ -5539,6 +6041,7 @@ mod tests {
             .as_array()
             .expect("ActionRow should contain buttons");
         assert_eq!(buttons.len(), 3);
+        assert_eq!(buttons[1]["label"], "Always allow Bash(cargo test:*)");
         let allow_custom_id = buttons[0]["custom_id"]
             .as_str()
             .expect("Allow button custom_id")
@@ -5843,6 +6346,7 @@ mod tests {
                 bot: Some(false),
             },
             content: "check status".to_owned(),
+            message_reference: None,
             attachments: Vec::new(),
         };
 
@@ -6050,6 +6554,328 @@ mod tests {
             ws_out_rx.try_recv().ok(),
             Some(ClientFrame::ReportOutboundDeadLetter { channel: ChannelKind::Discord, ref target, ref bot, .. })
                 if target == "111" && bot.as_deref() == Some("coder")
+        ));
+    }
+
+    fn dc_prompt_state() -> (
+        DiscordBridgeState,
+        mpsc::Receiver<ClientFrame>,
+        mpsc::Receiver<DiscordOutbound>,
+        Uuid,
+    ) {
+        let cfg = DiscordConfig {
+            bot_token_env: "HESPA_DC_TEST".to_owned(),
+            allowed_channel_ids: vec!["111".to_owned(), "222".to_owned()],
+            allowed_user_ids: vec!["u-ok".to_owned()],
+            default_bot: "coder".to_owned(),
+            push_postfach: false,
+        };
+        let (ws_out_tx, ws_out_rx) = mpsc::channel(64);
+        let (discord_out_tx, discord_out_rx) = mpsc::channel(64);
+        let (internal_tx, _internal_rx) = mpsc::channel(64);
+        let api = DiscordApi::new(BotToken("test-token".to_owned())).expect("api");
+        let mut state = DiscordBridgeState::new(
+            cfg,
+            PathBuf::from("/tmp/hespa-dc-test"),
+            api,
+            ws_out_tx,
+            discord_out_tx,
+            internal_tx,
+        );
+        let sid = Uuid::new_v4();
+        state.session_origin_channel.insert(sid, "111".to_owned());
+        (state, ws_out_rx, discord_out_rx, sid)
+    }
+
+    fn dc_msg(
+        channel_id: &str,
+        user: &str,
+        content: &str,
+        reply_to: Option<&str>,
+    ) -> DiscordMessageCreate {
+        DiscordMessageCreate {
+            id: format!("m-{content}"),
+            channel_id: channel_id.to_owned(),
+            guild_id: Some("guild".to_owned()),
+            author: DiscordAuthor {
+                id: user.to_owned(),
+                username: None,
+                bot: Some(false),
+            },
+            content: content.to_owned(),
+            message_reference: reply_to.map(|id| DiscordMessageReference {
+                message_id: Some(id.to_owned()),
+            }),
+            attachments: Vec::new(),
+        }
+    }
+
+    fn dc_press(user: &str, custom_id: &str, message_id: &str) -> DiscordInteractionCreate {
+        DiscordInteractionCreate {
+            id: format!("int-{custom_id}"),
+            token: "tok".to_owned(),
+            kind: 3,
+            channel_id: Some("111".to_owned()),
+            guild_id: Some("guild".to_owned()),
+            member: Some(DiscordInteractionMember {
+                user: Some(DiscordAuthor {
+                    id: user.to_owned(),
+                    username: None,
+                    bot: Some(false),
+                }),
+            }),
+            user: None,
+            data: Some(DiscordInteractionData {
+                custom_id: Some(custom_id.to_owned()),
+                component_type: Some(2),
+            }),
+            message: Some(DiscordInteractionMessage {
+                id: message_id.to_owned(),
+                content: None,
+            }),
+        }
+    }
+
+    /// Sends a prompt event and confirms its delivery; returns the text and components.
+    async fn dc_post_prompt(
+        state: &mut DiscordBridgeState,
+        out_rx: &mut mpsc::Receiver<DiscordOutbound>,
+        event: SessionEvent,
+        message_id: &str,
+    ) -> (String, Value) {
+        state
+            .handle_server_frame(ServerFrame::Event { event })
+            .await;
+        let Some(DiscordOutbound::PermissionPrompt {
+            channel_id,
+            request_id,
+            text,
+            components,
+        }) = out_rx.try_recv().ok()
+        else {
+            panic!("expected a prompt with components");
+        };
+        assert_eq!(channel_id, "111");
+        state
+            .handle_internal_event(DiscordInternal::PermissionMessageSent {
+                request_id,
+                channel_id,
+                message_id: message_id.to_owned(),
+                prompt_text: text.clone(),
+            })
+            .await;
+        (text, components)
+    }
+
+    fn custom_ids(components: &Value) -> Vec<String> {
+        components
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|row| row["components"].as_array().cloned().unwrap_or_default())
+            .filter_map(|b| b["custom_id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn discord_questions_buttons_text_and_sender_allowlist() {
+        use crate::interactive::fixtures;
+        let (mut state, mut ws_out_rx, mut out_rx, sid) = dc_prompt_state();
+
+        let (text, components) = dc_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::ask_event(sid, 1, "req-q"),
+            "msg-q",
+        )
+        .await;
+        assert!(text.starts_with("**The agent has questions**"));
+        assert!(text.contains("```\n1: 2\n2: 1,3"));
+        let ids = custom_ids(&components);
+        assert_eq!(ids.len(), 2);
+        assert!(
+            ids.iter()
+                .all(|id| id.len() <= DISCORD_CUSTOM_ID_MAX_CHARS && id.starts_with("hq:"))
+        );
+        assert_eq!(components[0]["components"][0]["label"], "Q1: Red");
+
+        // A member outside allowed_user_ids can neither press nor answer by text.
+        state
+            .handle_interaction(dc_press("u-bad", &ids[0], "msg-q"))
+            .await;
+        state
+            .handle_discord_message(dc_msg("111", "u-bad", "1: 1", None))
+            .await;
+        assert!(out_rx.try_recv().is_err());
+        assert!(ws_out_rx.try_recv().is_err());
+
+        // Another channel's chat is not swallowed.
+        assert!(!state.try_answer_prompt("222", None, "hello").await);
+
+        // Button for question 1 -> interaction update with progress, no daemon frame.
+        state
+            .handle_interaction(dc_press("u-ok", &ids[0], "msg-q"))
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::InteractionUpdate { ref content, components: Some(ref c), .. })
+                if content.contains("1. Color: Red") && c.as_array().is_some_and(Vec::is_empty)
+        ));
+        assert!(ws_out_rx.try_recv().is_err());
+
+        // Text reply (Discord reply to the prompt) finishes it.
+        state
+            .handle_discord_message(dc_msg("111", "u-ok", "2: Ham, Olives", Some("msg-q")))
+            .await;
+        let Some(ClientFrame::AnswerQuestion {
+            answers,
+            request_id,
+            ..
+        }) = ws_out_rx.try_recv().ok()
+        else {
+            panic!("expected AnswerQuestion");
+        };
+        assert_eq!(request_id, "req-q");
+        assert_eq!(answers["Which color?"], "Red");
+        assert_eq!(answers["Which toppings?"], "Ham, Olives");
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::ClearPermissionButtons { ref message_id, content: Some(ref c), .. })
+                if message_id == "msg-q" && c.contains("**Answered:**")
+        ));
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::Message { ref text, .. }) if text == "Answer sent."
+        ));
+        // The daemon's decision for it does not touch the message again.
+        state
+            .handle_server_frame(ServerFrame::Event {
+                event: fixtures::decision_event(sid, 2, "req-q"),
+            })
+            .await;
+        assert!(out_rx.try_recv().is_err());
+        assert!(!state.try_answer_prompt("111", None, "thanks").await);
+    }
+
+    #[tokio::test]
+    async fn discord_plan_review_cancel_and_always() {
+        use crate::interactive::fixtures;
+        let (mut state, mut ws_out_rx, mut out_rx, sid) = dc_prompt_state();
+
+        let (_, components) = dc_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::plan_event(sid, 1, "req-p"),
+            "msg-p",
+        )
+        .await;
+        let labels: Vec<&str> = components[0]["components"]
+            .as_array()
+            .expect("buttons")
+            .iter()
+            .filter_map(|b| b["label"].as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Approve & auto-accept edits",
+                "Approve, review edits manually",
+                "Keep planning"
+            ]
+        );
+        let ids = custom_ids(&components);
+        state
+            .handle_interaction(dc_press("u-ok", &ids[2], "msg-p"))
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::InteractionUpdate { ref content, components: Some(_), .. })
+                if content.contains("**Keep planning:**")
+        ));
+        state
+            .handle_discord_message(dc_msg("111", "u-ok", "Split step 2", None))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::RespondPermission { ref request_id, behavior: PermissionBehavior::Reject { reason: Some(ref r) }, .. })
+                if request_id == "req-p" && r == "Split step 2"
+        ));
+        while out_rx.try_recv().is_ok() {}
+
+        // Approve, review manually -> AllowOnce, buttons removed in the interaction update.
+        let (_, components) = dc_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::plan_event(sid, 2, "req-p2"),
+            "msg-p2",
+        )
+        .await;
+        let ids = custom_ids(&components);
+        state
+            .handle_interaction(dc_press("u-ok", &ids[1], "msg-p2"))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::RespondPermission {
+                behavior: PermissionBehavior::AllowOnce,
+                ..
+            })
+        ));
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::InteractionUpdate { ref content, components: None, .. })
+                if content.contains("edits are reviewed manually")
+        ));
+
+        // Withdrawn: message edited with a note, buttons removed.
+        let _ = dc_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::ask_event(sid, 3, "req-c"),
+            "msg-c",
+        )
+        .await;
+        state
+            .handle_server_frame(ServerFrame::Event {
+                event: fixtures::cancelled_event(sid, 4, "req-c"),
+            })
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::ClearPermissionButtons { ref message_id, content: Some(ref c), .. })
+                if message_id == "msg-c" && c.ends_with("Withdrawn (interrupted).")
+        ));
+        assert!(!state.try_answer_prompt("111", None, "1: 1").await);
+
+        // Always only with suggestions.
+        let (_, components) = dc_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::bash_event(sid, 5, "req-a", false),
+            "msg-a",
+        )
+        .await;
+        assert_eq!(custom_ids(&components).len(), 2);
+        let (_, components) = dc_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::bash_event(sid, 6, "req-b", true),
+            "msg-b",
+        )
+        .await;
+        assert_eq!(
+            components[0]["components"][1]["label"],
+            "Always allow Bash(npm test:*)"
+        );
+        state
+            .handle_server_frame(ServerFrame::Event {
+                event: fixtures::decision_event(sid, 7, "req-b"),
+            })
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::ClearPermissionButtons { ref message_id, content: Some(ref c), .. })
+                if message_id == "msg-b" && c.ends_with("**Decision:** Allowed once")
         ));
     }
 }

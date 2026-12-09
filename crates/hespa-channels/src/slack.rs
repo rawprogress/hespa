@@ -21,10 +21,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, plan_markdown};
 use hespa_proto::{
     Attachment, Bot, ChannelKind, ClientFrame, DeliverableFile, EngineAvailability, EventPayload,
-    InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION, PermissionBehavior, PostfachItem,
-    ServerFrame, Session, SessionEvent, SessionKind, SlackConfig, UpdateBotSpec,
+    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
+    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind, SlackConfig,
+    UpdateBotSpec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,6 +46,12 @@ use crate::common::{
     parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg, parse_loop_arg,
     parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
     resolve_daemon_auth_token, sanitize_filename,
+};
+use crate::interactive::{
+    ButtonStyle, PendingPrompt, PromptAction, PromptBody, PromptButton, PromptTracker,
+    PromptUpdate, TextStyle, always_allow_label, compose_message, decode_prompt_action,
+    is_answer_candidate, permission_decision_label, plan_buttons, question_buttons,
+    remote_decision_note, render_plan_text, render_question_text, withdrawn_note,
 };
 use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
@@ -74,6 +82,22 @@ const SOCKET_BACKOFF_SECS: &[u64] = &[1, 2, 5, 10, 30];
 
 /// Maximum number of seen permission IDs tracked to avoid duplicate Block Kit prompts.
 const MAX_SEEN_PERMISSIONS: usize = 1_024;
+
+/// Block Kit button text max length (75 chars).
+pub const SLACK_BUTTON_LABEL_MAX_CHARS: usize = 75;
+
+/// Safe Block Kit `section` text length (hard limit 3,000 chars).
+const SLACK_SECTION_MAX_CHARS: usize = 2_900;
+
+/// Block Kit limits: 25 elements per `actions` block, 50 blocks per message.
+const SLACK_MAX_ACTION_ELEMENTS: usize = 25;
+const SLACK_MAX_BLOCKS: usize = 50;
+
+/// Plan characters shown in a plan review message (head kept, rest truncated).
+const SLACK_PLAN_MAX_CHARS: usize = 2_400;
+
+/// Budget for a freshly posted question prompt (leaves room for progress lines).
+const SLACK_PROMPT_BASE_MAX_CHARS: usize = 2_500;
 
 // ============================================================================
 // Secret Token Wrapper
@@ -196,7 +220,7 @@ impl SlackPermAction {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Once => "Allowed once",
-            Self::Always => "Allowed for session",
+            Self::Always => "Always allowed",
             Self::Deny => "Denied",
         }
     }
@@ -240,10 +264,40 @@ pub fn decode_perm_value(value: &str) -> Option<SlackPermPayload> {
     })
 }
 
-/// Builds Slack Block Kit blocks for an interactive permission prompt (section + 3 buttons).
+/// Builds Slack Block Kit blocks for an interactive permission prompt (section + buttons).
+///
+/// The "Always" button is offered only when the engine suggested rules; `always_label`
+/// carries its (description-bearing) label.
 #[must_use]
-pub fn build_permission_blocks(prompt_text: &str, session_id: Uuid, request_id: &str) -> Value {
-    let section_text = crate::common::truncate_chars(prompt_text, 2_900);
+pub fn build_permission_blocks(
+    prompt_text: &str,
+    session_id: Uuid,
+    request_id: &str,
+    always_label: Option<&str>,
+) -> Value {
+    let section_text = crate::common::truncate_chars(prompt_text, SLACK_SECTION_MAX_CHARS);
+    let mut elements = vec![json!({
+        "type": "button",
+        "text": { "type": "plain_text", "text": "Allow Once" },
+        "style": "primary",
+        "action_id": "hespa_perm_once",
+        "value": encode_perm_value(SlackPermAction::Once, session_id, request_id)
+    })];
+    if let Some(label) = always_label {
+        elements.push(json!({
+            "type": "button",
+            "text": { "type": "plain_text", "text": label },
+            "action_id": "hespa_perm_always",
+            "value": encode_perm_value(SlackPermAction::Always, session_id, request_id)
+        }));
+    }
+    elements.push(json!({
+        "type": "button",
+        "text": { "type": "plain_text", "text": "Deny" },
+        "style": "danger",
+        "action_id": "hespa_perm_deny",
+        "value": encode_perm_value(SlackPermAction::Deny, session_id, request_id)
+    }));
     json!([
         {
             "type": "section",
@@ -255,30 +309,91 @@ pub fn build_permission_blocks(prompt_text: &str, session_id: Uuid, request_id: 
         {
             "type": "actions",
             "block_id": format!("hespa_perm_{}", session_id.simple()),
-            "elements": [
-                {
-                    "type": "button",
-                    "text": { "type": "plain_text", "text": "Allow Once" },
-                    "style": "primary",
-                    "action_id": "hespa_perm_once",
-                    "value": encode_perm_value(SlackPermAction::Once, session_id, request_id)
-                },
-                {
-                    "type": "button",
-                    "text": { "type": "plain_text", "text": "Always" },
-                    "action_id": "hespa_perm_always",
-                    "value": encode_perm_value(SlackPermAction::Always, session_id, request_id)
-                },
-                {
-                    "type": "button",
-                    "text": { "type": "plain_text", "text": "Deny" },
-                    "style": "danger",
-                    "action_id": "hespa_perm_deny",
-                    "value": encode_perm_value(SlackPermAction::Deny, session_id, request_id)
-                }
-            ]
+            "elements": elements
         }
     ])
+}
+
+/// Builds Block Kit blocks for a question / plan prompt: the text section plus one `actions`
+/// block per button group (question / plan), within Slack's element and block limits.
+#[must_use]
+fn build_prompt_blocks(text: &str, token: &str, groups: &[Vec<PromptButton>]) -> Value {
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": crate::common::truncate_chars(text, SLACK_SECTION_MAX_CHARS)
+        }
+    })];
+    for (gi, group) in groups
+        .iter()
+        .enumerate()
+        .take(SLACK_MAX_BLOCKS.saturating_sub(1))
+    {
+        let elements: Vec<Value> = group
+            .iter()
+            .take(SLACK_MAX_ACTION_ELEMENTS)
+            .enumerate()
+            .map(|(bi, b)| {
+                let mut el = json!({
+                    "type": "button",
+                    "text": { "type": "plain_text", "text": b.label },
+                    "action_id": format!("hespa_prompt_{gi}_{bi}"),
+                    "value": b.data,
+                });
+                if b.style == ButtonStyle::Primary {
+                    el["style"] = json!("primary");
+                }
+                el
+            })
+            .collect();
+        if elements.is_empty() {
+            continue;
+        }
+        blocks.push(json!({
+            "type": "actions",
+            "block_id": format!("hespa_prompt_{token}_{gi}"),
+            "elements": elements,
+        }));
+    }
+    Value::Array(blocks)
+}
+
+/// Current blocks of an open question / plan prompt (progress included).
+fn open_prompt_blocks(prompt: &PendingPrompt<SlackTarget>) -> (String, Value) {
+    let status = prompt.status_text(TextStyle::Slack);
+    let text = compose_message(
+        &prompt.base_text,
+        status.as_deref(),
+        SLACK_SECTION_MAX_CHARS,
+    );
+    let groups = match &prompt.body {
+        PromptBody::Question { questions, answers } => question_buttons(
+            &prompt.token,
+            questions,
+            answers,
+            SLACK_BUTTON_LABEL_MAX_CHARS,
+        ),
+        PromptBody::Plan { .. } => vec![plan_buttons(&prompt.token)],
+    };
+    let blocks = build_prompt_blocks(&text, &prompt.token, &groups);
+    (text, blocks)
+}
+
+/// Blocks of a closed prompt: its text plus the outcome note, no buttons.
+#[must_use]
+fn build_closed_prompt_blocks(base_text: &str, note: &str) -> (String, Value) {
+    let text = compose_message(base_text, Some(note), SLACK_SECTION_MAX_CHARS);
+    let blocks = json!([
+        {
+            "type": "section",
+            "text": {
+                "type": "mrkdwn",
+                "text": text
+            }
+        }
+    ]);
+    (text, blocks)
 }
 
 /// Builds a resolved Block Kit message payload with all interactive buttons removed.
@@ -1228,8 +1343,10 @@ struct SlackBridgeState {
     seen_permissions: HashSet<String>,
     /// `request_id -> (channel_id, ts, prompt_text)` for clearing buttons on resolve.
     perm_messages: HashMap<String, (String, String, String)>,
-    /// Decision labels of permissions resolved while their prompt was queued or in flight.
+    /// Notes (decision / withdrawn) of prompts resolved while queued or in flight.
     resolved_permissions: HashMap<String, String>,
+    /// Interactive questions and plan reviews awaiting an answer.
+    prompts: PromptTracker<SlackTarget>,
 
     debouncer: CollectDebouncer<SlackTarget>,
     pairing_requested_at: HashMap<String, Instant>,
@@ -1274,6 +1391,7 @@ impl SlackBridgeState {
             seen_permissions: HashSet::new(),
             perm_messages: HashMap::new(),
             resolved_permissions: HashMap::new(),
+            prompts: PromptTracker::default(),
             debouncer: CollectDebouncer::new(0),
             pairing_requested_at: HashMap::new(),
             pending_pairing_replies: HashSet::new(),
@@ -1431,14 +1549,14 @@ impl SlackBridgeState {
                 ts,
                 prompt_text,
             } => {
-                if let Some(label) = self.resolved_permissions.remove(&request_id) {
-                    let blocks = build_resolved_permission_blocks(&prompt_text, &label);
+                if let Some(note) = self.resolved_permissions.remove(&request_id) {
+                    let (text, blocks) = build_closed_prompt_blocks(&prompt_text, &note);
                     let _ = self
                         .slack_out_tx
                         .send(SlackOutbound::UpdateMessage {
                             channel_id,
                             ts,
-                            text: format!("{prompt_text}\nDecision: {label}"),
+                            text,
                             blocks,
                         })
                         .await;
@@ -1619,6 +1737,14 @@ impl SlackBridgeState {
             } => {
                 let had_prior_seq = self.session_last_seq.contains_key(&session_id);
                 let prev_seq = self.session_last_seq.get(&session_id).copied().unwrap_or(0);
+                let pending_ids: Vec<&str> = pending_permissions
+                    .iter()
+                    .map(|p| p.request_id.as_str())
+                    .collect();
+                for stale in self.prompts.stale_for_session(session_id, &pending_ids) {
+                    self.on_permission_cancelled(stale, "no longer pending")
+                        .await;
+                }
                 let mut max_seq = prev_seq;
                 for ev in &events {
                     if ev.seq > max_seq {
@@ -1671,6 +1797,17 @@ impl SlackBridgeState {
                                 {
                                     self.reply(&target, text.clone()).await;
                                 }
+                                EventPayload::PermissionDecision {
+                                    request_id,
+                                    behavior,
+                                } => {
+                                    self.on_permission_decision(request_id.clone(), behavior)
+                                        .await;
+                                }
+                                EventPayload::PermissionCancelled { request_id, reason } => {
+                                    self.on_permission_cancelled(request_id.clone(), reason)
+                                        .await;
+                                }
                                 _ => {}
                             }
                         }
@@ -1683,6 +1820,7 @@ impl SlackBridgeState {
                             &perm.tool_name,
                             perm.description.as_deref(),
                             &perm.input,
+                            &perm.suggestions,
                         )
                         .await;
                     }
@@ -1915,6 +2053,7 @@ impl SlackBridgeState {
                 tool_name,
                 description,
                 input,
+                suggestions,
                 ..
             } => {
                 self.forward_permission_request(
@@ -1924,6 +2063,7 @@ impl SlackBridgeState {
                     &tool_name,
                     description.as_deref(),
                     &input,
+                    &suggestions,
                 )
                 .await;
             }
@@ -1931,39 +2071,10 @@ impl SlackBridgeState {
                 request_id,
                 behavior,
             } => {
-                let label = match behavior {
-                    PermissionBehavior::AllowOnce => "Allowed once",
-                    PermissionBehavior::AllowAlways => "Allowed for session",
-                    PermissionBehavior::Reject { .. } => "Denied",
-                };
-                if !self.perm_messages.contains_key(&request_id) {
-                    // Prompt still queued for retry (or in flight): drop it, and clear its
-                    // buttons should it land anyway.
-                    if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
-                        self.resolved_permissions.clear();
-                    }
-                    self.resolved_permissions
-                        .insert(request_id.clone(), label.to_owned());
-                    let _ = self
-                        .slack_out_tx
-                        .send(SlackOutbound::DropPermissionPrompt {
-                            request_id: request_id.clone(),
-                        })
-                        .await;
-                }
-                if let Some((channel_id, ts, prompt_text)) = self.perm_messages.remove(&request_id)
-                {
-                    let blocks = build_resolved_permission_blocks(&prompt_text, label);
-                    let _ = self
-                        .slack_out_tx
-                        .send(SlackOutbound::UpdateMessage {
-                            channel_id,
-                            ts,
-                            text: format!("{prompt_text}\nDecision: {label}"),
-                            blocks,
-                        })
-                        .await;
-                }
+                self.on_permission_decision(request_id, &behavior).await;
+            }
+            EventPayload::PermissionCancelled { request_id, reason } => {
+                self.on_permission_cancelled(request_id, &reason).await;
             }
             EventPayload::GoalStatusChanged {
                 status,
@@ -2047,6 +2158,7 @@ impl SlackBridgeState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn forward_permission_request(
         &mut self,
         target: &SlackTarget,
@@ -2055,6 +2167,7 @@ impl SlackBridgeState {
         tool_name: &str,
         description: Option<&str>,
         input: &Value,
+        suggestions: &[Value],
     ) {
         if self.seen_permissions.len() >= MAX_SEEN_PERMISSIONS {
             self.seen_permissions.clear();
@@ -2062,18 +2175,305 @@ impl SlackBridgeState {
         if !self.seen_permissions.insert(request_id.to_owned()) {
             return;
         }
-        let prompt = format_permission_prompt(tool_name, description, input, true);
-        let blocks = build_permission_blocks(&prompt, session_id, request_id);
+        let (fallback_text, blocks) = match PromptKind::of(tool_name, input) {
+            PromptKind::Question => {
+                let questions = parse_questions(input);
+                let base = compose_message(
+                    &render_question_text(&questions, TextStyle::Slack),
+                    None,
+                    SLACK_PROMPT_BASE_MAX_CHARS,
+                );
+                let answers = vec![None; questions.len()];
+                let token = self.prompts.track(
+                    session_id,
+                    request_id,
+                    target.clone(),
+                    base.clone(),
+                    PromptBody::Question {
+                        questions: questions.clone(),
+                        answers: answers.clone(),
+                    },
+                );
+                let groups =
+                    question_buttons(&token, &questions, &answers, SLACK_BUTTON_LABEL_MAX_CHARS);
+                let blocks = build_prompt_blocks(&base, &token, &groups);
+                (base, blocks)
+            }
+            PromptKind::Plan => {
+                let base =
+                    render_plan_text(plan_markdown(input), TextStyle::Slack, SLACK_PLAN_MAX_CHARS);
+                let token = self.prompts.track(
+                    session_id,
+                    request_id,
+                    target.clone(),
+                    base.clone(),
+                    PromptBody::Plan {
+                        awaiting_feedback: false,
+                    },
+                );
+                let blocks = build_prompt_blocks(&base, &token, &[plan_buttons(&token)]);
+                (base, blocks)
+            }
+            PromptKind::Permission => {
+                let mut prompt = format_permission_prompt(tool_name, description, input, true);
+                let always = describe_suggestions(suggestions).map(|desc| {
+                    let (label, line) =
+                        always_allow_label(&desc, SLACK_BUTTON_LABEL_MAX_CHARS, TextStyle::Slack);
+                    if let Some(line) = line {
+                        prompt.push_str("\n\n");
+                        prompt.push_str(&line);
+                    }
+                    label
+                });
+                let blocks =
+                    build_permission_blocks(&prompt, session_id, request_id, always.as_deref());
+                (prompt, blocks)
+            }
+        };
         let _ = self
             .slack_out_tx
             .send(SlackOutbound::PermissionPrompt {
                 channel_id: target.channel_id.clone(),
                 thread_ts: target.thread_ts.clone(),
                 request_id: request_id.to_owned(),
-                fallback_text: prompt,
+                fallback_text,
                 blocks,
             })
             .await;
+    }
+
+    /// Clears a prompt resolved elsewhere (or withdrawn): updates its message with `note` and
+    /// removes the buttons. A prompt still queued or in flight is dropped from the retry
+    /// queue and cleared as soon as it lands.
+    async fn close_prompt_message(&mut self, request_id: String, note: String) {
+        if let Some((channel_id, ts, prompt_text)) = self.perm_messages.remove(&request_id) {
+            let (text, blocks) = build_closed_prompt_blocks(&prompt_text, &note);
+            let _ = self
+                .slack_out_tx
+                .send(SlackOutbound::UpdateMessage {
+                    channel_id,
+                    ts,
+                    text,
+                    blocks,
+                })
+                .await;
+            return;
+        }
+        if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
+            self.resolved_permissions.clear();
+        }
+        self.resolved_permissions.insert(request_id.clone(), note);
+        let _ = self
+            .slack_out_tx
+            .send(SlackOutbound::DropPermissionPrompt { request_id })
+            .await;
+    }
+
+    async fn on_permission_decision(&mut self, request_id: String, behavior: &PermissionBehavior) {
+        let note = match self.prompts.remove(&request_id) {
+            Some(prompt) => remote_decision_note(&prompt, behavior, TextStyle::Slack),
+            None => format!("*Decision:* {}", permission_decision_label(behavior)),
+        };
+        if self.resolved_permissions.contains_key(&request_id)
+            && !self.perm_messages.contains_key(&request_id)
+        {
+            // Answered from this chat while the prompt was in flight: keep that note.
+            return;
+        }
+        self.close_prompt_message(request_id, note).await;
+    }
+
+    async fn on_permission_cancelled(&mut self, request_id: String, reason: &str) {
+        self.prompts.remove(&request_id);
+        self.close_prompt_message(request_id, withdrawn_note(reason))
+            .await;
+    }
+
+    /// Button press on a question or plan prompt.
+    async fn handle_prompt_action(
+        &mut self,
+        action: SlackBlockAction,
+        token: &str,
+        prompt_action: PromptAction,
+    ) {
+        let Some(request_id) = self.prompts.request_for_token(token) else {
+            if let Some(ts) = action.message_ts {
+                let base = action.message_text.unwrap_or_else(|| "Prompt".to_owned());
+                let (text, blocks) = build_closed_prompt_blocks(
+                    &base,
+                    "This prompt expired or was already answered.",
+                );
+                let _ = self
+                    .slack_out_tx
+                    .send(SlackOutbound::UpdateMessage {
+                        channel_id: action.channel_id,
+                        ts,
+                        text,
+                        blocks,
+                    })
+                    .await;
+            }
+            return;
+        };
+        if let Some(ts) = action.message_ts.as_ref()
+            && !self.perm_messages.contains_key(&request_id)
+            && let Some(prompt) = self.prompts.get(&request_id)
+        {
+            self.perm_messages.insert(
+                request_id.clone(),
+                (
+                    action.channel_id.clone(),
+                    ts.clone(),
+                    prompt.base_text.clone(),
+                ),
+            );
+        }
+        let Some((update, target)) = self.prompts.get_mut(&request_id).map(|p| {
+            let update = p.apply_action(prompt_action);
+            (update, p.chat.clone())
+        }) else {
+            return;
+        };
+        self.apply_prompt_update(&request_id, &target, update, false)
+            .await;
+    }
+
+    /// Sends the daemon frame for a completed prompt and refreshes its message. `from_text`
+    /// adds a short confirmation reply in `reply_target`.
+    async fn apply_prompt_update(
+        &mut self,
+        request_id: &str,
+        reply_target: &SlackTarget,
+        update: PromptUpdate,
+        from_text: bool,
+    ) {
+        let frame = match &update {
+            PromptUpdate::Answered(answers) => {
+                self.prompts
+                    .get(request_id)
+                    .map(|prompt| ClientFrame::AnswerQuestion {
+                        session_id: prompt.session_id,
+                        request_id: request_id.to_owned(),
+                        answers: answers.clone(),
+                    })
+            }
+            PromptUpdate::PlanDecision(behavior) => {
+                self.prompts
+                    .get(request_id)
+                    .map(|prompt| ClientFrame::RespondPermission {
+                        session_id: prompt.session_id,
+                        request_id: request_id.to_owned(),
+                        behavior: behavior.clone(),
+                    })
+            }
+            PromptUpdate::Progress | PromptUpdate::AwaitingFeedback => None,
+            PromptUpdate::Invalid(hint) => {
+                // Block actions have no reply surface besides the chat itself.
+                self.reply(reply_target, hint.clone()).await;
+                return;
+            }
+        };
+
+        if let Some(frame) = frame {
+            let Some(prompt) = self.prompts.remove(request_id) else {
+                return;
+            };
+            let note = prompt.outcome_note(&update, TextStyle::Slack);
+            self.note_request_target(reply_target);
+            self.send_ws(frame).await;
+            self.close_prompt_message(request_id.to_owned(), note).await;
+            self.mark_resolved_locally(request_id);
+            if from_text {
+                let text = match update {
+                    PromptUpdate::PlanDecision(PermissionBehavior::Reject { .. }) => {
+                        "Feedback sent; the agent keeps planning."
+                    }
+                    PromptUpdate::PlanDecision(_) => "Plan decision sent.",
+                    _ => "Answer sent.",
+                };
+                self.reply(reply_target, text).await;
+            }
+            return;
+        }
+
+        let Some(prompt) = self.prompts.get(request_id) else {
+            return;
+        };
+        let (text, blocks) = open_prompt_blocks(prompt);
+        let waiting = match &prompt.body {
+            PromptBody::Question { questions, answers } => {
+                let open: Vec<String> = answers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.is_none())
+                    .map(|(i, _)| (i + 1).to_string())
+                    .collect();
+                Some(format!(
+                    "Saved. Still waiting for question {} of {}.",
+                    open.join(", "),
+                    questions.len()
+                ))
+            }
+            PromptBody::Plan { .. } => None,
+        };
+        if let Some((channel_id, ts, _)) = self.perm_messages.get(request_id) {
+            let _ = self
+                .slack_out_tx
+                .send(SlackOutbound::UpdateMessage {
+                    channel_id: channel_id.clone(),
+                    ts: ts.clone(),
+                    text,
+                    blocks,
+                })
+                .await;
+        }
+        if from_text && let Some(waiting) = waiting {
+            self.reply(reply_target, waiting).await;
+        }
+    }
+
+    /// A prompt answered from this chat: a late `PermissionDecision` must not overwrite the
+    /// answer note.
+    fn mark_resolved_locally(&mut self, request_id: &str) {
+        if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
+            self.resolved_permissions.clear();
+        }
+        self.resolved_permissions
+            .entry(request_id.to_owned())
+            .or_insert_with(|| "*Answered.*".to_owned());
+    }
+
+    /// Takes a plain text message as the answer of a pending question / plan feedback in
+    /// this conversation. Returns `false` (message is chat as usual) when nothing is pending.
+    async fn try_answer_prompt(&mut self, msg: &SlackInboundMessage, text: &str) -> bool {
+        if self.prompts.len() == 0 || !is_answer_candidate(text) {
+            return false;
+        }
+        let target = SlackTarget::new(msg.channel_id.clone(), msg.reply_thread_ts());
+        // A threaded reply on the prompt message itself answers that prompt.
+        let replied = msg.thread_ts.as_deref().and_then(|thread| {
+            self.perm_messages
+                .iter()
+                .find(|(_, (c, ts, _))| *c == msg.channel_id && ts == thread)
+                .map(|(id, _)| id.clone())
+        });
+        let chat = replied
+            .as_deref()
+            .and_then(|id| self.prompts.get(id))
+            .map_or_else(|| target.clone(), |p| p.chat.clone());
+        let Some(request_id) = self.prompts.text_target(&chat, replied.as_deref()) else {
+            return false;
+        };
+        let Some(update) = self
+            .prompts
+            .get_mut(&request_id)
+            .map(|p| p.apply_text(text))
+        else {
+            return false;
+        };
+        self.apply_prompt_update(&request_id, &target, update, true)
+            .await;
+        true
     }
 
     async fn handle_block_action(&mut self, action: SlackBlockAction) {
@@ -2087,6 +2487,12 @@ impl SlackBridgeState {
             sender,
         ) {
             warn!(channel_id = %action.channel_id, "rejected Slack action from a user not in allowed_user_ids");
+            return;
+        }
+        if let Some((token, prompt_action)) = decode_prompt_action(&action.value) {
+            let token = token.to_owned();
+            self.handle_prompt_action(action, &token, prompt_action)
+                .await;
             return;
         }
         let Some(parsed) = decode_perm_value(&action.value) else {
@@ -2151,6 +2557,10 @@ impl SlackBridgeState {
                     .await;
             }
             self.handle_command(&target, cmd).await;
+            return;
+        }
+
+        if self.try_answer_prompt(&msg, cleaned).await {
             return;
         }
 
@@ -2842,7 +3252,7 @@ fn spawn_ws_supervisor(
                         protocol_version: PROTOCOL_VERSION,
                         client_name: "hespa-slack".to_owned(),
                         client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                        features: Vec::new(),
+                        features: vec![FEATURE_INTERACTIVE_PROMPTS.to_owned()],
                     };
                     if let Ok(txt) = serde_json::to_string(&hello)
                         && ws.send(Message::Text(txt.into())).await.is_err()
@@ -3450,7 +3860,8 @@ mod tests {
     #[test]
     fn permission_blocks_encode_and_decode_roundtrip() {
         let sid = Uuid::new_v4();
-        let blocks = build_permission_blocks("Allow bash?", sid, "perm:42:x");
+        let blocks =
+            build_permission_blocks("Allow bash?", sid, "perm:42:x", Some("Always allow Bash"));
         let elements = blocks[1]["elements"].as_array().expect("elements");
         assert_eq!(elements.len(), 3);
         let once_val = elements[0]["value"].as_str().expect("once value");
@@ -3920,5 +4331,229 @@ mod tests {
         assert_eq!(err.delivered, 1);
         assert!(err.error.to_string().contains("channel_not_found"));
         server.await.expect("server");
+    }
+
+    fn slack_prompt_state() -> (
+        SlackBridgeState,
+        mpsc::Receiver<ClientFrame>,
+        mpsc::Receiver<SlackOutbound>,
+        Uuid,
+    ) {
+        let (ws_out_tx, ws_out_rx) = mpsc::channel(64);
+        let (slack_out_tx, slack_out_rx) = mpsc::channel(64);
+        let mut state = SlackBridgeState::new(test_config(vec!["C123"]), ws_out_tx, slack_out_tx);
+        let sid = Uuid::new_v4();
+        state.session_origin_target.insert(
+            sid,
+            SlackTarget::new("C123", Some("1700000000.000100".to_owned())),
+        );
+        (state, ws_out_rx, slack_out_rx, sid)
+    }
+
+    fn slack_msg(text: &str, ts: &str, thread_ts: Option<&str>) -> SlackInboundMessage {
+        SlackInboundMessage {
+            channel_id: "C123".to_owned(),
+            channel_type: Some("channel".to_owned()),
+            user_id: "U1".to_owned(),
+            text: text.to_owned(),
+            ts: ts.to_owned(),
+            thread_ts: thread_ts.map(str::to_owned),
+        }
+    }
+
+    fn slack_press(value: &str, ts: &str) -> SlackBlockAction {
+        SlackBlockAction {
+            channel_id: "C123".to_owned(),
+            message_ts: Some(ts.to_owned()),
+            message_text: None,
+            user_id: "U1".to_owned(),
+            action_id: "hespa_prompt_0_0".to_owned(),
+            value: value.to_owned(),
+        }
+    }
+
+    /// Sends a prompt event and confirms its delivery; returns the fallback text and blocks.
+    async fn slack_post_prompt(
+        state: &mut SlackBridgeState,
+        out_rx: &mut mpsc::Receiver<SlackOutbound>,
+        event: SessionEvent,
+        ts: &str,
+    ) -> (String, Value) {
+        state
+            .handle_server_frame(ServerFrame::Event { event })
+            .await;
+        let Some(SlackOutbound::PermissionPrompt {
+            channel_id,
+            thread_ts,
+            request_id,
+            fallback_text,
+            blocks,
+        }) = out_rx.try_recv().ok()
+        else {
+            panic!("expected a Block Kit prompt");
+        };
+        assert_eq!(channel_id, "C123");
+        assert_eq!(thread_ts.as_deref(), Some("1700000000.000100"));
+        state
+            .handle_internal_event(SlackInternal::PermissionMessageSent {
+                request_id,
+                channel_id,
+                ts: ts.to_owned(),
+                prompt_text: fallback_text.clone(),
+            })
+            .await;
+        (fallback_text, blocks)
+    }
+
+    fn button_values(blocks: &Value) -> Vec<String> {
+        blocks
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["type"] == "actions")
+            .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
+            .filter_map(|e| e["value"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn slack_questions_buttons_and_thread_text_replies() {
+        use crate::interactive::fixtures;
+        let (mut state, mut ws_out_rx, mut out_rx, sid) = slack_prompt_state();
+        let thread = Some("1700000000.000100");
+
+        let (text, blocks) = slack_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::ask_event(sid, 1, "req-q"),
+            "1700000000.000200",
+        )
+        .await;
+        assert!(text.starts_with("*The agent has questions*"));
+        assert_eq!(blocks[0]["type"], "section");
+        assert_eq!(blocks[1]["type"], "actions");
+        let values = button_values(&blocks);
+        assert_eq!(values.len(), 2);
+        assert_eq!(blocks[1]["elements"][1]["text"]["text"], "Q1: Blue");
+        assert_ne!(
+            blocks[1]["elements"][0]["action_id"],
+            blocks[1]["elements"][1]["action_id"]
+        );
+
+        // A top-level channel message starts its own thread: not an answer.
+        assert!(
+            !state
+                .try_answer_prompt(&slack_msg("hello", "1700000000.000300", None), "hello")
+                .await
+        );
+
+        // Button, then a thread reply answering the rest.
+        state
+            .handle_block_action(slack_press(&values[1], "1700000000.000200"))
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(SlackOutbound::UpdateMessage { ref ts, ref text, ref blocks, .. })
+                if ts == "1700000000.000200" && text.contains("1. Color: Blue")
+                    && blocks.as_array().is_some_and(|b| b.len() == 1)
+        ));
+        assert!(ws_out_rx.try_recv().is_err());
+        state
+            .handle_slack_message(slack_msg("2: 2", "1700000000.000400", thread))
+            .await;
+        let Some(ClientFrame::AnswerQuestion { answers, .. }) = ws_out_rx.try_recv().ok() else {
+            panic!("expected AnswerQuestion");
+        };
+        assert_eq!(answers["Which color?"], "Blue");
+        assert_eq!(answers["Which toppings?"], "Ham");
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(SlackOutbound::UpdateMessage { ref text, ref blocks, .. })
+                if text.contains("*Answered:*") && blocks.as_array().is_some_and(|b| b.len() == 1)
+        ));
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(SlackOutbound::Message { ref text, ref thread_ts, .. })
+                if text == "Answer sent." && thread_ts.as_deref() == thread
+        ));
+        assert!(
+            !state
+                .try_answer_prompt(&slack_msg("thanks", "1700000000.000500", thread), "thanks")
+                .await
+        );
+    }
+
+    #[tokio::test]
+    async fn slack_plan_review_cancel_and_always() {
+        use crate::interactive::fixtures;
+        let (mut state, mut ws_out_rx, mut out_rx, sid) = slack_prompt_state();
+        let thread = Some("1700000000.000100");
+
+        let (_, blocks) = slack_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::plan_event(sid, 1, "req-p"),
+            "1700000000.000200",
+        )
+        .await;
+        let values = button_values(&blocks);
+        assert_eq!(values.len(), 3);
+        assert_eq!(blocks[1]["elements"][0]["style"], "primary");
+        assert_eq!(blocks[1]["elements"][2]["text"]["text"], "Keep planning");
+        state
+            .handle_block_action(slack_press(&values[2], "1700000000.000200"))
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(SlackOutbound::UpdateMessage { ref text, .. }) if text.contains("*Keep planning:*")
+        ));
+        state
+            .handle_slack_message(slack_msg("Use a feature flag", "1700000000.000300", thread))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::RespondPermission { behavior: PermissionBehavior::Reject { reason: Some(ref r) }, .. })
+                if r == "Use a feature flag"
+        ));
+        while out_rx.try_recv().is_ok() {}
+
+        let _ = slack_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::ask_event(sid, 2, "req-c"),
+            "1700000000.000600",
+        )
+        .await;
+        state
+            .handle_server_frame(ServerFrame::Event {
+                event: fixtures::cancelled_event(sid, 3, "req-c"),
+            })
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(SlackOutbound::UpdateMessage { ref ts, ref text, ref blocks, .. })
+                if ts == "1700000000.000600" && text.ends_with("Withdrawn (interrupted).")
+                    && blocks.as_array().is_some_and(|b| b.len() == 1)
+        ));
+
+        let (_, blocks) = slack_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::bash_event(sid, 4, "req-a", false),
+            "1700000000.000700",
+        )
+        .await;
+        assert_eq!(button_values(&blocks).len(), 2);
+        let (_, blocks) = slack_post_prompt(
+            &mut state,
+            &mut out_rx,
+            fixtures::bash_event(sid, 5, "req-b", true),
+            "1700000000.000800",
+        )
+        .await;
+        assert_eq!(
+            blocks[1]["elements"][1]["text"]["text"],
+            "Always allow Bash(npm test:*)"
+        );
     }
 }

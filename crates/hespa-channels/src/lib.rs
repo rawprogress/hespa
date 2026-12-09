@@ -8,6 +8,7 @@
 
 pub(crate) mod common;
 pub mod discord;
+pub(crate) mod interactive;
 pub mod outbound;
 pub mod slack;
 pub mod telegram;
