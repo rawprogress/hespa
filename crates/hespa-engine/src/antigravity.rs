@@ -1101,10 +1101,11 @@ impl EngineHandle for AntigravityHandle {
             (self.binary.clone(), cmd)
         };
 
-        let mut child = cmd.spawn().map_err(|source| EngineError::Spawn {
-            binary: spawned_binary,
-            source,
-        })?;
+        let mut child =
+            crate::util::spawn_with_busy_retry(&mut cmd).map_err(|source| EngineError::Spawn {
+                binary: spawned_binary,
+                source,
+            })?;
 
         // Close stdin immediately if container sandbox attached a pipe so `agy` never blocks on stdin.
         let _ = child.stdin.take();

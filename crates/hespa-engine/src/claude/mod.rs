@@ -229,10 +229,11 @@ impl ClaudeEngineFactory {
             (self.binary.clone(), cmd)
         };
 
-        let mut child = cmd.spawn().map_err(|source| EngineError::Spawn {
-            binary: spawned_binary,
-            source,
-        })?;
+        let mut child =
+            crate::util::spawn_with_busy_retry(&mut cmd).map_err(|source| EngineError::Spawn {
+                binary: spawned_binary,
+                source,
+            })?;
 
         let stdin = child.stdin.take().ok_or(EngineError::StdinClosed)?;
         let stdout = child
