@@ -460,7 +460,7 @@ impl SessionManager {
                 "summary": summary.trim(),
             }),
         );
-        self.on_kanban_goal_achieved(session_id, summary);
+        self.on_kanban_goal_achieved(session_id, summary).await;
         Ok(saved)
     }
 
@@ -720,7 +720,7 @@ impl SessionManager {
                 )?;
                 let prompt = format!(
                     "[Human decision on Kanban task `{}`]:\n{}\n\n\
-                     Proceed accordingly and update the task status (`kanban_complete`, `kanban_request_review`, or `kanban_block`) when finished.",
+                     Proceed accordingly and update the task status when finished (`goal_complete` or `kanban_request_review` to hand off, `kanban_block` if stuck; `kanban_complete` only for tasks without a reviewer or quality gates).",
                     updated.title, trimmed
                 );
                 self.send_message(sid, Uuid::new_v4(), prompt, InboxMode::Queue)
@@ -805,7 +805,7 @@ impl SessionManager {
         let _ = self.promote_ready_kanban(Some(&task.board));
     }
 
-    fn on_kanban_goal_achieved(&self, session_id: Uuid, summary: &str) {
+    async fn on_kanban_goal_achieved(&self, session_id: Uuid, summary: &str) {
         let Ok(Some(task)) = self.store.get_kanban_task_by_session(session_id) else {
             return;
         };
@@ -827,14 +827,27 @@ impl SessionManager {
         } else {
             KanbanStatus::Done
         };
+        // Without a reviewer the goal path goes straight to Done, so it must honor the CI
+        // completion contract exactly like `kanban_complete` does.
+        let mut blocked_reason = None;
+        if target_status == KanbanStatus::Done
+            && let Err(err) = self.verify_kanban_done_contract(task.id).await
+        {
+            let _ = self.store.add_kanban_comment(task.id, "daemon", &err);
+            blocked_reason = Some(err);
+        }
+        let (status, reason) = match blocked_reason {
+            Some(err) => (KanbanStatus::Blocked, Some(err)),
+            None => (target_status, None),
+        };
         let _ = self.set_kanban_runtime_state(
             task.id,
-            target_status,
+            status,
             task.session_id,
             task.worktree_path.as_deref(),
             &task.artifacts,
             task.retries,
-            None,
+            reason.as_deref(),
         );
     }
 
@@ -1611,7 +1624,8 @@ impl SessionManager {
                             "turns_used": saved.turns_used,
                         }),
                     );
-                    self.on_kanban_goal_achieved(session_id, "Goal achieved");
+                    self.on_kanban_goal_achieved(session_id, "Goal achieved")
+                        .await;
                     self.maybe_spawn_cross_engine_review(session_id);
                 }
             } else if goal.max_turns > 0 && goal.turns_used >= goal.max_turns {

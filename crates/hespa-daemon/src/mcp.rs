@@ -515,7 +515,7 @@ fn workflow_tool_definitions() -> Value {
         },
         {
             "name": "kanban_complete",
-            "description": "Mark a Kanban task Done with an optional summary and artifact paths.",
+            "description": "Mark a Kanban task Done with an optional summary and artifact paths. Tasks with a reviewer can only be completed by the reviewer while in review; tasks with quality gates are finished by the coder via `goal_complete`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1648,6 +1648,7 @@ async fn execute_tool(
                         .to_owned(),
                 );
             }
+            check_kanban_complete_allowed(&existing, ctx.bot_id, ctx.session_id)?;
             manager.verify_kanban_done_contract(task_id).await?;
             let mut artifacts = existing.artifacts;
             if let Some(arr) = args.get("artifacts").and_then(Value::as_array) {
@@ -2220,6 +2221,47 @@ fn check_sandboxed_child_workspace(caller_workspace: &str, requested: &str) -> R
             "sandboxed bots may only create bots in a new directory or inside their own workspace (`{caller_workspace}`)"
         ))
     }
+}
+
+/// Completion rules for MCP `kanban_complete`, so a coder can't skip its own checks:
+/// - a task with a reviewer is completed only by the reviewer, and only while in `Review`
+///   (the coder hands off with `goal_complete` / `kanban_request_review`);
+/// - a task with quality gates (goal mode or `quality_gate_cmd`) is finished by the coder
+///   through `goal_complete`, which runs the gates first.
+fn check_kanban_complete_allowed(
+    task: &hespa_proto::KanbanTask,
+    caller_bot: Uuid,
+    caller_session: Uuid,
+) -> Result<(), String> {
+    let is_reviewer =
+        task.reviewer_bot_id == Some(caller_bot) && task.session_id != Some(caller_session);
+    if task.reviewer_bot_id.is_some() {
+        if !is_reviewer {
+            return Err(
+                "This task has a reviewer: hand it off with `goal_complete` (runs the quality gates) or `kanban_request_review`. Only the reviewer can mark it Done."
+                    .to_owned(),
+            );
+        }
+        if task.status != KanbanStatus::Review {
+            return Err(format!(
+                "The reviewer can complete this task only while it is in review (current status: {:?}).",
+                task.status
+            ));
+        }
+        return Ok(());
+    }
+    let has_gates = task.goal_mode
+        || task
+            .quality_gate_cmd
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty());
+    if has_gates {
+        return Err(
+            "This task has quality gates: finish it with `goal_complete`, which runs them before the task is marked Done."
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 fn parse_mcp_job_action(raw: Option<&Value>) -> Result<JobAction, String> {
@@ -3149,23 +3191,59 @@ mod tests {
             KanbanStatus::Review
         );
 
-        let (err4, out4) = call_mcp(
+        // The coder can't self-complete a gated task: it has to go through `goal_complete`.
+        let (err_self, out_self) = call_mcp(
             app.clone(),
             token.clone(),
             103,
             "kanban_complete",
+            json!({ "task_id": tid.to_string(), "summary": "trust me" }),
+        )
+        .await;
+        assert!(
+            err_self,
+            "gated task must refuse kanban_complete: {out_self}"
+        );
+        assert!(out_self.contains("goal_complete"));
+        assert_eq!(
+            mgr.get_kanban_task_detail(tid).unwrap().0.status,
+            KanbanStatus::Review
+        );
+
+        // A plain task (no reviewer, no gates) can still be completed directly.
+        let (err_plain, out_plain) = call_mcp(
+            app.clone(),
+            token.clone(),
+            107,
+            "kanban_create",
+            json!({ "title": "Write release notes", "body": "", "bot_name": "builder" }),
+        )
+        .await;
+        assert!(!err_plain, "unexpected error: {out_plain}");
+        let plain_id = mgr
+            .list_kanban(None)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.title == "Write release notes")
+            .unwrap()
+            .id;
+        let (err4, out4) = call_mcp(
+            app.clone(),
+            token.clone(),
+            108,
+            "kanban_complete",
             json!({
-                "task_id": tid.to_string(),
+                "task_id": plain_id.to_string(),
                 "summary": "All green",
                 "artifacts": ["report.pdf"]
             }),
         )
         .await;
         assert!(!err4, "unexpected error: {out4}");
-        let (done_task, comments) = mgr.get_kanban_task_detail(tid).unwrap();
+        let (done_task, comments) = mgr.get_kanban_task_detail(plain_id).unwrap();
         assert_eq!(done_task.status, KanbanStatus::Done);
         assert_eq!(done_task.artifacts, vec!["report.pdf".to_owned()]);
-        assert!(comments.len() >= 3);
+        assert!(comments.iter().any(|c| c.body == "All green"));
 
         // 2. Goal quality gate enforcement: goal_complete MUST refuse if gate fails!
         let gate_flag = ws.join("gate.ok");
@@ -4245,5 +4323,112 @@ mod tests {
         assert_eq!(child_box.mode, SandboxMode::Podman);
         assert_eq!(child_box.image.as_deref(), Some("dev-image:1"));
         assert!(child_box.network_none);
+    }
+
+    #[test]
+    fn kanban_complete_rules_block_coder_self_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let mut task = store
+            .create_kanban_task(&crate::db::CreateKanbanSpec {
+                board: None,
+                title: "t".to_owned(),
+                body: String::new(),
+                assignee_bot_id: None,
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                parent_ids: Vec::new(),
+                goal_mode: false,
+                quality_gate_cmd: None,
+            })
+            .unwrap();
+        let coder = Uuid::new_v4();
+        let reviewer = Uuid::new_v4();
+        let coder_session = Uuid::new_v4();
+        let review_session = Uuid::new_v4();
+        task.assignee_bot_id = Some(coder);
+        task.session_id = Some(coder_session);
+
+        // Plain task: the coder may complete it.
+        assert!(check_kanban_complete_allowed(&task, coder, coder_session).is_ok());
+
+        // Gated task: only via goal_complete.
+        task.quality_gate_cmd = Some("cargo test".to_owned());
+        assert!(check_kanban_complete_allowed(&task, coder, coder_session).is_err());
+        task.quality_gate_cmd = None;
+
+        // Reviewed task: the coder never completes it; the reviewer only during Review.
+        task.reviewer_bot_id = Some(reviewer);
+        task.status = KanbanStatus::Review;
+        assert!(check_kanban_complete_allowed(&task, coder, coder_session).is_err());
+        assert!(check_kanban_complete_allowed(&task, reviewer, review_session).is_ok());
+        task.status = KanbanStatus::Running;
+        assert!(check_kanban_complete_allowed(&task, reviewer, review_session).is_err());
+
+        // Same bot as coder and reviewer: the coder's own session is still not a reviewer.
+        task.reviewer_bot_id = Some(coder);
+        task.status = KanbanStatus::Review;
+        assert!(check_kanban_complete_allowed(&task, coder, coder_session).is_err());
+        assert!(check_kanban_complete_allowed(&task, coder, review_session).is_ok());
+    }
+
+    #[tokio::test]
+    async fn goal_achieved_without_reviewer_honors_ci_contract() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        let ws = tmp.path().join("coder");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "coder".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: String::new(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let task = store
+            .create_kanban_task(&crate::db::CreateKanbanSpec {
+                board: None,
+                title: "ship it".to_owned(),
+                body: String::new(),
+                assignee_bot_id: Some(bot.id),
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                parent_ids: Vec::new(),
+                goal_mode: true,
+                quality_gate_cmd: Some("true".to_owned()),
+            })
+            .unwrap();
+        mgr.set_kanban_runtime_state(
+            task.id,
+            KanbanStatus::Running,
+            Some(main.id),
+            None,
+            &[],
+            0,
+            None,
+        )
+        .unwrap();
+        mgr.set_kanban_contract(task.id, Some("acme/app")).unwrap();
+        mgr.attach_goal_record(
+            main.id,
+            "ship it".to_owned(),
+            hespa_proto::GoalContract::default(),
+            Vec::new(),
+            vec!["true".to_owned()],
+            5,
+        )
+        .unwrap();
+
+        // Gates pass, but there is no PR/branch to satisfy the CI contract: never Done.
+        mgr.complete_goal_from_mcp(main.id, "done").await.unwrap();
+        let (after, _) = mgr.get_kanban_task_detail(task.id).unwrap();
+        assert_eq!(after.status, KanbanStatus::Blocked);
+        assert!(after.last_error.unwrap_or_default().contains("acme/app"));
     }
 }
