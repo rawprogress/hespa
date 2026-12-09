@@ -14,6 +14,10 @@ pub const ASK_USER_QUESTION_TOOL: &str = "AskUserQuestion";
 /// Claude Code tool that presents a plan for approval and leaves plan mode.
 pub const EXIT_PLAN_MODE_TOOL: &str = "ExitPlanMode";
 
+/// Permission suggestion type carrying an ACP agent's "allow always" option:
+/// `{"type": "acpPermissionOption", "optionId": "...", "name": "Always Allow"}`.
+pub const ACP_PERMISSION_OPTION: &str = "acpPermissionOption";
+
 /// How a client should present a pending `PermissionRequest`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromptKind {
@@ -252,6 +256,11 @@ pub fn describe_suggestion(suggestion: &Value) -> Option<String> {
             let names: Vec<&str> = dirs.iter().filter_map(Value::as_str).collect();
             (!names.is_empty()).then(|| format!("access to {}", names.join(", ")))
         }
+        // An ACP agent's own "allow always" option (`session/request_permission`).
+        ACP_PERMISSION_OPTION => {
+            let name = suggestion.get("name").and_then(Value::as_str)?.trim();
+            (!name.is_empty()).then(|| name.to_owned())
+        }
         _ => None,
     }
 }
@@ -273,6 +282,22 @@ mod tests {
             {"question":"Which color?","header":"Color","options":[{"label":"Red","description":"Red"},{"label":"Blue","description":"Blue"}],"multiSelect":false},
             {"question":"Which toppings?","header":"Toppings","options":[{"label":"Cheese","description":"Cheese"},{"label":"Ham","description":"Ham"},{"label":"Olives","description":"Olives"}],"multiSelect":true}
         ]})
+    }
+
+    #[test]
+    fn describes_acp_allow_always_options() {
+        let suggestion = serde_json::json!({
+            "type": ACP_PERMISSION_OPTION,
+            "optionId": "proceed_always",
+            "name": "Always Allow"
+        });
+        assert_eq!(
+            describe_suggestions(&[suggestion]).as_deref(),
+            Some("Always Allow")
+        );
+        assert!(
+            describe_suggestions(&[serde_json::json!({"type": ACP_PERMISSION_OPTION})]).is_none()
+        );
     }
 
     #[test]

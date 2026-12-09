@@ -34,6 +34,7 @@ use uuid::Uuid;
 
 fn sample_launch_config(sid: Uuid, resume: bool) -> LaunchConfig {
     LaunchConfig {
+        acp: None,
         engine: EngineKind::ClaudeCode,
         engine_session_id: sid,
         resume,
@@ -319,6 +320,7 @@ fn claude_build_args_invariants_for_new_and_resumed_sessions() {
 
     // Blank / None optional fields are cleanly omitted.
     let minimal = LaunchConfig {
+        acp: None,
         engine: EngineKind::ClaudeCode,
         engine_session_id: sid,
         resume: false,
@@ -737,6 +739,7 @@ fn codex_jsonl_fixture_parsing_and_arg_construction() {
 
     // Verify first-turn and follow-up resume args.
     let cfg = LaunchConfig {
+        acp: None,
         engine: EngineKind::Codex,
         engine_session_id: Uuid::new_v4(),
         resume: false,
@@ -832,6 +835,7 @@ fn gemini_jsonl_fixture_parsing_and_arg_construction() {
     )));
 
     let cfg = LaunchConfig {
+        acp: None,
         engine: EngineKind::Gemini,
         engine_session_id: Uuid::new_v4(),
         resume: false,
@@ -940,6 +944,7 @@ esac
     // 1. Route to Codex and verify native thread_id capture + resume on turn 2.
     let (codex_handle, mut codex_rx) = router
         .spawn(LaunchConfig {
+            acp: None,
             engine: EngineKind::Codex,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -1009,6 +1014,7 @@ esac
     // 2. Route to Gemini and verify native session_id capture + --resume on turn 2.
     let (gemini_handle, mut gemini_rx) = router
         .spawn(LaunchConfig {
+            acp: None,
             engine: EngineKind::Gemini,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -1076,6 +1082,7 @@ esac
     // 3. Route to Antigravity and verify native conversation_id capture + --resume on turn 2.
     let (agy_handle, mut agy_rx) = router
         .spawn(LaunchConfig {
+            acp: None,
             engine: EngineKind::Antigravity,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -1225,8 +1232,9 @@ fn gemini_loopback_mcp_and_claude_mcp_init_warning_conformance() {
     );
     assert_eq!(
         parsed["mcpServers"]["hespa"]["headers"]["Authorization"],
-        "Bearer tok_conformance"
+        "Bearer ${HESPA_MCP_BEARER_TOKEN}"
     );
+    assert!(!raw.contains("tok_conformance"));
 
     // Claude system/init with failed hespa MCP server must emit a loud SystemNotice.
     let init_line = r#"{"type":"system","subtype":"init","model":"claude-opus-5-5","claude_code_version":"2.1.336","permissionMode":"manual","apiKeySource":"none","tools":["Bash"],"mcp_servers":[{"name":"hespa","status":"disconnected"}],"slash_commands":[]}"#;

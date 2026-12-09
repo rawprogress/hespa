@@ -186,7 +186,8 @@ fn renders_two_step_guided_onboarding_flow() {
     let step1 = render_to_string(100, 30, &state);
     assert!(step1.contains("Onboarding"));
     assert!(step1.contains("Step 1 of 2 · Engines"));
-    assert!(step1.contains("3 ready"));
+    assert!(step1.contains("4 ready"));
+    assert!(step1.contains("ACP agent"));
     assert!(step1.contains("Claude Code"));
     assert!(step1.contains("Codex CLI"));
     assert!(!step1.contains("Gemini CLI"));
@@ -1012,6 +1013,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
     let echo_id = Uuid::new_v4();
     let echo_main_id = Uuid::new_v4();
     let echo_bot = Bot {
+        acp: None,
         id: echo_id,
         name: "echo".to_owned(),
         workspace_path: "/tmp/echo".to_owned(),

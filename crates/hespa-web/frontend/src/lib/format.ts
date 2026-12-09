@@ -1,4 +1,11 @@
-import type { ContextUsage, EngineAvailability, EngineKind, EngineModelInfo } from "./types";
+import { acpAgentLabel } from "./acp";
+import type {
+  AcpAgentConfig,
+  ContextUsage,
+  EngineAvailability,
+  EngineKind,
+  EngineModelInfo,
+} from "./types";
 
 export function uuidv4(): string {
   if (typeof window !== "undefined" && window.crypto?.randomUUID) {
@@ -99,6 +106,7 @@ export function shortEngine(engine: EngineKind | string): string {
   if (engine === "codex") return "codex";
   if (engine === "gemini") return "gemini";
   if (engine === "antigravity") return "agy";
+  if (engine === "acp") return "acp";
   return String(engine || "cli");
 }
 
@@ -107,11 +115,21 @@ export function steerOutcomeToast(steered: boolean): string {
   return steered ? "Steered active turn" : "Queued for next turn";
 }
 
+/** Engine tag for a bot: `acp:<preset or command>` for ACP bots, else `shortEngine`. */
+export function botEngineTag(bot: { engine: EngineKind; acp?: AcpAgentConfig | null }): string {
+  if (bot.engine === "acp") {
+    const agent = acpAgentLabel(bot.acp);
+    return agent ? `acp:${agent}` : "acp";
+  }
+  return shortEngine(bot.engine);
+}
+
 export function engineDisplayName(engine: EngineKind | string): string {
   if (engine === "claude_code") return "Claude Code";
   if (engine === "codex") return "Codex CLI";
   if (engine === "gemini") return "Gemini CLI";
   if (engine === "antigravity") return "Antigravity CLI";
+  if (engine === "acp") return "ACP agent";
   return String(engine || "CLI");
 }
 

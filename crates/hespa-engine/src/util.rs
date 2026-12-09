@@ -851,6 +851,7 @@ mod tests {
             sandbox_network_none: false,
             session_name: None,
             state_dir: state_dir.map(Path::to_path_buf),
+            acp: None,
             extra_mcp_servers: Default::default(),
         }
     }

@@ -20,19 +20,19 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use hespa_proto::{
-    Attachment, AuditEntry, AuthMode, Bot, BotSandboxConfig, ChannelPairingCode, Checkpoint,
-    ContextRefSuggestion, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec,
-    DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind, EventPayload, EvolutionCampaign,
-    EvolutionCandidate, EvolutionCandidateStatus, EvolutionSummary, EvolutionVariant,
-    EvolutionVariantStatus, FrictionEpisode, HookConfig, HostNode, InboxMode, Job, JobAction,
-    JobDelivery, JobKind, JobRun, JobTarget, KanbanComment, KanbanStatus, KanbanTask, KnowledgeDoc,
-    KnowledgeHit, LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats,
-    PendingPermission, PermissionMode, PlaybookCapabilities, PlaybookGuideSummary,
-    PlaybookIngestProgress, PlaybookObservationSummary, PlaybookSearchHit, PlaybookSummary,
-    PostfachItem, ProposalStatus, QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort,
-    RecalledFact, RemoteHostState, Room, RoomMessage, SandboxMode, SearchHit, Session,
-    SessionEvent, SessionGoal, SessionLoop, SlashCommandInfo, UpdateBotSpec, UpdateJobSpec,
-    UpdateStatus, UserCoreProposal, WorktreeDiffFile,
+    AcpAgentConfig, AcpPresetInfo, Attachment, AuditEntry, AuthMode, Bot, BotSandboxConfig,
+    ChannelPairingCode, Checkpoint, ContextRefSuggestion, CreateBotSpec, CreateJobSpec,
+    CreateLibraryItemSpec, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind, EventPayload,
+    EvolutionCampaign, EvolutionCandidate, EvolutionCandidateStatus, EvolutionSummary,
+    EvolutionVariant, EvolutionVariantStatus, FrictionEpisode, HookConfig, HostNode, InboxMode,
+    Job, JobAction, JobDelivery, JobKind, JobRun, JobTarget, KanbanComment, KanbanStatus,
+    KanbanTask, KnowledgeDoc, KnowledgeHit, LibraryItem, LibraryItemKind, LibraryItemMeta,
+    MemoryFact, MemoryStats, PendingPermission, PermissionMode, PlaybookCapabilities,
+    PlaybookGuideSummary, PlaybookIngestProgress, PlaybookObservationSummary, PlaybookSearchHit,
+    PlaybookSummary, PostfachItem, ProposalStatus, QuotaPolicy, QuotaStats, RateLimitStatus,
+    ReasoningEffort, RecalledFact, RemoteHostState, Room, RoomMessage, SandboxMode, SearchHit,
+    Session, SessionEvent, SessionGoal, SessionLoop, SlashCommandInfo, UpdateBotSpec,
+    UpdateJobSpec, UpdateStatus, UserCoreProposal, WorktreeDiffFile, acp_config_from_command_line,
 };
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -1119,6 +1119,7 @@ impl AppState {
         }
         vec![
             EngineAvailability {
+                acp_presets: Vec::new(),
                 engine: EngineKind::ClaudeCode,
                 available: self.claude_version.is_some(),
                 version: self.claude_version.clone(),
@@ -1126,6 +1127,7 @@ impl AppState {
                 models: Vec::new(),
             },
             EngineAvailability {
+                acp_presets: Vec::new(),
                 engine: EngineKind::Codex,
                 available: false,
                 version: None,
@@ -1133,6 +1135,7 @@ impl AppState {
                 models: Vec::new(),
             },
             EngineAvailability {
+                acp_presets: Vec::new(),
                 engine: EngineKind::Antigravity,
                 available: false,
                 version: None,
@@ -1158,6 +1161,15 @@ impl AppState {
                     || gemini_ready
                     || always_include == Some(EngineKind::Gemini)
             })
+            .collect()
+    }
+
+    /// Engines offered by onboarding: the guided first-bot flow has no ACP agent picker,
+    /// so `ACP agent` bots are created from the New Bot modal instead.
+    pub fn onboarding_engine_choices(&self) -> Vec<EngineKind> {
+        self.visible_engine_choices(None)
+            .into_iter()
+            .filter(|k| *k != EngineKind::Acp)
             .collect()
     }
 
@@ -1952,7 +1964,7 @@ impl AppState {
 
     /// Opens the 2-step Guided Onboarding flow (Step 1: Engines, Step 2: First Bot).
     pub fn open_onboarding(&mut self) {
-        let choices = self.visible_engine_choices(None);
+        let choices = self.onboarding_engine_choices();
         let default_engine_idx = self
             .engines
             .iter()
@@ -1989,6 +2001,7 @@ impl AppState {
             persona: String::new(),
             model_idx: 0,
             perm_idx: 0,
+            acp_agent: self.default_acp_agent(),
             field: 0,
         };
     }
@@ -2023,6 +2036,10 @@ impl AppState {
             .unwrap_or(0);
         let sandbox_network_none = sandbox_cfg.is_some_and(|cfg| cfg.network_none);
         let sandbox_image = sandbox_cfg.and_then(|cfg| cfg.image.clone());
+        let acp_agent = bot
+            .acp
+            .as_ref()
+            .map_or_else(|| self.default_acp_agent(), acp_agent_input);
         self.modal = Modal::EditBot {
             bot_id: bot.id,
             bot_name: bot.name,
@@ -2037,9 +2054,58 @@ impl AppState {
             sandbox_idx,
             sandbox_network_none,
             sandbox_image,
+            acp_agent,
             field: 0,
         };
         true
+    }
+
+    /// ACP presets detected by the daemon (`HelloAck.engines`), installed ones first.
+    pub fn acp_presets(&self) -> Vec<AcpPresetInfo> {
+        let mut presets: Vec<AcpPresetInfo> = self
+            .engines
+            .iter()
+            .find(|e| e.engine == EngineKind::Acp)
+            .map(|e| e.acp_presets.clone())
+            .unwrap_or_default();
+        presets.sort_by_key(|p| !p.available);
+        presets
+    }
+
+    /// First installed ACP preset (pre-selected in the bot modals), else empty.
+    fn default_acp_agent(&self) -> String {
+        self.acp_presets()
+            .into_iter()
+            .find(|p| p.available)
+            .map(|p| p.name)
+            .unwrap_or_default()
+    }
+
+    /// Cycles the ACP agent field through the detected presets (`step` = ±1).
+    pub fn cycle_acp_agent(&self, current: &str, step: isize) -> String {
+        let names: Vec<String> = self.acp_presets().into_iter().map(|p| p.name).collect();
+        if names.is_empty() {
+            return current.to_owned();
+        }
+        let len = names.len() as isize;
+        let next = match names.iter().position(|n| n == current.trim()) {
+            Some(i) => (i as isize + step).rem_euclid(len),
+            None if step < 0 => len - 1,
+            None => 0,
+        };
+        names[next as usize].clone()
+    }
+
+    /// Parses the ACP agent field: a detected preset name, or a command line.
+    pub fn parse_acp_agent(&self, input: &str) -> Option<AcpAgentConfig> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if self.acp_presets().iter().any(|p| p.name == trimmed) {
+            return Some(AcpAgentConfig::from_preset(trimmed));
+        }
+        acp_config_from_command_line(trimmed)
     }
 
     /// Opens the instant `/model` picker pre-selected on the active bot's model.
@@ -2452,7 +2518,7 @@ impl AppState {
                 if name.trim().is_empty() || workspace.trim().is_empty() {
                     return None;
                 }
-                let choices = self.visible_engine_choices(None);
+                let choices = self.onboarding_engine_choices();
                 let engine = choices
                     .get(*engine_idx)
                     .copied()
@@ -2462,6 +2528,7 @@ impl AppState {
                     .copied()
                     .unwrap_or(PermissionMode::BypassPermissions);
                 Some(CreateBotSpec {
+                    acp: None,
                     name: name.trim().to_owned(),
                     engine,
                     workspace_path: workspace.trim().to_owned(),
@@ -2479,6 +2546,7 @@ impl AppState {
                 persona,
                 model_idx,
                 perm_idx,
+                acp_agent,
                 ..
             } => {
                 if name.trim().is_empty() || workspace.trim().is_empty() {
@@ -2497,7 +2565,13 @@ impl AppState {
                     .get(*perm_idx)
                     .copied()
                     .unwrap_or(PermissionMode::BypassPermissions);
+                let acp = if engine == EngineKind::Acp {
+                    Some(self.parse_acp_agent(acp_agent)?)
+                } else {
+                    None
+                };
                 Some(CreateBotSpec {
+                    acp,
                     name: name.trim().to_owned(),
                     engine,
                     workspace_path: workspace.trim().to_owned(),
@@ -2523,12 +2597,28 @@ impl AppState {
             original_model,
             effort_idx,
             perm_idx,
+            acp_agent,
             ..
         } = &self.modal
         {
             let choices = self.visible_engine_choices(Some(*original_engine));
             let engine = choices.get(*engine_idx).copied();
             let selected_engine = engine.unwrap_or(*original_engine);
+            let acp = if selected_engine == EngineKind::Acp {
+                let mut cfg = self.parse_acp_agent(acp_agent)?;
+                // The modal edits the agent only: keep env vars set via CLI / Web.
+                if let Some(prev) = self
+                    .bots
+                    .iter()
+                    .find(|b| b.id == *bot_id)
+                    .and_then(|b| b.acp.as_ref())
+                {
+                    cfg.env.clone_from(&prev.env);
+                }
+                Some(cfg)
+            } else {
+                None
+            };
             let model = if *model_touched {
                 Some(
                     self.models_for_edit_bot(
@@ -2547,6 +2637,7 @@ impl AppState {
             return Some((
                 *bot_id,
                 UpdateBotSpec {
+                    acp,
                     engine,
                     persona: Some(persona.trim().to_owned()),
                     model,
@@ -2580,6 +2671,14 @@ impl AppState {
             });
         }
         None
+    }
+}
+
+/// Text shown in the ACP agent field for a saved config.
+fn acp_agent_input(cfg: &AcpAgentConfig) -> String {
+    match cfg.preset_name() {
+        Some(preset) if cfg.command.trim().is_empty() => preset.to_owned(),
+        _ => cfg.command_line(),
     }
 }
 

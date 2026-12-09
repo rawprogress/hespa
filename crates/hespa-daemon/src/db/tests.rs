@@ -141,6 +141,7 @@ fn bot_events_fts_and_idempotent_inbox() {
     let ws = tmp.path().join("bot-a");
     let (bot, main) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "coder".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -285,6 +286,7 @@ fn update_bot_respects_hand_edited_claude_md() {
     let ws = tmp.path().join("bot-edit");
     let (bot, _) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "editor".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -301,6 +303,7 @@ fn update_bot_respects_hand_edited_claude_md() {
         .update_bot(
             bot.id,
             &UpdateBotSpec {
+                acp: None,
                 engine: Some(EngineKind::Codex),
                 persona: Some("Updated persona".to_owned()),
                 model: Some(None),
@@ -347,6 +350,7 @@ fn create_and_update_bot_seeds_agents_md_for_antigravity_and_codex() {
     let ws_agy = tmp.path().join("bot-agy");
     let (agy_bot, _) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "agy-helper".to_owned(),
             engine: EngineKind::Antigravity,
             workspace_path: ws_agy.to_string_lossy().into_owned(),
@@ -400,6 +404,7 @@ fn create_and_update_bot_seeds_agents_md_for_antigravity_and_codex() {
     let ws_codex = tmp.path().join("bot-codex");
     store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "codex-helper".to_owned(),
             engine: EngineKind::Codex,
             workspace_path: ws_codex.to_string_lossy().into_owned(),
@@ -422,6 +427,7 @@ fn create_and_update_bot_seeds_agents_md_for_antigravity_and_codex() {
     let ws_gemini = tmp.path().join("bot-gemini");
     store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "gemini-helper".to_owned(),
             engine: EngineKind::Gemini,
             workspace_path: ws_gemini.to_string_lossy().into_owned(),
@@ -440,6 +446,7 @@ fn create_and_update_bot_seeds_agents_md_for_antigravity_and_codex() {
     let ws_switch = tmp.path().join("bot-switch");
     let (switch_bot, _) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "switcher".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws_switch.to_string_lossy().into_owned(),
@@ -493,6 +500,7 @@ fn user_core_proposal_approval_and_4kb_budget_rejection() {
     let ws = tmp.path().join("bot-core");
     let (bot, main) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "archivist".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -553,6 +561,7 @@ fn jobs_postfach_library_and_hosts_crud() {
     let ws = tmp.path().join("bot-ops");
     let (bot, main) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "ops".to_owned(),
             engine: EngineKind::Gemini,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -568,6 +577,7 @@ fn jobs_postfach_library_and_hosts_crud() {
     let agy_ws = tmp.path().join("bot-agy");
     let (agy_bot, _) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "agy-ops".to_owned(),
             engine: EngineKind::Antigravity,
             workspace_path: agy_ws.to_string_lossy().into_owned(),
@@ -831,6 +841,7 @@ fn fork_session_worktree_attachments_and_quota_stats() {
     let ws = tmp.path().join("bot-v3");
     let (bot, main) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "v3bot".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -1661,6 +1672,7 @@ fn kanban_branch_lookup_requires_exact_worktree_leaf_and_supports_pr_url() {
     let ws = tmp.path().join("repo");
     let (bot, main) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "branch-bot".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -1751,6 +1763,7 @@ fn v9_schema_online_backup_sandbox_auth_pairing_scratch_contracts_and_curation()
     let ws = tmp.path().join("bot-v9");
     let (bot, _) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "sandboxed".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -1943,6 +1956,7 @@ fn v11_migration_is_idempotent_and_supports_job_updates_and_run_pruning() {
     let ws = tmp.path().join("ws-v11");
     let (bot, _) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "routine-bot".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -2104,6 +2118,7 @@ fn recover_interrupted_on_boot_fails_running_inbox_and_blocks_orphaned_kanban() 
     let ws = tmp.path().join("crash-bot");
     let (bot, main) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "crashbot".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -2246,6 +2261,7 @@ fn session_lifecycle_rename_pin_archive_delete_and_smart_sorting() {
     let ws = tmp.path().join("organizer");
     let (bot, main) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "organizer".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -2322,6 +2338,7 @@ fn unknown_sandbox_mode_fails_closed_instead_of_degrading_to_off() {
     let ws = tmp.path().join("boxed");
     let (bot, _main) = store
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "boxed".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: ws.to_string_lossy().into_owned(),
@@ -2357,6 +2374,7 @@ fn inbox_attended_flag_is_durable_and_defaults_to_unattended() {
     let store = Store::open(tmp.path()).unwrap();
     let (_, main) = store
         .create_bot(&hespa_proto::CreateBotSpec {
+            acp: None,
             name: "attend".to_owned(),
             engine: hespa_proto::EngineKind::ClaudeCode,
             workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
@@ -2399,4 +2417,76 @@ fn inbox_attended_flag_is_durable_and_defaults_to_unattended() {
     let second = store.claim_next_inbox(main.id).unwrap().unwrap();
     assert_eq!(second.delivery_id, job);
     assert!(!store.is_inbox_attended(second.id).unwrap());
+}
+
+#[test]
+fn acp_bot_config_persists_validates_and_updates() {
+    use hespa_proto::AcpAgentConfig;
+
+    assert_eq!(persona_filename(EngineKind::Acp), "AGENTS.md");
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let spec = |name: &str, acp: Option<AcpAgentConfig>| CreateBotSpec {
+        acp,
+        name: name.to_owned(),
+        engine: EngineKind::Acp,
+        workspace_path: tmp.path().join(name).to_string_lossy().into_owned(),
+        persona: String::new(),
+        model: None,
+        effort: ReasoningEffort::Default,
+        auth_mode: AuthMode::Subscription,
+        permissions: PermissionMode::Manual,
+    };
+
+    // An ACP bot without an agent is rejected up front.
+    let err = store.create_bot(&spec("no-agent", None)).unwrap_err();
+    assert!(matches!(err, DbError::InvalidInput(_)), "{err}");
+
+    let mut cfg = AcpAgentConfig::from_preset("opencode");
+    cfg.env
+        .insert("OPENCODE_LOG".to_owned(), "debug".to_owned());
+    let (bot, _) = store
+        .create_bot(&spec("acp-bot", Some(cfg.clone())))
+        .unwrap();
+    assert_eq!(bot.acp.as_ref(), Some(&cfg));
+    assert!(tmp.path().join("acp-bot").join("AGENTS.md").exists());
+
+    // Round-trips through SQLite (fresh read, also after reopening the store).
+    assert_eq!(store.get_bot(bot.id).unwrap().acp, Some(cfg));
+    drop(store);
+    let store = Store::open(tmp.path()).unwrap();
+    let custom = AcpAgentConfig::from_command("my-agent", vec!["--acp".to_owned()]);
+    let updated = store
+        .update_bot(
+            bot.id,
+            &UpdateBotSpec {
+                acp: Some(custom.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.acp.as_ref(), Some(&custom));
+    assert_eq!(store.get_bot(bot.id).unwrap().acp, Some(custom));
+
+    // Clearing the agent of an ACP bot is refused; non-ACP bots ignore the column.
+    let err = store
+        .update_bot(
+            bot.id,
+            &UpdateBotSpec {
+                acp: Some(AcpAgentConfig::default()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(err, DbError::InvalidInput(_)), "{err}");
+    let switched = store
+        .update_bot(
+            bot.id,
+            &UpdateBotSpec {
+                engine: Some(EngineKind::Codex),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(switched.engine, EngineKind::Codex);
 }

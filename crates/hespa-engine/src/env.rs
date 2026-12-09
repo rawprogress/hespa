@@ -130,6 +130,9 @@ pub const fn engine_prefixes(engine: EngineKind) -> &'static [&'static str] {
         ],
         EngineKind::Codex => &["OPENAI_", "CODEX_", "AZURE_OPENAI_"],
         EngineKind::Gemini | EngineKind::Antigravity => &["GEMINI_", "GOOGLE_"],
+        // Generic ACP agents get only the base allowlist; presets add their own
+        // prefixes via [`inherit_prefixes`].
+        EngineKind::Acp => &[],
     }
 }
 
@@ -215,6 +218,28 @@ pub fn apply_filtered_env(cmd: &mut Command, profile: EnvProfile) {
     }
 }
 
+/// Additionally inherits daemon variables starting with one of `prefixes` (never
+/// `HESPA_*`). Used for ACP agent presets that read their own provider variables.
+pub fn inherit_prefixes(cmd: &mut Command, prefixes: &[&str]) {
+    for (key, value) in inherited_with_prefixes(std::env::vars_os(), prefixes) {
+        cmd.env(&key, &value);
+    }
+}
+
+/// `vars` filtered to the names starting with one of `prefixes` (never `HESPA_*`).
+pub fn inherited_with_prefixes<I>(vars: I, prefixes: &[&str]) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    vars.into_iter()
+        .filter(|(key, _)| {
+            key.to_str().is_some_and(|k| {
+                !k.starts_with(DENIED_PREFIX) && prefixes.iter().any(|p| k.starts_with(p))
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +283,35 @@ mod tests {
             ("DOCKER_HOST", "unix:///run/docker.sock"),
             ("MY_TOOL_SETTING", "x"),
         ])
+    }
+
+    #[test]
+    fn acp_agents_get_base_env_plus_their_preset_prefixes_only() {
+        let filtered = filter_env(sample_host_env(), EnvProfile::Engine(EngineKind::Acp), &[]);
+        let kept = names(&filtered);
+        assert!(kept.contains(&"PATH".to_owned()));
+        for secret in [
+            "HESPA_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "GEMINI_API_KEY",
+            "GH_TOKEN",
+        ] {
+            assert!(!kept.contains(&secret.to_owned()), "{secret} leaked");
+        }
+        let extra = inherited_with_prefixes(
+            sample_host_env()
+                .into_iter()
+                .chain(vars(&[("HESPA_GEMINI", "x")])),
+            &["GEMINI_", "GOOGLE_", "HESPA_"],
+        );
+        assert_eq!(
+            names(&extra),
+            vec![
+                "GEMINI_API_KEY".to_owned(),
+                "GOOGLE_CLOUD_PROJECT".to_owned()
+            ]
+        );
     }
 
     #[test]

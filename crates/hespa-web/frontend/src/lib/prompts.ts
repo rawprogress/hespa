@@ -118,6 +118,11 @@ export function describeSuggestion(suggestion: unknown): string | null {
       if (mode === "bypassPermissions") return "bypass permissions";
       return `mode ${mode}`;
     }
+    case "acpPermissionOption": {
+      // An ACP agent's own "allow always" option (`session/request_permission`).
+      const name = asString(s.name)?.trim();
+      return name ? name : null;
+    }
     case "addDirectories": {
       if (!Array.isArray(s.directories)) return null;
       const names = s.directories.filter((d): d is string => typeof d === "string");

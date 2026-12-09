@@ -3022,13 +3022,16 @@ async fn switching_engine_in_new_bot_and_edit_bot_resets_model_idx_to_default() 
         } if model_idx == custom_choices_len - 1
     ));
 
-    // Cycle engine from ClaudeCode (0) -> Left wraps to Antigravity (2), resetting model_idx to 0
-    handle_key(
-        KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
-        &mut state,
-        Some(&tx),
-    )
-    .await;
+    // Cycle engine from ClaudeCode (0) -> Left wraps to ACP agent (3) -> Antigravity (2),
+    // resetting model_idx to 0
+    for _ in 0..2 {
+        handle_key(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
     assert!(matches!(
         state.modal,
         Modal::EditBot {
@@ -5148,5 +5151,99 @@ async fn composer_newline_chords_do_not_submit_and_backslash_enter_inserts_newli
     assert!(matches!(
         rx.try_recv(),
         Ok(ClientFrame::SendMessage { ref text, .. }) if text == "path C:\\dir and more"
+    ));
+}
+
+#[tokio::test]
+async fn acp_agent_field_cycles_presets_accepts_commands_and_requires_an_agent() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel(16);
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    // New Bot: switch the engine to `ACP agent` (last choice); the agent field appears
+    // pre-filled with the first installed preset.
+    state.open_create_bot_modal();
+    if let Modal::CreateBot { name, field, .. } = &mut state.modal {
+        name.push_str("coder2");
+        *field = 2;
+    }
+    handle_key(key(KeyCode::Left), &mut state, Some(&tx)).await;
+    let acp_idx = state
+        .visible_engine_choices(None)
+        .iter()
+        .position(|k| *k == EngineKind::Acp)
+        .expect("acp engine choice");
+    if let Modal::CreateBot { engine_idx, .. } = &mut state.modal {
+        *engine_idx = acp_idx;
+    }
+    assert!(matches!(
+        &state.modal,
+        Modal::CreateBot { acp_agent, .. } if acp_agent == "agy"
+    ));
+    let popup = draw_frame(100, 34, &state);
+    assert!(popup.contains("ACP agent"));
+    assert!(popup.contains("preset · agy acp"));
+
+    // Tab to the agent field (6) and cycle presets with ←/→.
+    for _ in 0..4 {
+        handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    }
+    assert!(matches!(state.modal, Modal::CreateBot { field: 6, .. }));
+    handle_key(key(KeyCode::Right), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        &state.modal,
+        Modal::CreateBot { acp_agent, .. } if acp_agent == "opencode"
+    ));
+
+    // Clearing the field blocks submit with a hint; a typed command line is accepted.
+    if let Modal::CreateBot { acp_agent, .. } = &mut state.modal {
+        acp_agent.clear();
+    }
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert!(matches!(state.modal, Modal::CreateBot { .. }));
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("ACP agent required"))
+    );
+    for c in "my-agent --acp".chars() {
+        handle_key(key(KeyCode::Char(c)), &mut state, Some(&tx)).await;
+    }
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::CreateBot { spec }) => {
+            assert_eq!(spec.engine, EngineKind::Acp);
+            let acp = spec.acp.expect("acp config");
+            assert_eq!(acp.command, "my-agent");
+            assert_eq!(acp.args, ["--acp"]);
+            assert!(acp.preset.is_none());
+        }
+        other => panic!("expected CreateBot, got {other:?}"),
+    }
+
+    // Edit Bot on the demo ACP bot shows its preset and saves it unchanged.
+    let coder_idx = state
+        .bots
+        .iter()
+        .position(|b| b.engine == EngineKind::Acp)
+        .expect("demo acp bot");
+    state.selected_bot_idx = coder_idx;
+    state.selected_session_id = state
+        .sessions_by_bot
+        .get(&state.bots[coder_idx].id)
+        .and_then(|s| s.first())
+        .map(|s| s.id);
+    assert!(state.open_edit_bot_modal());
+    assert!(matches!(
+        &state.modal,
+        Modal::EditBot { acp_agent, .. } if acp_agent == "opencode"
+    ));
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. })
+            if spec.acp.as_ref().and_then(|a| a.preset.as_deref()) == Some("opencode")
     ));
 }

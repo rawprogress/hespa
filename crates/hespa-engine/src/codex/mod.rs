@@ -1029,6 +1029,7 @@ mod tests {
 
     fn sample_codex_config(permissions: PermissionMode) -> LaunchConfig {
         LaunchConfig {
+            acp: None,
             engine: EngineKind::Codex,
             engine_session_id: Uuid::new_v4(),
             resume: false,

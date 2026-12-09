@@ -69,6 +69,7 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
 - **Faithful engine rendering**: Claude Code and Codex sessions show subagents nested under their `Agent` cards, the engine checklist (Claude Code `TodoWrite` / `TaskCreate` / `TaskUpdate`, Codex `todo_list`) as one task list that updates in place, and images returned by tools (MCP screenshots, `Read` of a PNG) as inline thumbnails (Web PWA), `[image: name WxH] open` rows plus `/image` (TUI), links in `hespa send` and exports, and photo/file uploads in Telegram, Discord and Slack replies. Tool images are stored under `<data_dir>/tool-images/<session_id>/` (PNG, JPEG, GIF or WebP, at most 10 MiB each), included in `hespa backup` / `hespa restore`, and removed with their session. Claude Code sessions are labeled with the thread title (`--name`), so they are recognizable in `claude --resume`; a notice is shown once when the running Claude Code version is outside the pinned or tested set.
 - **Telegram, Discord & Slack Socket Mode Bridges**: Strict fail-closed allowlists with **8-char DM pairing codes** (approve via `hespa pairing approve <channel> <CODE>`, the TUI or the Web PWA; the daemon saves approvals to the `config.toml` allowlist), interactive permission buttons on **all three** platforms (Telegram inline keyboards, Discord ActionRow buttons, Slack Block Kit `block_actions` with automatic `chat.update` button clearing), Claude question cards (option buttons or reply with text) and plan reviews (approve / keep planning with feedback), **durable disk-backed outbound retry queues** (`outbound-<channel>.jsonl`; 24 h backoff with jitter, chunk-level resume, dead letters surfaced in the Inbox), burst **`collect_debounce_ms` coalescing**, HTTP 429 `retry_after` retries, missed-reply delivery on reconnect replay, `/stop` / `/cancel` turn interrupts, code-fence-safe chunking, and Inbox push notifications.
 - **Fail-Closed Per-Bot Container Sandbox (`docker` / `podman`)**: Wrap any bot's engine CLI subprocess (`claude`, `codex`, `gemini`, `agy`) in a hardened ephemeral container (`--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 256`, `--memory 4g`, workspace bind-mount, optional `--network none`). Fails closed if the container runtime is unavailable—never silently falls back to host execution.
+- **ACP agents as engines (`--engine acp`)**: Any [Agent Client Protocol](https://agentclientprotocol.com) agent can run a bot, e.g. Gemini CLI (`gemini --acp`), Antigravity CLI (`agy acp`), opencode (`opencode acp`) or Goose (`goose acp`). Built-in presets are detected on `PATH` and listed in `hespa doctor`, the TUI and the Web PWA bot editors; any other agent works with a custom command line. Hespa keeps one warm agent process per session over stdio JSON-RPC and maps the agent's `session/update` stream (text, thoughts, tool calls with diffs and locations, plans, slash commands, modes, usage) onto Hespa events. Permission requests go through the regular Hespa flow (allow once / always / reject; `bypassPermissions` answers them automatically, `manual` asks). The Hespa MCP server and the bot's library MCP servers are passed in `session/new`, sessions resume with `session/resume` or `session/load` when the agent supports it, and `/model` / `/mode` switch live via `session/set_model` / `session/set_mode` (or the matching config options). File reads and writes requested by the agent are limited to the workspace; the terminal capability is not offered, so the agent's own shell tools (and the container sandbox) apply.
 - **OpenAI-Compatible HTTP API (`/v1/*`) & Editor ACP (`hespa acp`)**:
   - `GET /v1/models`, `POST /v1/chat/completions` (JSON + SSE streaming), and `POST /v1/runs` (durable `Idempotency-Key` deduplication), guarded by daemon Bearer auth + `Origin` validation and backed directly by untouched CLI bots.
   - `hespa acp [--bot <name>]`: stdio JSON-RPC 2.0 Agent Client Protocol adapter streaming `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, and `session/request_permission` handoffs to Zed, JetBrains, and Neovim.
@@ -129,6 +130,7 @@ Every spawned session receives an ephemeral `0o600` MCP configuration pointing a
   - **Codex CLI**: `npm install -g @openai/codex`
   - **Gemini CLI**: `npm install -g @google/gemini-cli`
   - **Antigravity CLI** (optional): `agy` on `PATH` (auto-detected; override with `agy_bin` / `HESPA_AGY_BIN` / `--agy-bin`)
+  - **Any ACP agent** (optional): e.g. `opencode` or `goose` on `PATH`, or any command that speaks the Agent Client Protocol over stdio
 - For building from source: **Rust 1.89+** (Edition 2024)
 
 ### Install
@@ -274,6 +276,7 @@ check = true     # set to false to never contact GitHub for updates
 # daemon environment variables (see SECURITY.md). Add more names here; HESPA_* never pass.
 # [engine]
 # env_passthrough = ["GH_TOKEN", "KUBECONFIG"]
+# native_acp = true               # run `gemini` / `agy` bots over ACP when the installed CLI supports it
 
 # Codex transport: "app-server" (default: one warm `codex app-server` per session with
 # steering, approval prompts, questions, resume and fork) or "exec" (`codex exec --json`
@@ -281,6 +284,20 @@ check = true     # set to false to never contact GitHub for updates
 # [engine.codex]
 # transport = "app-server"
 ```
+
+### ACP Agents and Gemini / Antigravity Routing
+
+| Preset | Command | Detected via |
+| :--- | :--- | :--- |
+| `gemini` | `gemini --acp` (`--experimental-acp` on older releases) | `gemini_bin` / `PATH`, flag read from `gemini --help` |
+| `agy` | `agy acp` | `agy_bin` / `PATH` |
+| `opencode` | `opencode acp` | `PATH` |
+| `goose` | `goose acp` | `PATH` |
+
+- `hespa bot create <name> --acp-preset <preset>` or `--acp-command "<cmd> <args>"` (repeatable `--acp-env KEY=VALUE`); `--engine acp` without an agent lists the detected presets. Bots created by other bots (MCP `bot_create`) may only use presets.
+- Agent login stays with the agent: log in once by running it interactively (e.g. `gemini`, `agy`, `opencode auth login`). With `--api-key-env`, the key is passed in the agent's own variable (`GEMINI_API_KEY` for `gemini` / `agy`), and agents that offer an API-key auth method are authenticated with it.
+- **Gemini and Antigravity bots** keep their engine kind, but run over ACP when the installed CLI supports it (`[engine] native_acp = true`, the default). Over ACP they get the same warm process, live `/model` and `/mode`, permission prompts and session resume as other ACP agents, and MCP servers are passed per session instead of through workspace files. Set `native_acp = false`, or use a CLI without ACP, to keep the headless `--output-format stream-json` adapters.
+- The headless Gemini adapter no longer writes the per-session MCP token into `<workspace>/.gemini/settings.json`: the `hespa` entry references `${HESPA_MCP_BEARER_TOKEN}`, which Gemini CLI expands from the environment of each `gemini` process. The file is the same for all sessions and contains no secret.
 
 ### Repository Manifest (`.hespa.toml`)
 
@@ -320,6 +337,9 @@ hespa bot list --json
 hespa bot create coder --engine claude --model sonnet --effort high --persona "Systems Rust engineer"
 hespa bot create reviewer --engine codex --permissions accept-edits
 hespa bot create scout --engine agy --permissions accept-edits
+hespa bot create pair --acp-preset opencode --permissions manual      # ACP agent preset (implies --engine acp)
+hespa bot create custom --acp-command "my-agent --acp" --acp-env MY_AGENT_LOG=warn
+hespa bot update pair --acp-preset goose
 hespa bot create local --api-key-env LOCAL_API_KEY --base-url http://127.0.0.1:11434/v1
 hespa bot update coder --model opus --effort xhigh --permissions manual
 hespa bot sandbox coder docker --image hespa-sandbox:latest --network-none

@@ -149,6 +149,7 @@ fn config(state_dir: &Path, mode: PermissionMode) -> LaunchConfig {
         sandbox_network_none: false,
         session_name: None,
         state_dir: Some(state_dir.to_path_buf()),
+        acp: None,
         extra_mcp_servers: [(
             "github".to_owned(),
             json!({ "command": "npx", "args": ["github-mcp"], "env": { "GITHUB_TOKEN": "gh" } }),

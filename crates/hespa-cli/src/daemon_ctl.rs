@@ -158,7 +158,8 @@ pub async fn run_daemon(
     let multi_factory = Arc::new(
         MultiEngineFactory::from_binaries(claude_bin, pin_claude, &cfg.codex_bin, &cfg.gemini_bin)
             .with_codex_transport(cfg.engine.codex.transport)
-            .with_agy_bin(cfg.agy_bin.clone()),
+            .with_agy_bin(cfg.agy_bin.clone())
+            .with_native_acp(cfg.engine.native_acp),
     );
     let engines = multi_factory.detect_all_engines().await;
     let claude_version = engines
@@ -582,6 +583,7 @@ fn engine_install_hint(engine: EngineKind) -> &'static str {
         EngineKind::Codex => "npm install -g @openai/codex",
         EngineKind::Gemini => "npm install -g @google/gemini-cli",
         EngineKind::Antigravity => "install Google Antigravity CLI (`agy` on PATH)",
+        EngineKind::Acp => "install an ACP agent on PATH (gemini, agy, opencode, goose)",
     }
 }
 
@@ -628,6 +630,23 @@ fn format_doctor_engine_detail(e: &hespa_proto::EngineAvailability) -> String {
     }
 }
 
+fn format_doctor_acp_preset(p: &hespa_proto::AcpPresetInfo) -> String {
+    let detail = if p.available {
+        let cmd = std::iter::once(p.command.as_str())
+            .chain(p.args.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        match p.version.as_deref() {
+            Some(v) => format!("{v} (`{cmd}`)"),
+            None => format!("`{cmd}`"),
+        }
+    } else {
+        format!("`{}` not on PATH", p.command)
+    };
+    let state = if p.available { "ready" } else { "missing" };
+    format!("    acp:{:<11} {state:<8} {detail}", p.name)
+}
+
 /// Runs environment, engine CLI, Tailscale, daemon, and OS service diagnostics (`hespa doctor`).
 pub async fn run_doctor(
     data_dir: &Path,
@@ -642,7 +661,8 @@ pub async fn run_doctor(
         &cfg.codex_bin,
         &cfg.gemini_bin,
     )
-    .with_agy_bin(cfg.agy_bin.clone());
+    .with_agy_bin(cfg.agy_bin.clone())
+    .with_native_acp(cfg.engine.native_acp);
     let engines = multi.detect_all_engines().await;
     let visible_engines: Vec<_> = engines
         .iter()
@@ -696,6 +716,7 @@ pub async fn run_doctor(
                     "install_hint": (!e.available).then(|| engine_install_hint(e.engine)),
                     "transport": (e.engine == EngineKind::Codex)
                         .then(|| cfg.engine.codex.transport.as_str()),
+                    "acp_presets": e.acp_presets,
                 })
             })
             .collect();
@@ -773,6 +794,9 @@ pub async fn run_doctor(
                 state,
                 engine_install_hint(e.engine)
             );
+        }
+        for p in &e.acp_presets {
+            println!("{}", format_doctor_acp_preset(p));
         }
     }
 
@@ -922,6 +946,7 @@ mod tests {
     #[test]
     fn doctor_engine_detail_includes_discovered_model_count() {
         let agy = hespa_proto::EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::Antigravity,
             available: true,
             version: Some("1.5.25".to_owned()),
@@ -940,6 +965,7 @@ mod tests {
         assert_eq!(format_doctor_engine_detail(&agy), "1.5.25 (2 models)");
 
         let single = hespa_proto::EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::Gemini,
             available: true,
             version: Some("0.9.1".to_owned()),
@@ -952,6 +978,7 @@ mod tests {
         assert_eq!(format_doctor_engine_detail(&single), "0.9.1 (1 model)");
 
         let none = hespa_proto::EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::Codex,
             available: true,
             version: Some("0.41.0".to_owned()),

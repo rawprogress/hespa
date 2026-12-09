@@ -328,6 +328,7 @@ pub(crate) mod tests {
         let ws = tmp.join("ws");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "gatekeeper".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),

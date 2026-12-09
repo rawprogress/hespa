@@ -288,7 +288,11 @@ fn core_tool_definitions() -> Value {
                     "workspace_path": { "type": "string", "description": "Absolute directory path for the bot workspace" },
                     "engine": {
                         "type": "string",
-                        "description": "Optional CLI engine backend: `claude_code` (default), `codex`, `gemini`, or `antigravity` (`agy`)"
+                        "description": "Optional CLI engine backend: `claude_code` (default), `codex`, `gemini`, `antigravity` (`agy`), or `acp` (needs `acp_preset`)"
+                    },
+                    "acp_preset": {
+                        "type": "string",
+                        "description": "ACP agent preset for engine `acp`: `gemini`, `agy`, `opencode`, or `goose`"
                     },
                     "persona": { "type": "string", "description": "Optional role/persona written to CLAUDE.md if absent" }
                 },
@@ -977,6 +981,16 @@ async fn execute_tool(
                 .and_then(Value::as_str)
                 .map(EngineKind::parse_str)
                 .unwrap_or(EngineKind::ClaudeCode);
+            // Bots may only pick a built-in ACP preset, never an arbitrary command line.
+            let acp = args
+                .get("acp_preset")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(hespa_proto::AcpAgentConfig::from_preset);
+            if engine == EngineKind::Acp && acp.is_none() {
+                return Err("engine `acp` requires `acp_preset`".to_owned());
+            }
             let caller = manager.get_bot(ctx.bot_id).map_err(|e| e.to_string())?;
             let permissions = caller.permissions;
             // Fail closed: a sandboxed bot must never be able to mint an unsandboxed one.
@@ -991,6 +1005,7 @@ async fn execute_tool(
             }
             let (bot, main) = manager
                 .create_bot(&CreateBotSpec {
+                    acp: acp.filter(|_| engine == EngineKind::Acp),
                     name: name.to_owned(),
                     engine,
                     workspace_path: workspace_path.to_owned(),
@@ -2401,6 +2416,7 @@ mod tests {
         let ws = tmp.path().join("bot1");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "alpha".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -2499,6 +2515,7 @@ mod tests {
         let ws = tmp.path().join("bot-mcp");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "planner".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -2724,6 +2741,7 @@ mod tests {
 
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "builder".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -2863,6 +2881,7 @@ mod tests {
         let peer_ws = peer_tmp.path().join("remote-bot");
         let (_peer_bot, peer_main) = peer_mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "gpu-worker".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: peer_ws.to_string_lossy().into_owned(),
@@ -2891,6 +2910,7 @@ mod tests {
         let local_ws = local_tmp.path().join("local-bot");
         let (local_bot, local_main) = local_mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "coordinator".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: local_ws.to_string_lossy().into_owned(),
@@ -2958,6 +2978,7 @@ mod tests {
         let ws = tmp.path().join("mem-bot");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "mnemo".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -3148,6 +3169,7 @@ mod tests {
         let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "card".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: tmp.path().join("card").to_string_lossy().into_owned(),
@@ -3252,6 +3274,7 @@ mod tests {
         let ws = tmp.path().join("kanban-bot");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "builder".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -3470,6 +3493,7 @@ mod tests {
         let ws_b = tmp.path().join("bot-b");
         let (bot_a, main_a) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "manual-a".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws_a.to_string_lossy().into_owned(),
@@ -3482,6 +3506,7 @@ mod tests {
             .unwrap();
         let (bot_b, main_b) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "other-b".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws_b.to_string_lossy().into_owned(),
@@ -3852,6 +3877,7 @@ mod tests {
         let ws = tmp.path().join("coord");
         let (coord, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "coord".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -3921,6 +3947,7 @@ mod tests {
         let ws = tmp.path().join("bot-mcp-routine");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "routine-mcp".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -3996,6 +4023,7 @@ mod tests {
         let ws = tmp.path().join("bot-auto");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "auto-bot".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -4201,6 +4229,7 @@ mod tests {
         let ws = tmp.path().join("taint-bot");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "taint".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -4373,6 +4402,7 @@ mod tests {
         let ws = tmp.path().join("boxed-parent");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "boxed-parent".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -4542,6 +4572,7 @@ mod tests {
         let ws = tmp.path().join("coder");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "coder".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -4602,6 +4633,7 @@ mod tests {
         let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
         let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
         let mk = |name: &str| CreateBotSpec {
+            acp: None,
             name: name.to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: tmp.path().join(name).to_string_lossy().into_owned(),

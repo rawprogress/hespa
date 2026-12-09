@@ -1000,6 +1000,7 @@ mod tests {
     fn export_renders_markdown_json_and_html_with_redaction() {
         let now = Utc::now();
         let bot = Bot {
+            acp: None,
             id: Uuid::new_v4(),
             name: "coder".to_owned(),
             engine: EngineKind::ClaudeCode,
@@ -1063,6 +1064,7 @@ mod tests {
     fn sample_bot_and_session() -> (Bot, Session) {
         let now = Utc::now();
         let bot = Bot {
+            acp: None,
             id: Uuid::new_v4(),
             name: "coder".to_owned(),
             engine: EngineKind::ClaudeCode,

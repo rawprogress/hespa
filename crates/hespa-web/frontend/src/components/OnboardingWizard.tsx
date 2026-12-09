@@ -50,6 +50,10 @@ const ENGINE_INSTALL_HINTS: Record<
     label: "Gemini CLI",
     installCmd: "npm install -g @google/gemini-cli",
   },
+  acp: {
+    label: "ACP agent",
+    installCmd: "Install any ACP agent (gemini, agy, opencode, goose) on PATH",
+  },
 };
 
 export function OnboardingWizard() {

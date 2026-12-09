@@ -223,6 +223,7 @@ struct Harness {
 
 fn bot_spec(tmp: &tempfile::TempDir) -> CreateBotSpec {
     CreateBotSpec {
+        acp: None,
         name: "racer".to_owned(),
         engine: EngineKind::ClaudeCode,
         workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),

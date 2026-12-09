@@ -21,6 +21,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use crate::acp::MCP_TOKEN_ENV;
 use crate::env::EnvProfile;
 use crate::sandbox;
 use crate::util::{
@@ -120,9 +121,23 @@ impl GeminiEngineFactory {
     }
 }
 
+/// `HESPA_MCP_BEARER_TOKEN=<token>` for the session's `gemini` process, which the
+/// `.gemini/settings.json` entry written by [`sync_gemini_mcp_settings`] references.
+fn mcp_token_env(mcp_config_path: Option<&Path>) -> Vec<(String, String)> {
+    read_hespa_mcp_config(mcp_config_path)
+        .and_then(|m| m.bearer_token)
+        .map(|t| vec![(MCP_TOKEN_ENV.to_owned(), t)])
+        .unwrap_or_default()
+}
+
 /// Non-destructively merges Hespa's loopback MCP server entry (`"hespa"`) into
 /// `<workspace>/.gemini/settings.json` while preserving all existing user settings
 /// and third-party `mcpServers` entries.
+///
+/// The entry never contains the session's Bearer token: its `Authorization` header
+/// references `${HESPA_MCP_BEARER_TOKEN}`, which Gemini CLI expands from the environment
+/// of each `gemini` process ([`MCP_TOKEN_ENV`]). The shared file is therefore identical
+/// for every session (no cross-session token race) and no secret lands in the repository.
 ///
 /// Returns `Ok(None)` when `mcp_config_path` is absent or does not contain a `"hespa"`
 /// server entry. Never clobbers malformed or non-object existing `settings.json` files.
@@ -185,11 +200,16 @@ pub fn sync_gemini_mcp_settings(
 
     let mut hespa_entry = Map::new();
     hespa_entry.insert("httpUrl".to_owned(), Value::String(mcp.url));
-    if let Some(token) = &mcp.bearer_token {
+    if mcp.bearer_token.is_some() {
         hespa_entry.insert(
             "headers".to_owned(),
-            json!({ "Authorization": format!("Bearer {token}") }),
+            json!({ "Authorization": format!("Bearer ${{{MCP_TOKEN_ENV}}}") }),
         );
+    }
+    let desired = Value::Object(hespa_entry.clone());
+    if servers.get("hespa") == Some(&desired) {
+        // Already up to date: avoid rewriting a shared file on every turn.
+        return Ok(Some(settings_path));
     }
     servers.insert("hespa".to_owned(), Value::Object(hespa_entry));
     root.insert("mcpServers".to_owned(), Value::Object(servers));
@@ -679,8 +699,10 @@ impl EngineHandle for GeminiHandle {
             );
         }
 
+        let token_env = mcp_token_env(self.config.mcp_config_path.as_deref());
         let (spawned_binary, mut cmd) = if self.config.sandbox != SandboxMode::Off {
-            let scoped = GeminiEngineFactory::scoped_sandbox_env(&self.config)?;
+            let mut scoped = GeminiEngineFactory::scoped_sandbox_env(&self.config)?;
+            scoped.extend(token_env);
             sandbox::build_container_command(&self.config, &self.binary, &args, &scoped)?
         } else {
             let mut cmd = Command::new(&self.binary);
@@ -691,6 +713,9 @@ impl EngineHandle for GeminiHandle {
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
             GeminiEngineFactory::configure_env(&mut cmd, &self.config.auth_mode)?;
+            for (key, value) in token_env {
+                cmd.env(key, value);
+            }
             (self.binary.clone(), cmd)
         };
 
@@ -760,6 +785,7 @@ mod tests {
 
     fn sample_gemini_config(resume: bool, permissions: PermissionMode) -> LaunchConfig {
         LaunchConfig {
+            acp: None,
             engine: EngineKind::Gemini,
             engine_session_id: Uuid::new_v4(),
             resume,
@@ -1042,8 +1068,23 @@ echo '{{"type":"result","status":"success","stats":{{"input_tokens":5,"output_to
         );
         assert_eq!(
             merged["mcpServers"]["hespa"]["headers"]["Authorization"],
-            "Bearer gem-secret-token"
+            "Bearer ${HESPA_MCP_BEARER_TOKEN}"
         );
+        let raw = std::fs::read_to_string(&settings_path).unwrap();
+        assert!(
+            !raw.contains("gem-secret-token"),
+            "token leaked into the workspace"
+        );
+
+        // A second session with a different token leaves the shared file untouched.
+        let other_mcp = tmp.path().join("mcp-other.json");
+        std::fs::write(
+            &other_mcp,
+            r#"{"mcpServers":{"hespa":{"type":"http","url":"http://127.0.0.1:7420/mcp","headers":{"Authorization":"Bearer other-token"}}}}"#,
+        )
+        .unwrap();
+        sync_gemini_mcp_settings(&workspace, Some(&other_mcp)).unwrap();
+        assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), raw);
 
         // Absent mcp_config_path is a clean no-op.
         assert!(
@@ -1088,7 +1129,7 @@ echo '{{"type":"result","status":"success","stats":{{"input_tokens":5,"output_to
             format!(
                 r#"#!/bin/sh
 cat >/dev/null
-printf 'NO_PROXY=%s\n' "$NO_PROXY" > "{env}"
+printf 'NO_PROXY=%s\nTOKEN=%s\n' "$NO_PROXY" "$HESPA_MCP_BEARER_TOKEN" > "{env}"
 echo '{{"type":"init","session_id":"gem_mcp_1","model":"gemini-2.5-pro"}}'
 echo '{{"type":"message","role":"assistant","content":"mcp ready"}}'
 echo '{{"type":"result","status":"success","stats":{{"input_tokens":1,"output_tokens":1}}}}'
@@ -1115,7 +1156,11 @@ echo '{{"type":"result","status":"success","stats":{{"input_tokens":1,"output_to
         );
         assert_eq!(
             settings["mcpServers"]["hespa"]["headers"]["Authorization"],
-            "Bearer tok_gem_123"
+            "Bearer ${HESPA_MCP_BEARER_TOKEN}"
+        );
+        assert!(
+            !settings_raw.contains("tok_gem_123"),
+            "token leaked into the workspace"
         );
 
         handle
@@ -1139,6 +1184,10 @@ echo '{{"type":"result","status":"success","stats":{{"input_tokens":1,"output_to
             "expected localhost in {env_out}"
         );
         assert!(env_out.contains("::1"), "expected ::1 in {env_out}");
+        assert!(
+            env_out.contains("TOKEN=tok_gem_123"),
+            "expected the session token in the process env: {env_out}"
+        );
     }
 
     #[test]

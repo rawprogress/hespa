@@ -34,7 +34,15 @@ import {
   shortEngine,
 } from "@/lib/format";
 import { useHespa } from "@/lib/store";
+import {
+  ACP_CUSTOM,
+  acpConfigFromDraft,
+  acpDraftFrom,
+  acpPresets,
+  type AcpDraft,
+} from "@/lib/acp";
 import type {
+  AcpPresetInfo,
   EngineAvailability,
   EngineKind,
   PermissionMode,
@@ -99,6 +107,66 @@ function ModelSelector({
   );
 }
 
+/** Agent selector for `acp` bots: a detected preset or a custom command line plus env vars. */
+function AcpAgentEditor({
+  presets,
+  draft,
+  onChange,
+}: {
+  presets: AcpPresetInfo[];
+  draft: AcpDraft;
+  onChange: (next: AcpDraft) => void;
+}) {
+  const selected = presets.find((p) => p.name === draft.choice);
+  const knownChoice = draft.choice === ACP_CUSTOM || Boolean(selected);
+  return (
+    <div className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3">
+      <div className="space-y-1">
+        <label className="text-xs font-medium">ACP Agent</label>
+        <NativeSelect
+          value={draft.choice}
+          onChange={(e) => onChange({ ...draft, choice: e.target.value })}
+        >
+          {!knownChoice && <option value={draft.choice}>{draft.choice} (unknown preset)</option>}
+          {presets.map((p) => (
+            <option key={p.name} value={p.name} disabled={!p.available && p.name !== draft.choice}>
+              {p.display_name} · {p.available ? "found" : "not found"}
+            </option>
+          ))}
+          <option value={ACP_CUSTOM}>Custom command…</option>
+        </NativeSelect>
+      </div>
+      {draft.choice === ACP_CUSTOM ? (
+        <div className="space-y-1">
+          <label className="text-xs font-medium">Command</label>
+          <Input
+            value={draft.commandLine}
+            onChange={(e) => onChange({ ...draft, commandLine: e.target.value })}
+            placeholder="opencode acp"
+            className="font-mono text-xs"
+          />
+        </div>
+      ) : selected ? (
+        <p className="font-mono text-[11px] text-muted-foreground">
+          {selected.available
+            ? `${[selected.command, ...selected.args].join(" ")}${selected.version ? ` · ${selected.version}` : ""}`
+            : `\`${selected.command}\` not found on PATH`}
+        </p>
+      ) : null}
+      <div className="space-y-1">
+        <label className="text-xs font-medium">Environment (optional)</label>
+        <Textarea
+          rows={2}
+          value={draft.envText}
+          onChange={(e) => onChange({ ...draft, envText: e.target.value })}
+          placeholder="KEY=VALUE, one per line (no secrets)"
+          className="font-mono text-xs"
+        />
+      </div>
+    </div>
+  );
+}
+
 function EngineStatusNote({
   engine,
   engines,
@@ -107,7 +175,7 @@ function EngineStatusNote({
   engines: EngineAvailability[];
 }) {
   const info = engines.find((e) => e.engine === engine);
-  if (!info) return null;
+  if (!info || engine === "acp") return null;
   if (info.available && info.logged_in) {
     const modelCount = info.models?.length ?? 0;
     const details: string[] = [];
@@ -207,6 +275,8 @@ export function WorkspaceModals() {
   const [botModel, setBotModel] = useState("");
   const [botModelCustom, setBotModelCustom] = useState(false);
   const [botPersona, setBotPersona] = useState("");
+  const presets = acpPresets(engines);
+  const [botAcp, setBotAcp] = useState<AcpDraft>(() => acpDraftFrom(null, presets));
 
   // Edit Bot form
   const [editEngine, setEditEngine] = useState<EngineKind>("claude_code");
@@ -215,6 +285,7 @@ export function WorkspaceModals() {
   const [editEffort, setEditEffort] = useState<ReasoningEffort>("default");
   const [editPerms, setEditPerms] = useState<PermissionMode>("bypassPermissions");
   const [editPersona, setEditPersona] = useState("");
+  const [editAcp, setEditAcp] = useState<AcpDraft>(() => acpDraftFrom(null, presets));
   const [editSandboxMode, setEditSandboxMode] = useState<SandboxMode>("off");
   const [editSandboxImage, setEditSandboxImage] = useState("");
   const [editSandboxNetworkNone, setEditSandboxNetworkNone] = useState(false);
@@ -268,11 +339,13 @@ export function WorkspaceModals() {
       setEditEffort(editingBot.effort || "default");
       setEditPerms(editingBot.permissions || "bypassPermissions");
       setEditPersona(editingBot.persona || "");
+      setEditAcp(acpDraftFrom(editingBot.acp, presets));
       const sb = botSandboxes[editingBot.id];
       setEditSandboxMode(sb?.mode || "off");
       setEditSandboxImage(sb?.image || "");
       setEditSandboxNetworkNone(Boolean(sb?.network_none));
     }
+    // The ACP draft is seeded only when a bot is opened (preset detection may refresh later).
   }, [editingBot, botSandboxes]);
 
   useEffect(() => {
@@ -289,6 +362,14 @@ export function WorkspaceModals() {
 
   const handleNewBotEngineChange = (nextEngine: EngineKind) => {
     setBotEngine(nextEngine);
+    // Seed the agent choice from detected presets unless the user already picked one.
+    const untouched =
+      botAcp.choice === ACP_CUSTOM
+        ? !botAcp.commandLine.trim()
+        : !presets.some((p) => p.name === botAcp.choice);
+    if (nextEngine === "acp" && untouched && !botAcp.envText.trim()) {
+      setBotAcp(acpDraftFrom(null, presets));
+    }
     const trimmed = botModel.trim();
     if (trimmed && !modelsForEngine(engines, nextEngine).some((m) => m.id === trimmed)) {
       setBotModel("");
@@ -308,9 +389,19 @@ export function WorkspaceModals() {
   const handleCreateBot = (e: React.FormEvent) => {
     e.preventDefault();
     if (!botName.trim() || !botWorkspace.trim()) return;
+    let acp = null;
+    if (botEngine === "acp") {
+      const built = acpConfigFromDraft(botAcp);
+      if (built.error) {
+        showToast(built.error, false);
+        return;
+      }
+      acp = built.config;
+    }
     sendFrame({
       type: "create_bot",
       spec: {
+        ...(acp ? { acp } : {}),
         name: botName.trim(),
         engine: botEngine,
         workspace_path: botWorkspace.trim(),
@@ -325,6 +416,7 @@ export function WorkspaceModals() {
     setBotModel("");
     setBotModelCustom(false);
     setBotPersona("");
+    setBotAcp(acpDraftFrom(null, presets));
     setCreateBotOpen(false);
   };
 
@@ -337,6 +429,14 @@ export function WorkspaceModals() {
       permissions: editPerms,
       persona: editPersona.trim(),
     };
+    if (editEngine === "acp") {
+      const built = acpConfigFromDraft(editAcp);
+      if (built.error) {
+        showToast(built.error, false);
+        return;
+      }
+      spec.acp = built.config;
+    }
     const trimmedModel = editModel.trim();
     if (trimmedModel !== (editingBot.model || "")) {
       spec.model = trimmedModel || null;
@@ -528,10 +628,14 @@ export function WorkspaceModals() {
                   <option value="codex">Codex CLI</option>
                   {geminiAvailable && <option value="gemini">Gemini CLI</option>}
                   <option value="antigravity">Antigravity CLI</option>
+                  <option value="acp">ACP agent</option>
                 </NativeSelect>
               </div>
             </div>
             <EngineStatusNote engine={botEngine} engines={engines} />
+            {botEngine === "acp" && (
+              <AcpAgentEditor presets={presets} draft={botAcp} onChange={setBotAcp} />
+            )}
             <div className="space-y-1">
               <label className="text-xs font-medium">Workspace Path</label>
               <Input
@@ -628,6 +732,7 @@ export function WorkspaceModals() {
                       <option value="gemini">Gemini CLI</option>
                     )}
                     <option value="antigravity">Antigravity CLI</option>
+                    <option value="acp">ACP agent</option>
                   </NativeSelect>
                 </div>
                 <div className="space-y-1">
@@ -643,6 +748,9 @@ export function WorkspaceModals() {
                 </div>
               </div>
               <EngineStatusNote engine={editEngine} engines={engines} />
+              {editEngine === "acp" && (
+                <AcpAgentEditor presets={presets} draft={editAcp} onChange={setEditAcp} />
+              )}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
                   <label className="text-xs font-medium">Permissions</label>

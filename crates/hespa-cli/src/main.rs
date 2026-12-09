@@ -1897,6 +1897,77 @@ mod tests {
     }
 
     #[test]
+    fn parses_acp_bot_options() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "create",
+            "coder",
+            "--acp-command",
+            "opencode acp --log-level warn",
+            "--acp-env",
+            "OPENCODE_LOG=1",
+        ])?;
+        let Some(Commands::Bot {
+            action: BotAction::Create { engine, acp, .. },
+        }) = cli.command
+        else {
+            panic!("expected bot create");
+        };
+        assert!(matches!(engine, commands::CliEngineKind::Claude));
+        let cfg = acp.to_config()?.expect("acp config");
+        assert_eq!(cfg.command, "opencode");
+        assert_eq!(cfg.args, ["acp", "--log-level", "warn"]);
+        assert_eq!(cfg.env.get("OPENCODE_LOG").map(String::as_str), Some("1"));
+
+        let cli = Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "update",
+            "coder",
+            "--engine",
+            "acp",
+            "--acp-preset",
+            "gemini",
+        ])?;
+        let Some(Commands::Bot {
+            action: BotAction::Update { engine, acp, .. },
+        }) = cli.command
+        else {
+            panic!("expected bot update");
+        };
+        assert!(matches!(engine, Some(commands::CliEngineKind::Acp)));
+        assert_eq!(
+            acp.to_config()?.and_then(|c| c.preset),
+            Some("gemini".to_owned())
+        );
+
+        // A preset and a command line are mutually exclusive; env needs an agent.
+        assert!(
+            Cli::try_parse_from([
+                "hespa",
+                "bot",
+                "create",
+                "x",
+                "--acp-preset",
+                "agy",
+                "--acp-command",
+                "agy acp",
+            ])
+            .is_err()
+        );
+        let cli = Cli::try_parse_from(["hespa", "bot", "create", "x", "--acp-env", "A=1"])?;
+        let Some(Commands::Bot {
+            action: BotAction::Create { acp, .. },
+        }) = cli.command
+        else {
+            panic!("expected bot create");
+        };
+        assert!(acp.to_config().is_err());
+        Ok(())
+    }
+
+    #[test]
     fn parses_antigravity_engine_agy_bin_and_memory_remember_forms() -> Result<()> {
         let cli_agy = Cli::try_parse_from([
             "hespa",

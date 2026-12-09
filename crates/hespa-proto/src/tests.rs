@@ -814,6 +814,7 @@ fn hello_ack_v4_compat_and_v5_roundtrip() {
         claude_version: Some("2.1.336".to_owned()),
         host_name: "devbox".to_owned(),
         engines: vec![EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::ClaudeCode,
             available: true,
             version: Some("2.1.336".to_owned()),
@@ -1140,6 +1141,7 @@ fn v04_competitive_upgrade_types_and_frames_roundtrip() {
         collect_debounce_ms: 1500,
         sandbox_image: Some("ubuntu:24.04".to_owned()),
         engine: EngineSettings {
+            native_acp: true,
             env_passthrough: vec!["GH_TOKEN".to_owned()],
             codex: CodexEngineSettings {
                 transport: CodexTransport::Exec,

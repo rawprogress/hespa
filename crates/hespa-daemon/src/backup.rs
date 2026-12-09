@@ -362,6 +362,7 @@ mod tests {
         );
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "writer".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),

@@ -38,7 +38,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UpdateFooter } from "@/components/UpdateUI";
-import { shortEngine } from "@/lib/format";
+import { botEngineTag } from "@/lib/format";
 import {
   THEME_MODES,
   isDarkTheme,
@@ -469,7 +469,7 @@ export function SidebarContent() {
                           </Badge>
                         )}
                         <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                          {shortEngine(bot.engine)}
+                          {botEngineTag(bot)}
                         </Badge>
                         <button
                           type="button"
@@ -772,7 +772,7 @@ export function SidebarContent() {
                           >
                             <span className="truncate">{rb.name}</span>
                             <Badge variant="outline" className="px-1 py-0 text-[9.5px]">
-                              {shortEngine(rb.engine)}
+                              {botEngineTag(rb)}
                             </Badge>
                           </button>
                           {isBotActive && rSessions.length > 0 && (

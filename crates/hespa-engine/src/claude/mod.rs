@@ -1328,6 +1328,7 @@ mod tests {
     fn build_args_keeps_claude_code_intact() {
         let sid = Uuid::new_v4();
         let cfg = LaunchConfig {
+            acp: None,
             engine: EngineKind::ClaudeCode,
             engine_session_id: sid,
             resume: false,
@@ -1379,6 +1380,7 @@ mod tests {
         ];
         for (effort, expected) in cases {
             let cfg = LaunchConfig {
+                acp: None,
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: Uuid::new_v4(),
                 resume: false,
@@ -1410,6 +1412,7 @@ mod tests {
         let sid = Uuid::new_v4();
         let parent_id = Uuid::new_v4();
         let mut cfg = LaunchConfig {
+            acp: None,
             engine: EngineKind::ClaudeCode,
             engine_session_id: sid,
             resume: false,
@@ -1620,6 +1623,7 @@ echo '{"type":"system","subtype":"init","model":"claude-sonnet-4-6","claude_code
         let factory = ClaudeEngineFactory::new(fake_claude.to_string_lossy(), None);
         let (handle, mut rx) = factory
             .spawn(LaunchConfig {
+                acp: None,
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: Uuid::new_v4(),
                 resume: false,
@@ -1737,6 +1741,7 @@ cat > /dev/null
         let (handle, mut rx) = factory
             .spawn_with_tool_hooks(
                 LaunchConfig {
+                    acp: None,
                     engine: EngineKind::ClaudeCode,
                     engine_session_id: Uuid::new_v4(),
                     resume: false,
@@ -1912,6 +1917,7 @@ cat > /dev/null
     #[test]
     fn session_name_is_passed_as_single_line_name() {
         let mut cfg = LaunchConfig {
+            acp: None,
             engine: EngineKind::ClaudeCode,
             engine_session_id: Uuid::nil(),
             resume: false,
@@ -1966,6 +1972,7 @@ cat > /dev/null
         let factory = ClaudeEngineFactory::new(fake_claude.to_string_lossy(), None);
         let (handle, mut rx) = factory
             .spawn(LaunchConfig {
+                acp: None,
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: Uuid::new_v4(),
                 resume: false,
@@ -2078,6 +2085,7 @@ echo '{{"type":"system","subtype":"init","model":"claude-opus-5-5","claude_code_
             .with_claude_config_dir(claude_dir);
         let (handle, mut rx) = factory
             .spawn(LaunchConfig {
+                acp: None,
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: sid,
                 resume: true,
@@ -2182,6 +2190,7 @@ esac
             .with_resume_probe_timeout(Duration::from_secs(10));
         let (handle, mut rx) = factory
             .spawn(LaunchConfig {
+                acp: None,
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: sid,
                 resume: true,

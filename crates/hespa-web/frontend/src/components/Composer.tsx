@@ -14,6 +14,7 @@ import { BackgroundTasksChip } from "@/components/BackgroundTasks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  botEngineTag,
   buildAuthHeaders,
   fileKindBadge,
   formatBytes,
@@ -473,7 +474,7 @@ export function Composer({
       : activeBot
         ? `Message ${activeBot.name} or type / for commands…`
         : "Select a thread…";
-  const activeEngineBadge = shortEngine(activeBot?.engine || "claude_code");
+  const activeEngineBadge = activeBot ? botEngineTag(activeBot) : shortEngine("claude_code");
 
   return (
     <div className="safe-bottom shrink-0 bg-background px-3 pb-3 pt-1 sm:px-6">

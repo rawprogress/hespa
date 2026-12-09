@@ -22,6 +22,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - `hespa send --steer` steers the message into the running turn when the engine supports it and prints whether it was steered or queued.
 - Wire protocol: `user_message` events carry `steered: true` when the daemon handed the message to the running turn (omitted otherwise; additive).
 - The daemon removes stale `<data_dir>/run/mcp-*.json` files that belong to no live engine process at startup and logs how many it removed.
+- **ACP agents as engines** (`engine = "acp"`): any Agent Client Protocol agent can run a bot. Built-in presets `gemini` (`gemini --acp`), `agy` (`agy acp`), `opencode` (`opencode acp`) and `goose` (`goose acp`) are detected on `PATH`; any other agent works with a custom command line, arguments and environment.
+  - One warm agent process per session over stdio JSON-RPC (`initialize`, `session/new`, `session/prompt` with text and images, `session/cancel`). The agent's `session/update` stream maps onto Hespa events: text and thought chunks, tool calls and updates (diffs rendered as `Edit` cards, locations, images), plans as the task list, slash commands, mode changes and context usage; `session/prompt` usage fills turn usage.
+  - `session/request_permission` goes through the Hespa permission flow in every client (allow once, allow always, reject). `bypassPermissions` answers automatically, `dontAsk` rejects, `manual` asks.
+  - The Hespa MCP server and the bot's library MCP servers are passed in `session/new` (stdio and, when the agent supports it, HTTP/SSE). Sessions resume with `session/resume` or `session/load` (replayed history is not shown again); if the agent cannot resume, a new session starts with a notice.
+  - `/model`, `/effort` and `/mode` switch live through `session/set_model`, `session/set_mode` or the agent's `model` / `thought_level` / `mode` config options.
+  - `fs/read_text_file` and `fs/write_text_file` are served inside the workspace only (not in container-sandboxed sessions); `terminal/*` is not offered.
+  - Bot editor in the TUI (preset picker with ←/→ or a typed command; demo mode includes an ACP bot), the Web PWA (preset select or custom command and environment) and the CLI (`hespa bot create|update --acp-preset <name> | --acp-command "<cmd>" [--acp-env K=V]`). `hespa doctor` (text and `--json`) and the engine list show detected presets with their versions.
+- Gemini and Antigravity bots run over ACP when the installed CLI supports it, with the headless adapters as fallback (`[engine] native_acp = false` keeps the old adapters).
+- `bots.acp_json` column (schema version 17).
 
 ### Changed
 - Native engine session ids (Codex threads, Gemini and Antigravity sessions) are stored per session in the daemon's `<data_dir>/run/` directory, independent of whether an MCP config file was written for the session, so resume works without one.
@@ -29,6 +38,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Fixed
 - TUI: `Shift+Enter` inserts a newline instead of sending on terminals that support the kitty keyboard protocol (Ghostty, kitty, WezTerm, iTerm2, Alacritty, foot): the TUI now enables modifier reporting for Enter. `Option/Alt+Enter` and a trailing `\` before `Enter` also insert a newline, alongside `Ctrl+J`, so every terminal has a working chord.
+
+### Security
+- The headless Gemini adapter no longer writes the session's MCP Bearer token into the workspace `.gemini/settings.json`; the entry references `${HESPA_MCP_BEARER_TOKEN}`, which is set only in the `gemini` process environment. The file is the same for all sessions, so concurrent sessions no longer overwrite each other's token.
 
 ## [0.4.2] - 2026-12-09
 

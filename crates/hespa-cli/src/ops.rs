@@ -322,6 +322,13 @@ pub const fn engine_install_guide(engine: EngineKind) -> EngineInstallGuide {
             requires_npm: true,
             auto_installable: true,
         },
+        EngineKind::Acp => EngineInstallGuide {
+            display_name: "ACP agent",
+            install_display: "Install any Agent Client Protocol agent (gemini, agy, opencode, goose) on PATH",
+            login_display: None,
+            requires_npm: false,
+            auto_installable: false,
+        },
     }
 }
 
@@ -336,6 +343,7 @@ pub const fn starter_bot_name(engine: EngineKind, is_primary: bool) -> &'static 
         EngineKind::Codex => "codex",
         EngineKind::Antigravity => "agy",
         EngineKind::Gemini => "gemini",
+        EngineKind::Acp => "acp",
     }
 }
 
@@ -484,6 +492,10 @@ fn run_engine_installer(engine: EngineKind) -> Result<bool> {
             println!("  Install `agy` using the official Google Antigravity CLI installer.");
             Ok(false)
         }
+        EngineKind::Acp => {
+            println!("  Install an ACP agent (e.g. `opencode`, `goose`) and put it on PATH.");
+            Ok(false)
+        }
     }
 }
 
@@ -497,7 +509,7 @@ fn run_engine_login(engine: EngineKind, bin: &str) -> Result<bool> {
             .arg("login")
             .status()
             .with_context(|| format!("failed invoking `{bin} login`"))?,
-        EngineKind::Antigravity | EngineKind::Gemini => return Ok(true),
+        EngineKind::Antigravity | EngineKind::Gemini | EngineKind::Acp => return Ok(true),
     };
     Ok(status.success())
 }
@@ -932,6 +944,7 @@ async fn create_starter_bot(
         ws,
         &ClientFrame::CreateBot {
             spec: CreateBotSpec {
+                acp: None,
                 name: bot_name.to_owned(),
                 engine,
                 model: None,

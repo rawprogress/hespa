@@ -216,6 +216,7 @@ impl EngineFactory for ScriptedEngineFactory {
 fn make_bot(mgr: &SessionManager, dir: &Path, name: &str, engine: EngineKind) -> (Uuid, Uuid) {
     let (bot, main) = mgr
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: name.to_owned(),
             engine,
             workspace_path: dir.to_string_lossy().into_owned(),
@@ -265,6 +266,7 @@ fn v10_migration_is_idempotent_and_tracks_summary() {
         let ws = tmp.path().join("bot-v10");
         let (bot, main) = store
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "evo-bot".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),

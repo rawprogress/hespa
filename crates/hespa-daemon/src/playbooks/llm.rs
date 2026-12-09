@@ -266,6 +266,7 @@ async fn call_hespa_bot(
         .collect();
 
     let config = LaunchConfig {
+        acp: bot.acp.clone(),
         engine: bot.engine,
         engine_session_id: Uuid::new_v4(),
         resume: false,
@@ -564,6 +565,7 @@ mod tests {
             captured_attachments: Arc::clone(&captured_attachments),
         });
         let bot = Bot {
+            acp: None,
             id: Uuid::new_v4(),
             name: "analyst".to_owned(),
             engine: EngineKind::ClaudeCode,

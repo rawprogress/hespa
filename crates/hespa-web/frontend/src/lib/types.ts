@@ -1,4 +1,26 @@
-export type EngineKind = "claude_code" | "codex" | "gemini" | "antigravity";
+export type EngineKind = "claude_code" | "codex" | "gemini" | "antigravity" | "acp";
+
+/** How an `acp` bot launches its Agent Client Protocol agent: a built-in preset or a command line. */
+export interface AcpAgentConfig {
+  /** Built-in preset name (`gemini`, `agy`, `opencode`, `goose`). */
+  preset?: string | null;
+  /** Agent binary (name on PATH or absolute path); empty when a preset is used. */
+  command?: string;
+  /** Arguments that start ACP stdio mode (e.g. `["acp"]`). */
+  args?: string[];
+  /** Extra environment variables for the agent process. */
+  env?: Record<string, string>;
+}
+
+/** A built-in ACP agent preset and whether its binary (with ACP support) was found on PATH. */
+export interface AcpPresetInfo {
+  name: string;
+  display_name: string;
+  command: string;
+  args: string[];
+  available: boolean;
+  version?: string | null;
+}
 export type ReasoningEffort = "default" | "low" | "medium" | "high" | "xhigh" | "max";
 export type PermissionMode =
   | "bypassPermissions"
@@ -87,6 +109,8 @@ export interface Bot {
   persona: string;
   permissions: PermissionMode;
   created_at: string;
+  /** ACP agent launch settings (only for `engine: "acp"`). */
+  acp?: AcpAgentConfig | null;
 }
 
 export interface Session {
@@ -651,6 +675,8 @@ export interface EngineAvailability {
   version: string | null;
   logged_in: boolean;
   models?: EngineModelInfo[];
+  /** Built-in ACP presets with detection status (only on the `acp` entry). */
+  acp_presets?: AcpPresetInfo[];
 }
 
 /** Engine task metadata attached to an `Agent`/`Task` tool card (from `task_started`/`task_finished`). */

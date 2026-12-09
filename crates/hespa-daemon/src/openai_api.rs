@@ -809,6 +809,7 @@ mod tests {
         let ws = tmp.path().join("bot-api");
         let _ = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "coder".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -998,6 +999,7 @@ mod tests {
         let ws = tmp.path().join("bot-api");
         let _ = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "coder".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),

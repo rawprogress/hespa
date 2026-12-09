@@ -2118,6 +2118,7 @@ pub(super) fn create_demo_bot_from_spec(state: &mut AppState, spec: CreateBotSpe
     let main_id = Uuid::new_v4();
     let bot_name = spec.name.clone();
     let bot = Bot {
+        acp: spec.acp,
         id: bot_id,
         name: spec.name,
         engine: spec.engine,
