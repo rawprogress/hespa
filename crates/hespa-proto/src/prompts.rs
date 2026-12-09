@@ -209,11 +209,22 @@ pub fn plan_markdown(input: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Human-readable description of one Claude Code permission suggestion
-/// (`addRules`, `setMode`, `addDirectories`, …), e.g. `Bash(npm test:*)`.
+/// Permission suggestion type for engines whose "always allow" is a grant for the rest
+/// of the engine session (Codex `acceptForSession`): `{"type": "session", "label": …}`.
+pub const SESSION_SUGGESTION_TYPE: &str = "session";
+
+/// Human-readable description of one permission suggestion: Claude Code's `addRules`,
+/// `setMode`, `addDirectories` (e.g. `Bash(npm test:*)`), or a `session` grant (its
+/// `label`).
 pub fn describe_suggestion(suggestion: &Value) -> Option<String> {
     let kind = suggestion.get("type").and_then(Value::as_str)?;
     match kind {
+        SESSION_SUGGESTION_TYPE => suggestion
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned),
         "addRules" | "replaceRules" => {
             let rules = suggestion.get("rules").and_then(Value::as_array)?;
             let parts: Vec<String> = rules
@@ -327,6 +338,17 @@ mod tests {
             Some("Bash(npm test:*); access to /work/zz; auto-accept edits")
         );
         assert_eq!(describe_suggestions(&[]), None);
+        assert_eq!(
+            describe_suggestions(&[
+                json!({"type":"session","label":"`make` for the rest of this session"})
+            ])
+            .as_deref(),
+            Some("`make` for the rest of this session")
+        );
+        assert_eq!(
+            describe_suggestions(&[json!({"type":"session","label":" "})]),
+            None
+        );
         assert_eq!(plan_markdown(&json!({"plan":"  # Plan\n"})), Some("# Plan"));
         assert_eq!(plan_markdown(&json!({})), None);
     }

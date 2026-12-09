@@ -355,8 +355,8 @@ pub struct HespaConfig {
     /// Self-update behavior (`[update]`): automatic updates are on by default.
     #[serde(default)]
     pub update: UpdateConfig,
-    /// Engine subprocess settings (`[engine]`).
-    #[serde(default)]
+    /// Engine subprocess settings (`[engine]`; `[engines]` is accepted as an alias).
+    #[serde(default, alias = "engines")]
     pub engine: EngineSettings,
 }
 
@@ -369,6 +369,46 @@ pub struct EngineSettings {
     /// never passed through.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_passthrough: Vec<String>,
+    /// Codex CLI settings (`[engine.codex]`).
+    #[serde(default, skip_serializing_if = "CodexEngineSettings::is_default")]
+    pub codex: CodexEngineSettings,
+}
+
+/// `[engine.codex]` section of `config.toml`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexEngineSettings {
+    /// How Hespa talks to Codex CLI (`"app-server"` by default, `"exec"` to force the
+    /// per-turn `codex exec --json` transport).
+    #[serde(default)]
+    pub transport: CodexTransport,
+}
+
+impl CodexEngineSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Transport used for Codex CLI sessions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CodexTransport {
+    /// One warm `codex app-server` process per session (JSON-RPC over stdio) with
+    /// steering, interactive approvals and questions. Falls back to `exec` with a
+    /// notice when the app-server cannot be started or its handshake fails.
+    #[default]
+    AppServer,
+    /// One `codex exec --json` process per turn (no approvals, no steering).
+    Exec,
+}
+
+impl CodexTransport {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AppServer => "app-server",
+            Self::Exec => "exec",
+        }
+    }
 }
 
 fn default_theme_name() -> String {
@@ -470,6 +510,13 @@ impl EngineKind {
             Self::Gemini => "Gemini CLI",
             Self::Antigravity => "Antigravity CLI",
         }
+    }
+
+    /// Whether a message sent in steer mode reaches the running turn (Claude Code's
+    /// stream-json input, Codex `turn/steer`) instead of being queued for the next turn.
+    /// Codex sessions on the `exec` fallback transport still queue.
+    pub const fn supports_mid_turn_steer(self) -> bool {
+        matches!(self, Self::ClaudeCode | Self::Codex)
     }
 
     pub fn parse_str(s: &str) -> Self {

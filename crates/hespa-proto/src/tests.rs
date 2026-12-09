@@ -1117,10 +1117,26 @@ fn v04_competitive_upgrade_types_and_frames_roundtrip() {
         sandbox_image: Some("ubuntu:24.04".to_owned()),
         engine: EngineSettings {
             env_passthrough: vec!["GH_TOKEN".to_owned()],
+            codex: CodexEngineSettings {
+                transport: CodexTransport::Exec,
+            },
         },
         ..HespaConfig::default()
     };
     assert_roundtrip(&cfg);
+
+    // `[engine.codex] transport` (also accepted as `[engines.codex]`), app-server by default.
+    let aliased: HespaConfig =
+        serde_json::from_value(json!({ "engines": { "codex": { "transport": "exec" } } })).unwrap();
+    assert_eq!(aliased.engine.codex.transport, CodexTransport::Exec);
+    let plain: HespaConfig =
+        serde_json::from_value(json!({ "engine": { "codex": { "transport": "app-server" } } }))
+            .unwrap();
+    assert_eq!(plain.engine.codex.transport, CodexTransport::AppServer);
+    assert_eq!(
+        HespaConfig::default().engine.codex.transport,
+        CodexTransport::AppServer
+    );
 
     // ClientFrames
     assert_client_frame(
