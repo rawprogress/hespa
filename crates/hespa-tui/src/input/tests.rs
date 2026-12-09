@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use hespa_proto::{
-    ClientFrame, EngineKind, EventPayload, PermissionBehavior, PermissionMode, ReasoningEffort,
-    ServerFrame, SlashCommandInfo, WorktreeActionKind,
+    ClientFrame, EngineKind, EventPayload, InboxMode, PermissionBehavior, PermissionMode,
+    ReasoningEffort, ServerFrame, SessionStatus, SlashCommandInfo, WorktreeActionKind,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -137,7 +137,7 @@ async fn clickable_composer_status_strip_pills_open_pickers_and_cycle_mode() {
 
     draw_frame(120, 34, &state);
     let strip = state.last_status_strip_area.get();
-    let [(m_s, _), (e_s, _), (p_s, _)] = state.last_status_pill_bounds.get();
+    let [(m_s, _), (e_s, _), (p_s, _), (i_s, _)] = state.last_status_pill_bounds.get();
 
     // Click Model pill -> ModelPicker
     handle_mouse(
@@ -175,6 +175,20 @@ async fn clickable_composer_status_strip_pills_open_pickers_and_cycle_mode() {
         Ok(ClientFrame::UpdateBot { ref spec, .. })
             if spec.permissions == Some(PermissionMode::BypassPermissions)
     ));
+
+    // Click 4th pill -> toggles inbox_mode Queue -> Steer -> Queue
+    assert_eq!(state.inbox_mode, InboxMode::Queue);
+    handle_mouse(
+        left_click(strip.x + i_s + 1, strip.y),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.inbox_mode, InboxMode::Steer);
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Send mode → steer (mid-turn on Claude)")
+    );
 }
 
 #[tokio::test]
@@ -345,7 +359,7 @@ async fn slash_popup_supports_navigation_tab_complete_enter_esc_and_claude_comma
     assert_eq!(state.composer, "/ho");
 
     // Enter on no-arg command `/quota` opens Quota modal immediately.
-    state.composer_set("/qu");
+    state.composer_set("/quo");
     state.slash_popup_dismissed = false;
     assert!(state.slash_popup_active());
     handle_key(
@@ -3947,4 +3961,167 @@ async fn sidebar_one_key_actions_group_toggles_and_slash_commands() {
             ref title
         }) if session_id == thread_id && title == "Sprint review"
     ));
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn queue_steer_pill_click_slash_commands_and_running_toasts() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let sid = state.selected_session_id.unwrap();
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    // Mark active session as Running on a ClaudeCode bot.
+    state.bots[0].engine = EngineKind::ClaudeCode;
+    for sessions in state.sessions_by_bot.values_mut() {
+        for s in sessions {
+            if s.id == sid {
+                s.status = SessionStatus::Running;
+            }
+        }
+    }
+
+    // 1. Clicking the 4th pill toggles Queue -> Steer -> Queue with crisp toast.
+    draw_frame(120, 34, &state);
+    let strip = state.last_status_strip_area.get();
+    let [_, _, _, (i_s, i_e)] = state.last_status_pill_bounds.get();
+    assert!(i_s < i_e);
+
+    handle_mouse(
+        left_click(strip.x + i_s + 1, strip.y),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.inbox_mode, InboxMode::Steer);
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Send mode → steer (mid-turn on Claude)")
+    );
+
+    // 2. Sending while Running in Steer mode on ClaudeCode emits InboxMode::Steer + "Steered active turn".
+    state.composer_set("pivot to unit tests");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage {
+            session_id,
+            ref text,
+            mode: InboxMode::Steer,
+            ..
+        }) if session_id == sid && text == "pivot to unit tests"
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Steered active turn"));
+
+    // 3. On non-Claude engine (Codex), Steer while Running emits InboxMode::Steer + per-turn toast.
+    state.bots[0].engine = EngineKind::Codex;
+    state.composer_set("follow-up for codex");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage {
+            session_id,
+            ref text,
+            mode: InboxMode::Steer,
+            ..
+        }) if session_id == sid && text == "follow-up for codex"
+    ));
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Queued (engine runs per turn)")
+    );
+
+    // 4. Bare `/queue` switches persistent mode to Queue; sending emits InboxMode::Queue + toast.
+    state.bots[0].engine = EngineKind::ClaudeCode;
+    state.composer_set("/queue");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.inbox_mode, InboxMode::Queue);
+    assert_eq!(state.status_banner.as_deref(), Some("Send mode → queue"));
+
+    state.composer_set("run clippy next");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage {
+            session_id,
+            ref text,
+            mode: InboxMode::Queue,
+            ..
+        }) if session_id == sid && text == "run clippy next"
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Queued for next turn"));
+
+    // 5. `/steer <message>` sends one-shot Steer without mutating persistent `inbox_mode`.
+    state.composer_set("/steer check edge cases");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.inbox_mode, InboxMode::Queue);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage {
+            session_id,
+            ref text,
+            mode: InboxMode::Steer,
+            ..
+        }) if session_id == sid && text == "check edge cases"
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Steered active turn"));
+
+    // 6. Bare `/steer` switches mode to Steer; `/queue <message>` sends one-shot Queue without changing mode.
+    state.composer_set("/steer");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.inbox_mode, InboxMode::Steer);
+
+    state.composer_set("/queue summarize later");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.inbox_mode, InboxMode::Steer);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage {
+            session_id,
+            ref text,
+            mode: InboxMode::Queue,
+            ..
+        }) if session_id == sid && text == "summarize later"
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Queued for next turn"));
 }

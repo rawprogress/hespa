@@ -43,7 +43,10 @@ Hespa targets **Rust 1.89+** (Edition 2024). Before submitting a pull request, r
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo deny check advisories licenses bans sources   # optional locally; enforced in CI via deny.toml
 ```
+
+When adding or upgrading a dependency, make sure its license is on the `deny.toml` allowlist and that `cargo deny check` reports no new advisories.
 
 For Web PWA changes (`crates/hespa-web/frontend/`), also run typecheck and rebuild the embedded assets (CI verifies `crates/hespa-web/assets/` is up to date):
 

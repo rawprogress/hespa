@@ -2,7 +2,7 @@
 //! live grouped `/` slash-command popup with scroll counter, and quiet footer.
 
 use chrono::Utc;
-use hespa_proto::{GoalStatus, LoopStatus, PermissionMode, SessionStatus};
+use hespa_proto::{GoalStatus, InboxMode, LoopStatus, PermissionMode, SessionStatus};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -392,7 +392,7 @@ pub(super) fn draw_attachment_pills(frame: &mut Frame<'_>, area: Rect, state: &A
 pub(super) fn draw_composer_status_strip(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let Some(bot) = state.active_bot() else {
         state.last_status_strip_area.set(Rect::default());
-        state.last_status_pill_bounds.set([(0, 0); 3]);
+        state.last_status_pill_bounds.set([(0, 0); 4]);
         return;
     };
     state.last_status_strip_area.set(area);
@@ -407,6 +407,19 @@ pub(super) fn draw_composer_status_strip(frame: &mut Frame<'_>, area: Rect, stat
         PermissionMode::Manual => t.text,
         PermissionMode::DontAsk => t.text_muted,
     };
+    let (inbox_text, inbox_style) = match state.inbox_mode {
+        InboxMode::Queue => (
+            " queue ",
+            Style::default().fg(t.text_muted).bg(t.surface_elevated),
+        ),
+        InboxMode::Steer => (
+            " steer ",
+            Style::default()
+                .fg(t.bg)
+                .bg(t.warning)
+                .add_modifier(Modifier::BOLD),
+        ),
+    };
 
     let mut cursor = 1u16; // leading space
     let model_start = cursor;
@@ -420,11 +433,16 @@ pub(super) fn draw_composer_status_strip(frame: &mut Frame<'_>, area: Rect, stat
 
     let mode_start = cursor;
     let mode_end = mode_start.saturating_add(UnicodeWidthStr::width(mode_text.as_str()) as u16);
+    cursor = mode_end.saturating_add(3); // " · "
+
+    let inbox_start = cursor;
+    let inbox_end = inbox_start.saturating_add(UnicodeWidthStr::width(inbox_text) as u16);
 
     state.last_status_pill_bounds.set([
         (model_start, model_end),
         (effort_start, effort_end),
         (mode_start, mode_end),
+        (inbox_start, inbox_end),
     ]);
 
     let mut spans = vec![
@@ -449,25 +467,51 @@ pub(super) fn draw_composer_status_strip(frame: &mut Frame<'_>, area: Rect, stat
                 .bg(t.surface_elevated)
                 .add_modifier(Modifier::BOLD),
         ),
+        Span::styled(" · ", Style::default().fg(t.border)),
+        Span::styled(inbox_text, inbox_style),
     ];
 
-    let remaining = area.width.saturating_sub(mode_end);
+    let remaining = area.width.saturating_sub(inbox_end);
     let is_running = state
         .active_session()
         .is_some_and(|s| s.status == SessionStatus::Running);
-    if is_running && remaining >= 24 {
+    if is_running {
         let spinner = super::SPINNER_FRAMES[(state.tick as usize) % super::SPINNER_FRAMES.len()];
-        spans.push(Span::raw("   "));
-        spans.push(Span::styled(
-            format!("{spinner} running"),
-            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(" · ", Style::default().fg(t.border)));
-        spans.push(Span::styled(
-            "Esc",
-            Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(" stop", Style::default().fg(t.text_muted)));
+        if remaining >= 24 {
+            spans.push(Span::raw("   "));
+            spans.push(Span::styled(
+                format!("{spinner} running"),
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(" · ", Style::default().fg(t.border)));
+            spans.push(Span::styled(
+                "Esc",
+                Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(" stop", Style::default().fg(t.text_muted)));
+        } else if remaining >= 14 {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(
+                spinner,
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(" · ", Style::default().fg(t.border)));
+            spans.push(Span::styled(
+                "Esc",
+                Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(" stop", Style::default().fg(t.text_muted)));
+        } else if remaining >= 8 {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(
+                format!("{spinner} "),
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(
+                "Esc",
+                Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
+            ));
+        }
     } else if remaining >= 46 {
         spans.push(Span::raw("   "));
         spans.push(Span::styled(

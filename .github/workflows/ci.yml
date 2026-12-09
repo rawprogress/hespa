@@ -84,6 +84,19 @@ jobs:
           git diff --exit-code crates/hespa-web/assets/
           test -z "$(git status --porcelain crates/hespa-web/assets/)"
 
+  supply-chain:
+    name: cargo-deny (advisories, licenses, bans, sources)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check dependency graph with cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources
+
   container:
     name: Podman OCI build, smoke test & Trivy scan
     runs-on: ubuntu-latest

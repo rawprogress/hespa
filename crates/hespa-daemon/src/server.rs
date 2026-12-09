@@ -2368,9 +2368,30 @@ mod tests {
             .unwrap();
         let json_body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json_body["status"], "accepted");
-        assert_eq!(json_body["session_id"], main.id.to_string());
 
-        let events = store.replay_events(main.id, 0).unwrap();
+        // Untrusted payloads never land in the long-lived Main session: they are
+        // redirected into a fresh thread that carries a durable untrusted taint.
+        let target_id: Uuid = json_body["session_id"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .unwrap();
+        assert_ne!(
+            target_id, main.id,
+            "webhook must not be delivered into Main"
+        );
+        let target = store.get_session(target_id).unwrap();
+        assert_eq!(target.kind, hespa_proto::SessionKind::Thread);
+        assert_eq!(target.title, "webhook: deploy-alert");
+        assert!(mgr.is_session_untrusted(target_id).await);
+        assert!(!mgr.is_session_untrusted(main.id).await);
+        assert!(
+            store
+                .list_untrusted_session_ids()
+                .unwrap()
+                .contains(&target_id)
+        );
+
+        let events = store.replay_events(target_id, 0).unwrap();
         let user_msg = events
             .iter()
             .find_map(|e| match &e.payload {

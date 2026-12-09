@@ -65,6 +65,13 @@ cmd_check() {
   log "4/4 Running full workspace test suite..."
   cargo test --workspace
 
+  if command -v cargo-deny >/dev/null 2>&1; then
+    log "Supply chain: cargo deny check (advisories, licenses, bans, sources)..."
+    cargo deny check advisories licenses bans sources
+  else
+    warn "cargo-deny not found on PATH; skipping supply-chain check (CI still enforces it)."
+  fi
+
   ok "All local CI checks passed."
 }
 
@@ -165,7 +172,7 @@ cmd_stage() {
   fi
 
   log "Building Hespa binary for isolated Staging..."
-  cargo build --release --locked "${offline_flag[@]}" -p hespa-cli
+  cargo build --release --locked ${offline_flag[@]+"${offline_flag[@]}"} -p hespa-cli
 
   STAGE_ROOT="$(mktemp -d -t hespa-staging.XXXXXX)"
   STAGE_DATA="${STAGE_ROOT}/data"
@@ -258,7 +265,7 @@ cmd_promote() {
   fi
 
   log "3/5 Building & installing release binary..."
-  cargo install --path crates/hespa-cli --force --locked "${offline_flag[@]}"
+  cargo install --path crates/hespa-cli --force --locked ${offline_flag[@]+"${offline_flag[@]}"}
 
   log "4/5 Restarting production daemon..."
   "$live_bin" daemon stop >/dev/null 2>&1 || true
