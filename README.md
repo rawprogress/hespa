@@ -369,9 +369,9 @@ hespa send coder "Review @diff and run cargo test"
 hespa send coder "Check this layout bug" --image screenshot.png --attach report.pdf --auto-approve
 hespa send coder "Continue refactor" --session "Refactor auth"
 # Answer a pending question, plan review or permission prompt (or answer inline in `hespa send`)
-hespa answer <session-id> 2 "1,3"                       # questions: option numbers, labels or free text, in order
-hespa answer <session-id> --decision approve-auto       # plans: approve-auto | approve-manual | keep-planning --reason "…"
-hespa answer <session-id> --decision always             # permissions: allow | always | deny --reason "…"
+hespa answer <session> 2 "1,3"                       # questions: option numbers, labels or free text, in order
+hespa answer <session> --decision approve-auto       # plans: approve-auto | approve-manual | keep-planning --reason "…"
+hespa answer <session> --decision always             # permissions: allow | always | deny --reason "…"
 hespa search "FTS5" --json
 
 # Coding Autopilot: Epic DAG Planner & Multi-Agent Kanban Board
@@ -398,19 +398,19 @@ hespa playbook consult rust "How should we structure SQLite WAL checkpoints?"
 hespa playbook contribute rust "Avoid holding std::sync::Mutex across await" "Use tokio::sync::Mutex or drop guards before awaiting." --tag async --stack rust
 
 # Ralph-Loop Goals & Recurring Session Loops
-hespa goal set <session-id> "All workspace tests pass" --verify "cargo test --workspace" --gate "cargo clippy --workspace -- -D warnings" --max-turns 12
-hespa goal status <session-id>
-hespa goal gate-add <session-id> "cargo test --workspace"
-hespa goal pause <session-id>
-hespa goal resume <session-id>
-hespa goal clear <session-id>
+hespa goal set <session> "All workspace tests pass" --verify "cargo test --workspace" --gate "cargo clippy --workspace -- -D warnings" --max-turns 12
+hespa goal status <session>
+hespa goal gate-add <session> "cargo test --workspace"
+hespa goal pause <session>
+hespa goal resume <session>
+hespa goal clear <session>
 
-hespa loop set <session-id> "Check CI build status" --every 300 --times 10
-hespa loop set <session-id> "Watch deploy logs" --forever
-hespa loop status <session-id>
-hespa loop pause <session-id>
-hespa loop resume <session-id>
-hespa loop stop <session-id>
+hespa loop set <session> "Check CI build status" --every 300 --times 10
+hespa loop set <session> "Watch deploy logs" --forever
+hespa loop status <session>
+hespa loop pause <session>
+hespa loop resume <session>
+hespa loop stop <session>
 
 # Event-Hooks & Outbound Webhooks
 hespa hook list
@@ -422,11 +422,11 @@ hespa hook test <hook-id>
 hespa hook delete <hook-id>
 
 # Power Session Operations (Export, Side-Questions, Channel Handoff)
-hespa export <session-id> --format md --out session.md
-hespa export <session-id> --format html --out session.html
-hespa btw <session-id> "Which file defines Store?"
-hespa handoff <session-id> telegram
-hespa handoff <session-id> discord --chat-id 1234567890
+hespa export <session> --format md --out session.md
+hespa export <session> --format html --out session.html
+hespa btw <session> "Which file defines Store?"
+hespa handoff <session> telegram
+hespa handoff <session> discord --chat-id 1234567890
 
 # Bi-Temporal ACT-R Cognitive Memory
 hespa memory list --json

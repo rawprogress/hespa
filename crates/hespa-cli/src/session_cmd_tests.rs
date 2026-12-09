@@ -42,6 +42,7 @@ fn bot() -> Bot {
         workspace_path: "/tmp/ws".to_owned(),
         persona: String::new(),
         permissions: PermissionMode::default(),
+        acp: None,
         created_at: Utc::now(),
     }
 }
