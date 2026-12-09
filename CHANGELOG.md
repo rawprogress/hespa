@@ -8,13 +8,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ### Added
 - **Automatic self-updates (on by default, opt-out)**: the daemon checks GitHub Releases 2–10 minutes after start and every 12 hours, verifies the minisign signature of `SHA256SUMS.txt` and the archive SHA-256, stages only the `hespa` binary, and applies it once no turn, permission prompt, job, loop, or Kanban dispatch is running, after a `pre-update-v<version>` database backup. The daemon re-execs in place; `hespa.prev` is kept and restored automatically if the new version fails to start three times.
 - `hespa update` (`--check`, `--rollback`, `--yes`, `--json`), an update line in `hespa doctor`, the `[update]` config section (`auto`, `check`, `repo`, `api_base_url` for mirrors), and the `HESPA_DISABLE_AUTOUPDATE` / `HESPA_DISABLE_UPDATE_CHECK` / `HESPA_UPDATE_API_URL` environment variables.
-- Wire protocol: `check_for_update`, `apply_update`, `set_auto_update`, `ack_update_notes` client frames and the `update_status` server frame. `hello` gains an optional `features` list; `update_status` is only pushed (after `hello_ack` and on every change) to clients advertising `"update_status"`, so older clients and mesh peers are unaffected.
-- Release workflow signs `SHA256SUMS.txt` with minisign (`SHA256SUMS.txt.minisig`) and uses the matching `CHANGELOG.md` section as release notes; `install.sh` restarts a running daemon or service after upgrading and verifies the signature when `minisign` is installed.
-
-- Prebuilt `aarch64-unknown-linux-gnu` release binaries (native GitHub arm64 runner); `install.sh` and the self-updater accept Linux ARM64.
+- TUI and Web PWA: update badge/pill, Updates dialog (`/update`, command menu / palette) with an automatic-updates toggle and release notes, a one-time "What's new" notice, and version-mismatch / reload notices.
+- **Subagents and background tasks**: Claude Code subagent steps render as nested agent cards; background shells, monitors and backgrounded agents get start/finish rows; a live indicator (TUI status bar + sidebar, Web composer chip) and `/tasks` list running and recently finished tasks. Engine-initiated turns (e.g. after a background task finishes) mark the session running/idle correctly, and tasks still running when an engine process ends are closed as `lost`.
+- **Queue/steer toggle**: TUI and Web pill plus `/queue` and `/steer` to choose whether a message waits for the next turn or steers the running one, with running-turn feedback.
+- **Sidebar**: smart thread sorting, collapsible Kanban/Archive groups and one-click lifecycle actions.
+- Wire protocol: `check_for_update`, `apply_update`, `set_auto_update`, `ack_update_notes` client frames and the `update_status` server frame; `hello` gains an optional `features` list and `update_status` is only pushed to clients advertising `"update_status"`. New event payloads `subagent_activity`, `task_started`, `task_progress`, `task_finished`, and `background_tasks_changed.tasks`.
+- Release workflow signs `SHA256SUMS.txt` with minisign (`SHA256SUMS.txt.minisig`), uses the matching `CHANGELOG.md` section as release notes, and ships prebuilt `aarch64-unknown-linux-gnu` binaries; `install.sh` supports Linux ARM64, restarts a running daemon or service after upgrading, and verifies the signature when `minisign` is installed.
+- `make release-patch` / `make release-minor` / `make release-tag` release helpers (small PATCH releases by default).
 
 ### Changed
 - `cargo install`, Homebrew, read-only, and source-checkout installs never replace their own binary; they report new releases together with the command to run.
+- Playbooks, Evolution and War-Rooms are labeled **Experimental** across TUI, Web and CLI; memory, user-core and skill proposal docs match the `auto_confirm_*` defaults.
+
+### Fixed
+- `/rewind` snapshots the working tree to `refs/hespa/rewind-backups/*` before resetting and refuses to continue if the snapshot fails; a failed Web PWA send keeps the composer draft.
+- A resumed Claude Code process no longer ends the user's turn with an empty result after reporting tasks from the previous process.
+- Engine spawns retry briefly on `ETXTBSY` (text file busy) instead of failing the turn.
+
+### Security
+- Untrusted taint (webhooks, GitHub issues/PRs, CI events) is persisted and sticky per session; tainted sessions may only call an explicit allowlist of read-only or self-scoped MCP tools, child threads inherit the taint, and untrusted webhook jobs never run in Main.
+- Sandbox escapes closed: daemon-side `git` runs hardened (no hooks, fsmonitor, external diff, pager or editor), MCP refuses backup jobs, `bot_create` from a sandboxed bot inherits its sandbox and may only use a new or nested workspace, and unknown sandbox modes fail closed.
+- The GitHub autopilot only reacts to OWNER/MEMBER/COLLABORATOR authors, trigger labels applied by someone other than the issue author, and non-fork CI runs; duplicate `X-GitHub-Delivery` ids are dropped.
+- Telegram, Discord and Slack accept an `allowed_user_ids` allowlist so only listed people can drive a bot or answer permission buttons in shared chats.
+- Kanban: a coder can no longer mark its own reviewed or quality-gated task Done; goal-mode completion checks the CI contract first.
+- RustSec advisories patched and a `cargo-deny` supply-chain gate added to CI.
 
 ## [0.4.0] - 2026-12-07
 

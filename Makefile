@@ -1,4 +1,4 @@
-.PHONY: help check container-check container-scan stage stage-up promote promote-offline rollback
+.PHONY: help check container-check container-scan stage stage-up promote promote-offline rollback release-patch release-minor release-tag
 
 help: ## Show available Dev -> Test -> Staging -> Prod workflow targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -26,3 +26,12 @@ promote-offline: ## Stage 5: Same as promote using Cargo offline cache (--offlin
 
 rollback: ## Stage 5: Roll back ~/.cargo/bin/hespa to hespa.prev and restart daemon
 	@./scripts/workflow.sh rollback
+
+release-patch: ## Release: bump PATCH version, move CHANGELOG [Unreleased] into it, commit on release/vX.Y.Z
+	@./scripts/workflow.sh release-prepare patch
+
+release-minor: ## Release: bump MINOR version (only for breaking protocol/config changes or milestones)
+	@./scripts/workflow.sh release-prepare minor
+
+release-tag: ## Release: on up-to-date main, tag vX.Y.Z from Cargo.toml and push (triggers signed release)
+	@./scripts/workflow.sh release-tag
