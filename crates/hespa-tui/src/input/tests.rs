@@ -1057,6 +1057,7 @@ async fn live_remote_streaming_routes_messages_interrupt_permissions_and_returns
             tool_name: "Bash".to_owned(),
             description: Some("rm -rf target".to_owned()),
             input: serde_json::json!({}),
+            suggestions: Vec::new(),
             created_at: chrono::Utc::now(),
         }],
     });
@@ -2440,6 +2441,7 @@ async fn mouse_wheel_and_clicks_route_across_views_permission_jump_pill_and_scri
             tool_name: "Bash".to_owned(),
             input: serde_json::json!({"command": "cargo test"}),
             description: Some("Run tests".to_owned()),
+            suggestions: Vec::new(),
             created_at: chrono::Utc::now(),
         }],
     );

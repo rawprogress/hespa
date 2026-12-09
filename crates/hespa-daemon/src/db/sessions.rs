@@ -820,6 +820,7 @@ fn event_payload_kind(payload: &EventPayload) -> &'static str {
         EventPayload::ToolResult { .. } => "tool_result",
         EventPayload::PermissionRequest { .. } => "permission_request",
         EventPayload::PermissionDecision { .. } => "permission_decision",
+        EventPayload::PermissionCancelled { .. } => "permission_cancelled",
         EventPayload::SessionInit { .. } => "session_init",
         EventPayload::RateLimit { .. } => "rate_limit",
         EventPayload::BackgroundTasksChanged { .. } => "background_tasks_changed",

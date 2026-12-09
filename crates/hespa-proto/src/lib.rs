@@ -13,6 +13,7 @@ pub mod goals;
 pub mod hooks;
 pub mod kanban;
 pub mod playbooks;
+pub mod prompts;
 pub mod session_ops;
 pub mod update;
 
@@ -54,6 +55,10 @@ pub const PROTOCOL_VERSION: u32 = 5;
 
 /// Client capability: understands unsolicited `update_status` server frames.
 pub const FEATURE_UPDATE_STATUS: &str = "update_status";
+
+/// Client capability: understands `permission_cancelled` events (engine-withdrawn
+/// permission prompts, questions and plan reviews). Clients without it never receive them.
+pub const FEATURE_INTERACTIVE_PROMPTS: &str = "interactive_prompts";
 
 /// Minimum wire protocol version accepted by the daemon.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
@@ -879,6 +884,10 @@ pub struct PendingPermission {
     pub tool_name: String,
     pub description: Option<String>,
     pub input: Value,
+    /// Engine-suggested permission updates an "always allow" answer applies (Claude
+    /// Code `permission_suggestions`); see [`prompts::describe_suggestions`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<Value>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -1023,10 +1032,22 @@ pub enum EventPayload {
         tool_name: String,
         description: Option<String>,
         input: Value,
+        /// Engine-suggested permission updates applied by "always allow"; empty when the
+        /// engine offers none (then only "allow once" is available).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        suggestions: Vec<Value>,
     },
     PermissionDecision {
         request_id: String,
         behavior: PermissionBehavior,
+    },
+    /// A pending permission prompt, question or plan review was withdrawn without an
+    /// answer (engine `control_cancel_request`, interrupt, turn end or process exit).
+    /// Only sent to clients advertising [`FEATURE_INTERACTIVE_PROMPTS`].
+    PermissionCancelled {
+        request_id: String,
+        #[serde(default)]
+        reason: String,
     },
     SessionInit {
         model: String,
@@ -2087,6 +2108,13 @@ pub enum ClientFrame {
         request_id: String,
         behavior: PermissionBehavior,
     },
+    /// Answers a pending `AskUserQuestion` prompt: question text -> answer (selected
+    /// option label, labels joined with [`prompts::MULTI_SELECT_SEPARATOR`], or free text).
+    AnswerQuestion {
+        session_id: Uuid,
+        request_id: String,
+        answers: std::collections::BTreeMap<String, String>,
+    },
     SearchHistory {
         query: String,
         bot_id: Option<Uuid>,
@@ -2268,6 +2296,12 @@ pub enum ClientFrame {
         session_id: Uuid,
         request_id: String,
         behavior: PermissionBehavior,
+    },
+    RemoteAnswerQuestion {
+        host_name: String,
+        session_id: Uuid,
+        request_id: String,
+        answers: std::collections::BTreeMap<String, String>,
     },
     GetQuotaStats,
     // Goals (`/goal`) & Session Loops (`/loop`)

@@ -391,6 +391,7 @@ impl AppState {
                 tool_name: "Write".to_owned(),
                 description: Some("Cargo.toml".to_owned()),
                 input: json!({"file_path": "Cargo.toml"}),
+                suggestions: Vec::new(),
                 created_at: now,
             }],
         );

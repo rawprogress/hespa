@@ -1089,6 +1089,7 @@ impl AppState {
                 tool_name,
                 description,
                 input,
+                suggestions,
             } => {
                 self.pending_permissions
                     .entry(sid)
@@ -1100,10 +1101,12 @@ impl AppState {
                         tool_name: tool_name.clone(),
                         description: description.clone(),
                         input: input.clone(),
+                        suggestions: suggestions.clone(),
                         created_at: event.ts,
                     });
             }
-            EventPayload::PermissionDecision { request_id, .. } => {
+            EventPayload::PermissionDecision { request_id, .. }
+            | EventPayload::PermissionCancelled { request_id, .. } => {
                 if let Some(list) = self.pending_permissions.get_mut(&sid) {
                     list.retain(|p| &p.request_id != request_id);
                 }

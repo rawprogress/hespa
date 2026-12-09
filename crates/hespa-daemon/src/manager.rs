@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use hespa_engine::sandbox::SandboxSpec;
 use hespa_engine::{EngineError, EngineFactory, EngineHandle, LaunchConfig};
 use hespa_memory::{MemoryError, MemoryStore, RecallQuery, RememberOutcome};
+use hespa_proto::prompts::{self, PromptKind};
 use hespa_proto::{
     Attachment, AuditEntry, Bot, BotSandboxConfig, ChannelKind, ChannelPairingCode, Checkpoint,
     ClientFrame, ContextUsage, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec, DiscordConfig,
@@ -58,6 +59,8 @@ pub enum ManagerError {
     Io(#[from] std::io::Error),
     #[error("permission request `{0}` is not pending")]
     PermissionNotFound(String),
+    #[error("invalid answer: {0}")]
+    InvalidAnswer(String),
     #[error("bot `{0}` has no Main session")]
     NoMainSession(Uuid),
     #[error("worktree error: {0}")]
@@ -2761,7 +2764,8 @@ impl SessionManager {
                         "engine did not respond to interrupt within 3s; force-stopping wedged process"
                     );
                     mgr.stop_session_process(session_id).await;
-                    mgr.pending_perms.lock().await.remove(&session_id);
+                    mgr.cancel_pending_prompts(session_id, "Turn interrupted")
+                        .await;
                     if let Some(inbox_id) = active_inbox_id {
                         let _ = mgr.store.complete_inbox(inbox_id, false);
                     }
@@ -2800,7 +2804,8 @@ impl SessionManager {
                 SessionStatus::Running | SessionStatus::WaitingPermission
             )
         {
-            self.pending_perms.lock().await.remove(&session_id);
+            self.cancel_pending_prompts(session_id, "Turn interrupted")
+                .await;
             let updated = self
                 .store
                 .update_session_status(session_id, SessionStatus::Idle)?;
@@ -2825,6 +2830,19 @@ impl SessionManager {
         session_id: Uuid,
         request_id: &str,
         behavior: PermissionBehavior,
+    ) -> Result<(), ManagerError> {
+        self.resolve_permission(session_id, request_id, behavior, None)
+            .await
+    }
+
+    /// Resolves a pending prompt; `updated_input` replaces the tool input on allow
+    /// (answers merged into an `AskUserQuestion` input).
+    async fn resolve_permission(
+        &self,
+        session_id: Uuid,
+        request_id: &str,
+        behavior: PermissionBehavior,
+        updated_input: Option<Value>,
     ) -> Result<(), ManagerError> {
         let pending = {
             let mut guard = self.pending_perms.lock().await;
@@ -2861,7 +2879,7 @@ impl SessionManager {
             guard.get(&session_id).map(|p| Arc::clone(&p.handle))
         };
         if let Some(h) = handle {
-            h.respond_permission(request_id, behavior, perm.input)
+            h.respond_permission(request_id, behavior, updated_input.unwrap_or(perm.input))
                 .await?;
             let updated = self
                 .store
@@ -2869,6 +2887,66 @@ impl SessionManager {
             let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
         }
         Ok(())
+    }
+
+    /// Answers a pending `AskUserQuestion` prompt: validates `answers` (question text ->
+    /// answer) against the asked questions and allows the tool with the answers merged
+    /// into its input, the format Claude Code reads back.
+    pub async fn answer_question(
+        &self,
+        session_id: Uuid,
+        request_id: &str,
+        answers: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), ManagerError> {
+        let input = {
+            let guard = self.pending_perms.lock().await;
+            let perm = guard
+                .get(&session_id)
+                .and_then(|map| map.get(request_id))
+                .ok_or_else(|| ManagerError::PermissionNotFound(request_id.to_owned()))?;
+            if PromptKind::of(&perm.tool_name, &perm.input) != PromptKind::Question {
+                return Err(ManagerError::InvalidAnswer(format!(
+                    "`{}` is not a question prompt",
+                    perm.tool_name
+                )));
+            }
+            let questions = prompts::parse_questions(&perm.input);
+            let answers: std::collections::BTreeMap<String, String> = answers
+                .into_iter()
+                .map(|(q, a)| (q, a.trim().to_owned()))
+                .collect();
+            prompts::validate_answers(&questions, &answers).map_err(ManagerError::InvalidAnswer)?;
+            prompts::input_with_answers(&perm.input, &answers)
+        };
+        self.resolve_permission(
+            session_id,
+            request_id,
+            PermissionBehavior::AllowOnce,
+            Some(input),
+        )
+        .await
+    }
+
+    /// Withdraws every pending prompt of `session_id` (interrupt, turn end, process exit)
+    /// and tells clients with a durable `PermissionCancelled` event per prompt.
+    async fn cancel_pending_prompts(&self, session_id: Uuid, reason: &str) {
+        let removed = self.pending_perms.lock().await.remove(&session_id);
+        let Some(removed) = removed.filter(|m| !m.is_empty()) else {
+            return;
+        };
+        let Ok(session) = self.store.get_session(session_id) else {
+            return;
+        };
+        for request_id in removed.into_keys() {
+            let _ = self.record_event_quiet(
+                session_id,
+                session.bot_id,
+                EventPayload::PermissionCancelled {
+                    request_id,
+                    reason: reason.to_owned(),
+                },
+            );
+        }
     }
 
     /// Pumps the next pending inbox entry if no turn is currently active,
@@ -3379,10 +3457,8 @@ impl SessionManager {
                 &stale_inbox,
                 "engine process exited before completing the turn",
             );
-            {
-                let mut pguard = mgr.pending_perms.lock().await;
-                pguard.remove(&session_id);
-            }
+            mgr.cancel_pending_prompts(session_id, "Engine process exited")
+                .await;
             mgr.active_room_turns.lock().await.remove(&session_id);
             if let Some(active_run) = mgr.active_job_runs.lock().await.remove(&session_id) {
                 let duration_ms =
@@ -3675,6 +3751,29 @@ impl SessionManager {
             }
         }
 
+        // The engine withdrew a prompt (`control_cancel_request`): drop it so it can no
+        // longer be answered; the durable event below tells clients to retire its card.
+        if let EventPayload::PermissionCancelled { ref request_id, .. } = payload {
+            let (was_pending, none_left) = {
+                let mut pguard = self.pending_perms.lock().await;
+                let map = pguard.entry(session_id).or_default();
+                let was_pending = map.remove(request_id).is_some();
+                (was_pending, map.is_empty())
+            };
+            if !was_pending {
+                return;
+            }
+            if none_left
+                && let Ok(session) = self.store.get_session(session_id)
+                && session.status == SessionStatus::WaitingPermission
+                && let Ok(updated) = self
+                    .store
+                    .update_session_status(session_id, SessionStatus::Running)
+            {
+                let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
+            }
+        }
+
         // Evaluate ToolPre hooks & track pending interactive permissions. Processes with
         // engine-native hook callbacks already ran them before the permission request.
         if let EventPayload::PermissionRequest {
@@ -3683,6 +3782,7 @@ impl SessionManager {
             ref tool_name,
             ref description,
             ref input,
+            ref suggestions,
         } = payload
         {
             let hooks_ran_in_engine = self
@@ -3727,6 +3827,7 @@ impl SessionManager {
                 tool_name: tool_name.clone(),
                 description: description.clone(),
                 input: input.clone(),
+                suggestions: suggestions.clone(),
                 created_at: Utc::now(),
             };
             {
@@ -3747,10 +3848,21 @@ impl SessionManager {
                 .get_bot(bot_id)
                 .map(|b| b.name)
                 .unwrap_or_else(|_| "bot".to_owned());
-            let body = description
-                .as_deref()
-                .map(|d| format!("{tool_name}: {d}"))
-                .unwrap_or_else(|| format!("Tool `{tool_name}` requires approval."));
+            let body = match PromptKind::of(tool_name, input) {
+                PromptKind::Question => {
+                    let first = prompts::parse_questions(input)
+                        .into_iter()
+                        .next()
+                        .map(|q| q.question)
+                        .unwrap_or_default();
+                    format!("Question: {first}")
+                }
+                PromptKind::Plan => "A plan is ready for review.".to_owned(),
+                PromptKind::Permission => description
+                    .as_deref()
+                    .map(|d| format!("{tool_name}: {d}"))
+                    .unwrap_or_else(|| format!("Tool `{tool_name}` requires approval.")),
+            };
             self.notifier
                 .notify(&format!("Hespa Permission ({bot_name})"), &body);
             self.record_audit(
@@ -3788,6 +3900,8 @@ impl SessionManager {
         let _ = self.tx.send(DaemonBroadcast::Event(event));
 
         if is_turn_complete {
+            // A finished turn can no longer use an unanswered prompt.
+            self.cancel_pending_prompts(session_id, "Turn ended").await;
             let collected_turn_text = self
                 .active_turn_text
                 .lock()

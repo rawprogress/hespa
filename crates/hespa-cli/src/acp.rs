@@ -720,6 +720,7 @@ async fn run_acp_prompt_turn(
                                 tool_name,
                                 description,
                                 input,
+                                ..
                             } => {
                                 let rpc_id = json!(NEXT_AGENT_RPC_ID.fetch_add(1, Ordering::Relaxed));
                                 let req = build_permission_request_rpc(

@@ -133,6 +133,7 @@ pub fn parse_stream_value(val: &Value) -> Vec<EventPayload> {
         "assistant" => parse_assistant(val),
         "user" => parse_user(val),
         "control_request" => parse_control_request(val),
+        "control_cancel_request" => parse_control_cancel_request(val),
         "rate_limit_event" => parse_rate_limit(val),
         "result" => parse_result(val),
         _ => Vec::new(),
@@ -553,6 +554,11 @@ fn parse_control_request(val: &Value) -> Vec<EventPayload> {
     let tool_use_id = str_field(req, "tool_use_id");
     let description = str_field(req, "description");
     let input = req.get("input").cloned().unwrap_or(Value::Null);
+    let suggestions = req
+        .get("permission_suggestions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
 
     vec![EventPayload::PermissionRequest {
         request_id,
@@ -560,6 +566,19 @@ fn parse_control_request(val: &Value) -> Vec<EventPayload> {
         tool_name,
         description,
         input,
+        suggestions,
+    }]
+}
+
+/// `control_cancel_request`: Claude Code withdrew a pending `can_use_tool` request (for
+/// example after an interrupt); its answer is no longer read.
+fn parse_control_cancel_request(val: &Value) -> Vec<EventPayload> {
+    let Some(request_id) = str_field(val, "request_id") else {
+        return Vec::new();
+    };
+    vec![EventPayload::PermissionCancelled {
+        request_id,
+        reason: "Withdrawn by the engine".to_owned(),
     }]
 }
 
