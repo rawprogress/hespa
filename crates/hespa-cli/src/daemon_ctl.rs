@@ -369,6 +369,19 @@ pub async fn start_background_daemon(
     claude_bin: &str,
     pin_claude: Option<&str>,
 ) -> Result<u32> {
+    start_background_daemon_with_exe(None, bind, data_dir, cfg, claude_bin, pin_claude).await
+}
+
+/// Like [`start_background_daemon`], optionally running a specific `hespa` binary
+/// instead of the current executable.
+pub async fn start_background_daemon_with_exe(
+    exe: Option<&Path>,
+    bind: SocketAddr,
+    data_dir: &Path,
+    cfg: &HespaConfig,
+    claude_bin: &str,
+    pin_claude: Option<&str>,
+) -> Result<u32> {
     let connect_addr = normalize_local_bind_addr(bind);
     if TcpStream::connect(connect_addr).await.is_ok() {
         let existing_pid = fs::read_to_string(pid_file_path(data_dir))
@@ -387,7 +400,10 @@ pub async fn start_background_daemon(
         .with_context(|| format!("failed opening daemon log {}", log_path.display()))?;
     let log_err = log_out.try_clone()?;
 
-    let exe = std::env::current_exe().context("failed locating current hespa binary")?;
+    let exe = match exe {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_exe().context("failed locating current hespa binary")?,
+    };
     let mut cmd = Command::new(exe);
     cmd.arg("--data-dir")
         .arg(data_dir)

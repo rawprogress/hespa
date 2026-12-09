@@ -131,6 +131,64 @@ pub fn verify_database(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Retention for Hespa-managed snapshot directories inside `<data_dir>/backups/`:
+/// `(name prefix, newest directories kept)`. Groups are disjoint (`pre-migrate-v` does
+/// not match `pre-migrate-memory-v`). Any other entry there (for example user-configured
+/// auto-backup `auto-*` directories, which have their own `keep_last`) is never touched,
+/// and neither are user-chosen `hespa backup` destinations or `undo-restore-*` points.
+pub const BACKUP_RETENTION: &[(&str, usize)] = &[
+    ("pre-migrate-v", 5),
+    ("pre-migrate-memory-v", 5),
+    ("online-", 10),
+    ("pre-update-v", 3),
+];
+
+/// Applies [`BACKUP_RETENTION`] to `<data_dir>/backups/`, deleting the oldest directories
+/// of each group beyond its limit (oldest by modification time, then by name). Returns
+/// the number of removed directories; failures to remove are logged, never fatal.
+pub fn prune_managed_backups(data_dir: &Path) -> usize {
+    let root = data_dir.join(BACKUPS_DIR_NAME);
+    let Ok(entries) = fs::read_dir(&root) else {
+        return 0;
+    };
+    let mut dirs: Vec<(String, std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        dirs.push((name, mtime, entry.path()));
+    }
+
+    let mut removed = 0usize;
+    for (prefix, keep) in BACKUP_RETENTION {
+        let mut group: Vec<&(String, std::time::SystemTime, PathBuf)> = dirs
+            .iter()
+            .filter(|(name, _, _)| name.starts_with(prefix))
+            .collect();
+        if group.len() <= *keep {
+            continue;
+        }
+        // Newest first.
+        group.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        for (_, _, path) in group.into_iter().skip(*keep) {
+            match fs::remove_dir_all(path) {
+                Ok(()) => removed += 1,
+                Err(err) => tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "failed pruning old backup directory"
+                ),
+            }
+        }
+    }
+    removed
+}
+
 /// Returns a fresh, not yet existing directory `<root>/<prefix>-<UTC timestamp>[-NN]`.
 pub fn unique_timestamped_dir(root: &Path, prefix: &str) -> PathBuf {
     let ts = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
@@ -204,6 +262,62 @@ mod tests {
         fs::write(tmp.path().join("hespa.db"), b"definitely not sqlite").unwrap();
         let err = snapshot_databases_offline(tmp.path(), &tmp.path().join("snap")).unwrap_err();
         assert!(err.contains("hespa.db"), "{err}");
+    }
+
+    #[test]
+    fn prune_keeps_newest_per_group_and_ignores_foreign_entries() {
+        use std::time::{Duration, SystemTime};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join(BACKUPS_DIR_NAME);
+        let base = SystemTime::now() - Duration::from_secs(10_000);
+        let mk = |name: &str, age_rank: u64| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("hespa.db"), b"x").unwrap();
+            File::open(&dir)
+                .unwrap()
+                .set_modified(base + Duration::from_secs(age_rank * 10))
+                .unwrap();
+        };
+        // Version order deliberately disagrees with age order.
+        for i in 0..8u64 {
+            mk(&format!("pre-migrate-v{}-20260101T0000{i:02}Z", 20 - i), i);
+            mk(&format!("pre-migrate-memory-v{i}-20260101T0000{i:02}Z"), i);
+            mk(&format!("pre-update-v0.{}.0", 9 - i), i);
+        }
+        for i in 0..13u64 {
+            mk(&format!("online-20260101T0000{i:02}Z"), i);
+        }
+        for i in 0..4u64 {
+            mk(&format!("auto-2026010{i}-000000"), i);
+        }
+        fs::write(root.join("pre-update-note.txt"), b"file, not a dir").unwrap();
+
+        let removed = prune_managed_backups(tmp.path());
+        assert_eq!(removed, 3 + 3 + 5 + 3);
+
+        let names: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let count = |p: &str| names.iter().filter(|n| n.starts_with(p)).count();
+        assert_eq!(count("pre-migrate-v"), 5);
+        assert_eq!(count("pre-migrate-memory-v"), 5);
+        assert_eq!(count("online-"), 10);
+        assert_eq!(count("pre-update-v"), 3);
+        assert_eq!(count("auto-"), 4, "foreign groups are untouched");
+        assert!(names.contains(&"pre-update-note.txt".to_owned()));
+        // The newest (by time) survive, regardless of the version in the name.
+        assert!(names.contains(&"pre-migrate-v13-20260101T000007Z".to_owned()));
+        assert!(!names.contains(&"pre-migrate-v20-20260101T000000Z".to_owned()));
+        assert!(names.contains(&"pre-update-v0.2.0".to_owned()));
+        assert!(!names.contains(&"pre-update-v0.9.0".to_owned()));
+
+        // Idempotent, and a missing backups dir is fine.
+        assert_eq!(prune_managed_backups(tmp.path()), 0);
+        assert_eq!(prune_managed_backups(&tmp.path().join("nope")), 0);
     }
 
     #[test]

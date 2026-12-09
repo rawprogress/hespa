@@ -7,7 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Added
 - Wire protocol: `backup_databases` client frame and `databases_backed_up` server frame for consistent online database snapshots taken by the daemon.
-- `hespa restore --stop-daemon` stops the running daemon before restoring.
+- `hespa restore --stop-daemon` stops the running daemon before restoring and starts it again afterwards with the same binary, bind address and Claude pin (read from the running process; otherwise a start hint is printed).
+- Automatic retention for Hespa-managed snapshots in `<data_dir>/backups/`: the newest 5 `pre-migrate-v*`, 5 `pre-migrate-memory-v*`, 10 `online-*` and 3 `pre-update-v*` directories are kept. User-chosen backup destinations, `auto-*` job snapshots and `undo-restore-*` points are never pruned.
 - Memory predicate cardinality: multi-valued predicates (`likes`, `knows`, `uses`, `member_of`, `likes_*`, …) keep every distinct object current instead of superseding each other; `memory_remember` accepts an optional `cardinality` (`one` / `many`) that is persisted per predicate.
 - `memory.db` schema versioning via `PRAGMA user_version` (current version 2, adds `memory_predicates`); existing unversioned databases are adopted in place.
 

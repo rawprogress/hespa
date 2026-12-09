@@ -253,7 +253,11 @@ impl SessionManager {
             .unwrap_or_default();
 
         let memory = match MemoryStore::open(store.data_dir()) {
-            Ok(mem) => Some(Arc::new(mem)),
+            Ok(mem) => {
+                // Covers `pre-migrate-memory-*` written by a memory.db migration just now.
+                crate::backup::prune_managed_backups(store.data_dir());
+                Some(Arc::new(mem))
+            }
             Err(err) => {
                 error!(error = %err, "failed opening cognitive memory store");
                 None
@@ -609,7 +613,14 @@ impl SessionManager {
         let root = self.store.data_dir().join(crate::backup::BACKUPS_DIR_NAME);
         let dir = crate::backup::unique_timestamped_dir(&root, "online");
         match self.backup_databases_to(dir.clone()).await {
-            Ok(files) => Ok((dir, files)),
+            Ok(files) => {
+                let data_dir = self.store.data_dir().to_path_buf();
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::backup::prune_managed_backups(&data_dir)
+                })
+                .await;
+                Ok((dir, files))
+            }
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&dir);
                 Err(err)

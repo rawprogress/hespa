@@ -359,7 +359,8 @@ enum Commands {
         /// Source backup directory or `.tar.gz` archive path.
         src: PathBuf,
 
-        /// Stop the running daemon (SIGTERM via its PID file) before restoring.
+        /// Stop the running daemon (SIGTERM via its PID file) before restoring and start it
+        /// again afterwards (same binary and bind address when they can be determined).
         #[arg(long)]
         stop_daemon: bool,
     },
@@ -708,9 +709,21 @@ async fn main() -> Result<()> {
             backup::run_backup(&ws_url, &data_dir, &config_path, &dest, json_output).await
         }
         Some(Commands::Restore { src, stop_daemon }) => {
-            backup::run_restore(&data_dir, &config_path, &src, stop_daemon, json_output)
-                .await
-                .map(|_| ())
+            let restart = backup::DaemonRestart {
+                default_bind: cfg.daemon_bind.parse().ok(),
+                cfg: &cfg,
+                claude_bin: &claude_bin,
+            };
+            backup::run_restore(
+                &data_dir,
+                &config_path,
+                &src,
+                stop_daemon,
+                Some(restart),
+                json_output,
+            )
+            .await
+            .map(|_| ())
         }
         Some(Commands::Config) => {
             config::print_config(&config_path, &data_dir, &bots_dir, &cfg, json_output)

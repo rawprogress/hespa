@@ -30,6 +30,9 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
     // snapshotted before the first schema change touches it.
     if user_version > 0 && user_version < CURRENT_SCHEMA_VERSION {
         let dir = pre_migration_backup(conn, db_path, user_version)?;
+        if let Some(data_dir) = db_path.parent() {
+            crate::backup::prune_managed_backups(data_dir);
+        }
         tracing::info!(
             from = user_version,
             to = CURRENT_SCHEMA_VERSION,

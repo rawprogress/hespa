@@ -9,8 +9,11 @@
 //! passed), keeps holding the data-dir lock while it works, writes a pre-restore undo
 //! point first, verifies every restored database before swapping it in, and removes the
 //! target's stale `-wal`/`-shm` files so they can never be replayed onto restored data.
+//! A daemon it stopped is started again afterwards with the same binary and bind
+//! address when those can be read from the running process.
 
 use std::fs::{self, File};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -20,7 +23,7 @@ use hespa_daemon::backup::{
     BACKUPS_DIR_NAME, DATABASE_FILES, snapshot_databases_offline, try_lock_data_dir,
     verify_database,
 };
-use hespa_proto::{ClientFrame, ServerFrame};
+use hespa_proto::{ClientFrame, HespaConfig, ServerFrame};
 use serde_json::json;
 
 use crate::client::{WsStream, connect_and_hello, recv_frame, send_frame};
@@ -357,10 +360,73 @@ pub async fn run_backup(
     Ok(())
 }
 
-/// Sends `SIGTERM` to the daemon recorded in `daemon.pid` (Unix only).
-fn signal_daemon_stop(data_dir: &Path) -> Result<()> {
+/// What is known about a daemon `--stop-daemon` stopped, used to start it again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct StoppedDaemon {
+    /// Binary the daemon ran from, if it could be determined.
+    pub exe: Option<PathBuf>,
+    /// `--bind` address the daemon was started with, if any.
+    pub bind: Option<SocketAddr>,
+    /// `--pin-claude` value the daemon was started with, if any.
+    pub pin_claude: Option<String>,
+}
+
+/// Context needed to start a stopped daemon again after a restore.
+#[derive(Debug, Clone, Copy)]
+pub struct DaemonRestart<'a> {
+    /// Bind address a daemon without explicit `--bind` uses (`daemon_bind`).
+    pub default_bind: Option<SocketAddr>,
+    pub cfg: &'a HespaConfig,
+    pub claude_bin: &'a str,
+}
+
+/// Extracts the binary, `--bind`, and `--pin-claude` from a daemon command line
+/// (`ps -o args=` output). Binary paths containing spaces are not recognized.
+fn parse_daemon_command_line(args: &str) -> StoppedDaemon {
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    let flag_value = |flag: &str| -> Option<&str> {
+        tokens.iter().enumerate().find_map(|(i, tok)| {
+            if *tok == flag {
+                tokens.get(i + 1).copied()
+            } else {
+                tok.strip_prefix(flag)
+                    .and_then(|rest| rest.strip_prefix('='))
+            }
+        })
+    };
+    StoppedDaemon {
+        exe: tokens
+            .first()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_file()),
+        bind: flag_value("--bind").and_then(|v| v.parse().ok()),
+        pin_claude: flag_value("--pin-claude").map(str::to_owned),
+    }
+}
+
+/// Best-effort inspection of a running daemon process (before it is stopped).
+fn inspect_daemon_process(pid: &str) -> StoppedDaemon {
+    let args = Command::new("ps")
+        .args(["-o", "args=", "-p", pid])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default();
+    let mut info = parse_daemon_command_line(&args);
+    if info.exe.is_none() {
+        // Linux: the kernel knows the exact executable even if argv[0] is relative.
+        info.exe = fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .filter(|p| p.is_file());
+    }
+    info
+}
+
+/// Reads the daemon PID from `daemon.pid`.
+fn read_daemon_pid(data_dir: &Path) -> Result<String> {
     let pid_path = crate::config::pid_file_path(data_dir);
-    let pid = fs::read_to_string(&pid_path)
+    fs::read_to_string(&pid_path)
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()))
@@ -370,10 +436,14 @@ fn signal_daemon_stop(data_dir: &Path) -> Result<()> {
                 data_dir.display(),
                 pid_path.display()
             )
-        })?;
+        })
+}
+
+/// Sends `SIGTERM` to `pid` (Unix only).
+fn signal_daemon_stop(pid: &str) -> Result<()> {
     if cfg!(unix) {
         let status = Command::new("kill")
-            .args(["-TERM", &pid])
+            .args(["-TERM", pid])
             .status()
             .context("failed invoking kill")?;
         if !status.success() {
@@ -386,9 +456,13 @@ fn signal_daemon_stop(data_dir: &Path) -> Result<()> {
 }
 
 /// Acquires exclusive ownership of `data_dir`, optionally stopping a running daemon.
-async fn acquire_data_dir_for_restore(data_dir: &Path, stop_daemon: bool) -> Result<File> {
+/// Returns the lock and, if a daemon was stopped, what is known about it.
+async fn acquire_data_dir_for_restore(
+    data_dir: &Path,
+    stop_daemon: bool,
+) -> Result<(File, Option<StoppedDaemon>)> {
     if let Some(lock) = try_lock_data_dir(data_dir)? {
-        return Ok(lock);
+        return Ok((lock, None));
     }
     if !stop_daemon {
         bail!(
@@ -397,11 +471,13 @@ async fn acquire_data_dir_for_restore(data_dir: &Path, stop_daemon: bool) -> Res
             data_dir.display()
         );
     }
-    signal_daemon_stop(data_dir)?;
+    let pid = read_daemon_pid(data_dir)?;
+    let info = inspect_daemon_process(&pid);
+    signal_daemon_stop(&pid)?;
     let deadline = tokio::time::Instant::now() + STOP_DAEMON_WAIT;
     loop {
         if let Some(lock) = try_lock_data_dir(data_dir)? {
-            return Ok(lock);
+            return Ok((lock, Some(info)));
         }
         if tokio::time::Instant::now() >= deadline {
             bail!(
@@ -415,24 +491,77 @@ async fn acquire_data_dir_for_restore(data_dir: &Path, stop_daemon: bool) -> Res
     }
 }
 
+/// Starts a daemon `--stop-daemon` stopped, with its original binary, bind address and
+/// Claude pin when known. Returns the bind address it was started on.
+async fn restart_stopped_daemon(
+    stopped: &StoppedDaemon,
+    restart: &DaemonRestart<'_>,
+    data_dir: &Path,
+) -> Result<SocketAddr> {
+    let bind = stopped
+        .bind
+        .or(restart.default_bind)
+        .ok_or_else(|| anyhow!("could not determine the daemon's bind address"))?;
+    let addr = crate::daemon_ctl::normalize_local_bind_addr(bind);
+    if tokio::net::TcpStream::connect(addr).await.is_ok() {
+        bail!("{bind} is already in use by another process; not starting the daemon there");
+    }
+    let pin = stopped
+        .pin_claude
+        .clone()
+        .or_else(|| restart.cfg.pin_claude_version.clone());
+    crate::daemon_ctl::start_background_daemon_with_exe(
+        stopped.exe.as_deref(),
+        bind,
+        data_dir,
+        restart.cfg,
+        restart.claude_bin,
+        pin.as_deref(),
+    )
+    .await?;
+    Ok(bind)
+}
+
 /// Restores a Hespa snapshot from a directory or `.tar.gz` archive.
 ///
 /// Refuses to run while a daemon owns `data_dir` unless `stop_daemon` is set, saves a
 /// pre-restore undo point under `<data_dir>/undo-restore-<timestamp>/`, and returns it.
+///
+/// When `stop_daemon` stopped a running daemon and `restart` is given, the daemon is
+/// started again afterwards (even if the restore failed, so the user is not left
+/// without one); if that is impossible a hint is printed instead.
 pub async fn run_restore(
     data_dir: &Path,
     config_path: &Path,
     src: &Path,
     stop_daemon: bool,
+    restart: Option<DaemonRestart<'_>>,
     json_output: bool,
 ) -> Result<PathBuf> {
     if !src.exists() {
         bail!("backup source does not exist: {}", src.display());
     }
-    let lock = acquire_data_dir_for_restore(data_dir, stop_daemon).await?;
-    let (undo_dir, restored_files) = restore_locked(&lock, data_dir, config_path, src)?;
+    let (lock, stopped) = acquire_data_dir_for_restore(data_dir, stop_daemon).await?;
+    let restored = restore_locked(&lock, data_dir, config_path, src);
     drop(lock);
 
+    let restarted: Option<Result<SocketAddr>> = match (&stopped, &restart) {
+        (Some(info), Some(ctx)) => Some(restart_stopped_daemon(info, ctx, data_dir).await),
+        _ => None,
+    };
+    let restart_hint = || {
+        if stopped.is_some() {
+            eprintln!("Start the daemon again with `hespa daemon start` (or `hespa`).");
+        }
+    };
+    if let Some(Err(err)) = &restarted {
+        eprintln!("Could not restart the stopped daemon: {err:#}");
+        restart_hint();
+    } else if restarted.is_none() {
+        restart_hint();
+    }
+
+    let (undo_dir, restored_files) = restored?;
     if json_output {
         println!(
             "{}",
@@ -440,7 +569,11 @@ pub async fn run_restore(
                 "source": src.display().to_string(),
                 "restored_files": restored_files,
                 "undo_point": undo_dir.display().to_string(),
-                "daemon_stopped": stop_daemon,
+                "daemon_stopped": stopped.is_some(),
+                "daemon_restarted_on": restarted
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .map(ToString::to_string),
             }))?
         );
     } else {
@@ -449,8 +582,8 @@ pub async fn run_restore(
             src.display(),
             undo_dir.display()
         );
-        if stop_daemon {
-            println!("Start the daemon again with `hespa daemon start` (or `hespa`).");
+        if let Some(Ok(bind)) = &restarted {
+            println!("Restarted the Hespa daemon on {bind}.");
         }
     }
     Ok(undo_dir)
@@ -663,7 +796,7 @@ mod tests {
         fs::write(data_dir.join("shared/USER.md"), "user-v2").unwrap();
         cfg_with_theme(&cfg_path, "light");
 
-        let undo_dir = run_restore(&data_dir, &cfg_path, &backup_dir, false, false)
+        let undo_dir = run_restore(&data_dir, &cfg_path, &backup_dir, false, None, false)
             .await
             .unwrap();
         // The undo point preserves the pre-restore bytes, even the corrupt ones.
@@ -715,7 +848,7 @@ mod tests {
         fs::write(&live_wal, &stale_wal).unwrap();
         fs::write(data_dir.join("memory.db-shm"), &stale_shm).unwrap();
 
-        run_restore(&data_dir, &cfg_path, &backup_dir, false, false)
+        run_restore(&data_dir, &cfg_path, &backup_dir, false, None, false)
             .await
             .unwrap();
         assert!(!data_dir.join("memory.db-wal").exists());
@@ -753,7 +886,7 @@ mod tests {
         fs::write(legacy.join("hespa.db-wal"), wal).unwrap();
         let _ = fs::remove_file(legacy.join("hespa.db-shm"));
 
-        run_restore(&data_dir, &cfg_path, &legacy, false, false)
+        run_restore(&data_dir, &cfg_path, &legacy, false, None, false)
             .await
             .unwrap();
         assert_eq!(read_db(&data_dir.join("hespa.db")), "from-wal");
@@ -771,7 +904,7 @@ mod tests {
         fs::create_dir_all(&bad).unwrap();
         fs::write(bad.join("hespa.db"), b"garbage").unwrap();
 
-        let err = run_restore(&data_dir, &cfg_path, &bad, false, false)
+        let err = run_restore(&data_dir, &cfg_path, &bad, false, None, false)
             .await
             .unwrap_err();
         assert!(format!("{err:#}").contains("not usable"), "{err:#}");
@@ -779,13 +912,56 @@ mod tests {
 
         let empty = root.path().join("empty");
         fs::create_dir_all(&empty).unwrap();
-        let err = run_restore(&data_dir, &cfg_path, &empty, false, false)
+        let err = run_restore(&data_dir, &cfg_path, &empty, false, None, false)
             .await
             .unwrap_err();
         assert!(
             err.to_string()
                 .contains("does not look like a Hespa backup")
         );
+    }
+
+    #[test]
+    fn daemon_command_line_yields_binary_bind_and_pin() {
+        let exe = std::env::current_exe().unwrap();
+        let line = format!(
+            "{} --data-dir /srv/hespa --claude-bin claude daemon --bind 127.0.0.1:17501 --pin-claude=2.1.336 run",
+            exe.display()
+        );
+        let info = parse_daemon_command_line(&line);
+        assert_eq!(info.exe.as_deref(), Some(exe.as_path()));
+        assert_eq!(info.bind, Some("127.0.0.1:17501".parse().unwrap()));
+        assert_eq!(info.pin_claude.as_deref(), Some("2.1.336"));
+
+        // Relative argv[0] and no flags: nothing is guessed.
+        let bare = parse_daemon_command_line("hespa daemon run");
+        assert_eq!(bare, StoppedDaemon::default());
+        assert_eq!(parse_daemon_command_line(""), StoppedDaemon::default());
+    }
+
+    #[tokio::test]
+    async fn restart_refuses_a_bind_address_that_is_already_taken() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cfg = HespaConfig::default();
+        let restart = DaemonRestart {
+            default_bind: None,
+            cfg: &cfg,
+            claude_bin: "claude",
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let taken = StoppedDaemon {
+            bind: Some(addr),
+            ..StoppedDaemon::default()
+        };
+        let err = restart_stopped_daemon(&taken, &restart, tmp.path())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("already in use"), "{err}");
+        let unknown = restart_stopped_daemon(&StoppedDaemon::default(), &restart, tmp.path())
+            .await
+            .unwrap_err();
+        assert!(unknown.to_string().contains("bind address"), "{unknown}");
     }
 
     #[tokio::test]
@@ -798,7 +974,7 @@ mod tests {
         make_db(&backup_dir.join("hespa.db"), "backup");
 
         let store = hespa_daemon::db::Store::open(&data_dir).unwrap();
-        let err = run_restore(&data_dir, &cfg_path, &backup_dir, false, false)
+        let err = run_restore(&data_dir, &cfg_path, &backup_dir, false, None, false)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("daemon is running"), "{err}");
