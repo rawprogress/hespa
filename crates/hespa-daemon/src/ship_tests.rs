@@ -926,3 +926,207 @@ async fn epic_report_job_delivers_the_digest_to_the_inbox() {
     assert!(item.summary.contains("# Epic report: `epic`"));
     assert!(item.summary.contains("Add cache layer"));
 }
+
+type Ws =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn ws_send(ws: &mut Ws, frame: &hespa_proto::ClientFrame) {
+    use futures_util::SinkExt;
+    let txt = serde_json::to_string(frame).unwrap();
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(txt.into()))
+        .await
+        .unwrap();
+}
+
+async fn ws_recv_until(
+    ws: &mut Ws,
+    pred: impl Fn(&hespa_proto::ServerFrame) -> bool,
+) -> hespa_proto::ServerFrame {
+    use futures_util::StreamExt;
+    let deadline = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            () = &mut deadline => panic!("timed out waiting for a matching frame"),
+            msg = ws.next() => {
+                let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt))) = msg else {
+                    continue;
+                };
+                let frame: hespa_proto::ServerFrame = serde_json::from_str(txt.as_str()).unwrap();
+                if let hespa_proto::ServerFrame::Error { message, .. } = &frame {
+                    panic!("daemon error: {message}");
+                }
+                if pred(&frame) {
+                    return frame;
+                }
+            }
+        }
+    }
+}
+
+/// The client frames (TUI / Web / CLI) drive the same pipeline over the daemon WebSocket.
+#[tokio::test]
+async fn websocket_frames_drive_settings_verdicts_shipping_and_reports() {
+    use hespa_proto::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
+
+    let fx = Fixture::new("").await;
+    let task = fx.dispatched_task(false).await;
+    fx.mgr
+        .update_kanban_task(
+            task.id,
+            &UpdateKanbanPatch {
+                status: Some(KanbanStatus::Review),
+                ..UpdateKanbanPatch::default()
+            },
+        )
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = crate::server::build_router(Arc::clone(&fx.mgr));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+        .await
+        .unwrap();
+    ws_send(
+        &mut ws,
+        &ClientFrame::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_name: "test".to_owned(),
+            client_version: "0".to_owned(),
+            features: Vec::new(),
+        },
+    )
+    .await;
+    ws_recv_until(&mut ws, |f| matches!(f, ServerFrame::HelloAck { .. })).await;
+
+    // Per-epic override: ship this board as pull requests.
+    ws_send(
+        &mut ws,
+        &ClientFrame::SetKanbanBoardSettings {
+            settings: KanbanBoardSettings {
+                board: " epic ".to_owned(),
+                ship: Some(KanbanShipMode::Pr),
+                labels: Some(vec![" nightly ".to_owned(), String::new()]),
+                ..KanbanBoardSettings::default()
+            },
+        },
+    )
+    .await;
+    match ws_recv_until(&mut ws, |f| {
+        matches!(f, ServerFrame::KanbanBoardSettings { .. })
+    })
+    .await
+    {
+        ServerFrame::KanbanBoardSettings { settings } => {
+            assert_eq!(settings.board, "epic");
+            assert_eq!(settings.labels, Some(vec!["nightly".to_owned()]));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    ws_send(
+        &mut ws,
+        &ClientFrame::GetKanbanBoardSettings {
+            board: "epic".to_owned(),
+        },
+    )
+    .await;
+    match ws_recv_until(&mut ws, |f| {
+        matches!(f, ServerFrame::KanbanBoardSettings { .. })
+    })
+    .await
+    {
+        ServerFrame::KanbanBoardSettings { settings } => {
+            assert_eq!(settings.ship, Some(KanbanShipMode::Pr));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // Operator approval -> AwaitingCi; "ship now" opens the PR.
+    ws_send(
+        &mut ws,
+        &ClientFrame::KanbanReviewVerdict {
+            task_id: task.id,
+            verdict: KanbanReviewVerdict::Approve,
+            findings: Vec::new(),
+            summary: Some("ship it".to_owned()),
+        },
+    )
+    .await;
+    match ws_recv_until(&mut ws, |f| {
+        matches!(f, ServerFrame::KanbanTaskDetail { .. })
+    })
+    .await
+    {
+        ServerFrame::KanbanTaskDetail { task: t, comments } => {
+            assert_eq!(t.status, KanbanStatus::AwaitingCi);
+            assert!(comments.iter().any(|c| c.body == "Approved: ship it"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    ws_send(&mut ws, &ClientFrame::ShipKanbanTask { task_id: task.id }).await;
+    match ws_recv_until(&mut ws, |f| {
+        matches!(f, ServerFrame::KanbanTaskDetail { .. })
+    })
+    .await
+    {
+        ServerFrame::KanbanTaskDetail { task: t, .. } => {
+            assert_eq!(
+                t.pr_url.as_deref(),
+                Some("https://github.com/acme/demo/pull/7")
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(fx.calls().contains("--label nightly"));
+
+    // Recheck with green CI completes the task (no auto-merge configured).
+    fx.set_checks(GREEN);
+    ws_send(&mut ws, &ClientFrame::RecheckKanbanCi { task_id: task.id }).await;
+    match ws_recv_until(&mut ws, |f| {
+        matches!(f, ServerFrame::KanbanTaskDetail { .. })
+    })
+    .await
+    {
+        ServerFrame::KanbanTaskDetail { task: t, .. } => {
+            assert_eq!(t.status, KanbanStatus::Done);
+            assert_eq!(t.ship.ci, KanbanCiState::Passing);
+            assert_eq!(t.ship.merge, KanbanMergeState::None);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // Manual merge from the board: queued, merged on the next pass.
+    ws_send(&mut ws, &ClientFrame::MergeKanbanTask { task_id: task.id }).await;
+    match ws_recv_until(&mut ws, |f| {
+        matches!(f, ServerFrame::KanbanTaskDetail { .. })
+    })
+    .await
+    {
+        ServerFrame::KanbanTaskDetail { task: t, .. } => {
+            assert_eq!(t.status, KanbanStatus::AwaitingCi);
+            assert_eq!(t.ship.merge, KanbanMergeState::Queued);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    fx.mgr.ship_tick(true).await;
+    assert_eq!(fx.task(task.id).ship.merge, KanbanMergeState::Merged);
+
+    ws_send(
+        &mut ws,
+        &ClientFrame::GetEpicReport {
+            board: Some("epic".to_owned()),
+        },
+    )
+    .await;
+    match ws_recv_until(&mut ws, |f| matches!(f, ServerFrame::EpicReport { .. })).await {
+        ServerFrame::EpicReport { report } => {
+            assert_eq!(report.board.as_deref(), Some("epic"));
+            assert!(report.markdown.contains("PR #7"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    server.abort();
+}

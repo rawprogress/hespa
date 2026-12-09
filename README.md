@@ -60,6 +60,7 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
   - Decompose high-level specs into parallel Kanban DAGs with `hespa epic --bot <architect> --coder <coder> --reviewer <reviewer>`.
   - Run each task in an isolated Git worktree automatically bootstrapped via `.hespa.toml` (`worktree_symlinks`, `worktree_setup`, `default_gates`, `max_concurrency`, `reviewer_bot`, `playbooks`).
   - Verify code with shell quality gates and automatic cross-engine review (`--reviewer`, e.g. Claude coding + Codex reviewing), inspect file-by-file diffs with inline comments in the TUI/Web PWA, open GitHub PRs via `gh`, and trigger Issue-to-PR workflows via `POST /hooks/github` (fail-closed behind `HESPA_GITHUB_WEBHOOK_SECRET`).
+  - **Overnight autopilot (ship pipeline)**: hand over an epic in the evening, find reviewed, green, mergeable pull requests in the morning. See [Overnight Autopilot](#overnight-autopilot-ship-pipeline).
 - **"What needs me?" (Needs-You) & Mission Control**: One queue of everything waiting for a human across all bots and, best effort, all registered mesh hosts (with per-host reachability): pending permission prompts, `AskUserQuestion` questions and plan reviews, Kanban cards blocked, in review or failing their quality gate / CI contract, paused or recently failed goals, failed job runs, dead letters, `USER.md` proposals and unread Inbox digests. Items are sorted by urgency (blocking an agent first) and age, and are answered in place: allow / always / deny, answer a question, approve or reject a plan or proposal, reply to a card, resume a goal, or acknowledge (an acknowledged item comes back only when it changes). The daemon computes the queue from state it already owns (no extra copies, index-backed queries) and pushes changes to clients that advertise the `needs_you` feature. Mission Control lists everything running right now (active turns with bot, engine, origin, runtime, last tool, tool calls, context fill and queued messages; goals; loops; job runs; Kanban cards in progress; engine background tasks) with interrupt / stop / pause. Available as `Ctrl+R` / `/needs` and `Ctrl+X` / `/ps` in the TUI (badges in the Workspace Dock), the **Needs you** and **Running** sidebar entries in the Web PWA, `hespa needs` / `hespa ps` (`--json`) and `/needs` in Telegram, Discord and Slack.
 - **Goals (`/goal` Ralph-Loop + Shell Quality Gates) & Session Loops (`/loop`)**: Attach persistent acceptance contracts (`verify:`, `constraints:`, `boundaries:`, `stop when:`) and shell quality gates that re-prompt on failure up to `max_turns`, or schedule recurring fixed/adaptive-backoff session loops that stop cleanly on `LOOP_COMPLETE` or `max_ticks`.
 - **60 FPS Custom TUI & Embedded Web PWA**:
@@ -100,6 +101,32 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
   - When `codex app-server` is missing or its handshake fails, the session falls back to `codex exec --json` with a notice. `exec` cannot ask for approval, so `manual` and `acceptEdits` run with `never` inside the `workspace-write` sandbox there, `plan` stays `read-only`, `auto` uses `on-request` with `auto_review`, and `bypassPermissions` uses `--dangerously-bypass-approvals-and-sandbox`. Force it with `[engine.codex] transport = "exec"`; `hespa doctor` shows the configured transport.
 - **Bi-Temporal ACT-R Cognitive Memory (`hespa-memory`)**: Stores semantic `(subject, predicate, object)` facts in `memory.db` with `valid_from`/`valid_until`, `observed_at`, provenance, ACT-R power-law activation decay, 1-hop entity spreading, scope-safe invalidation, untrusted-turn write-blocking, instant `/remember` in TUI/Web/CLI, and live saved-fact toasts.
 
+### Overnight Autopilot (Ship Pipeline)
+
+Hand an epic to an architect bot in the evening (`hespa epic --bot architect --coder coder --reviewer reviewer --ship pr "…"`) and let the daemon carry every task to a reviewed, green pull request:
+
+1. **Code**: each task runs in its own worktree with goal mode and quality gates.
+2. **Review loop**: the reviewer bot records `kanban_review_verdict`. `changes` findings go straight back into the coder's worktree session; its goal is reactivated, the gates run again and the task returns for re-review. After `max_review_rounds` (default 3) the task is blocked and raised in the Inbox / Needs-You. Coders can never complete their own reviewed or gated task.
+3. **Ship** (`ship = "pr"`): after approval the daemon commits leftover changes, pushes the worktree branch and opens the pull request with `gh pr create` (title and body from the task and its summary, optional labels and draft). The task moves to **Awaiting CI**.
+4. **CI**: the daemon polls `gh pr view` / `gh pr checks` with backoff (polling only; agents are never throttled). Red CI starts one CI-fix turn per head commit in the coder's session with the failing job logs (`gh run view --log-failed`, tail-truncated); new commits are pushed automatically. Green CI marks the task **Done**. After `max_ci_fix_rounds` (default 3) the task is escalated. Repositories without any checks count as green after a short grace period, unless the task has a CI completion contract.
+5. **Merge queue** (opt-in `auto_merge = true`): green pull requests are merged one at a time in DAG order. When the repository allows auto-merge, `gh pr merge --auto` is armed; otherwise the branch is rebased onto the moved base, the gates run again, the branch is pushed (`--force-with-lease`) and, once CI is green again, merged with `gh pr merge --squash`. Conflicts or failing gates are escalated.
+6. **Morning digest**: `hespa epic report <board>` (TUI `R` on the board or `/epic report`, Web "Report") lists pull requests, CI state, blockers and the decisions waiting for you. Schedule it with `hespa job create … --action epic-report --board <board>` to receive it in the Inbox, by push notification (`ntfy`) and in Telegram / Discord / Slack (`--delivery channel_push`).
+
+Every client offers the same actions on a task: approve / request changes, ship now, recheck CI, merge (`hespa kanban approve|changes|ship|recheck|merge <task>`), plus per-board settings (`hespa epic settings <board> --ship pr --auto-merge on`, TUI `S`, Web "Ship Settings") that override `.hespa.toml` for one epic. `gh` is detected on `PATH`; without it, shipping blocks the task with a clear message and `ship = "none"` keeps everything local. Tasks born from untrusted input (GitHub issue webhooks) are never shipped or merged without an operator approval. GitHub CI webhooks (`check_run`, `check_suite`, `workflow_run`) are deduplicated per head commit and re-open tasks that already reached Review or Done when their pull request fails again.
+
+`.hespa.toml` keys (all optional; per-board settings win):
+
+```toml
+ship = "pr"                 # "pr" = push + open PRs after approval; "none" (default) = complete locally
+ship_draft = false          # open pull requests as drafts
+ship_labels = ["autopilot"] # labels for shipped PRs (skipped with a note if they don't exist)
+ship_base = "main"          # base branch (default: the remote's default branch)
+auto_merge = false          # merge queue: merge green PRs in DAG order
+merge_method = "squash"     # "squash" | "merge" | "rebase"
+max_review_rounds = 3       # "changes" verdicts before escalating (0 = never)
+max_ci_fix_rounds = 3       # CI-fix turns before escalating (0 = never)
+```
+
 ### Harness-MCP Tools
 
 Every spawned session receives an ephemeral `0o600` MCP configuration pointing at the daemon's loopback `/mcp` endpoint (preserving each bot's own MCP servers):
@@ -109,6 +136,7 @@ Every spawned session receives an ephemeral `0o600` MCP configuration pointing a
 | `thread_open` / `thread_done` | Open an isolated sub-thread (optionally in a Git worktree) and report a concise summary back to Main |
 | `goal_status` / `goal_complete` | Inspect active goal progress or request completion (refused if any shell quality gate fails) |
 | `kanban_list` / `kanban_show` / `kanban_create` / `kanban_comment` / `kanban_complete` / `kanban_block` / `kanban_request_review` | Coordinate multi-agent Kanban tasks, comments, cross-engine reviews, and completion |
+| `kanban_review_verdict` | Reviewer only: `approve` (ship or complete) or `changes` with `findings[]` (sent back to the coder's worktree session for a fix round and re-review) |
 | `playbook_list` / `playbook_search` / `playbook_read` / `playbook_contribute` | Query curated domain Playbooks and contribute craft lessons during coding turns |
 | `bot_message` / `remote_bot_message` | Send an async message to another local bot or a bot on a remote Tailscale host (rate-limited) |
 | `memory_remember` / `memory_recall` / `memory_invalidate` / `memory_history` | Record, recall, invalidate, and inspect bi-temporal ACT-R semantic facts (blocked during untrusted turns). Single-valued predicates supersede the previous object; multi-valued ones (`likes`, `knows`, `uses`, `member_of`, …, or an explicit `cardinality: "many"`) accumulate |
