@@ -663,6 +663,59 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
     let _ = writer.await;
 }
 
+fn bots_frame(manager: &SessionManager) -> Result<ServerFrame, String> {
+    manager
+        .list_bots()
+        .map(|bots| ServerFrame::Bots { bots })
+        .map_err(|e| e.to_string())
+}
+
+fn sessions_frame(manager: &SessionManager, bot_id: Uuid) -> Result<ServerFrame, String> {
+    manager
+        .list_sessions(bot_id)
+        .map(|sessions| ServerFrame::Sessions { bot_id, sessions })
+        .map_err(|e| e.to_string())
+}
+
+/// After the broadcast receiver lagged, re-sends the bot/session state a client keeps
+/// from `list_bots` / `list_sessions` (and the update status), so lost `BotUpdated` /
+/// `SessionUpdated` / `UpdateStatus` notifications heal. These frames replace the
+/// client's copy, so re-sending them is idempotent. Returns `false` once the client
+/// is gone.
+async fn resend_client_state(
+    manager: &SessionManager,
+    out: &mpsc::Sender<ServerFrame>,
+    wants_update_status: bool,
+) -> bool {
+    let bots = match manager.list_bots() {
+        Ok(bots) => bots,
+        Err(err) => {
+            warn!(error = %err, "failed listing bots for lag resync");
+            return true;
+        }
+    };
+    let mut frames = Vec::with_capacity(bots.len() + 2);
+    let bot_ids: Vec<Uuid> = bots.iter().map(|b| b.id).collect();
+    frames.push(ServerFrame::Bots { bots });
+    for bot_id in bot_ids {
+        match sessions_frame(manager, bot_id) {
+            Ok(frame) => frames.push(frame),
+            Err(err) => warn!(%bot_id, error = %err, "failed listing sessions for lag resync"),
+        }
+    }
+    if wants_update_status {
+        frames.push(ServerFrame::UpdateStatus {
+            status: manager.update_status(),
+        });
+    }
+    for frame in frames {
+        if out.send(frame).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
 /// After the broadcast receiver lagged, sends every persisted event of each subscribed
 /// session that the client has not received yet, straight from the store. Returns
 /// `false` once the client is gone.
@@ -1052,7 +1105,9 @@ fn spawn_broadcast_forwarder(
                         skipped,
                         "slow client lagged broadcast channel; resyncing from store"
                     );
-                    if !resync_subscriptions(&manager, &out_bcast, &subs_bcast).await {
+                    if !resync_subscriptions(&manager, &out_bcast, &subs_bcast).await
+                        || !resend_client_state(&manager, &out_bcast, wants_update_status).await
+                    {
                         break;
                     }
                 }
@@ -1072,10 +1127,7 @@ async fn dispatch_frame(
     let result: Result<Option<ServerFrame>, String> = match frame {
         ClientFrame::Hello { .. } => Ok(None),
         ClientFrame::Ping => Ok(Some(ServerFrame::Pong)),
-        ClientFrame::ListBots => manager
-            .list_bots()
-            .map(|bots| Some(ServerFrame::Bots { bots }))
-            .map_err(|e| e.to_string()),
+        ClientFrame::ListBots => bots_frame(manager).map(Some),
         // Mutations below broadcast their canonical ServerFrame via `SessionManager`
         // to every connected client (including the requester) without duplicate frames.
         ClientFrame::CreateBot { spec } => manager
@@ -1092,10 +1144,7 @@ async fn dispatch_frame(
             .await
             .map(|()| None)
             .map_err(|e| e.to_string()),
-        ClientFrame::ListSessions { bot_id } => manager
-            .list_sessions(bot_id)
-            .map(|sessions| Some(ServerFrame::Sessions { bot_id, sessions }))
-            .map_err(|e| e.to_string()),
+        ClientFrame::ListSessions { bot_id } => sessions_frame(manager, bot_id).map(Some),
         ClientFrame::CreateThread {
             bot_id,
             title,
@@ -3604,27 +3653,43 @@ mod tests {
         let forwarder = spawn_broadcast_forwarder(Arc::clone(&mgr), bcast_rx, out_tx, subs, false);
 
         let mut seqs = Vec::new();
+        let mut state_frames = Vec::new();
+        let collect = |frame: ServerFrame, seqs: &mut Vec<i64>, state: &mut Vec<String>| match frame
+        {
+            ServerFrame::Event { event } if event.session_id == main.id => {
+                seqs.push(event.seq);
+            }
+            ServerFrame::Bots { bots } => state.push(format!("bots:{}", bots.len())),
+            ServerFrame::Sessions { bot_id, sessions } => {
+                assert_eq!(bot_id, bot.id);
+                assert!(sessions.iter().any(|s| s.id == main.id));
+                state.push("sessions".to_owned());
+            }
+            _ => {}
+        };
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while seqs.len() < usize::try_from(total).unwrap() {
-                if let Some(ServerFrame::Event { event }) = out_rx.recv().await
-                    && event.session_id == main.id
-                {
-                    seqs.push(event.seq);
+            loop {
+                let Some(frame) = out_rx.recv().await else {
+                    break;
+                };
+                collect(frame, &mut seqs, &mut state_frames);
+                if state_frames.len() == 2 {
+                    break;
                 }
             }
         })
         .await
-        .expect("lagged events were dropped");
+        .expect("lag resync did not finish");
         // Nothing beyond the expected events (no duplicates from the backlog).
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         while let Ok(frame) = out_rx.try_recv() {
-            if let ServerFrame::Event { event } = frame {
-                seqs.push(event.seq);
-            }
+            collect(frame, &mut seqs, &mut state_frames);
         }
         forwarder.abort();
 
         let expected: Vec<i64> = (already_seen + 1..=already_seen + total).collect();
         assert_eq!(seqs, expected);
+        // Lost `SessionUpdated`/`BotUpdated` notifications heal via fresh list frames.
+        assert_eq!(state_frames, ["bots:1", "sessions"]);
     }
 }

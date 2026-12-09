@@ -26,7 +26,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - Queued messages wait until the daemon has applied its config and bound its listener before any engine starts.
 - Job runs left `running` by a crashed daemon are marked failed on the next start.
 - `/v1/chat/completions` on a busy session returns its own answer instead of the running turn's.
-- WebSocket clients that fall behind get the missed persisted events from the store instead of silently losing them.
+- `/v1/chat/completions` fails right away when the engine process of its turn exits or is stopped, instead of waiting for the 180 s timeout.
+- WebSocket clients that fall behind get the missed persisted events from the store, plus fresh bot/session lists and update status, instead of silently losing them.
 
 ### Security
 - Mesh: outbound peer connections use only the token configured for that peer (`hespa host auth`); the daemon's own `HESPA_AUTH_TOKEN` is never sent to peers. Without a per-peer token no `Authorization` header is sent and a warning is logged once per host.
