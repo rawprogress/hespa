@@ -84,6 +84,10 @@ impl From<MemoryError> for ManagerError {
 pub enum DaemonBroadcast {
     Event(SessionEvent),
     SessionUpdated(Session),
+    SessionDeleted {
+        bot_id: Uuid,
+        session_id: Uuid,
+    },
     BotCreated {
         bot: Bot,
         main_session: Session,
@@ -763,6 +767,51 @@ impl SessionManager {
             .tx
             .send(DaemonBroadcast::SessionUpdated(forked.clone()));
         Ok(forked)
+    }
+
+    /// Renames a session/thread and broadcasts `SessionUpdated`.
+    pub fn rename_session(&self, session_id: Uuid, title: &str) -> Result<Session, ManagerError> {
+        let updated = self.store.rename_session(session_id, title)?;
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::SessionUpdated(updated.clone()));
+        Ok(updated)
+    }
+
+    /// Pins or unpins a session/thread and broadcasts `SessionUpdated`.
+    pub fn pin_session(&self, session_id: Uuid, pinned: bool) -> Result<Session, ManagerError> {
+        let updated = self.store.set_session_pinned(session_id, pinned)?;
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::SessionUpdated(updated.clone()));
+        Ok(updated)
+    }
+
+    /// Archives or unarchives a non-main thread and broadcasts `SessionUpdated`.
+    pub fn archive_session(
+        &self,
+        session_id: Uuid,
+        archived: bool,
+    ) -> Result<Session, ManagerError> {
+        let updated = self.store.set_session_archived(session_id, archived)?;
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::SessionUpdated(updated.clone()));
+        Ok(updated)
+    }
+
+    /// Stops any live process and permanently deletes a non-main thread, broadcasting `SessionDeleted`.
+    pub async fn delete_session(
+        self: &Arc<Self>,
+        session_id: Uuid,
+    ) -> Result<(Uuid, Uuid), ManagerError> {
+        let _ = self.interrupt(session_id).await;
+        let (bot_id, deleted_id) = self.store.delete_session(session_id)?;
+        let _ = self.tx.send(DaemonBroadcast::SessionDeleted {
+            bot_id,
+            session_id: deleted_id,
+        });
+        Ok((bot_id, deleted_id))
     }
 
     pub async fn replay(

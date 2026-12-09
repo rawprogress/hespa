@@ -119,6 +119,22 @@ pub enum SessionAction {
     },
     /// Fork an existing session into a new thread.
     Fork { session_id: Uuid, title: String },
+    /// Rename a session/thread.
+    Rename { session_id: Uuid, title: String },
+    /// Pin or unpin a thread at the top of its bot's sidebar.
+    Pin {
+        session_id: Uuid,
+        #[arg(long)]
+        unpin: bool,
+    },
+    /// Archive or unarchive a non-main thread.
+    Archive {
+        session_id: Uuid,
+        #[arg(long)]
+        unarchive: bool,
+    },
+    /// Permanently delete a non-main thread and its transcript.
+    Delete { session_id: Uuid },
     /// Interrupt an active turn running in a session.
     Interrupt { session_id: Uuid },
 }
@@ -820,13 +836,21 @@ pub async fn run_session_command(
                                 .as_deref()
                                 .map(|p| format!("  wt={p}"))
                                 .unwrap_or_default();
+                            let mut tags = String::new();
+                            if s.pinned {
+                                tags.push_str("  [pinned]");
+                            }
+                            if s.archived {
+                                tags.push_str("  [archived]");
+                            }
                             println!(
-                                "{}  {:<6}  {:<18}  seq={:<4}  {}{}",
+                                "{}  {:<6}  {:<18}  seq={:<4}  {}{}{}",
                                 s.id,
                                 s.kind.as_str(),
                                 s.status.as_str(),
                                 s.last_seq,
                                 s.title,
+                                tags,
                                 wt
                             );
                         }
@@ -884,6 +908,89 @@ pub async fn run_session_command(
                             "Forked session into `{}` (id={}).",
                             session.title, session.id
                         );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        SessionAction::Rename { session_id, title } => {
+            send_frame(&mut ws, &ClientFrame::RenameSession { session_id, title }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::SessionUpdated { session } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&session)?);
+                    } else {
+                        println!("Renamed session {} to `{}`.", session.id, session.title);
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        SessionAction::Pin { session_id, unpin } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::PinSession {
+                    session_id,
+                    pinned: !unpin,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::SessionUpdated { session } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&session)?);
+                    } else if session.pinned {
+                        println!("Pinned `{}` ({}).", session.title, session.id);
+                    } else {
+                        println!("Unpinned `{}` ({}).", session.title, session.id);
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        SessionAction::Archive {
+            session_id,
+            unarchive,
+        } => {
+            send_frame(
+                &mut ws,
+                &ClientFrame::ArchiveSession {
+                    session_id,
+                    archived: !unarchive,
+                },
+            )
+            .await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::SessionUpdated { session } => {
+                    if json_output {
+                        println!("{}", serde_json::to_string_pretty(&session)?);
+                    } else if session.archived {
+                        println!("Archived `{}` ({}).", session.title, session.id);
+                    } else {
+                        println!(
+                            "Restored `{}` ({}) from archive.",
+                            session.title, session.id
+                        );
+                    }
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
+        SessionAction::Delete { session_id } => {
+            send_frame(&mut ws, &ClientFrame::DeleteSession { session_id }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::SessionDeleted { session_id, .. } => {
+                    if json_output {
+                        println!(
+                            "{}",
+                            serde_json::json!({ "deleted": true, "session_id": session_id })
+                        );
+                    } else {
+                        println!("Deleted session {session_id}.");
                     }
                 }
                 ServerFrame::Error { message, .. } => bail!("{message}"),

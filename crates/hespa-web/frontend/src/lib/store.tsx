@@ -115,6 +115,10 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/worktree", hint: "[title]", desc: "Create isolated Git worktree thread" },
   { name: "/rewind", hint: "", desc: "Inspect & restore turn checkpoints" },
   { name: "/fork", hint: "[title]", desc: "Fork active session" },
+  { name: "/pin", hint: "", desc: "Pin or unpin active thread in sidebar" },
+  { name: "/archive", hint: "", desc: "Archive or restore active thread" },
+  { name: "/rename", hint: "<title>", desc: "Rename active thread" },
+  { name: "/delete", hint: "", desc: "Delete active thread (non-main)" },
   { name: "/model", hint: "[default | <model-id>]", desc: "Switch bot model" },
   { name: "/effort", hint: "[default | low | medium | high | xhigh | max]", desc: "Switch reasoning effort" },
   { name: "/mode", hint: "[bypass | acceptEdits | plan | manual]", desc: "Switch permission mode" },
@@ -139,6 +143,43 @@ export const THEME_MODES: readonly { id: ThemeMode; label: string; isDark: boole
 
 export function isDarkTheme(mode: ThemeMode): boolean {
   return THEME_MODES.find((t) => t.id === mode)?.isDark ?? true;
+}
+
+export function isKanbanSessionTitle(title: string | null | undefined): boolean {
+  return (title ?? "").trimStart().toLowerCase().startsWith("kanban:");
+}
+
+export function stripKanbanPrefix(title: string | null | undefined): string {
+  const trimmed = (title ?? "").trimStart();
+  if (trimmed.toLowerCase().startsWith("kanban:")) {
+    const rest = trimmed.slice(7).trimStart();
+    if (rest.length > 0) return rest;
+  }
+  return trimmed;
+}
+
+export function sortSessions(list: Session[]): Session[] {
+  return [...list].sort((a, b) => {
+    const mainA = a.kind === "main" ? 0 : 1;
+    const mainB = b.kind === "main" ? 0 : 1;
+    if (mainA !== mainB) return mainA - mainB;
+
+    const pinA = a.pinned ? 0 : 1;
+    const pinB = b.pinned ? 0 : 1;
+    if (pinA !== pinB) return pinA - pinB;
+
+    const activeA = a.status === "running" || a.status === "waiting_permission" ? 0 : 1;
+    const activeB = b.status === "running" || b.status === "waiting_permission" ? 0 : 1;
+    if (activeA !== activeB) return activeA - activeB;
+
+    const unreadA = a.unread_count > 0 ? 0 : 1;
+    const unreadB = b.unread_count > 0 ? 0 : 1;
+    if (unreadA !== unreadB) return unreadA - unreadB;
+
+    const updDiff = (b.updated_at || "").localeCompare(a.updated_at || "");
+    if (updDiff !== 0) return updDiff;
+    return (b.created_at || "").localeCompare(a.created_at || "");
+  });
 }
 
 export interface WorktreeModalState {
@@ -239,6 +280,10 @@ export interface HespaStore {
     sessionTitle?: string | null
   ) => void;
   deleteBot: (botId: string) => void;
+  renameSession: (sessionId: string, title: string) => void;
+  pinSession: (sessionId: string, pinned: boolean) => void;
+  archiveSession: (sessionId: string, archived: boolean) => void;
+  deleteSession: (sessionId: string) => void;
 
   // Timeline & streaming status (high-frequency buffers live in StreamingContext)
   timelineItems: TimelineItem[];
@@ -1022,6 +1067,48 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     [sendFrame, showToast]
   );
 
+  const renameSession = useCallback(
+    (sessionId: string, title: string) => {
+      const trimmed = title.trim();
+      if (!trimmed) return;
+      const ok = sendFrame({ type: "rename_session", session_id: sessionId, title: trimmed });
+      if (ok) {
+        showToast(`Renamed to "${trimmed}"`, true);
+      }
+    },
+    [sendFrame, showToast]
+  );
+
+  const pinSession = useCallback(
+    (sessionId: string, pinned: boolean) => {
+      const ok = sendFrame({ type: "pin_session", session_id: sessionId, pinned });
+      if (ok) {
+        showToast(pinned ? "Pinned thread" : "Unpinned thread", true);
+      }
+    },
+    [sendFrame, showToast]
+  );
+
+  const archiveSession = useCallback(
+    (sessionId: string, archived: boolean) => {
+      const ok = sendFrame({ type: "archive_session", session_id: sessionId, archived });
+      if (ok) {
+        showToast(archived ? "Archived thread" : "Restored thread", true);
+      }
+    },
+    [sendFrame, showToast]
+  );
+
+  const deleteSession = useCallback(
+    (sessionId: string) => {
+      const ok = sendFrame({ type: "delete_session", session_id: sessionId });
+      if (ok) {
+        showToast("Thread deleted", true);
+      }
+    },
+    [sendFrame, showToast]
+  );
+
   const runHistorySearch = useCallback(
     (query: string, botId: string | null = null) => {
       const trimmed = query.trim();
@@ -1717,6 +1804,43 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           return;
         }
+        if (cmd === "/pin" && sid && bid) {
+          const cur = (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid);
+          pinSession(sid, !(cur?.pinned ?? false));
+          return;
+        }
+        if (cmd === "/archive" && sid && bid) {
+          const cur = (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid);
+          if (cur?.kind === "main") {
+            showToast("Main session cannot be archived", false);
+          } else {
+            archiveSession(sid, !(cur?.archived ?? false));
+          }
+          return;
+        }
+        if (cmd === "/rename" && sid) {
+          if (!arg) {
+            showToast("Usage: /rename <new title>", false);
+          } else {
+            renameSession(sid, arg);
+          }
+          return;
+        }
+        if (cmd === "/delete" && sid && bid) {
+          const cur = (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid);
+          if (cur?.kind === "main") {
+            showToast("Main session cannot be deleted", false);
+          } else {
+            confirmAction({
+              title: `Delete Thread "${cur?.title || "Thread"}"`,
+              description: "Delete this thread and its stored message history?",
+              confirmLabel: "Delete Thread",
+              destructive: true,
+              onConfirm: () => deleteSession(sid),
+            });
+          }
+          return;
+        }
         if (cmd === "/model") {
           if (!arg) {
             showToast("Usage: /model <default | model-id>", false);
@@ -1855,11 +1979,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       });
     },
     [
-      inboxMode,
+      archiveSession,
       botSandboxes,
+      confirmAction,
+      deleteSession,
+      inboxMode,
       openRewindModal,
       openThreadModal,
+      pinSession,
       refreshEvolution,
+      renameSession,
       runHistorySearch,
       sendFrame,
       setActiveView,
@@ -2068,12 +2197,15 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "sessions": {
           const bid = String(msg.bot_id);
-          const list = (msg.sessions as Session[]) || [];
+          const list = sortSessions((msg.sessions as Session[]) || []);
           setSessionsByBot((prev) => ({ ...prev, [bid]: list }));
           if (!activeSessionRef.current && !activeRoomRef.current && !activeRemoteRef.current) {
             const firstBot = botsRef.current[0];
             if ((!firstBot || firstBot.id === bid) && list.length > 0) {
-              const main = list.find((s) => s.kind === "main") || list[0];
+              const main =
+                list.find((s) => s.kind === "main") ||
+                list.find((s) => !s.archived) ||
+                list[0];
               selectSession(bid, main.id);
             }
           }
@@ -2081,14 +2213,52 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "session_updated": {
           const s = msg.session as Session;
+          let fallbackMainId: string | null = null;
           setSessionsByBot((prev) => {
             const list = prev[s.bot_id] || [];
-            const exists = list.some((x) => x.id === s.id);
+            const prevItem = list.find((x) => x.id === s.id);
+            const nextList = sortSessions(
+              prevItem ? list.map((x) => (x.id === s.id ? s : x)) : [...list, s]
+            );
+            if (!prevItem?.archived && s.archived && activeSessionRef.current === s.id) {
+              const main =
+                nextList.find((x) => x.kind === "main") || nextList.find((x) => !x.archived);
+              fallbackMainId = main?.id ?? null;
+            }
             return {
               ...prev,
-              [s.bot_id]: exists ? list.map((x) => (x.id === s.id ? s : x)) : [...list, s],
+              [s.bot_id]: nextList,
             };
           });
+          if (fallbackMainId) {
+            selectSession(s.bot_id, fallbackMainId);
+          }
+          break;
+        }
+        case "session_deleted": {
+          const bid = String(msg.bot_id);
+          const sid = String(msg.session_id);
+          let fallbackMainId: string | null = null;
+          setSessionsByBot((prev) => {
+            const nextList = (prev[bid] || []).filter((x) => x.id !== sid);
+            if (activeSessionRef.current === sid) {
+              const main =
+                nextList.find((x) => x.kind === "main") ||
+                nextList.find((x) => !x.archived) ||
+                nextList[0];
+              fallbackMainId = main?.id ?? null;
+            }
+            return { ...prev, [bid]: nextList };
+          });
+          if (activeSessionRef.current === sid) {
+            if (fallbackMainId) {
+              selectSession(bid, fallbackMainId);
+            } else {
+              setActiveSessionId(null);
+              activeSessionRef.current = null;
+              setTimelineItems([]);
+            }
+          }
           break;
         }
         case "replay": {
@@ -3037,6 +3207,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       selectRoom,
       selectRemoteBot,
       deleteBot,
+      renameSession,
+      pinSession,
+      archiveSession,
+      deleteSession,
       timelineItems,
       isStreaming,
       pendingPermissions,
@@ -3190,6 +3364,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       selectRoom,
       selectRemoteBot,
       deleteBot,
+      renameSession,
+      pinSession,
+      archiveSession,
+      deleteSession,
       timelineItems,
       isStreaming,
       pendingPermissions,

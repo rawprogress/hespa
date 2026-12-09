@@ -1,11 +1,17 @@
+import { useState } from "react";
 import {
   Activity,
+  Archive,
+  ArchiveRestore,
   BarChart3,
   BookMarked,
   BookOpen,
   Bot as BotIcon,
   Box,
   Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Dna,
   GitBranch,
@@ -16,6 +22,9 @@ import {
   Layers,
   Loader2,
   Moon,
+  Pencil,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Search,
@@ -24,12 +33,20 @@ import {
   Sun,
   Trash2,
   Webhook,
+  X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { shortEngine } from "@/lib/format";
-import { THEME_MODES, isDarkTheme, useHespa } from "@/lib/store";
-import type { ActiveView, SessionStatus } from "@/lib/types";
+import {
+  THEME_MODES,
+  isDarkTheme,
+  isKanbanSessionTitle,
+  sortSessions,
+  stripKanbanPrefix,
+  useHespa,
+} from "@/lib/store";
+import type { ActiveView, Session, SessionStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function StatusDot({ status }: { status: SessionStatus }) {
@@ -76,6 +93,10 @@ export function SidebarContent() {
     setCreateBotOpen,
     setEditingBot,
     deleteBot,
+    renameSession,
+    pinSession,
+    archiveSession,
+    deleteSession,
     openThreadModal,
     setCreateRoomOpen,
     setAddHostOpen,
@@ -101,6 +122,192 @@ export function SidebarContent() {
     setEvolutionOpen,
     evolutionSummary,
   } = useHespa();
+
+  const [expandedKanban, setExpandedKanban] = useState<Record<string, boolean>>({});
+  const [expandedArchive, setExpandedArchive] = useState<Record<string, boolean>>({});
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+
+  const startRename = (sess: Session) => {
+    setRenamingId(sess.id);
+    setRenameDraft(sess.title || "");
+  };
+
+  const commitRename = (sessionId: string) => {
+    const trimmed = renameDraft.trim();
+    if (trimmed) {
+      renameSession(sessionId, trimmed);
+    }
+    setRenamingId(null);
+    setRenameDraft("");
+  };
+
+  const cancelRename = () => {
+    setRenamingId(null);
+    setRenameDraft("");
+  };
+
+  const renderSessionRow = (botId: string, sess: Session, inKanbanGroup: boolean) => {
+    const isActive =
+      activeView === "chat" && !activeRoomId && !activeRemote && activeSessionId === sess.id;
+    const isMain = sess.kind === "main";
+    const isRenaming = renamingId === sess.id;
+    const rawTitle = sess.title || (isMain ? "Main" : "Thread");
+    const displayTitle = inKanbanGroup ? stripKanbanPrefix(rawTitle) : rawTitle;
+
+    if (isRenaming) {
+      return (
+        <div
+          key={sess.id}
+          className="flex min-h-8 items-center gap-1 rounded-md bg-sidebar-accent px-2 py-1"
+        >
+          <input
+            type="text"
+            value={renameDraft}
+            autoFocus
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                commitRename(sess.id);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                cancelRename();
+              }
+            }}
+            onBlur={() => commitRename(sess.id)}
+            aria-label="Rename thread"
+            className="min-w-0 flex-1 rounded bg-background px-1.5 py-0.5 text-[12.5px] text-foreground outline-none ring-1 ring-ring"
+          />
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              commitRename(sess.id);
+            }}
+            title="Save title"
+            aria-label="Save title"
+            className="rounded p-0.5 text-emerald-400 hover:bg-background/60 cursor-pointer"
+          >
+            <Check className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              cancelRename();
+            }}
+            title="Cancel rename"
+            aria-label="Cancel rename"
+            className="rounded p-0.5 text-muted-foreground hover:bg-background/60 hover:text-foreground cursor-pointer"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        key={sess.id}
+        className={cn(
+          "group relative flex min-h-9 w-full items-center justify-between gap-1 rounded-md px-2 py-1.5 text-[13px] transition-colors sm:min-h-0",
+          inKanbanGroup || sess.archived ? "pl-3.5" : "",
+          isActive
+            ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
+            : sess.archived
+              ? "text-muted-foreground/70 hover:bg-sidebar-accent/50 hover:text-foreground"
+              : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+        )}
+      >
+        <button
+          type="button"
+          onClick={() => selectSession(botId, sess.id)}
+          title={rawTitle}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+        >
+          <StatusDot status={sess.status} />
+          {sess.pinned && <Pin className="h-3 w-3 shrink-0 text-amber-400" />}
+          {sess.worktree_path && <GitBranch className="h-3 w-3 shrink-0 text-sky-400" />}
+          <span className="truncate">{displayTitle}</span>
+        </button>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {sess.unread_count > 0 && (
+            <span className="rounded-full bg-primary px-1.5 py-0.2 font-mono text-[10px] font-semibold text-primary-foreground tabular-nums group-hover:hidden">
+              {sess.unread_count}
+            </span>
+          )}
+          <div className="touch-visible hidden items-center gap-0.5 group-hover:flex group-focus-within:flex">
+            {!sess.archived && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  pinSession(sess.id, !sess.pinned);
+                }}
+                title={sess.pinned ? "Unpin thread" : "Pin thread"}
+                aria-label={sess.pinned ? `Unpin ${rawTitle}` : `Pin ${rawTitle}`}
+                className="rounded p-1 text-muted-foreground hover:bg-background/70 hover:text-foreground cursor-pointer"
+              >
+                {sess.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                startRename(sess);
+              }}
+              title="Rename thread"
+              aria-label={`Rename ${rawTitle}`}
+              className="rounded p-1 text-muted-foreground hover:bg-background/70 hover:text-foreground cursor-pointer"
+            >
+              <Pencil className="h-3 w-3" />
+            </button>
+            {!isMain && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  archiveSession(sess.id, !sess.archived);
+                }}
+                title={sess.archived ? "Restore thread" : "Archive thread"}
+                aria-label={sess.archived ? `Restore ${rawTitle}` : `Archive ${rawTitle}`}
+                className="rounded p-1 text-muted-foreground hover:bg-background/70 hover:text-foreground cursor-pointer"
+              >
+                {sess.archived ? (
+                  <ArchiveRestore className="h-3 w-3" />
+                ) : (
+                  <Archive className="h-3 w-3" />
+                )}
+              </button>
+            )}
+            {!isMain && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  confirmAction({
+                    title: `Delete Thread "${rawTitle}"`,
+                    description: "Delete this thread and its stored message history?",
+                    confirmLabel: "Delete Thread",
+                    destructive: true,
+                    onConfirm: () => deleteSession(sess.id),
+                  });
+                }}
+                title="Delete thread"
+                aria-label={`Delete ${rawTitle}`}
+                className="rounded p-1 text-muted-foreground hover:bg-destructive/15 hover:text-destructive cursor-pointer"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   const evolutionBadge =
     evolutionSummary.pending_candidates + evolutionSummary.frontier_variants;
@@ -280,41 +487,120 @@ export function SidebarContent() {
                       </div>
                     </div>
                     <div className="space-y-0.5 pl-2">
-                      {sessions.map((sess) => {
-                        const isActive =
-                          activeView === "chat" &&
-                          !activeRoomId &&
-                          !activeRemote &&
-                          activeSessionId === sess.id;
-                        return (
-                          <button
-                            key={sess.id}
-                            type="button"
-                            onClick={() => selectSession(bot.id, sess.id)}
-                            className={cn(
-                              "group flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors cursor-pointer sm:min-h-0",
-                              isActive
-                                ? "bg-sidebar-accent text-sidebar-accent-foreground font-medium"
-                                : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
-                            )}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              <StatusDot status={sess.status} />
-                              {sess.worktree_path && (
-                                <GitBranch className="h-3 w-3 shrink-0 text-sky-400" />
-                              )}
-                              <span className="truncate">
-                                {sess.title || (sess.kind === "main" ? "Main" : "Thread")}
-                              </span>
-                            </span>
-                            {sess.unread_count > 0 && (
-                              <span className="rounded-full bg-primary px-1.5 py-0.2 font-mono text-[10px] font-semibold text-primary-foreground tabular-nums">
-                                {sess.unread_count}
-                              </span>
-                            )}
-                          </button>
+                      {(() => {
+                        const sorted = sortSessions(sessions);
+                        const regularActive: Session[] = [];
+                        const kanbanActive: Session[] = [];
+                        const archived: Session[] = [];
+                        for (const s of sorted) {
+                          if (s.kind === "main") {
+                            regularActive.push(s);
+                          } else if (s.archived) {
+                            archived.push(s);
+                          } else if (isKanbanSessionTitle(s.title)) {
+                            kanbanActive.push(s);
+                          } else {
+                            regularActive.push(s);
+                          }
+                        }
+                        const kanbanUnread = kanbanActive.reduce(
+                          (acc, s) => acc + (s.unread_count || 0),
+                          0
                         );
-                      })}
+                        const kanbanRunning = kanbanActive.some(
+                          (s) => s.status === "running" || s.status === "waiting_permission"
+                        );
+                        const kanbanOpen = Boolean(expandedKanban[bot.id]);
+                        const archiveOpen = Boolean(expandedArchive[bot.id]);
+
+                        return (
+                          <>
+                            {regularActive.map((sess) => renderSessionRow(bot.id, sess, false))}
+
+                            {kanbanActive.length > 0 && (
+                              <div className="pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedKanban((prev) => ({
+                                      ...prev,
+                                      [bot.id]: !prev[bot.id],
+                                    }))
+                                  }
+                                  className="flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-[12px] font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent/50 hover:text-foreground cursor-pointer"
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    {kanbanOpen ? (
+                                      <ChevronDown className="h-3 w-3 shrink-0" />
+                                    ) : (
+                                      <ChevronRight className="h-3 w-3 shrink-0" />
+                                    )}
+                                    <span>Kanban</span>
+                                    <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
+                                      ({kanbanActive.length})
+                                    </span>
+                                  </span>
+                                  <span className="flex shrink-0 items-center gap-1">
+                                    {kanbanRunning && (
+                                      <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
+                                    )}
+                                    {kanbanUnread > 0 && (
+                                      <span className="rounded-full bg-primary px-1.5 py-0.2 font-mono text-[10px] font-semibold text-primary-foreground tabular-nums">
+                                        {kanbanUnread}
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                                {kanbanOpen && (
+                                  <div className="mt-0.5 space-y-0.5">
+                                    {kanbanActive.map((sess) =>
+                                      renderSessionRow(bot.id, sess, true)
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {archived.length > 0 && (
+                              <div className="pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedArchive((prev) => ({
+                                      ...prev,
+                                      [bot.id]: !prev[bot.id],
+                                    }))
+                                  }
+                                  className="flex w-full items-center justify-between gap-1.5 rounded-md px-2 py-1 text-left text-[12px] text-muted-foreground/80 transition-colors hover:bg-sidebar-accent/50 hover:text-foreground cursor-pointer"
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    {archiveOpen ? (
+                                      <ChevronDown className="h-3 w-3 shrink-0" />
+                                    ) : (
+                                      <ChevronRight className="h-3 w-3 shrink-0" />
+                                    )}
+                                    <span>Archive</span>
+                                    <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
+                                      ({archived.length})
+                                    </span>
+                                  </span>
+                                </button>
+                                {archiveOpen && (
+                                  <div className="mt-0.5 space-y-0.5">
+                                    {archived.map((sess) =>
+                                      renderSessionRow(
+                                        bot.id,
+                                        sess,
+                                        isKanbanSessionTitle(sess.title)
+                                      )
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
                 );

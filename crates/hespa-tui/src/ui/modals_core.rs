@@ -561,6 +561,54 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             ];
             frame.render_widget(Paragraph::new(lines).block(block), popup);
         }
+        Modal::RenameSession { title, .. } => {
+            let popup = centered_rect(56, 8, area);
+            state.last_floating_modal_rect.set(popup);
+            frame.render_widget(Clear, popup);
+            let block = modal_block(" Rename Thread ", t);
+            let lines = vec![
+                Line::from(""),
+                modal_field("Title", title, true, t),
+                Line::from(""),
+                modal_hint("Enter save   Esc cancel", t),
+            ];
+            frame.render_widget(Paragraph::new(lines).block(block), popup);
+        }
+        Modal::ConfirmDeleteSession { title, .. } => {
+            let popup = centered_rect(54, 8, area);
+            state.last_floating_modal_rect.set(popup);
+            frame.render_widget(Clear, popup);
+            let block = Block::default()
+                .title(Span::styled(
+                    " Delete Thread ",
+                    Style::default().fg(t.danger).add_modifier(Modifier::BOLD),
+                ))
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(t.danger))
+                .style(Style::default().bg(t.surface_elevated));
+            let lines = vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!(
+                        "  Delete `{}`? Thread history will be removed.",
+                        truncate(title, 34)
+                    ),
+                    Style::default().fg(t.text),
+                )),
+                Line::from(""),
+                Line::from(vec![
+                    Span::styled(
+                        "  y",
+                        Style::default().fg(t.danger).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(" confirm   ", Style::default().fg(t.text_muted)),
+                    Span::styled("Esc", Style::default().fg(t.accent)),
+                    Span::styled(" cancel", Style::default().fg(t.text_muted)),
+                ]),
+            ];
+            frame.render_widget(Paragraph::new(lines).block(block), popup);
+        }
         Modal::Search { query, selected } => {
             let popup = centered_rect(74, 19, area);
             state.last_floating_modal_rect.set(popup);

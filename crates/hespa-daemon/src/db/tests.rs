@@ -1983,7 +1983,7 @@ fn v11_migration_is_idempotent_and_supports_job_updates_and_run_pruning() {
         .lock_conn()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, migrations::CURRENT_SCHEMA_VERSION);
     assert_eq!(reopened.get_job(job.id).unwrap().name, "daily-evolve");
     assert_eq!(
         reopened.list_job_runs(Some(job.id), 200).unwrap().len(),
@@ -2129,4 +2129,80 @@ fn recover_interrupted_on_boot_fails_running_inbox_and_blocks_orphaned_kanban() 
         reopened.get_kanban_task(done_task.id).unwrap().status,
         KanbanStatus::Done
     );
+}
+
+#[test]
+fn session_lifecycle_rename_pin_archive_delete_and_smart_sorting() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("organizer");
+    let (bot, main) = store
+        .create_bot(&CreateBotSpec {
+            name: "organizer".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: String::new(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+
+    let t_plain = store.create_thread(bot.id, "plain-thread").unwrap();
+    let t_pinned = store.create_thread(bot.id, "pinned-thread").unwrap();
+    let t_running = store.create_thread(bot.id, "running-thread").unwrap();
+    let t_unread = store.create_thread(bot.id, "unread-thread").unwrap();
+    let t_archived = store.create_thread(bot.id, "archived-thread").unwrap();
+
+    // Rename works and trims whitespace.
+    let renamed = store
+        .rename_session(t_plain.id, "  renamed-chat  ")
+        .unwrap();
+    assert_eq!(renamed.title, "renamed-chat");
+
+    // Pin, Running, Unread, and Archive state transitions.
+    let pinned = store.set_session_pinned(t_pinned.id, true).unwrap();
+    assert!(pinned.pinned);
+
+    store
+        .update_session_status(t_running.id, hespa_proto::SessionStatus::Running)
+        .unwrap();
+    store.increment_unread(t_unread.id).unwrap();
+
+    // Archiving a thread clears pinned and moves it after active threads.
+    store.set_session_pinned(t_archived.id, true).unwrap();
+    let archived = store.set_session_archived(t_archived.id, true).unwrap();
+    assert!(archived.archived);
+    assert!(!archived.pinned);
+
+    // Main session is protected against archiving and deletion.
+    assert!(store.set_session_archived(main.id, true).is_err());
+    assert!(store.delete_session(main.id).is_err());
+
+    // Smart deterministic ordering:
+    // Main -> Pinned -> Running -> Unread -> Plain -> Archived
+    let ordered: Vec<Uuid> = store
+        .list_sessions(bot.id)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(
+        ordered,
+        vec![
+            main.id,
+            t_pinned.id,
+            t_running.id,
+            t_unread.id,
+            t_plain.id,
+            t_archived.id
+        ]
+    );
+
+    // Deleting a non-main thread removes it permanently.
+    let (deleted_bot, deleted_id) = store.delete_session(t_archived.id).unwrap();
+    assert_eq!(deleted_bot, bot.id);
+    assert_eq!(deleted_id, t_archived.id);
+    assert!(store.get_session(t_archived.id).is_err());
 }

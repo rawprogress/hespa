@@ -104,6 +104,8 @@ impl Store {
             worktree_path: None,
             unread_count: 0,
             last_seq: 0,
+            pinned: false,
+            archived: false,
             created_at: now,
             updated_at: now,
         };

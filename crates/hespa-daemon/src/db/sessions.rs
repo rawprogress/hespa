@@ -15,9 +15,15 @@ impl Store {
     pub fn list_sessions(&self, bot_id: Uuid) -> Result<Vec<Session>, DbError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, created_at, updated_at
+            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at
              FROM sessions WHERE bot_id = ?1
-             ORDER BY CASE WHEN kind = 'main' THEN 0 ELSE 1 END, updated_at DESC",
+             ORDER BY
+               CASE WHEN kind = 'main' THEN 0 ELSE 1 END,
+               archived ASC,
+               pinned DESC,
+               CASE WHEN status IN ('running', 'waiting_permission') THEN 0 ELSE 1 END,
+               CASE WHEN unread_count > 0 THEN 0 ELSE 1 END,
+               updated_at DESC",
         )?;
         let rows = stmt.query_map(params![bot_id.to_string()], row_to_session)?;
         let mut sessions = Vec::new();
@@ -30,13 +36,104 @@ impl Store {
     pub fn get_session(&self, session_id: Uuid) -> Result<Session, DbError> {
         let conn = self.lock_conn();
         conn.query_row(
-            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, created_at, updated_at
+            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at
              FROM sessions WHERE id = ?1",
             params![session_id.to_string()],
             row_to_session,
         )
         .optional()?
         .ok_or(DbError::SessionNotFound(session_id))
+    }
+
+    /// Renames a thread/session cleanly (rejecting empty titles).
+    pub fn rename_session(&self, session_id: Uuid, title: &str) -> Result<Session, DbError> {
+        let clean = title.trim();
+        if clean.is_empty() {
+            return Err(DbError::InvalidInput(
+                "session title cannot be empty".to_owned(),
+            ));
+        }
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.lock_conn();
+            let changed = conn.execute(
+                "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+                params![clean, now, session_id.to_string()],
+            )?;
+            if changed == 0 {
+                return Err(DbError::SessionNotFound(session_id));
+            }
+        }
+        self.get_session(session_id)
+    }
+
+    /// Pins or unpins a thread at the top of its bot's sidebar list.
+    pub fn set_session_pinned(&self, session_id: Uuid, pinned: bool) -> Result<Session, DbError> {
+        {
+            let conn = self.lock_conn();
+            let changed = conn.execute(
+                "UPDATE sessions SET pinned = ?1 WHERE id = ?2",
+                params![i64::from(pinned), session_id.to_string()],
+            )?;
+            if changed == 0 {
+                return Err(DbError::SessionNotFound(session_id));
+            }
+        }
+        self.get_session(session_id)
+    }
+
+    /// Archives or unarchives a non-main thread (automatically clears `pinned` when archiving).
+    pub fn set_session_archived(
+        &self,
+        session_id: Uuid,
+        archived: bool,
+    ) -> Result<Session, DbError> {
+        let existing = self.get_session(session_id)?;
+        if existing.kind == SessionKind::Main && archived {
+            return Err(DbError::InvalidInput(
+                "cannot archive a bot's Main session".to_owned(),
+            ));
+        }
+        {
+            let conn = self.lock_conn();
+            if archived {
+                conn.execute(
+                    "UPDATE sessions SET archived = 1, pinned = 0 WHERE id = ?1",
+                    params![session_id.to_string()],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE sessions SET archived = 0 WHERE id = ?1",
+                    params![session_id.to_string()],
+                )?;
+            }
+        }
+        self.get_session(session_id)
+    }
+
+    /// Permanently deletes a non-main thread and its FTS index entries. Returns `(bot_id, session_id)`.
+    pub fn delete_session(&self, session_id: Uuid) -> Result<(Uuid, Uuid), DbError> {
+        let existing = self.get_session(session_id)?;
+        if existing.kind == SessionKind::Main {
+            return Err(DbError::InvalidInput(
+                "cannot delete a bot's Main session (use /clear instead)".to_owned(),
+            ));
+        }
+        let sid_str = session_id.to_string();
+        let conn = self.lock_conn();
+        let _ = conn.execute(
+            "DELETE FROM events_fts WHERE session_id = ?1",
+            params![&sid_str],
+        );
+        let _ = conn.execute(
+            "UPDATE kanban_tasks SET session_id = NULL WHERE session_id = ?1",
+            params![&sid_str],
+        );
+        let deleted = conn.execute("DELETE FROM sessions WHERE id = ?1", params![&sid_str])?;
+        if deleted == 0 {
+            return Err(DbError::SessionNotFound(session_id));
+        }
+        Ok((existing.bot_id, session_id))
     }
 
     pub fn create_thread(&self, bot_id: Uuid, title: &str) -> Result<Session, DbError> {
@@ -83,14 +180,16 @@ impl Store {
             worktree_path: wt,
             unread_count: 0,
             last_seq: 0,
+            pinned: false,
+            archived: false,
             created_at: now,
             updated_at: now,
         };
 
         let conn = self.lock_conn();
         conn.execute(
-            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, engine_started, created_at, updated_at)
-             VALUES (?1, ?2, 'thread', ?3, ?4, 'idle', ?5, ?6, 0, 0, 0, ?7, ?7)",
+            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, engine_started, pinned, archived, created_at, updated_at)
+             VALUES (?1, ?2, 'thread', ?3, ?4, 'idle', ?5, ?6, 0, 0, 0, 0, 0, ?7, ?7)",
             params![
                 thread.id.to_string(),
                 thread.bot_id.to_string(),
@@ -130,14 +229,16 @@ impl Store {
             worktree_path: parent.worktree_path.clone(),
             unread_count: 0,
             last_seq: 0,
+            pinned: false,
+            archived: false,
             created_at: now,
             updated_at: now,
         };
 
         let conn = self.lock_conn();
         conn.execute(
-            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, fork_from_engine_session_id, unread_count, last_seq, engine_started, created_at, updated_at)
-             VALUES (?1, ?2, 'thread', ?3, ?4, 'idle', ?5, ?6, ?7, 0, 0, 0, ?8, ?8)",
+            "INSERT INTO sessions (id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, fork_from_engine_session_id, unread_count, last_seq, engine_started, pinned, archived, created_at, updated_at)
+             VALUES (?1, ?2, 'thread', ?3, ?4, 'idle', ?5, ?6, ?7, 0, 0, 0, 0, 0, ?8, ?8)",
             params![
                 forked.id.to_string(),
                 forked.bot_id.to_string(),
@@ -717,8 +818,10 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let worktree_path: Option<String> = row.get(7)?;
     let unread_i64: i64 = row.get(8)?;
     let last_seq: i64 = row.get(9)?;
-    let created_str: String = row.get(10)?;
-    let updated_str: String = row.get(11)?;
+    let pinned_i64: i64 = row.get(10)?;
+    let archived_i64: i64 = row.get(11)?;
+    let created_str: String = row.get(12)?;
+    let updated_str: String = row.get(13)?;
 
     let kind = if kind_str == "thread" {
         SessionKind::Thread
@@ -744,6 +847,8 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         worktree_path,
         unread_count: u32::try_from(unread_i64.max(0)).unwrap_or(0),
         last_seq,
+        pinned: pinned_i64 != 0,
+        archived: archived_i64 != 0,
         created_at: parse_rfc3339_or_now(&created_str),
         updated_at: parse_rfc3339_or_now(&updated_str),
     })

@@ -11,7 +11,9 @@ use unicode_width::UnicodeWidthStr;
 
 use super::widgets::{draw_hairline_h, draw_hairline_v, fill_surface, section_label_line};
 use super::{SPINNER_FRAMES, truncate};
-use crate::app::{AppState, Focus, NavPillHit, SidebarEntry, TopNavTab, engine_short_tag};
+use crate::app::{
+    AppState, Focus, NavPillHit, SidebarEntry, TopNavTab, engine_short_tag, strip_kanban_prefix,
+};
 use crate::fx::pulse_color;
 
 /// Fixed column width of the architectural sidebar rail (including 1-cell right hairline).
@@ -202,6 +204,7 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 SidebarEntry::BotHeader { bot_idx, .. } => {
                     state.selected_session_id.is_none() && *bot_idx == state.selected_bot_idx
                 }
+                SidebarEntry::KanbanGroup { .. } | SidebarEntry::ArchiveGroup { .. } => false,
             })
             .unwrap_or_else(|| state.sidebar_cursor.min(entries.len().saturating_sub(1)))
     };
@@ -290,7 +293,12 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                         .and_then(|s| s.first())
                         .map_or(SessionStatus::Idle, |s| s.status);
                     let total_unread: u32 = sessions
-                        .map(|list| list.iter().map(|s| s.unread_count).sum())
+                        .map(|list| {
+                            list.iter()
+                                .filter(|s| !s.archived)
+                                .map(|s| s.unread_count)
+                                .sum()
+                        })
                         .unwrap_or(0);
 
                     let (glyph, glyph_color) = match main_status {
@@ -366,7 +374,11 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                     };
                     items.push(ListItem::new(Line::from(spans)).style(Style::default().bg(row_bg)));
                 }
-                SidebarEntry::SessionRow { bot_id, session_id } => {
+                SidebarEntry::SessionRow {
+                    bot_id,
+                    session_id,
+                    in_kanban_group,
+                } => {
                     let Some(sess) = state
                         .sessions_by_bot
                         .get(bot_id)
@@ -375,9 +387,15 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                         continue;
                     };
                     let is_active_sess = state.selected_session_id == Some(sess.id);
-                    let guide = match sess.kind {
-                        SessionKind::Main => "   │ ",
-                        SessionKind::Thread => "   └ ",
+                    let guide = if *in_kanban_group {
+                        "    ▪ "
+                    } else if sess.archived {
+                        "    · "
+                    } else {
+                        match sess.kind {
+                            SessionKind::Main => "   │ ",
+                            SessionKind::Thread => "   └ ",
+                        }
                     };
                     let status_suffix = match sess.status {
                         SessionStatus::Running => format!(" {spinner}"),
@@ -385,20 +403,40 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                         SessionStatus::WaitingPermission => " ◆".to_owned(),
                         _ => String::new(),
                     };
+                    let unread_str = if sess.unread_count > 0 {
+                        format!(" {}", sess.unread_count)
+                    } else {
+                        String::new()
+                    };
                     let mut s_spans = vec![Span::styled(
                         guide,
                         Style::default().fg(if is_active_sess {
                             t.border_focus
+                        } else if *in_kanban_group {
+                            t.accent_secondary
                         } else {
                             t.border
                         }),
                     )];
+                    let mut prefix_w = UnicodeWidthStr::width(guide);
+                    if sess.pinned {
+                        s_spans.push(Span::styled("★ ", Style::default().fg(t.warning)));
+                        prefix_w += 2;
+                    }
                     if sess.worktree_path.is_some() {
                         s_spans.push(Span::styled("⎇ ", Style::default().fg(t.accent_secondary)));
+                        prefix_w += 2;
                     }
-                    let title_cap = if sess.worktree_path.is_some() { 14 } else { 16 };
+                    let suffix_w = UnicodeWidthStr::width(status_suffix.as_str())
+                        + UnicodeWidthStr::width(unread_str.as_str());
+                    let title_cap = inner_w.saturating_sub(prefix_w + suffix_w + 1).max(8);
+                    let display_title = if *in_kanban_group {
+                        strip_kanban_prefix(&sess.title)
+                    } else {
+                        sess.title.as_str()
+                    };
                     s_spans.push(Span::styled(
-                        truncate(&sess.title, title_cap),
+                        truncate(display_title, title_cap),
                         Style::default()
                             .fg(if is_active_sess || is_cursor {
                                 t.text
@@ -417,9 +455,9 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                             Style::default().fg(t.accent_secondary),
                         ));
                     }
-                    if sess.unread_count > 0 {
+                    if !unread_str.is_empty() {
                         s_spans.push(Span::styled(
-                            format!(" {}", sess.unread_count),
+                            unread_str,
                             Style::default()
                                 .fg(t.accent_secondary)
                                 .add_modifier(Modifier::BOLD),
@@ -432,6 +470,80 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                     };
                     items.push(
                         ListItem::new(Line::from(s_spans)).style(Style::default().bg(row_bg)),
+                    );
+                }
+                SidebarEntry::KanbanGroup {
+                    count,
+                    unread,
+                    running,
+                    expanded,
+                    ..
+                } => {
+                    let arrow = if *expanded { "▾" } else { "▸" };
+                    let mut g_spans = vec![
+                        Span::styled(
+                            format!("   {arrow} "),
+                            Style::default().fg(if is_cursor { t.accent } else { t.text_muted }),
+                        ),
+                        Span::styled(
+                            format!("Kanban ({count})"),
+                            Style::default()
+                                .fg(if is_cursor || *running > 0 || *unread > 0 {
+                                    t.text
+                                } else {
+                                    t.text_muted
+                                })
+                                .add_modifier(if is_cursor || *running > 0 {
+                                    Modifier::BOLD
+                                } else {
+                                    Modifier::empty()
+                                }),
+                        ),
+                    ];
+                    if *running > 0 {
+                        g_spans.push(Span::styled(
+                            format!(" {spinner}"),
+                            Style::default().fg(t.accent_secondary),
+                        ));
+                    }
+                    if *unread > 0 {
+                        g_spans.push(Span::styled(
+                            format!(" {unread}"),
+                            Style::default()
+                                .fg(t.accent_secondary)
+                                .add_modifier(Modifier::BOLD),
+                        ));
+                    }
+                    let row_bg = if is_cursor {
+                        t.surface_active
+                    } else {
+                        t.surface
+                    };
+                    items.push(
+                        ListItem::new(Line::from(g_spans)).style(Style::default().bg(row_bg)),
+                    );
+                }
+                SidebarEntry::ArchiveGroup {
+                    count, expanded, ..
+                } => {
+                    let arrow = if *expanded { "▾" } else { "▸" };
+                    let g_spans = vec![
+                        Span::styled(
+                            format!("   {arrow} "),
+                            Style::default().fg(if is_cursor { t.accent } else { t.border_focus }),
+                        ),
+                        Span::styled(
+                            format!("Archive ({count})"),
+                            Style::default().fg(if is_cursor { t.text } else { t.text_muted }),
+                        ),
+                    ];
+                    let row_bg = if is_cursor {
+                        t.surface_active
+                    } else {
+                        t.surface
+                    };
+                    items.push(
+                        ListItem::new(Line::from(g_spans)).style(Style::default().bg(row_bg)),
                     );
                 }
             }

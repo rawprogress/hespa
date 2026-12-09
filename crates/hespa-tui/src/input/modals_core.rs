@@ -7,8 +7,8 @@ use tokio::sync::mpsc;
 
 use super::actions::{
     apply_bot_effort, apply_bot_mode, apply_bot_model, create_demo_bot_from_spec,
-    create_thread_now, execute_command_action, fork_session_now, select_bot_by_idx, slugify_folder,
-    unsubscribe_if_leaving,
+    create_thread_now, delete_session_now, execute_command_action, fork_session_now,
+    rename_session_now, select_bot_by_idx, slugify_folder, unsubscribe_if_leaving,
 };
 use super::modals_evo::handle_evolution_modal_key;
 use super::modals_playbooks::handle_playbooks_modal_key;
@@ -654,6 +654,34 @@ pub(super) async fn handle_modal_key(
                 }
             }
         }
+        Modal::RenameSession { .. } => {
+            if let Modal::RenameSession { session_id, title } = &mut state.modal {
+                match key.code {
+                    KeyCode::Enter => {
+                        let sid = *session_id;
+                        let trimmed = title.trim().to_owned();
+                        state.modal = Modal::None;
+                        if !trimmed.is_empty() {
+                            rename_session_now(sid, trimmed, state, client_tx).await;
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        title.pop();
+                    }
+                    KeyCode::Char(c) => title.push(c),
+                    _ => {}
+                }
+            }
+        }
+        Modal::ConfirmDeleteSession { session_id, .. } => match key.code {
+            KeyCode::Char('y' | 'Y') => {
+                state.modal = Modal::None;
+                delete_session_now(session_id, state, client_tx).await;
+            }
+            _ => {
+                state.modal = Modal::None;
+            }
+        },
         Modal::Search { .. } => {
             if let Modal::Search { query, selected } = &mut state.modal {
                 match key.code {
@@ -678,6 +706,7 @@ pub(super) async fn handle_modal_key(
                                 state.selected_bot_idx = pos;
                             }
                             state.selected_session_id = Some(target_sid);
+                            state.reveal_session_in_sidebar(target_bot, target_sid);
                             state.scroll_offset = 0;
                             state.modal = Modal::None;
                             unsubscribe_if_leaving(prev_sid, Some(target_sid), client_tx).await;

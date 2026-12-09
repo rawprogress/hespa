@@ -114,6 +114,8 @@ fn sample_session() -> Session {
         worktree_path: None,
         unread_count: 1,
         last_seq: 4,
+        pinned: false,
+        archived: false,
         created_at: sample_ts(),
         updated_at: sample_ts(),
     }

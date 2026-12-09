@@ -154,6 +154,8 @@ pub struct AppState {
     pub selected_session_id: Option<Uuid>,
     pub sidebar_cursor: usize,
     pub sidebar_visible: bool,
+    pub expanded_kanban_groups: HashSet<Uuid>,
+    pub expanded_archive_groups: HashSet<Uuid>,
 
     pub events_by_session: HashMap<Uuid, Vec<SessionEvent>>,
     pub stream_buffer: HashMap<Uuid, String>,
@@ -335,6 +337,8 @@ impl AppState {
             selected_session_id: None,
             sidebar_cursor: 0,
             sidebar_visible: true,
+            expanded_kanban_groups: HashSet::new(),
+            expanded_archive_groups: HashSet::new(),
             events_by_session: HashMap::new(),
             stream_buffer: HashMap::new(),
             thinking_buffer: HashMap::new(),
@@ -1767,15 +1771,105 @@ impl AppState {
             if idx == self.selected_bot_idx
                 && let Some(sessions) = self.sessions_by_bot.get(&bot.id)
             {
+                let mut regular_active: Vec<&Session> = Vec::new();
+                let mut kanban_active: Vec<&Session> = Vec::new();
+                let mut archived: Vec<&Session> = Vec::new();
+
                 for sess in sessions {
+                    if sess.kind == hespa_proto::SessionKind::Main {
+                        regular_active.push(sess);
+                    } else if sess.archived {
+                        archived.push(sess);
+                    } else if is_kanban_session_title(&sess.title) {
+                        kanban_active.push(sess);
+                    } else {
+                        regular_active.push(sess);
+                    }
+                }
+
+                regular_active.sort_by(|a, b| compare_sessions(a, b));
+                kanban_active.sort_by(|a, b| compare_sessions(a, b));
+                archived.sort_by(|a, b| compare_sessions(a, b));
+
+                for sess in regular_active {
                     entries.push(SidebarEntry::SessionRow {
                         bot_id: bot.id,
                         session_id: sess.id,
+                        in_kanban_group: false,
                     });
+                }
+
+                if !kanban_active.is_empty() {
+                    let unread: u32 = kanban_active.iter().map(|s| s.unread_count).sum();
+                    let running = kanban_active
+                        .iter()
+                        .filter(|s| {
+                            matches!(
+                                s.status,
+                                hespa_proto::SessionStatus::Running
+                                    | hespa_proto::SessionStatus::WaitingPermission
+                            )
+                        })
+                        .count();
+                    let expanded = self.expanded_kanban_groups.contains(&bot.id);
+                    entries.push(SidebarEntry::KanbanGroup {
+                        bot_id: bot.id,
+                        count: kanban_active.len(),
+                        unread,
+                        running,
+                        expanded,
+                    });
+                    if expanded {
+                        for sess in kanban_active {
+                            entries.push(SidebarEntry::SessionRow {
+                                bot_id: bot.id,
+                                session_id: sess.id,
+                                in_kanban_group: true,
+                            });
+                        }
+                    }
+                }
+
+                if !archived.is_empty() {
+                    let expanded = self.expanded_archive_groups.contains(&bot.id);
+                    entries.push(SidebarEntry::ArchiveGroup {
+                        bot_id: bot.id,
+                        count: archived.len(),
+                        expanded,
+                    });
+                    if expanded {
+                        for sess in archived {
+                            entries.push(SidebarEntry::SessionRow {
+                                bot_id: bot.id,
+                                session_id: sess.id,
+                                in_kanban_group: is_kanban_session_title(&sess.title),
+                            });
+                        }
+                    }
                 }
             }
         }
         entries
+    }
+
+    /// Ensures the collapsible sidebar group containing `session_id` (if Kanban or Archive)
+    /// is expanded so the user can see the active thread in the tree.
+    pub fn reveal_session_in_sidebar(&mut self, bot_id: Uuid, session_id: Uuid) {
+        let Some(sess) = self
+            .sessions_by_bot
+            .get(&bot_id)
+            .and_then(|list| list.iter().find(|s| s.id == session_id))
+        else {
+            return;
+        };
+        if sess.kind == hespa_proto::SessionKind::Main {
+            return;
+        }
+        if sess.archived {
+            self.expanded_archive_groups.insert(bot_id);
+        } else if is_kanban_session_title(&sess.title) {
+            self.expanded_kanban_groups.insert(bot_id);
+        }
     }
 
     /// Opens the 2-step Guided Onboarding flow (Step 1: Engines, Step 2: First Bot).
@@ -2399,4 +2493,55 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
     s.char_indices()
         .nth(char_idx)
         .map_or(s.len(), |(byte_idx, _)| byte_idx)
+}
+
+/// Returns `true` when a thread title represents a Kanban worker thread (`kanban: ...`).
+pub fn is_kanban_session_title(title: &str) -> bool {
+    let trimmed = title.trim_start();
+    trimmed.len() >= 7 && trimmed.as_bytes()[..7].eq_ignore_ascii_case(b"kanban:")
+}
+
+/// Strips the redundant leading `kanban:` prefix (case-insensitive) for compact display
+/// inside the collapsible `Kanban (N)` sidebar group.
+pub fn strip_kanban_prefix(title: &str) -> &str {
+    let trimmed = title.trim_start();
+    if trimmed.len() >= 7 && trimmed.as_bytes()[..7].eq_ignore_ascii_case(b"kanban:") {
+        let rest = trimmed[7..].trim_start();
+        if !rest.is_empty() {
+            return rest;
+        }
+    }
+    trimmed
+}
+
+/// Deterministic smart ordering for sessions within a bot or group:
+/// `Main` -> Pinned -> Running / WaitingPermission -> Unread -> `updated_at DESC` -> `created_at DESC`.
+pub fn compare_sessions(a: &Session, b: &Session) -> std::cmp::Ordering {
+    let main_a = u8::from(a.kind != hespa_proto::SessionKind::Main);
+    let main_b = u8::from(b.kind != hespa_proto::SessionKind::Main);
+    let pin_a = u8::from(!a.pinned);
+    let pin_b = u8::from(!b.pinned);
+    let active_a = u8::from(!matches!(
+        a.status,
+        hespa_proto::SessionStatus::Running | hespa_proto::SessionStatus::WaitingPermission
+    ));
+    let active_b = u8::from(!matches!(
+        b.status,
+        hespa_proto::SessionStatus::Running | hespa_proto::SessionStatus::WaitingPermission
+    ));
+    let unread_a = u8::from(a.unread_count == 0);
+    let unread_b = u8::from(b.unread_count == 0);
+
+    main_a
+        .cmp(&main_b)
+        .then_with(|| pin_a.cmp(&pin_b))
+        .then_with(|| active_a.cmp(&active_b))
+        .then_with(|| unread_a.cmp(&unread_b))
+        .then_with(|| b.updated_at.cmp(&a.updated_at))
+        .then_with(|| b.created_at.cmp(&a.created_at))
+}
+
+/// Sorts a bot's sessions in place using [`compare_sessions`].
+pub fn sort_sessions_in_place(sessions: &mut [Session]) {
+    sessions.sort_by(compare_sessions);
 }

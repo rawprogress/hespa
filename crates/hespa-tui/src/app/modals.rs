@@ -299,8 +299,27 @@ pub enum HooksModalMode {
 /// Flattened navigable entry in the Bot & Thread sidebar tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarEntry {
-    BotHeader { bot_id: Uuid, bot_idx: usize },
-    SessionRow { bot_id: Uuid, session_id: Uuid },
+    BotHeader {
+        bot_id: Uuid,
+        bot_idx: usize,
+    },
+    SessionRow {
+        bot_id: Uuid,
+        session_id: Uuid,
+        in_kanban_group: bool,
+    },
+    KanbanGroup {
+        bot_id: Uuid,
+        count: usize,
+        unread: u32,
+        running: usize,
+        expanded: bool,
+    },
+    ArchiveGroup {
+        bot_id: Uuid,
+        count: usize,
+        expanded: bool,
+    },
 }
 
 /// Navigable entry inside the Inbox (Pairing Requests, Postfach & Proposals) overlay.
@@ -478,6 +497,14 @@ pub enum Modal {
         worktree: bool,
     },
     ForkSession {
+        title: String,
+    },
+    RenameSession {
+        session_id: Uuid,
+        title: String,
+    },
+    ConfirmDeleteSession {
+        session_id: Uuid,
         title: String,
     },
     Search {

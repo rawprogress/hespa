@@ -815,29 +815,65 @@ pub(super) fn draw_slash_popup(
 
 pub(super) fn draw_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let t = &state.theme;
-    let mut spans = vec![
-        Span::raw(" "),
-        Span::styled(
-            "/",
-            Style::default().fg(t.text).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" commands   ", Style::default().fg(t.text_muted)),
-        Span::styled(
-            "Ctrl+K",
-            Style::default().fg(t.text).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" menu   ", Style::default().fg(t.text_muted)),
-        Span::styled(
-            "Ctrl+P",
-            Style::default().fg(t.text).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" inbox   ", Style::default().fg(t.text_muted)),
-        Span::styled(
-            "Tab",
-            Style::default().fg(t.text).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" focus", Style::default().fg(t.text_muted)),
-    ];
+    let mut spans = if state.focus == Focus::Sidebar {
+        vec![
+            Span::raw(" "),
+            Span::styled(
+                "Enter",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" open/toggle  ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                "p",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" pin  ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                "a",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" archive  ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                "r",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" rename  ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                "x",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" del  ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                "Tab",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" chat", Style::default().fg(t.text_muted)),
+        ]
+    } else {
+        vec![
+            Span::raw(" "),
+            Span::styled(
+                "/",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" commands   ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                "Ctrl+K",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" menu   ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                "Ctrl+P",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" inbox   ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                "Tab",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" focus", Style::default().fg(t.text_muted)),
+        ]
+    };
     if let Some(banner) = &state.status_banner {
         spans.push(Span::styled("   ·   ", Style::default().fg(t.border)));
         spans.push(Span::styled(
