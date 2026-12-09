@@ -7,10 +7,10 @@
 
 pub mod control;
 pub mod parser;
-pub mod stream;
-pub mod task_list;
 #[cfg(test)]
 mod prompt_tests;
+pub mod stream;
+pub mod task_list;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

@@ -1795,6 +1795,8 @@ const IMAGE_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_image_tool_res
 const TASK_TOOLS_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_task_tools.jsonl");
 const COMPACTION_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_control_compact.jsonl");
 const CLAUDE_2_1_336_FIXTURE: &str = include_str!("fixtures/claude_2_1_336_turn.jsonl");
+const INTERACTIVE_PROMPTS_FIXTURE: &str =
+    include_str!("fixtures/claude_2_1_340_interactive_prompts.jsonl");
 
 /// Every recorded Claude Code fixture, replayed through the production stream parser.
 const ALL_CLAUDE_FIXTURES: &[(&str, &str)] = &[
@@ -1805,6 +1807,10 @@ const ALL_CLAUDE_FIXTURES: &[(&str, &str)] = &[
     ("claude_2_1_340_image_tool_result", IMAGE_FIXTURE),
     ("claude_2_1_340_task_tools", TASK_TOOLS_FIXTURE),
     ("claude_2_1_340_control_compact", COMPACTION_FIXTURE),
+    (
+        "claude_2_1_340_interactive_prompts",
+        INTERACTIVE_PROMPTS_FIXTURE,
+    ),
 ];
 
 /// Event kinds the Claude parser may emit that no recorded fixture covers yet, with
@@ -1818,8 +1824,6 @@ const UNCOVERED_KIND_ALLOWLIST: &[(&str, &str)] = &[
         "thinking_delta",
         "Claude Code 2.1.340 streams thinking redacted (signature only) by default",
     ),
-    ("ask_user_question", "interactive card; recorded separately"),
-    ("exit_plan_mode", "interactive card; recorded separately"),
     ("hook_callback", "hook control request; recorded separately"),
 ];
 
