@@ -747,11 +747,13 @@ fn install_label(method: InstallMethod) -> &'static str {
 
 /// Runs `<staged> --version` (15 s timeout) and requires it to report `expected`.
 pub(crate) async fn self_check(binary: &Path, expected: &str) -> Result<(), UpdateError> {
-    let fut = tokio::process::Command::new(binary)
-        .arg("--version")
+    let mut cmd = tokio::process::Command::new(binary);
+    cmd.arg("--version")
         .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
+        .kill_on_drop(true);
+    // The staged binary was just written; on Linux another thread's fork may still hold
+    // its write descriptor for a moment (ETXTBSY), so retry that case briefly.
+    let fut = hespa_engine::output_with_busy_retry(&mut cmd);
     let output = tokio::time::timeout(Duration::from_secs(15), fut)
         .await
         .map_err(|_| UpdateError::SelfCheck("`--version` timed out".to_owned()))?

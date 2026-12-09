@@ -67,6 +67,10 @@ pub struct ClaudeEngineFactory {
     /// Optional override for Claude Code's config/transcript directory (defaults
     /// to `$CLAUDE_CONFIG_DIR` or `$HOME/.claude`).
     pub claude_config_dir: Option<PathBuf>,
+    /// How long a `--resume` start may take to print its first line before Hespa
+    /// treats the resume as accepted. A child that exits non-zero within this window
+    /// falls back to a fresh session.
+    pub resume_probe_timeout: Duration,
 }
 
 impl Default for ClaudeEngineFactory {
@@ -75,6 +79,7 @@ impl Default for ClaudeEngineFactory {
             binary: "claude".to_owned(),
             pinned_version: None,
             claude_config_dir: None,
+            resume_probe_timeout: RESUME_STARTUP_PROBE_TIMEOUT,
         }
     }
 }
@@ -85,7 +90,15 @@ impl ClaudeEngineFactory {
             binary: binary.into(),
             pinned_version,
             claude_config_dir: None,
+            resume_probe_timeout: RESUME_STARTUP_PROBE_TIMEOUT,
         }
+    }
+
+    /// Overrides the `--resume` startup probe window (tests use a generous value so a
+    /// loaded machine cannot turn a fast failure into an assumed success).
+    pub fn with_resume_probe_timeout(mut self, timeout: Duration) -> Self {
+        self.resume_probe_timeout = timeout;
+        self
     }
 
     /// Overrides the local Claude config directory used for pre-resume transcript checks.
@@ -398,7 +411,7 @@ impl EngineFactory for ClaudeEngineFactory {
             let _ = write_initialize_frame(&mut stdin).await;
 
             let resume_failure_reason: Option<String> =
-                match tokio::time::timeout(RESUME_STARTUP_PROBE_TIMEOUT, lines.next_line()).await {
+                match tokio::time::timeout(self.resume_probe_timeout, lines.next_line()).await {
                     Ok(Ok(Some(first_line))) => {
                         if let Some(msg) = is_missing_transcript_result_line(&first_line) {
                             let _ = child.kill().await;
@@ -1557,7 +1570,8 @@ esac
         std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let factory = ClaudeEngineFactory::new(fake_claude.to_string_lossy(), None)
-            .with_claude_config_dir(claude_dir);
+            .with_claude_config_dir(claude_dir)
+            .with_resume_probe_timeout(Duration::from_secs(10));
         let (handle, mut rx) = factory
             .spawn(LaunchConfig {
                 engine: EngineKind::ClaudeCode,
