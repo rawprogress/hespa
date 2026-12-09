@@ -391,8 +391,9 @@ pub fn build_kanban_prompt(task: &KanbanTask, comments: &[KanbanComment]) -> Str
         }
     }
     out.push_str(
-        "\nUse Hespa MCP tools `kanban_comment`, `kanban_complete`, `kanban_request_review`, or \
-         `kanban_block` to update this card.",
+        "\nUse Hespa MCP tools `kanban_comment`, `kanban_request_review`, or `kanban_block` to update \
+         this card. `kanban_complete` is only for tasks without a reviewer or quality gates; \
+         reviewed tasks are completed by the reviewer.",
     );
     if task.goal_mode || task.quality_gate_cmd.is_some() {
         out.push_str(
