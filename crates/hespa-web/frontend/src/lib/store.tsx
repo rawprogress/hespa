@@ -46,6 +46,7 @@ import type {
   MemoryStats,
   PendingPermission,
   PermissionBehavior,
+  WithdrawnPermission,
   PermissionMode,
   PlaybookCapabilities,
   PlaybookConsultData,
@@ -317,6 +318,9 @@ export interface HespaStore extends SelfUpdateState {
   timelineItems: TimelineItem[];
   isStreaming: boolean;
   pendingPermissions: PendingPermission[];
+  /** Prompts the engine withdrew while they were shown (greyed out until dismissed). */
+  withdrawnPermissions: WithdrawnPermission[];
+  dismissWithdrawnPermission: (requestId: string) => void;
   sessionModel: string | null;
   rateLimit: RateLimitStatus | null;
   slashCommands: SlashCommandInfo[];
@@ -425,6 +429,8 @@ export interface HespaStore extends SelfUpdateState {
   sendChatInput: (rawText: string, attachments: Attachment[]) => boolean;
   interruptActive: () => void;
   respondPermission: (requestId: string, behavior: PermissionBehavior) => void;
+  /** Answers a pending `AskUserQuestion` prompt (question text -> answer). */
+  answerQuestion: (requestId: string, answers: Record<string, string>) => void;
   updateActiveBot: (
     patch: {
       model?: string | null;
@@ -503,6 +509,7 @@ interface EventEffects {
   endStream?: boolean;
   permReq?: PendingPermission;
   permResolvedId?: string;
+  permCancelled?: { requestId: string; reason: string };
   sessionInit?: Extract<SessionEvent["payload"], { kind: "session_init" }>;
   rateLimit?: RateLimitStatus;
 }
@@ -528,11 +535,17 @@ function inspectEventEffects(ev: SessionEvent): EventEffects {
           tool_name: p.tool_name,
           description: p.description ?? null,
           input: p.input,
+          ...(p.suggestions?.length ? { suggestions: p.suggestions } : {}),
           created_at: ev.ts,
         },
       };
     case "permission_decision":
       return { mutatesTimeline: false, permResolvedId: p.request_id };
+    case "permission_cancelled":
+      return {
+        mutatesTimeline: false,
+        permCancelled: { requestId: p.request_id, reason: p.reason ?? "" },
+      };
     case "session_init":
       return { mutatesTimeline: false, sessionInit: p };
     case "rate_limit":
@@ -790,6 +803,14 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [liveThinking, setLiveThinking] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
+  const pendingPermissionsRef = useRef<PendingPermission[]>([]);
+  useEffect(() => {
+    pendingPermissionsRef.current = pendingPermissions;
+  }, [pendingPermissions]);
+  const [withdrawnPermissions, setWithdrawnPermissions] = useState<WithdrawnPermission[]>([]);
+  const dismissWithdrawnPermission = useCallback((requestId: string) => {
+    setWithdrawnPermissions((ws) => ws.filter((w) => w.request_id !== requestId));
+  }, []);
   const [sessionModel, setSessionModel] = useState<string | null>(null);
   const [rateLimit, setRateLimit] = useState<RateLimitStatus | null>(null);
   const [tasksBySession, setTasksBySession] = useState<Record<string, SessionTasksState>>({});
@@ -1038,6 +1059,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setLiveThinking("");
       setIsStreaming(false);
       setPendingPermissions([]);
+      setWithdrawnPermissions([]);
       setSessionModel(null);
       setBtwState(null);
       setTasksBySession((prev) => dropTaskState(prev, sessionId));
@@ -1100,6 +1122,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setLiveThinking("");
       setIsStreaming(false);
       setPendingPermissions([]);
+      setWithdrawnPermissions([]);
       setBtwState(null);
       if (sessionId) setTasksBySession((prev) => dropTaskState(prev, sessionId));
       setActiveRemote({
@@ -1710,6 +1733,32 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     [sendFrame]
   );
 
+  const answerQuestion = useCallback(
+    (requestId: string, answers: Record<string, string>) => {
+      let sent = false;
+      if (activeRemoteRef.current?.sessionId) {
+        sent = sendFrame({
+          type: "remote_answer_question",
+          host_name: activeRemoteRef.current.hostName,
+          session_id: activeRemoteRef.current.sessionId,
+          request_id: requestId,
+          answers,
+        });
+      } else if (activeSessionRef.current) {
+        sent = sendFrame({
+          type: "answer_question",
+          session_id: activeSessionRef.current,
+          request_id: requestId,
+          answers,
+        });
+      }
+      if (sent) {
+        setPendingPermissions((prev) => prev.filter((p) => p.request_id !== requestId));
+      }
+    },
+    [sendFrame]
+  );
+
   const sendChatInput = useCallback(
     (rawText: string, attachments: Attachment[]): boolean => {
       const trimmed = rawText.trim();
@@ -1766,6 +1815,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setLiveThinking("");
           setIsStreaming(false);
           setPendingPermissions([]);
+          setWithdrawnPermissions([]);
           setSessionModel(null);
           showToast("Context cleared", true);
         }
@@ -2207,6 +2257,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         const rid = fx.permResolvedId;
         setPendingPermissions((ps) => ps.filter((x) => x.request_id !== rid));
       }
+      if (fx.permCancelled) {
+        const { requestId, reason } = fx.permCancelled;
+        const shown = pendingPermissionsRef.current.find((x) => x.request_id === requestId);
+        setPendingPermissions((ps) => ps.filter((x) => x.request_id !== requestId));
+        if (shown) {
+          setWithdrawnPermissions((ws) =>
+            ws.some((w) => w.request_id === requestId) ? ws : [...ws, { ...shown, reason }]
+          );
+        }
+      }
       if (fx.sessionInit) {
         if (fx.sessionInit.model) setSessionModel(fx.sessionInit.model);
         if (fx.sessionInit.slash_commands?.length) {
@@ -2479,6 +2539,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             setLiveThinking("");
             setIsStreaming(false);
             setPendingPermissions(perms);
+            setWithdrawnPermissions([]);
             if (built.sessionModel) setSessionModel(built.sessionModel);
             if (built.slashCommands.length) setSlashCommands(built.slashCommands);
             if (built.rateLimit) setRateLimit(built.rateLimit);
@@ -2623,6 +2684,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             setLiveThinking("");
             setIsStreaming(false);
             setPendingPermissions(perms);
+            setWithdrawnPermissions([]);
           }
           break;
         }
@@ -3276,7 +3338,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             protocol_version: 5,
             client_name: "hespa-web",
             client_version: "0.4.0",
-            features: ["update_status"],
+            features: ["update_status", "interactive_prompts"],
           })
         );
         if (pingTimer) window.clearInterval(pingTimer);
@@ -3437,6 +3499,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       timelineItems,
       isStreaming,
       pendingPermissions,
+      withdrawnPermissions,
+      dismissWithdrawnPermission,
       sessionModel,
       rateLimit,
       slashCommands,
@@ -3521,6 +3585,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       sendChatInput,
       interruptActive,
       respondPermission,
+      answerQuestion,
       updateActiveBot,
       setBotSandbox,
       setHostAuth,
@@ -3604,6 +3669,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       timelineItems,
       isStreaming,
       pendingPermissions,
+      withdrawnPermissions,
+      dismissWithdrawnPermission,
       sessionModel,
       rateLimit,
       slashCommands,
@@ -3684,6 +3751,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       sendChatInput,
       interruptActive,
       respondPermission,
+      answerQuestion,
       updateActiveBot,
       setBotSandbox,
       setHostAuth,
