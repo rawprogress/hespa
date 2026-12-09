@@ -21,6 +21,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **Mobile Web PWA**: 16px inputs (no iOS zoom), `enterKeyHint`, on touch devices Enter inserts a newline and the send button sends, long-press on a sidebar session opens its actions, safe-area insets, PNG and maskable icons (`/icons/*`), Apple touch icon and `theme-color`.
 
 ### Changed
+- Dependencies: quiet-hours time zones now resolve through `jiff` (with a bundled tz database) instead of `chrono-tz`, which RUSTSEC-2026-0555 marks unmaintained. IANA names and DST behave as before.
 - The raw daemon auth token is no longer accepted as a `hespa_session` cookie value; browsers use device sessions instead.
 - TUI `/pair` now pairs a phone with the Web PWA; channel DM pairing stays available as `/pairing`.
 - Notification titles name the kind (`Hespa Question`, `Hespa Plan Review`, `Hespa Turn Finished`).
