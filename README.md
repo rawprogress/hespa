@@ -214,6 +214,19 @@ animations = true
 desktop = true
 # ntfy_url = "https://ntfy.sh/my-private-topic"
 # ntfy_token_env = "HESPA_NTFY_TOKEN"
+# ntfy_actions = true             # Click deep link + Allow/Deny/Open buttons (single-use action tokens)
+# web_push = true                 # push to Web PWA devices that enabled notifications
+# quiet_hours = "22:00-07:00"     # silent phone notifications, no desktop banners (may wrap midnight)
+# timezone = "Europe/Berlin"      # IANA zone for quiet_hours (default: local time)
+# quiet_hours_bypass = ["permission"]
+# long_turn_secs = 120            # push "turn finished" for turns at least this long (0 = off)
+# [notifications.priority]        # min | low | default | high | urgent
+# turn_finished = "low"
+
+# Phone access: base URL for pairing QR codes and notification links
+# [remote]
+# public_url = "https://workstation.your-tailnet.ts.net"   # e.g. behind `tailscale serve`
+# session_days = 30               # signed-in devices expire after this many idle days
 
 # Optional Telegram bridge (tokens are read strictly from environment variables)
 # [telegram]
@@ -463,6 +476,12 @@ hespa host live
 hespa host add mini ws://mac-mini.tailnet:7420/ws --tailscale-name mac-mini
 hespa host auth mini --token-env MINI_HESPA_TOKEN   # token of the *peer* daemon; ours is never sent
 hespa host send mini coder "Pull main and run benchmarks"
+
+# Phone & other browsers: QR pairing, signed-in devices, notifications
+hespa pair                                  # QR code + one-time code for the Web PWA
+hespa auth sessions                         # signed-in devices
+hespa auth revoke <id>                      # or --all
+hespa notify test                           # test desktop, ntfy and Web Push
 
 # Onboarding, Channel DM Pairing, Editor ACP, Backup/Restore, Config & Diagnostics
 hespa onboard

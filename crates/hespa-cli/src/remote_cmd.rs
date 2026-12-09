@@ -6,7 +6,7 @@ use std::io::IsTerminal;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use chrono::Utc;
+use chrono::{Local, Utc};
 use clap::Subcommand;
 use hespa_proto::{
     ClientFrame, PairingInfo, RemoteNotifyStatus, ServerFrame, WebSessionInfo, WebSessionOrigin,
@@ -100,10 +100,10 @@ pub async fn run_pair(
     println!();
     println!("  URL    {}", pairing.url);
     println!(
-        "  Code   {}   (single use, expires in {} at {} UTC)",
+        "  Code   {}   (single use, expires in {} at {})",
         pairing.display_code(),
         format_remaining(remaining),
-        pairing.expires_at.format("%H:%M:%S")
+        pairing.expires_at.with_timezone(&Local).format("%H:%M:%S")
     );
     println!("  Via    {}", pairing.source.label());
     println!(
@@ -140,7 +140,7 @@ fn print_sessions(sessions: &[WebSessionInfo], notify: &RemoteNotifyStatus) {
     } else {
         println!(
             "{:<10} {:<24} {:<8} {:<17} {:<17} PUSH",
-            "ID", "DEVICE", "VIA", "LAST SEEN (UTC)", "EXPIRES (UTC)"
+            "ID", "DEVICE", "VIA", "LAST SEEN", "EXPIRES"
         );
         for s in sessions {
             println!(
@@ -148,8 +148,10 @@ fn print_sessions(sessions: &[WebSessionInfo], notify: &RemoteNotifyStatus) {
                 s.id,
                 s.label,
                 s.origin.as_str(),
-                s.last_seen_at.format("%Y-%m-%d %H:%M"),
-                s.expires_at.format("%Y-%m-%d %H:%M"),
+                s.last_seen_at
+                    .with_timezone(&Local)
+                    .format("%Y-%m-%d %H:%M"),
+                s.expires_at.with_timezone(&Local).format("%Y-%m-%d %H:%M"),
                 if s.push_subscriptions > 0 {
                     "on"
                 } else {

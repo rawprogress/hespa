@@ -137,13 +137,14 @@ function PairingPanel({
             : remaining !== null
               ? `Expires in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")} · works once`
               : "Works once"}
+          <span className="sm:hidden"> · {REACHABLE_SOURCE_LABELS[source]}</span>
         </div>
       </div>
       <div className="flex w-full items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5">
         <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" title={pairing.url}>
           {pairing.base_url}
         </span>
-        <Badge variant="outline" className="shrink-0">
+        <Badge variant="outline" className="hidden shrink-0 sm:inline-flex">
           {REACHABLE_SOURCE_LABELS[source]}
         </Badge>
         <button
@@ -164,7 +165,7 @@ function PairingPanel({
       {(pairing.warnings ?? []).map((w) => (
         <div key={w} className="flex w-full gap-2 text-xs text-amber-600 dark:text-amber-400">
           <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{w}</span>
+          <span className="min-w-0 break-words">{w}</span>
         </div>
       ))}
       <p className="text-center text-xs text-muted-foreground">
@@ -293,7 +294,7 @@ export function DevicesDialog() {
 
   return (
     <Dialog open={devicesOpen} onOpenChange={setDevicesOpen}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md grid-cols-[minmax(0,1fr)]">
         <DialogHeader>
           <DialogTitle>Devices &amp; notifications</DialogTitle>
           <DialogDescription>
