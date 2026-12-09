@@ -34,6 +34,12 @@ pub(super) async fn handle_modal_key(
         return false;
     }
 
+    // Question modal and plan review card own Esc (dismiss keeps the prompt pending).
+    if matches!(state.modal, Modal::Question(_) | Modal::PlanReview(_)) {
+        super::modals_prompts::handle_prompt_modal_key(key, state, client_tx).await;
+        return false;
+    }
+
     // Sub-views step back cleanly on Esc before closing the modal.
     if key.code == KeyCode::Esc {
         match &mut state.modal {

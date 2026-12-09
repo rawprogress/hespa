@@ -7,6 +7,8 @@
 
 pub mod control;
 pub mod parser;
+#[cfg(test)]
+mod prompt_tests;
 pub mod stream;
 pub mod task_list;
 
@@ -519,6 +521,8 @@ impl EngineFactory for ClaudeEngineFactory {
         let err_for_exit = stderr_buf;
         let reader_control = control.clone();
         let reader_expected_model = Arc::clone(&expected_model);
+        let open_prompts = OpenPrompts::default();
+        let reader_prompts = open_prompts.clone();
         tokio::spawn(async move {
             let control = reader_control;
             let mut init_commands: Vec<hespa_proto::SlashCommandInfo> = Vec::new();
@@ -599,6 +603,7 @@ impl EngineFactory for ClaudeEngineFactory {
                                         .await;
                                 }
                             }
+                            reader_prompts.track(&ev);
                             if tx_out.send(ev).await.is_err() {
                                 return;
                             }
@@ -628,6 +633,7 @@ impl EngineFactory for ClaudeEngineFactory {
             control,
             child: Mutex::new(child),
             expected_model,
+            open_prompts,
         };
 
         Ok((Box::new(handle), rx))
@@ -961,6 +967,89 @@ struct ClaudeProcessHandle {
     child: Mutex<Child>,
     /// Model the running process is expected to report (updated by `set_model`).
     expected_model: Arc<StdMutex<Option<String>>>,
+    open_prompts: OpenPrompts,
+}
+
+/// Tool name and `permission_suggestions` of a `can_use_tool` request awaiting an answer.
+#[derive(Debug, Clone)]
+struct OpenPrompt {
+    tool_name: String,
+    suggestions: Vec<Value>,
+}
+
+/// `can_use_tool` requests Claude Code is waiting on, keyed by `request_id`, so an answer
+/// can apply exactly the permission updates Claude suggested for that request.
+#[derive(Debug, Clone, Default)]
+struct OpenPrompts(Arc<std::sync::Mutex<std::collections::HashMap<String, OpenPrompt>>>);
+
+impl OpenPrompts {
+    fn track(&self, ev: &EventPayload) {
+        let Ok(mut map) = self.0.lock() else {
+            return;
+        };
+        match ev {
+            EventPayload::PermissionRequest {
+                request_id,
+                tool_name,
+                suggestions,
+                ..
+            } => {
+                map.insert(
+                    request_id.clone(),
+                    OpenPrompt {
+                        tool_name: tool_name.clone(),
+                        suggestions: suggestions.clone(),
+                    },
+                );
+            }
+            EventPayload::PermissionCancelled { request_id, .. } => {
+                map.remove(request_id);
+            }
+            _ => {}
+        }
+    }
+
+    fn take(&self, request_id: &str) -> Option<OpenPrompt> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(request_id))
+    }
+}
+
+/// Builds the `can_use_tool` decision body for `behavior`.
+///
+/// - `AllowAlways` applies exactly the `permission_suggestions` Claude sent with the
+///   request; without suggestions it is an allow-once.
+/// - For `ExitPlanMode`, `AllowAlways` approves the plan and switches the session to
+///   `acceptEdits`; `AllowOnce` approves it and returns to `default` (edits reviewed).
+fn permission_response_body(
+    prompt: Option<&OpenPrompt>,
+    behavior: PermissionBehavior,
+    updated_input: Value,
+) -> Value {
+    let set_mode =
+        |mode: &str| json!([{ "type": "setMode", "mode": mode, "destination": "session" }]);
+    let is_plan = prompt.is_some_and(|p| p.tool_name == hespa_proto::prompts::EXIT_PLAN_MODE_TOOL);
+    let updated_permissions = match &behavior {
+        PermissionBehavior::Reject { reason } => {
+            return json!({
+                "behavior": "deny",
+                "message": reason.clone().unwrap_or_else(|| "Denied by user in Hespa".to_owned()),
+            });
+        }
+        PermissionBehavior::AllowOnce if is_plan => Some(set_mode("default")),
+        PermissionBehavior::AllowOnce => None,
+        PermissionBehavior::AllowAlways if is_plan => Some(set_mode("acceptEdits")),
+        PermissionBehavior::AllowAlways => prompt
+            .filter(|p| !p.suggestions.is_empty())
+            .map(|p| Value::Array(p.suggestions.clone())),
+    };
+    let mut body = json!({ "behavior": "allow", "updatedInput": updated_input });
+    if let (Some(perms), Some(obj)) = (updated_permissions, body.as_object_mut()) {
+        obj.insert("updatedPermissions".to_owned(), perms);
+    }
+    body
 }
 
 impl ClaudeProcessHandle {
@@ -1140,25 +1229,8 @@ impl EngineHandle for ClaudeProcessHandle {
         behavior: PermissionBehavior,
         original_input: Value,
     ) -> Result<(), EngineError> {
-        let body = match behavior {
-            PermissionBehavior::AllowOnce => json!({
-                "behavior": "allow",
-                "updatedInput": original_input,
-            }),
-            PermissionBehavior::AllowAlways => json!({
-                "behavior": "allow",
-                "updatedInput": original_input,
-                "updatedPermissions": [{
-                    "type": "setMode",
-                    "mode": "acceptEdits",
-                    "destination": "session"
-                }]
-            }),
-            PermissionBehavior::Reject { reason } => json!({
-                "behavior": "deny",
-                "message": reason.unwrap_or_else(|| "Denied by user in Hespa".to_owned()),
-            }),
-        };
+        let prompt = self.open_prompts.take(request_id);
+        let body = permission_response_body(prompt.as_ref(), behavior, original_input);
 
         let frame = json!({
             "type": "control_response",

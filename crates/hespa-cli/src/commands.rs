@@ -11,9 +11,9 @@ use clap::{Subcommand, ValueEnum};
 use hespa_proto::{
     Attachment, AuthMode, ClientFrame, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec,
     EngineKind, EpistemicState, EventPayload, InboxMode, JobAction as ProtoJobAction, JobDelivery,
-    JobKind, JobRun, JobRunOutcome, JobTarget, LibraryItemKind, PermissionBehavior, PermissionMode,
-    QuotaPolicy, ReasoningEffort, RememberFactSpec, SandboxMode, ServerFrame, SessionKind,
-    UpdateBotSpec, UpdateJobSpec,
+    JobKind, JobRun, JobRunOutcome, JobTarget, LibraryItemKind, PermissionMode, QuotaPolicy,
+    ReasoningEffort, RememberFactSpec, SandboxMode, ServerFrame, SessionKind, UpdateBotSpec,
+    UpdateJobSpec,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -1137,53 +1137,39 @@ pub async fn run_send(
                     request_id,
                     tool_name,
                     description,
+                    input,
+                    suggestions,
                     ..
                 } => {
-                    let behavior = if auto_approve {
-                        eprintln!("[permission] auto-approved `{tool_name}`");
-                        PermissionBehavior::AllowOnce
+                    let reply = if auto_approve {
+                        eprintln!("[permission] auto-answering `{tool_name}`");
+                        crate::prompts_cli::auto_reply(&tool_name, &input)
                     } else if io::stdin().is_terminal() {
-                        let desc = description
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(|d| format!(" — {d}"))
-                            .unwrap_or_default();
-                        eprint!(
-                            "\n[permission] `{tool_name}`{desc}\nAllow [y] once / [a] session / [n] deny: "
-                        );
-                        let _ = io::stderr().flush();
-                        let choice = tokio::task::spawn_blocking(|| {
-                            let mut line = String::new();
-                            let _ = io::stdin().read_line(&mut line);
-                            line.trim().to_ascii_lowercase()
-                        })
+                        crate::prompts_cli::ask_interactively(
+                            &tool_name,
+                            description.as_deref(),
+                            &input,
+                            &suggestions,
+                        )
                         .await
-                        .unwrap_or_default();
-                        match choice.as_str() {
-                            "y" | "yes" => PermissionBehavior::AllowOnce,
-                            "a" | "always" => PermissionBehavior::AllowAlways,
-                            _ => PermissionBehavior::Reject {
-                                reason: Some("Denied via CLI prompt".to_owned()),
-                            },
-                        }
                     } else {
                         eprintln!(
-                            "[permission] `{tool_name}` requires approval (non-interactive CLI; re-run with `--auto-approve` or approve in TUI/Web)"
+                            "{}
+[permission] `{tool_name}` needs an answer (non-interactive CLI): run `hespa answer {}` or answer in TUI/Web; `--auto-approve` approves tools and plans",
+                            crate::prompts_cli::render_prompt(
+                                &tool_name,
+                                description.as_deref(),
+                                &input,
+                                &suggestions
+                            ),
+                            target.id
                         );
-                        PermissionBehavior::Reject {
-                            reason: Some("Non-interactive CLI without --auto-approve".to_owned()),
-                        }
+                        continue;
                     };
-                    send_frame(
-                        &mut ws,
-                        &ClientFrame::RespondPermission {
-                            session_id: target.id,
-                            request_id,
-                            behavior,
-                        },
-                    )
-                    .await?;
+                    send_frame(&mut ws, &reply.into_frame(target.id, request_id)).await?;
+                }
+                EventPayload::PermissionCancelled { reason, .. } => {
+                    eprintln!("[prompt withdrawn] {reason}");
                 }
                 EventPayload::GoalStatusChanged {
                     status,

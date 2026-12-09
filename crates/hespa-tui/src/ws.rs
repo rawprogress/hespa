@@ -75,7 +75,10 @@ pub(crate) fn spawn_ws_supervisor(
                         protocol_version: PROTOCOL_VERSION,
                         client_name: "hespa-tui".to_owned(),
                         client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                        features: vec![hespa_proto::FEATURE_UPDATE_STATUS.to_owned()],
+                        features: vec![
+                            hespa_proto::FEATURE_UPDATE_STATUS.to_owned(),
+                            hespa_proto::FEATURE_INTERACTIVE_PROMPTS.to_owned(),
+                        ],
                     },
                     ClientFrame::ListBots,
                     ClientFrame::ListPostfach { unread_only: false },

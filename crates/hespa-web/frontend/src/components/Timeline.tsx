@@ -15,16 +15,16 @@ import {
   ListChecks,
   Loader2,
   Repeat,
-  ShieldAlert,
   Sparkles,
   Target,
   X,
   XCircle,
 } from "lucide-react";
+import { DiffBlock } from "@/components/DiffBlock";
+import { PromptStack } from "@/components/PromptCards";
 import { TaskStatusIcon, statusTextClass, useNowTicker } from "@/components/BackgroundTasks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   copyToClipboard,
   engineDisplayName,
@@ -38,7 +38,7 @@ import {
   isEditTool,
   summarizeToolInput,
 } from "@/lib/format";
-import { computeLineDiff, renderMarkdown } from "@/lib/markdown";
+import { renderMarkdown } from "@/lib/markdown";
 import { useBackgroundTasks, useHespa, useStreaming } from "@/lib/store";
 import {
   agentInputFields,
@@ -54,7 +54,6 @@ import type {
   BtwState,
   DeliverableFile,
   EngineAvailability,
-  PendingPermission,
   SubagentStep,
   TaskListItem,
   TaskTimelineItem,
@@ -62,26 +61,6 @@ import type {
   ToolTimelineItem,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
-
-const DiffBlock = React.memo(function DiffBlock({
-  oldStr,
-  newStr,
-}: {
-  oldStr: unknown;
-  newStr: unknown;
-}) {
-  const rows = useMemo(() => computeLineDiff(oldStr, newStr), [oldStr, newStr]);
-  return (
-    <div className="diff-block">
-      {rows.map((r, i) => (
-        <div key={i} className={`diff-line ${r.type}`}>
-          <span className="diff-sign">{r.type === "add" ? "+" : r.type === "del" ? "-" : " "}</span>
-          <span>{r.line}</span>
-        </div>
-      ))}
-    </div>
-  );
-});
 
 const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem }) {
   const [open, setOpen] = useState(false);
@@ -820,86 +799,6 @@ const BtwPanel = React.memo(function BtwPanel({
   );
 });
 
-function PermissionCard({ perm }: { perm: PendingPermission }) {
-  const { respondPermission } = useHespa();
-  const [reason, setReason] = useState("");
-  const edit = isEditTool(perm.tool_name, perm.input);
-  const inputObj =
-    perm.input && typeof perm.input === "object"
-      ? (perm.input as Record<string, unknown>)
-      : null;
-
-  return (
-    <div className="rounded-xl border border-amber-500/40 bg-card p-3.5 shadow-lg space-y-2.5">
-      <div className="flex items-center gap-2">
-        <ShieldAlert className="h-4 w-4 text-amber-500 shrink-0" />
-        <span className="text-xs font-semibold text-foreground">Permission required</span>
-        <Badge variant="warning">{perm.tool_name}</Badge>
-      </div>
-
-      {edit && inputObj && typeof inputObj.old_string === "string" ? (
-        <DiffBlock oldStr={inputObj.old_string} newStr={inputObj.new_string} />
-      ) : (
-        (perm.description || perm.input != null) && (
-          <pre className="max-h-36 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-xs text-muted-foreground whitespace-pre-wrap">
-            {perm.description ||
-              (typeof perm.input === "string"
-                ? perm.input
-                : JSON.stringify(perm.input, null, 2))}
-          </pre>
-        )
-      )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="success"
-          size="sm"
-          onClick={() => respondPermission(perm.request_id, { kind: "allow_once" })}
-          className="min-h-9 sm:min-h-0"
-        >
-          Allow once
-        </Button>
-        <Button
-          variant="default"
-          size="sm"
-          onClick={() => respondPermission(perm.request_id, { kind: "allow_always" })}
-          className="min-h-9 sm:min-h-0"
-        >
-          Allow session
-        </Button>
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() =>
-            respondPermission(perm.request_id, {
-              kind: "reject",
-              reason: reason.trim() || null,
-            })
-          }
-          className="min-h-9 sm:min-h-0"
-        >
-          Reject
-        </Button>
-        <Input
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              respondPermission(perm.request_id, {
-                kind: "reject",
-                reason: reason.trim() || null,
-              });
-            }
-          }}
-          placeholder="Optional reject reason…"
-          className="h-8 min-w-[160px] flex-1 text-xs sm:h-7"
-        />
-      </div>
-    </div>
-  );
-}
-
 function UserAttachmentRow({ attachments }: { attachments: Attachment[] }) {
   if (!attachments.length) return null;
   return (
@@ -1008,7 +907,6 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     activeRemote,
     timelineItems,
     isStreaming,
-    pendingPermissions,
     btwState,
     setBtwState,
     setCreateBotOpen,
@@ -1354,14 +1252,8 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
       {/* /btw Side-Question Panel */}
       {btwState && <BtwPanel btwState={btwState} onDismiss={() => setBtwState(null)} />}
 
-      {/* Permission Request Stack */}
-      {pendingPermissions.length > 0 && (
-        <div className="mx-auto w-full max-w-[780px] space-y-2 px-4 pb-2 sm:px-6">
-          {pendingPermissions.map((p) => (
-            <PermissionCard key={p.request_id} perm={p} />
-          ))}
-        </div>
-      )}
+      {/* Pending permission prompts, questions and plan reviews */}
+      <PromptStack />
     </div>
   );
 }

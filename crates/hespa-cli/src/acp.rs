@@ -358,10 +358,56 @@ pub fn build_permission_request_rpc(
     tool_name: &str,
     description: Option<&str>,
     input: &Value,
+    suggestions: &[Value],
 ) -> Value {
-    let title = match description.map(str::trim).filter(|s| !s.is_empty()) {
+    use hespa_proto::prompts::{self, PromptKind};
+    let mut title = match description.map(str::trim).filter(|s| !s.is_empty()) {
         Some(desc) => format!("{tool_name}: {desc}"),
         None => tool_name.to_owned(),
+    };
+    let options = match PromptKind::of(tool_name, input) {
+        PromptKind::Plan => {
+            title = "Review plan".to_owned();
+            json!([
+                { "optionId": "allow_always", "name": "Approve & auto-accept edits", "kind": "allow_always" },
+                { "optionId": "allow_once", "name": "Approve, review edits manually", "kind": "allow_once" },
+                { "optionId": "reject_once", "name": "Keep planning", "kind": "reject_once" },
+            ])
+        }
+        PromptKind::Question => {
+            let questions = prompts::parse_questions(input);
+            let mut opts = Vec::new();
+            // ACP offers only buttons: a single single-select question maps onto them;
+            // anything richer is answered in Hespa (TUI, Web, `hespa answer`).
+            match questions.as_slice() {
+                [q] if !q.multi_select && !q.options.is_empty() => {
+                    title = q.question.clone();
+                    for (i, opt) in q.options.iter().enumerate() {
+                        opts.push(json!({ "optionId": format!("answer_{i}"), "name": opt.label, "kind": "allow_once" }));
+                    }
+                }
+                _ => {
+                    title = format!(
+                        "{} question(s): answer in Hespa (TUI, Web or `hespa answer`)",
+                        questions.len()
+                    );
+                }
+            }
+            opts.push(
+                json!({ "optionId": "reject_once", "name": "Decline", "kind": "reject_once" }),
+            );
+            Value::Array(opts)
+        }
+        PromptKind::Permission => {
+            let mut opts = vec![
+                json!({ "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" }),
+            ];
+            if let Some(rule) = prompts::describe_suggestions(suggestions) {
+                opts.push(json!({ "optionId": "allow_always", "name": format!("Always allow {rule}"), "kind": "allow_always" }));
+            }
+            opts.push(json!({ "optionId": "reject_once", "name": "Deny", "kind": "reject_once" }));
+            Value::Array(opts)
+        }
     };
     json!({
         "jsonrpc": "2.0",
@@ -375,13 +421,28 @@ pub fn build_permission_request_rpc(
                 "status": "pending",
                 "rawInput": input,
             },
-            "options": [
-                { "optionId": "allow_once", "name": "Allow once", "kind": "allow_once" },
-                { "optionId": "allow_always", "name": "Allow for session", "kind": "allow_always" },
-                { "optionId": "reject_once", "name": "Deny", "kind": "reject_once" },
-            ],
+            "options": options,
         }
     })
+}
+
+/// Maps an `answer_<i>` option picked in the editor to the answers of a single-question
+/// `AskUserQuestion` prompt; `None` for any other outcome.
+fn selected_question_answer(
+    question: &hespa_proto::prompts::QuestionSpec,
+    result: Option<&Value>,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let outcome = result?.get("outcome").unwrap_or(result?);
+    let option_id = outcome
+        .get("optionId")
+        .or_else(|| outcome.get("option_id"))
+        .and_then(Value::as_str)?;
+    let index: usize = option_id.strip_prefix("answer_")?.parse().ok()?;
+    let label = question.options.get(index)?.label.clone();
+    Some(std::collections::BTreeMap::from([(
+        question.question.clone(),
+        label,
+    )]))
 }
 
 /// Parses an editor client's `session/request_permission` response into a Hespa [`PermissionBehavior`].
@@ -649,7 +710,9 @@ async fn run_acp_prompt_turn(
     let mut streamed_text_delta = false;
     let mut streamed_thought_delta = false;
     let mut cancelled = false;
-    let mut pending_perm: Option<(Value, String)> = None;
+    // (rpc id, request id, question answered by `answer_<i>` options).
+    let mut pending_perm: Option<(Value, String, Option<hespa_proto::prompts::QuestionSpec>)> =
+        None;
 
     loop {
         tokio::select! {
@@ -670,21 +733,27 @@ async fn run_acp_prompt_turn(
                 }
                 if msg.method.is_none()
                     && let Some(ref resp_id) = msg.id
-                    && let Some((ref expected_id, ref req_id)) = pending_perm
+                    && let Some((ref expected_id, ref req_id, ref question)) = pending_perm
                     && resp_id == expected_id
                 {
-                    let behavior = parse_permission_decision(msg.result.as_ref());
                     let request_id = req_id.clone();
-                    pending_perm = None;
-                    send_frame(
-                        ws,
-                        &ClientFrame::RespondPermission {
+                    let frame = match question
+                        .as_ref()
+                        .and_then(|q| selected_question_answer(q, msg.result.as_ref()))
+                    {
+                        Some(answers) => ClientFrame::AnswerQuestion {
                             session_id,
                             request_id,
-                            behavior,
+                            answers,
                         },
-                    )
-                    .await?;
+                        None => ClientFrame::RespondPermission {
+                            session_id,
+                            request_id,
+                            behavior: parse_permission_decision(msg.result.as_ref()),
+                        },
+                    };
+                    pending_perm = None;
+                    send_frame(ws, &frame).await?;
                 }
             }
             frame_res = recv_frame(ws) => {
@@ -720,6 +789,7 @@ async fn run_acp_prompt_turn(
                                 tool_name,
                                 description,
                                 input,
+                                suggestions,
                             } => {
                                 let rpc_id = json!(NEXT_AGENT_RPC_ID.fetch_add(1, Ordering::Relaxed));
                                 let req = build_permission_request_rpc(
@@ -729,9 +799,19 @@ async fn run_acp_prompt_turn(
                                     tool_name,
                                     description.as_deref(),
                                     input,
+                                    suggestions,
                                 );
-                                pending_perm = Some((rpc_id, request_id.clone()));
+                                let question = (tool_name == hespa_proto::prompts::ASK_USER_QUESTION_TOOL)
+                                    .then(|| hespa_proto::prompts::parse_questions(input))
+                                    .and_then(|qs| qs.into_iter().next());
+                                pending_perm = Some((rpc_id, request_id.clone(), question));
                                 write_rpc(stdout, &req).await?;
+                            }
+                            EventPayload::PermissionCancelled { request_id, .. } => {
+                                // A late editor answer for a withdrawn prompt is ignored.
+                                if pending_perm.as_ref().is_some_and(|(_, r, _)| r == request_id) {
+                                    pending_perm = None;
+                                }
                             }
                             EventPayload::TurnComplete { .. } => {
                                 return Ok(if cancelled { "cancelled" } else { "end_turn" });
@@ -867,10 +947,65 @@ mod tests {
             "Edit",
             Some("Update config.rs"),
             &json!({ "path": "config.rs" }),
+            &[],
         );
         assert_eq!(req["method"], "session/request_permission");
         assert_eq!(req["id"], 42);
-        assert_eq!(req["params"]["options"].as_array().map(Vec::len), Some(3));
+        // No engine suggestions: no always option.
+        assert_eq!(req["params"]["options"].as_array().map(Vec::len), Some(2));
+        let with_rule = build_permission_request_rpc(
+            json!(43),
+            sid,
+            None,
+            "Bash",
+            None,
+            &json!({ "command": "npm test" }),
+            &[
+                json!({"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test:*"}],"behavior":"allow","destination":"localSettings"}),
+            ],
+        );
+        assert_eq!(
+            with_rule["params"]["options"][1]["name"],
+            "Always allow Bash(npm test:*)"
+        );
+        let plan = build_permission_request_rpc(
+            json!(44),
+            sid,
+            None,
+            "ExitPlanMode",
+            None,
+            &json!({ "plan": "# Plan" }),
+            &[],
+        );
+        assert_eq!(
+            plan["params"]["options"][0]["name"],
+            "Approve & auto-accept edits"
+        );
+        let question_input = json!({"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Red","description":""},{"label":"Blue","description":""}],"multiSelect":false}]});
+        let question = build_permission_request_rpc(
+            json!(45),
+            sid,
+            None,
+            "AskUserQuestion",
+            None,
+            &question_input,
+            &[],
+        );
+        assert_eq!(question["params"]["options"][1]["optionId"], "answer_1");
+        let spec = hespa_proto::prompts::parse_questions(&question_input).remove(0);
+        let answers = selected_question_answer(
+            &spec,
+            Some(&json!({ "outcome": { "outcome": "selected", "optionId": "answer_1" } })),
+        )
+        .unwrap();
+        assert_eq!(answers["Which color?"], "Blue");
+        assert!(
+            selected_question_answer(
+                &spec,
+                Some(&json!({ "outcome": { "outcome": "selected", "optionId": "reject_once" } }))
+            )
+            .is_none()
+        );
 
         assert_eq!(
             parse_permission_decision(Some(&json!({

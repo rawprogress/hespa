@@ -634,6 +634,10 @@ pub enum Modal {
     WhatsNew {
         scroll: u16,
     },
+    /// Engine `AskUserQuestion` prompt: pick options / type answers, then submit.
+    Question(super::prompts::QuestionDraft),
+    /// Engine `ExitPlanMode` plan review: approve (auto-accept / manual) or keep planning.
+    PlanReview(super::prompts::PlanDraft),
 }
 
 impl Modal {
@@ -701,6 +705,8 @@ impl Modal {
             }
             Self::Hooks { mode, .. } => matches!(mode, HooksModalMode::Create { .. }),
             Self::Evolution { creating, .. } => *creating,
+            Self::Question(draft) => draft.editing,
+            Self::PlanReview(draft) => draft.feedback.is_some(),
             Self::Jobs { mode, .. } => matches!(mode, JobsModalMode::Scratchpad { .. }),
             Self::Library { mode, .. } => matches!(
                 mode,

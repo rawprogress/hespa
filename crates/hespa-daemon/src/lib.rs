@@ -34,6 +34,9 @@ pub mod update;
 pub mod worktree;
 
 #[cfg(test)]
+mod prompt_flow_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::time::Duration;

@@ -67,7 +67,7 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
 - **Inline `@`-Context References & Power Commands**: `@file:path[:start-end]`, `@folder:path`, `@diff`, `@staged`, `@git:N` with live autocomplete, plus `/btw`, `/bg`, `/handoff telegram|discord`, and `/save [md|json|html]` with automatic secret redaction.
 - **Deliverable Mode**: Auto-detects generated local artifacts inside the bot's workspace jail, serves them via authenticated `GET /deliverables/{id}`, renders clickable chips in the TUI/Web PWA, and uploads them natively to Telegram, Discord, and Slack.
 - **Faithful engine rendering**: Claude Code and Codex sessions show subagents nested under their `Agent` cards, the engine checklist (Claude Code `TodoWrite` / `TaskCreate` / `TaskUpdate`, Codex `todo_list`) as one task list that updates in place, and images returned by tools (MCP screenshots, `Read` of a PNG) as inline thumbnails (Web PWA), `[image: name WxH] open` rows plus `/image` (TUI), links in `hespa send` and exports, and photo/file uploads in Telegram, Discord and Slack replies. Tool images are stored under `<data_dir>/tool-images/<session_id>/` (PNG, JPEG, GIF or WebP, at most 10 MiB each), included in `hespa backup` / `hespa restore`, and removed with their session. Claude Code sessions are labeled with the thread title (`--name`), so they are recognizable in `claude --resume`; a notice is shown once when the running Claude Code version is outside the pinned or tested set.
-- **Telegram, Discord & Slack Socket Mode Bridges**: Strict fail-closed allowlists with **8-char DM pairing codes** (approve via `hespa pairing approve <channel> <CODE>`, the TUI or the Web PWA; the daemon saves approvals to the `config.toml` allowlist), interactive permission buttons on **all three** platforms (Telegram inline keyboards, Discord ActionRow buttons, Slack Block Kit `block_actions` with automatic `chat.update` button clearing), **durable disk-backed outbound retry queues** (`outbound-<channel>.jsonl`; 24 h backoff with jitter, chunk-level resume, dead letters surfaced in the Inbox), burst **`collect_debounce_ms` coalescing**, HTTP 429 `retry_after` retries, missed-reply delivery on reconnect replay, `/stop` / `/cancel` turn interrupts, code-fence-safe chunking, and Inbox push notifications.
+- **Telegram, Discord & Slack Socket Mode Bridges**: Strict fail-closed allowlists with **8-char DM pairing codes** (approve via `hespa pairing approve <channel> <CODE>`, the TUI or the Web PWA; the daemon saves approvals to the `config.toml` allowlist), interactive permission buttons on **all three** platforms (Telegram inline keyboards, Discord ActionRow buttons, Slack Block Kit `block_actions` with automatic `chat.update` button clearing), Claude question cards (option buttons or reply with text) and plan reviews (approve / keep planning with feedback), **durable disk-backed outbound retry queues** (`outbound-<channel>.jsonl`; 24 h backoff with jitter, chunk-level resume, dead letters surfaced in the Inbox), burst **`collect_debounce_ms` coalescing**, HTTP 429 `retry_after` retries, missed-reply delivery on reconnect replay, `/stop` / `/cancel` turn interrupts, code-fence-safe chunking, and Inbox push notifications.
 - **Fail-Closed Per-Bot Container Sandbox (`docker` / `podman`)**: Wrap any bot's engine CLI subprocess (`claude`, `codex`, `gemini`, `agy`) in a hardened ephemeral container (`--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 256`, `--memory 4g`, workspace bind-mount, optional `--network none`). Fails closed if the container runtime is unavailable—never silently falls back to host execution.
 - **OpenAI-Compatible HTTP API (`/v1/*`) & Editor ACP (`hespa acp`)**:
   - `GET /v1/models`, `POST /v1/chat/completions` (JSON + SSE streaming), and `POST /v1/runs` (durable `Idempotency-Key` deduplication), guarded by daemon Bearer auth + `Origin` validation and backed directly by untouched CLI bots.
@@ -311,6 +311,10 @@ hespa session interrupt <session-id>
 hespa send coder "Review @diff and run cargo test"
 hespa send coder "Check this layout bug" --image screenshot.png --attach report.pdf --auto-approve
 hespa send coder "Continue refactor" --session <session-id>
+# Answer a pending question, plan review or permission prompt (or answer inline in `hespa send`)
+hespa answer <session-id> 2 "1,3"                       # questions: option numbers, labels or free text, in order
+hespa answer <session-id> --decision approve-auto       # plans: approve-auto | approve-manual | keep-planning --reason "…"
+hespa answer <session-id> --decision always             # permissions: allow | always | deny --reason "…"
 hespa search "FTS5" --json
 
 # Coding Autopilot: Epic DAG Planner & Multi-Agent Kanban Board
@@ -453,7 +457,8 @@ Hespa uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts, 
 | `Ctrl+K` | Open structured Main Menu / Command Palette (`/menu`) |
 | `Ctrl+P` | Open Inbox digests & `USER.md` proposals (`/inbox`) |
 | `Ctrl+J` | Insert newline in composer (`Enter` sends) |
-| `y` / `a` / `n` | Permission prompt: **Allow once** / **Allow always** / **Reject** (supports rejection reason) |
+| `y` / `a` / `n` | Permission prompt: **Allow once** / **Always allow** (only when Claude suggests a rule, shown on the bar, e.g. `Bash(npm test:*)`) / **Reject** (supports rejection reason) |
+| `o` / `Enter` | Open a pending **question** (`AskUserQuestion`: pick options or type your own answer) or **plan review** (`ExitPlanMode`: approve & auto-accept edits / approve & review manually / keep planning with feedback) |
 | `Ctrl+N` | Create a new bot |
 | `Ctrl+B` | Open a new sub-thread (use `/worktree` for an isolated Git worktree) |
 | `Ctrl+F` | Full-text history search (SQLite FTS5) |

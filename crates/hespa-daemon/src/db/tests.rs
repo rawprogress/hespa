@@ -2350,3 +2350,53 @@ fn unknown_sandbox_mode_fails_closed_instead_of_degrading_to_off() {
         .unwrap();
     assert!(store.get_bot_sandbox(bot.id).is_err());
 }
+
+#[test]
+fn inbox_attended_flag_is_durable_and_defaults_to_unattended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (_, main) = store
+        .create_bot(&hespa_proto::CreateBotSpec {
+            name: "attend".to_owned(),
+            engine: hespa_proto::EngineKind::ClaudeCode,
+            workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
+            persona: String::new(),
+            model: None,
+            effort: hespa_proto::ReasoningEffort::Default,
+            auth_mode: hespa_proto::AuthMode::Subscription,
+            permissions: hespa_proto::PermissionMode::Manual,
+        })
+        .unwrap();
+    let human = Uuid::new_v4();
+    let job = Uuid::new_v4();
+    store
+        .enqueue_inbox(
+            main.id,
+            human,
+            "from a person",
+            hespa_proto::InboxMode::Queue,
+            &[],
+        )
+        .unwrap();
+    store
+        .enqueue_inbox(
+            main.id,
+            job,
+            "from a job",
+            hespa_proto::InboxMode::Queue,
+            &[],
+        )
+        .unwrap();
+    store.mark_inbox_attended(human).unwrap();
+    drop(store);
+
+    // Survives reopening (daemon restart).
+    let store = Store::open(tmp.path()).unwrap();
+    let first = store.claim_next_inbox(main.id).unwrap().unwrap();
+    assert_eq!(first.delivery_id, human);
+    assert!(store.is_inbox_attended(first.id).unwrap());
+    store.complete_inbox(first.id, true).unwrap();
+    let second = store.claim_next_inbox(main.id).unwrap().unwrap();
+    assert_eq!(second.delivery_id, job);
+    assert!(!store.is_inbox_attended(second.id).unwrap());
+}

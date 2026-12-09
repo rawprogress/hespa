@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, FromRequestParts, Path, RawQuery, State};
@@ -19,8 +19,9 @@ use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::{
-    ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_UPDATE_STATUS, GoalActionKind,
-    InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
+    ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_INTERACTIVE_PROMPTS,
+    FEATURE_UPDATE_STATUS, GoalActionKind, InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION,
+    PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -526,9 +527,18 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
     let subscriptions: Subscriptions = Arc::new(RwLock::new(HashMap::new()));
     let remote_proxies: RemoteProxies = Arc::new(RwLock::new(HashMap::new()));
 
+    // Set once the client's `hello` advertises `FEATURE_INTERACTIVE_PROMPTS`.
+    let wants_prompts = Arc::new(AtomicBool::new(false));
+    let writer_wants_prompts = Arc::clone(&wants_prompts);
+
     // Writer task: serializes queued ServerFrames onto the WebSocket.
     let writer = tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
+            let Some(frame) =
+                gate_client_frame(frame, writer_wants_prompts.load(Ordering::Relaxed))
+            else {
+                continue;
+            };
             match serde_json::to_string(&frame) {
                 Ok(text) => {
                     if ws_tx.send(Message::Text(text.into())).await.is_err() {
@@ -612,6 +622,10 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
                             // send update status to connections that advertise it.
                             let wants_update_status =
                                 features.iter().any(|f| f == FEATURE_UPDATE_STATUS);
+                            wants_prompts.store(
+                                features.iter().any(|f| f == FEATURE_INTERACTIVE_PROMPTS),
+                                Ordering::Relaxed,
+                            );
                             if wants_update_status {
                                 let _ = out_tx
                                     .send(ServerFrame::UpdateStatus {
@@ -661,6 +675,54 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
     }
     drop(out_tx);
     let _ = writer.await;
+}
+
+/// Drops event payloads a client did not opt into: `PermissionCancelled` only reaches
+/// clients advertising [`FEATURE_INTERACTIVE_PROMPTS`] (older clients cannot decode it).
+fn gate_client_frame(frame: ServerFrame, wants_prompts: bool) -> Option<ServerFrame> {
+    if wants_prompts {
+        return Some(frame);
+    }
+    let is_gated = |ev: &hespa_proto::SessionEvent| {
+        matches!(
+            ev.payload,
+            hespa_proto::EventPayload::PermissionCancelled { .. }
+        )
+    };
+    match frame {
+        ServerFrame::Event { ref event } | ServerFrame::RemoteEvent { ref event, .. }
+            if is_gated(event) =>
+        {
+            None
+        }
+        ServerFrame::Replay {
+            session_id,
+            mut events,
+            pending_permissions,
+        } => {
+            events.retain(|e| !is_gated(e));
+            Some(ServerFrame::Replay {
+                session_id,
+                events,
+                pending_permissions,
+            })
+        }
+        ServerFrame::RemoteReplay {
+            host_name,
+            session_id,
+            mut events,
+            pending_permissions,
+        } => {
+            events.retain(|e| !is_gated(e));
+            Some(ServerFrame::RemoteReplay {
+                host_name,
+                session_id,
+                events,
+                pending_permissions,
+            })
+        }
+        other => Some(other),
+    }
 }
 
 fn bots_frame(manager: &SessionManager) -> Result<ServerFrame, String> {
@@ -1262,6 +1324,15 @@ async fn dispatch_frame(
             .await
             .map(|()| None)
             .map_err(|e| e.to_string()),
+        ClientFrame::AnswerQuestion {
+            session_id,
+            request_id,
+            answers,
+        } => manager
+            .answer_question(session_id, &request_id, answers)
+            .await
+            .map(|()| None)
+            .map_err(|e| e.to_string()),
         ClientFrame::SearchHistory {
             query,
             bot_id,
@@ -1641,6 +1712,27 @@ async fn dispatch_frame(
                 session_id,
                 request_id,
                 behavior,
+            };
+            forward_or_send_remote(
+                manager,
+                remote_proxies,
+                &host_name,
+                session_id,
+                remote_frame,
+            )
+            .await
+            .map(|()| None)
+        }
+        ClientFrame::RemoteAnswerQuestion {
+            host_name,
+            session_id,
+            request_id,
+            answers,
+        } => {
+            let remote_frame = ClientFrame::AnswerQuestion {
+                session_id,
+                request_id,
+                answers,
             };
             forward_or_send_remote(
                 manager,

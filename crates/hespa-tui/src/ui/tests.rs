@@ -3016,3 +3016,81 @@ fn demo_thread_showcases_checklist_and_tool_image() {
     assert!(rendered.contains("Tasks · 2/3"), "{rendered}");
     assert!(rendered.contains("[image: image-1a2b3c4d.png 1280x800]"));
 }
+
+#[test]
+fn renders_permission_always_label_question_modal_and_plan_review_card() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    let sid = state.selected_session_id.unwrap();
+    let demo_queue = state.pending_permissions.get(&sid).cloned().unwrap();
+
+    // Permission bar names the always-allow rule the engine offered.
+    let perm_out = render_to_string(140, 40, &state);
+    assert!(perm_out.contains("Permission · Write"));
+    assert!(perm_out.contains("[y] Allow once"));
+    assert!(perm_out.contains("[a] Always: auto-accept edits"));
+    assert_clean_macos_ui(&perm_out);
+
+    // Question prompt bar + modal.
+    if let Some(list) = state.pending_permissions.get_mut(&sid) {
+        list.retain(|p| p.tool_name == "AskUserQuestion");
+    }
+    let bar_out = render_to_string(140, 40, &state);
+    assert!(bar_out.contains("Question · Database"));
+    assert!(bar_out.contains("Which database should the cache layer use?"));
+    assert!(bar_out.contains("(+1 more)"));
+    assert!(bar_out.contains("[o] Answer"));
+    assert!(bar_out.contains("[n] Decline"));
+    assert!(state.open_active_prompt());
+    if let Modal::Question(draft) = &mut state.modal {
+        draft.activate_option(0);
+    }
+    let q_out = render_to_string(140, 40, &state);
+    assert!(q_out.contains("Question 1 of 2"));
+    assert!(q_out.contains("✓ Database"));
+    assert!(q_out.contains("Checks"));
+    assert!(q_out.contains("Select one"));
+    assert!(q_out.contains("(•) SQLite"));
+    assert!(q_out.contains("( ) Redis"));
+    assert!(q_out.contains("Embedded, zero setup"));
+    assert!(q_out.contains("Other…"));
+    assert!(q_out.contains("Submit answers"));
+    assert_clean_macos_ui(&q_out);
+    if let Modal::Question(draft) = &mut state.modal {
+        draft.go_to(1);
+    }
+    let q2_out = render_to_string(140, 40, &state);
+    assert!(q2_out.contains("Which checks should run before every commit?"));
+    assert!(q2_out.contains("Select all that apply"));
+    assert!(q2_out.contains("[ ] cargo clippy"));
+
+    // Plan review bar + card.
+    state.modal = Modal::None;
+    if let Some(list) = state.pending_permissions.get_mut(&sid) {
+        list.clear();
+    }
+    let plan = demo_queue
+        .iter()
+        .find(|p| p.tool_name == "ExitPlanMode")
+        .cloned()
+        .unwrap();
+    state.pending_permissions.insert(sid, vec![plan]);
+    let plan_bar = render_to_string(140, 40, &state);
+    assert!(plan_bar.contains("Plan review"));
+    assert!(plan_bar.contains("Add a response cache"));
+    assert!(plan_bar.contains("[o] Review"));
+    assert!(plan_bar.contains("[n] Keep planning…"));
+    assert!(state.open_active_prompt());
+    let plan_out = render_to_string(140, 40, &state);
+    assert!(plan_out.contains("Add a response cache"));
+    assert!(plan_out.contains("TTL map keyed by request hash"));
+    assert!(plan_out.contains("Approve & auto-accept edits"));
+    assert!(plan_out.contains("Approve, review edits manually"));
+    assert!(plan_out.contains("Keep planning…"));
+    assert_clean_macos_ui(&plan_out);
+    if let Modal::PlanReview(draft) = &mut state.modal {
+        draft.feedback = Some("drop step 3".to_owned());
+    }
+    let fb_out = render_to_string(140, 40, &state);
+    assert!(fb_out.contains("Keep planning: tell the engine what to change"));
+    assert!(fb_out.contains("drop step 3"));
+}

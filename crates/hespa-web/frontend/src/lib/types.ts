@@ -201,7 +201,15 @@ export interface PendingPermission {
   tool_name: string;
   description: string | null;
   input: unknown;
+  /** Engine-suggested updates an "always allow" answer applies (Claude Code
+   * `permission_suggestions`); omitted when the engine offers none. */
+  suggestions?: unknown[];
   created_at: string;
+}
+
+/** A prompt the engine withdrew before it was answered (`permission_cancelled`). */
+export interface WithdrawnPermission extends PendingPermission {
+  reason: string;
 }
 
 export type PermissionBehavior =
@@ -224,8 +232,10 @@ export type EventPayload =
       tool_name: string;
       description?: string | null;
       input: unknown;
+      suggestions?: unknown[];
     }
   | { kind: "permission_decision"; request_id: string; behavior: PermissionBehavior }
+  | { kind: "permission_cancelled"; request_id: string; reason?: string }
   | {
       kind: "session_init";
       model: string;
@@ -1055,6 +1065,19 @@ export interface EvolutionSummary {
 }
 
 export type ClientFrame =
+  | {
+      type: "answer_question";
+      session_id: string;
+      request_id: string;
+      answers: Record<string, string>;
+    }
+  | {
+      type: "remote_answer_question";
+      host_name: string;
+      session_id: string;
+      request_id: string;
+      answers: Record<string, string>;
+    }
   | { type: "clear_session"; session_id: string }
   | { type: "rename_session"; session_id: string; title: string }
   | { type: "pin_session"; session_id: string; pinned: boolean }

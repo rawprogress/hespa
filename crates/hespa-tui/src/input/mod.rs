@@ -4,6 +4,7 @@ mod actions;
 mod modals_core;
 mod modals_evo;
 mod modals_playbooks;
+mod modals_prompts;
 mod modals_update;
 mod modals_v03;
 mod modals_v04;
@@ -13,6 +14,7 @@ mod tests;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use hespa_proto::{ClientFrame, PermissionBehavior};
+use modals_prompts::{bar_action_for_key, handle_prompt_modal_click, run_bar_action};
 use tokio::sync::mpsc;
 
 use actions::{
@@ -29,8 +31,8 @@ use modals_v04::kanban_move_vertical;
 use crate::app::{
     AppState, ChatRowTarget, EvolutionTab, Focus, HooksModalMode, HostsModalMode,
     KanbanDetailInputMode, KanbanModalMode, KnowledgeModalMode, LibraryModalMode, MemoryModalMode,
-    Modal, PermissionRejectDraft, PlaybookModalMode, PlaybookModalTab, RoomsModalMode,
-    SidebarEntry, attachment_from_disk_path, extract_at_ref_token, fuzzy_filter_commands,
+    Modal, PlaybookModalMode, PlaybookModalTab, RoomsModalMode, SidebarEntry,
+    attachment_from_disk_path, extract_at_ref_token, fuzzy_filter_commands,
     parse_pasted_file_paths, parse_slash_command,
 };
 
@@ -337,7 +339,14 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
             2 => eval_cmd.push_str(&single_line),
             _ => protected_paths.push_str(&single_line),
         },
-        Modal::Evolution { .. }
+        Modal::Question(draft) if draft.editing => draft.push_str(&single_line),
+        Modal::PlanReview(draft) => {
+            if let Some(feedback) = &mut draft.feedback {
+                feedback.push_str(&single_line);
+            }
+        }
+        Modal::Question(_)
+        | Modal::Evolution { .. }
         | Modal::Onboarding { .. }
         | Modal::EffortPicker { .. }
         | Modal::ModePicker { .. }
@@ -388,6 +397,8 @@ pub async fn handle_mouse(
                 {
                     if matches!(state.modal, Modal::WhatsNew { .. }) {
                         modals_update::dismiss_whats_new(state, client_tx).await;
+                    } else if matches!(state.modal, Modal::Question(_) | Modal::PlanReview(_)) {
+                        state.dismiss_prompt_modal();
                     } else {
                         state.modal = Modal::None;
                     }
@@ -410,6 +421,10 @@ pub async fn handle_mouse(
                     }
                     modals_update::run_update_action(action, state, client_tx).await;
                 }
+                return;
+            }
+            // 0b. Clickable options / tabs / actions inside the question modal and plan card.
+            if handle_prompt_modal_click(mouse.column, mouse.row, state, client_tx).await {
                 return;
             }
             if state.modal == Modal::None && state.btw_overlay.is_some() {
@@ -546,37 +561,17 @@ pub async fn handle_mouse(
                 return;
             }
 
-            // 2a. Clickable Permission bar `[y] Allow once`, `[a] Allow session`, `[n] Reject` actions.
-            if state.permission_reject.is_none()
-                && let Some(perm) = state.active_pending_permission().cloned()
-            {
-                let [y_rect, a_rect, n_rect] = state.last_permission_action_rects.get();
-                if rect_contains(y_rect, mouse.column, mouse.row) {
-                    send_permission_decision(
-                        state,
-                        perm.session_id,
-                        perm.request_id,
-                        PermissionBehavior::AllowOnce,
-                        client_tx,
-                    )
-                    .await;
-                    return;
-                } else if rect_contains(a_rect, mouse.column, mouse.row) {
-                    send_permission_decision(
-                        state,
-                        perm.session_id,
-                        perm.request_id,
-                        PermissionBehavior::AllowAlways,
-                        client_tx,
-                    )
-                    .await;
-                    return;
-                } else if rect_contains(n_rect, mouse.column, mouse.row) {
-                    state.permission_reject = Some(PermissionRejectDraft {
-                        session_id: perm.session_id,
-                        request_id: perm.request_id,
-                        reason: String::new(),
-                    });
+            // 2a. Clickable prompt bar actions (`[y] Allow once`, `[a] Always: …`, `[n] Reject`,
+            // `[o] Answer` / `[o] Review plan`).
+            if state.permission_reject.is_none() {
+                let hit = state
+                    .last_permission_action_hits
+                    .borrow()
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, mouse.column, mouse.row))
+                    .map(|(_, a)| *a);
+                if let Some(action) = hit {
+                    run_bar_action(action, state, client_tx).await;
                     return;
                 }
             }
@@ -713,6 +708,10 @@ fn handle_mouse_wheel(col: u16, row: u16, scroll_up: bool, state: &mut AppState)
 
     if matches!(state.modal, Modal::Updates { .. } | Modal::WhatsNew { .. }) {
         modals_update::scroll_update_notes(state, scroll_up);
+        return;
+    }
+    if matches!(state.modal, Modal::PlanReview(_)) {
+        modals_prompts::scroll_plan_wheel(state, scroll_up);
         return;
     }
 
@@ -1450,46 +1449,17 @@ pub async fn handle_key(
         return false;
     }
 
-    // Direct single-key permission responses (`y` / `a` / `n`) when chat/composer is focused
-    // and composer is empty (never steal sidebar keys like `a` for archive!).
+    // Direct single-key prompt responses when chat/composer is focused and the composer is
+    // empty (never steal sidebar keys like `a` for archive!): `y` / `a` / `n` for
+    // permissions, `o` / Enter to answer a question or review a plan, `n` to decline or
+    // keep planning, `a` / `y` to approve a plan.
     if key.modifiers.is_empty()
         && state.focus != Focus::Sidebar
         && state.composer.is_empty()
-        && let Some(perm) = state.active_pending_permission().cloned()
+        && let Some(action) = bar_action_for_key(state, key.code)
     {
-        match key.code {
-            KeyCode::Char('y' | 'Y') => {
-                send_permission_decision(
-                    state,
-                    perm.session_id,
-                    perm.request_id,
-                    PermissionBehavior::AllowOnce,
-                    client_tx,
-                )
-                .await;
-                return false;
-            }
-            KeyCode::Char('a' | 'A') => {
-                send_permission_decision(
-                    state,
-                    perm.session_id,
-                    perm.request_id,
-                    PermissionBehavior::AllowAlways,
-                    client_tx,
-                )
-                .await;
-                return false;
-            }
-            KeyCode::Char('n' | 'N') => {
-                state.permission_reject = Some(PermissionRejectDraft {
-                    session_id: perm.session_id,
-                    request_id: perm.request_id,
-                    reason: String::new(),
-                });
-                return false;
-            }
-            _ => {}
-        }
+        run_bar_action(action, state, client_tx).await;
+        return false;
     }
 
     // Dismiss `/btw` side-answer overlay cleanly on Esc without interrupting the stream.

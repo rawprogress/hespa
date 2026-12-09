@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use hespa_engine::sandbox::SandboxSpec;
 use hespa_engine::{EngineError, EngineFactory, EngineHandle, LaunchConfig};
 use hespa_memory::{MemoryError, MemoryStore, RecallQuery, RememberOutcome};
+use hespa_proto::prompts::{self, PromptKind};
 use hespa_proto::{
     Attachment, AuditEntry, Bot, BotSandboxConfig, ChannelKind, ChannelPairingCode, Checkpoint,
     ClientFrame, ContextUsage, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec, DiscordConfig,
@@ -48,6 +49,9 @@ const ACTIVE_MEMORY_SNAPSHOT_LIMIT: usize = 12;
 /// Strict byte budget for the `[Active Memory]` startup snapshot block (UTF-8 safe).
 const ACTIVE_MEMORY_SNAPSHOT_MAX_BYTES: usize = 1500;
 
+/// Deny message for an `AskUserQuestion` raised in a turn nobody attends.
+pub const UNATTENDED_QUESTION_REPLY: &str = "No user is attached to this run. Continue with your best judgment and state the assumptions you made.";
+
 #[derive(Debug, Error)]
 pub enum ManagerError {
     #[error(transparent)]
@@ -58,6 +62,8 @@ pub enum ManagerError {
     Io(#[from] std::io::Error),
     #[error("permission request `{0}` is not pending")]
     PermissionNotFound(String),
+    #[error("invalid answer: {0}")]
+    InvalidAnswer(String),
     #[error("bot `{0}` has no Main session")]
     NoMainSession(Uuid),
     #[error("worktree error: {0}")]
@@ -241,6 +247,12 @@ pub struct SessionManager {
     job_run_deliveries: Arc<Mutex<HashMap<Uuid, ActiveJobRun>>>,
     active_job_runs: Arc<Mutex<HashMap<Uuid, ActiveJobRun>>>,
     pub(crate) loop_deliveries: Arc<Mutex<HashSet<Uuid>>>,
+    /// Deliveries a connected client (TUI, Web, CLI, channel bridge) sent: a human can
+    /// answer the turn's questions. Every other origin (jobs, Kanban, goals, loops,
+    /// War-Rooms, MCP delegation, `/v1`, webhooks) runs unattended.
+    pub(crate) attended_deliveries: Arc<Mutex<HashSet<Uuid>>>,
+    /// Sessions whose running turn started from an unattended delivery.
+    unattended_turns: Arc<Mutex<HashSet<Uuid>>>,
     pub(crate) active_loop_turns: Arc<Mutex<HashSet<Uuid>>>,
     pub(crate) active_turn_text: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
     active_turn_errors: Arc<Mutex<HashMap<Uuid, u32>>>,
@@ -384,6 +396,8 @@ impl SessionManager {
             job_run_deliveries: Arc::new(Mutex::new(HashMap::new())),
             active_job_runs: Arc::new(Mutex::new(HashMap::new())),
             loop_deliveries: Arc::new(Mutex::new(HashSet::new())),
+            attended_deliveries: Arc::new(Mutex::new(HashSet::new())),
+            unattended_turns: Arc::new(Mutex::new(HashSet::new())),
             active_loop_turns: Arc::new(Mutex::new(HashSet::new())),
             active_turn_text: Arc::new(Mutex::new(HashMap::new())),
             active_turn_errors: Arc::new(Mutex::new(HashMap::new())),
@@ -2713,6 +2727,10 @@ impl SessionManager {
         let Some(handle) = steer_handle else {
             return Ok(false);
         };
+        // A person steering into a running turn can answer its questions from now on.
+        if self.is_attended_delivery(item).await {
+            self.unattended_turns.lock().await.remove(&session_id);
+        }
         if let Err(err) = handle
             .send_user_message_with_attachments(item.delivery_id, &item.text, &item.attachments)
             .await
@@ -2761,7 +2779,8 @@ impl SessionManager {
                         "engine did not respond to interrupt within 3s; force-stopping wedged process"
                     );
                     mgr.stop_session_process(session_id).await;
-                    mgr.pending_perms.lock().await.remove(&session_id);
+                    mgr.cancel_pending_prompts(session_id, "Turn interrupted")
+                        .await;
                     if let Some(inbox_id) = active_inbox_id {
                         let _ = mgr.store.complete_inbox(inbox_id, false);
                     }
@@ -2800,7 +2819,8 @@ impl SessionManager {
                 SessionStatus::Running | SessionStatus::WaitingPermission
             )
         {
-            self.pending_perms.lock().await.remove(&session_id);
+            self.cancel_pending_prompts(session_id, "Turn interrupted")
+                .await;
             let updated = self
                 .store
                 .update_session_status(session_id, SessionStatus::Idle)?;
@@ -2825,6 +2845,19 @@ impl SessionManager {
         session_id: Uuid,
         request_id: &str,
         behavior: PermissionBehavior,
+    ) -> Result<(), ManagerError> {
+        self.resolve_permission(session_id, request_id, behavior, None)
+            .await
+    }
+
+    /// Resolves a pending prompt; `updated_input` replaces the tool input on allow
+    /// (answers merged into an `AskUserQuestion` input).
+    async fn resolve_permission(
+        &self,
+        session_id: Uuid,
+        request_id: &str,
+        behavior: PermissionBehavior,
+        updated_input: Option<Value>,
     ) -> Result<(), ManagerError> {
         let pending = {
             let mut guard = self.pending_perms.lock().await;
@@ -2861,7 +2894,7 @@ impl SessionManager {
             guard.get(&session_id).map(|p| Arc::clone(&p.handle))
         };
         if let Some(h) = handle {
-            h.respond_permission(request_id, behavior, perm.input)
+            h.respond_permission(request_id, behavior, updated_input.unwrap_or(perm.input))
                 .await?;
             let updated = self
                 .store
@@ -2869,6 +2902,162 @@ impl SessionManager {
             let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
         }
         Ok(())
+    }
+
+    /// Answers a pending `AskUserQuestion` prompt: validates `answers` (question text ->
+    /// answer) against the asked questions and allows the tool with the answers merged
+    /// into its input, the format Claude Code reads back.
+    pub async fn answer_question(
+        &self,
+        session_id: Uuid,
+        request_id: &str,
+        answers: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), ManagerError> {
+        let input = {
+            let guard = self.pending_perms.lock().await;
+            let perm = guard
+                .get(&session_id)
+                .and_then(|map| map.get(request_id))
+                .ok_or_else(|| ManagerError::PermissionNotFound(request_id.to_owned()))?;
+            if PromptKind::of(&perm.tool_name, &perm.input) != PromptKind::Question {
+                return Err(ManagerError::InvalidAnswer(format!(
+                    "`{}` is not a question prompt",
+                    perm.tool_name
+                )));
+            }
+            let questions = prompts::parse_questions(&perm.input);
+            let answers: std::collections::BTreeMap<String, String> = answers
+                .into_iter()
+                .map(|(q, a)| (q, a.trim().to_owned()))
+                .collect();
+            prompts::validate_answers(&questions, &answers).map_err(ManagerError::InvalidAnswer)?;
+            prompts::input_with_answers(&perm.input, &answers)
+        };
+        self.resolve_permission(
+            session_id,
+            request_id,
+            PermissionBehavior::AllowOnce,
+            Some(input),
+        )
+        .await
+    }
+
+    /// Whether inbox row `item` was sent by a connected client: the in-memory mark covers
+    /// rows claimed before the durable flag is written, the durable flag rows queued
+    /// before a daemon restart.
+    async fn is_attended_delivery(&self, item: &crate::db::InboxItem) -> bool {
+        let in_memory = self
+            .attended_deliveries
+            .lock()
+            .await
+            .remove(&item.delivery_id);
+        in_memory || self.store.is_inbox_attended(item.id).unwrap_or(false)
+    }
+
+    /// Records whether the turn starting from inbox row `item` has a person who can answer.
+    async fn mark_turn_attendance(&self, session_id: Uuid, item: &crate::db::InboxItem) {
+        let attended = self.is_attended_delivery(item).await;
+        let mut unattended = self.unattended_turns.lock().await;
+        if attended {
+            unattended.remove(&session_id);
+        } else {
+            unattended.insert(session_id);
+        }
+    }
+
+    /// Human-readable origin of the unattended turn running in `session_id`.
+    async fn unattended_origin(&self, session_id: Uuid) -> &'static str {
+        if self.active_job_runs.lock().await.contains_key(&session_id) {
+            "a scheduled job"
+        } else if self
+            .active_room_turns
+            .lock()
+            .await
+            .contains_key(&session_id)
+        {
+            "a War-Room turn"
+        } else if self.active_loop_turns.lock().await.contains(&session_id) {
+            "a session loop"
+        } else {
+            "an automated run"
+        }
+    }
+
+    /// In a turn nobody attends, answers an `AskUserQuestion` prompt right away with a
+    /// deny the model can act on, and leaves a visible notice in the session history, so
+    /// autonomous runs never hang on a question. Returns `true` when it answered.
+    async fn auto_answer_unattended_question(
+        &self,
+        session_id: Uuid,
+        bot_id: Uuid,
+        request_id: &str,
+        input: &Value,
+    ) -> bool {
+        if !self.unattended_turns.lock().await.contains(&session_id) {
+            return false;
+        }
+        let origin = self.unattended_origin(session_id).await;
+        let deny = PermissionBehavior::Reject {
+            reason: Some(UNATTENDED_QUESTION_REPLY.to_owned()),
+        };
+        let first = prompts::parse_questions(input)
+            .into_iter()
+            .next()
+            .map(|q| q.question)
+            .unwrap_or_default();
+        self.record_audit(
+            Some(bot_id),
+            Some(session_id),
+            "permission",
+            &format!("question auto-answered in {origin} (no user attached): {first}"),
+        );
+        let _ = self.record_event_quiet(
+            session_id,
+            bot_id,
+            EventPayload::PermissionDecision {
+                request_id: request_id.to_owned(),
+                behavior: deny.clone(),
+            },
+        );
+        let _ = self.record_event_quiet(
+            session_id,
+            bot_id,
+            EventPayload::SystemNotice {
+                message: format!(
+                    "No user is attached to {origin}: the question \"{first}\" was answered automatically and the bot continues with its best judgment."
+                ),
+            },
+        );
+        let handle = {
+            let guard = self.warm.lock().await;
+            guard.get(&session_id).map(|p| Arc::clone(&p.handle))
+        };
+        if let Some(h) = handle {
+            let _ = h.respond_permission(request_id, deny, input.clone()).await;
+        }
+        true
+    }
+
+    /// Withdraws every pending prompt of `session_id` (interrupt, turn end, process exit)
+    /// and tells clients with a durable `PermissionCancelled` event per prompt.
+    async fn cancel_pending_prompts(&self, session_id: Uuid, reason: &str) {
+        let removed = self.pending_perms.lock().await.remove(&session_id);
+        let Some(removed) = removed.filter(|m| !m.is_empty()) else {
+            return;
+        };
+        let Ok(session) = self.store.get_session(session_id) else {
+            return;
+        };
+        for request_id in removed.into_keys() {
+            let _ = self.record_event_quiet(
+                session_id,
+                session.bot_id,
+                EventPayload::PermissionCancelled {
+                    request_id,
+                    reason: reason.to_owned(),
+                },
+            );
+        }
     }
 
     /// Pumps the next pending inbox entry if no turn is currently active,
@@ -2925,6 +3114,7 @@ impl SessionManager {
         let Some(item) = self.store.claim_next_inbox(session_id)? else {
             return Ok(());
         };
+        self.mark_turn_attendance(session_id, &item).await;
 
         // Bind War-Room reply capture if this inbox item originated from a War-Room.
         let is_room_turn =
@@ -3379,10 +3569,9 @@ impl SessionManager {
                 &stale_inbox,
                 "engine process exited before completing the turn",
             );
-            {
-                let mut pguard = mgr.pending_perms.lock().await;
-                pguard.remove(&session_id);
-            }
+            mgr.cancel_pending_prompts(session_id, "Engine process exited")
+                .await;
+            mgr.unattended_turns.lock().await.remove(&session_id);
             mgr.active_room_turns.lock().await.remove(&session_id);
             if let Some(active_run) = mgr.active_job_runs.lock().await.remove(&session_id) {
                 let duration_ms =
@@ -3675,6 +3864,29 @@ impl SessionManager {
             }
         }
 
+        // The engine withdrew a prompt (`control_cancel_request`): drop it so it can no
+        // longer be answered; the durable event below tells clients to retire its card.
+        if let EventPayload::PermissionCancelled { ref request_id, .. } = payload {
+            let (was_pending, none_left) = {
+                let mut pguard = self.pending_perms.lock().await;
+                let map = pguard.entry(session_id).or_default();
+                let was_pending = map.remove(request_id).is_some();
+                (was_pending, map.is_empty())
+            };
+            if !was_pending {
+                return;
+            }
+            if none_left
+                && let Ok(session) = self.store.get_session(session_id)
+                && session.status == SessionStatus::WaitingPermission
+                && let Ok(updated) = self
+                    .store
+                    .update_session_status(session_id, SessionStatus::Running)
+            {
+                let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
+            }
+        }
+
         // Evaluate ToolPre hooks & track pending interactive permissions. Processes with
         // engine-native hook callbacks already ran them before the permission request.
         if let EventPayload::PermissionRequest {
@@ -3683,6 +3895,7 @@ impl SessionManager {
             ref tool_name,
             ref description,
             ref input,
+            ref suggestions,
         } = payload
         {
             let hooks_ran_in_engine = self
@@ -3720,6 +3933,14 @@ impl SessionManager {
                 return;
             }
 
+            if PromptKind::of(tool_name, input) == PromptKind::Question
+                && self
+                    .auto_answer_unattended_question(session_id, bot_id, request_id, input)
+                    .await
+            {
+                return;
+            }
+
             let perm = PendingPermission {
                 request_id: request_id.clone(),
                 session_id,
@@ -3727,6 +3948,7 @@ impl SessionManager {
                 tool_name: tool_name.clone(),
                 description: description.clone(),
                 input: input.clone(),
+                suggestions: suggestions.clone(),
                 created_at: Utc::now(),
             };
             {
@@ -3747,10 +3969,21 @@ impl SessionManager {
                 .get_bot(bot_id)
                 .map(|b| b.name)
                 .unwrap_or_else(|_| "bot".to_owned());
-            let body = description
-                .as_deref()
-                .map(|d| format!("{tool_name}: {d}"))
-                .unwrap_or_else(|| format!("Tool `{tool_name}` requires approval."));
+            let body = match PromptKind::of(tool_name, input) {
+                PromptKind::Question => {
+                    let first = prompts::parse_questions(input)
+                        .into_iter()
+                        .next()
+                        .map(|q| q.question)
+                        .unwrap_or_default();
+                    format!("Question: {first}")
+                }
+                PromptKind::Plan => "A plan is ready for review.".to_owned(),
+                PromptKind::Permission => description
+                    .as_deref()
+                    .map(|d| format!("{tool_name}: {d}"))
+                    .unwrap_or_else(|| format!("Tool `{tool_name}` requires approval.")),
+            };
             self.notifier
                 .notify(&format!("Hespa Permission ({bot_name})"), &body);
             self.record_audit(
@@ -3788,6 +4021,9 @@ impl SessionManager {
         let _ = self.tx.send(DaemonBroadcast::Event(event));
 
         if is_turn_complete {
+            // A finished turn can no longer use an unanswered prompt.
+            self.cancel_pending_prompts(session_id, "Turn ended").await;
+            self.unattended_turns.lock().await.remove(&session_id);
             let collected_turn_text = self
                 .active_turn_text
                 .lock()

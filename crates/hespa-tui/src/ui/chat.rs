@@ -627,6 +627,7 @@ fn build_history_entries(
                 | EventPayload::ThinkingDelta { .. }
                 | EventPayload::PermissionRequest { .. }
                 | EventPayload::PermissionDecision { .. }
+                | EventPayload::PermissionCancelled { .. }
                 | EventPayload::SessionInit { .. }
                 | EventPayload::RateLimit { .. }
                 | EventPayload::BackgroundTasksChanged { .. }

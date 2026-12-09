@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
 use super::modals_evo::draw_evolution_modal;
 use super::modals_playbooks::draw_playbooks_modal;
+use super::modals_prompts::{draw_plan_modal, draw_question_modal};
 use super::modals_tasks::draw_tasks_modal;
 use super::modals_update::{draw_updates_modal, draw_whats_new_modal};
 use super::modals_v03::draw_v03_modal;
@@ -698,6 +699,12 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Modal::WhatsNew { scroll } => {
             draw_whats_new_modal(frame, area, state, *scroll);
         }
+        Modal::Question(draft) => {
+            draw_question_modal(frame, area, state, draft);
+        }
+        Modal::PlanReview(draft) => {
+            draw_plan_modal(frame, area, state, draft);
+        }
         Modal::Kanban { .. } | Modal::Hooks { .. } => {
             draw_v04_modal(frame, area, state);
         }
@@ -1062,7 +1069,8 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("Ctrl+O / Ctrl+E", "All tools / thinking", t),
         help_row("Ctrl+Y / Ctrl+V", "Copy reply / paste media", t),
         help_row("Ctrl+M / Ctrl+\\", "Mouse / sidebar", t),
-        help_row("y / a / n", "Allow / session / reject", t),
+        help_row("y / a / n", "Allow / always / deny", t),
+        help_row("o / Enter", "Answer Q · review plan", t),
         help_row("Ctrl+J / Shift+Ent", "Newline in input", t),
         help_row("Tab / Esc", "Focus / interrupt", t),
         help_row("Click", "Top nav · pills · cards", t),

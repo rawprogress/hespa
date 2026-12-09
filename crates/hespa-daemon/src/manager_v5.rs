@@ -144,8 +144,23 @@ impl SessionManager {
             }
         };
 
-        self.send_message_with_attachments(session_id, delivery_id, expanded, mode, attachments)
-            .await
+        // A connected client sent this: its turn has someone to answer questions.
+        self.attended_deliveries.lock().await.insert(delivery_id);
+        let result = self
+            .send_message_with_attachments(session_id, delivery_id, expanded, mode, attachments)
+            .await;
+        match &result {
+            // Durable for turns that only start after a daemon restart.
+            Ok(()) => {
+                if let Err(err) = self.store.mark_inbox_attended(delivery_id) {
+                    warn!(%delivery_id, error = %err, "failed persisting attended inbox flag");
+                }
+            }
+            Err(_) => {
+                self.attended_deliveries.lock().await.remove(&delivery_id);
+            }
+        }
+        result
     }
 
     /// Internal turn dispatch (goal continuation, Kanban dispatch) that does NOT
