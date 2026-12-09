@@ -157,6 +157,12 @@ enum Commands {
         /// Automatically approve interactive tool permission requests during this turn.
         #[arg(long)]
         auto_approve: bool,
+
+        /// Steer the message into the session's running turn when its engine supports
+        /// it (Claude Code, Codex app-server); otherwise it is queued for the next turn.
+        /// Prints which of the two happened.
+        #[arg(long)]
+        steer: bool,
     },
 
     /// Answer a pending permission prompt, question or plan review of a session.
@@ -629,7 +635,24 @@ async fn main() -> Result<()> {
             images,
             session,
             auto_approve,
-        }) => commands::run_send(&ws_url, &bot, &message, &images, session, auto_approve).await,
+            steer,
+        }) => {
+            let mode = if steer {
+                hespa_proto::InboxMode::Steer
+            } else {
+                hespa_proto::InboxMode::Queue
+            };
+            commands::run_send(
+                &ws_url,
+                &bot,
+                &message,
+                &images,
+                session,
+                auto_approve,
+                mode,
+            )
+            .await
+        }
         Some(Commands::Answer {
             session,
             answers,
@@ -815,6 +838,21 @@ mod tests {
         assert!(is_readonly_command(&Cli::try_parse_from([
             "hespa", "update"
         ])?));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_send_steer_flag() -> Result<()> {
+        let cli = Cli::try_parse_from(["hespa", "send", "coder", "also this", "--steer"])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Send { steer: true, .. })
+        ));
+        let cli = Cli::try_parse_from(["hespa", "send", "coder", "hi"])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Send { steer: false, .. })
+        ));
         Ok(())
     }
 

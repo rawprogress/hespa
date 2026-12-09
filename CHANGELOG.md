@@ -5,6 +5,28 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- **Codex app-server transport**: Codex sessions run one warm `codex app-server` process (stdio JSON-RPC, verified against codex-cli 0.160.0) per session instead of one `codex exec` per turn. Codex's own prompts, tools and skills are untouched.
+  - Steer-mode messages sent during a running turn go into that turn (`turn/steer`); if the turn ended in the meantime, they start a new one.
+  - Interrupts use `turn/interrupt`.
+  - Command, file-change and additional-permission approvals become permission cards with allow once, allow for this session (`acceptForSession`) and deny, with the command or diff as description. `item/tool/requestUserInput` becomes a question card. Prompts Codex resolves by itself (`serverRequest/resolved`) are withdrawn. MCP elicitations are declined with a notice.
+  - Threads resume after a daemon restart (`thread/resume`; a missing thread starts a new one with a notice) and forked sessions start from the parent's thread (`thread/fork`).
+  - Token usage (per model request, summed per turn) and the model context window feed `TurnUsage` and the context meter; `account/rateLimits/updated` feeds the rate-limit display; `turn/plan/updated` feeds the task list; reasoning summaries stream as thinking; `contextCompaction` items become the compaction marker; MCP server start failures are shown once.
+  - `/mode` and `/model` changes apply from the next turn without a restart.
+  - Recorded, sanitized codex-cli 0.160.0 app-server fixtures (turn, file-change approval, steer, resume) with replay tests, plus an in-process fake app-server test suite.
+- `[engine.codex] transport = "app-server" | "exec"` in `config.toml` (`[engines.codex]` is accepted too). `app-server` (default) falls back to `codex exec --json` with a notice when the process cannot start or its handshake fails. `hespa doctor` shows the transport.
+- Codex permission modes are passed explicitly on every turn instead of relying on `~/.codex/config.toml` defaults: `manual` → `untrusted` + `workspace-write`, `acceptEdits` → `on-request` + `workspace-write`, `auto` → `on-request` + `workspace-write` with the `auto_review` approvals reviewer, `plan` → `on-request` + `read-only`, `dontAsk` → `never` + `workspace-write`, `bypassPermissions` → `never` + `danger-full-access`. On the `exec` fallback, which cannot ask, `manual` and `acceptEdits` run with `never` inside `workspace-write` (with a notice) and `plan` stays `read-only`.
+- The bot's library MCP servers are passed to Codex next to Hespa's loopback MCP server: per thread over the app-server protocol, as `-c mcp_servers.*` overrides for `exec`. Tokens and headers travel in environment variables, never in argv, and `~/.codex/config.toml` is never written.
+- `codex exec fork` is used for forked sessions on the `exec` transport.
+- Permission cards show the "Always allow" choice for engine `session` grants too (`hespa_proto::prompts::SESSION_SUGGESTION_TYPE`).
+- `hespa send --steer` steers the message into the running turn when the engine supports it and prints whether it was steered or queued.
+- Wire protocol: `user_message` events carry `steered: true` when the daemon handed the message to the running turn (omitted otherwise; additive).
+- The daemon removes stale `<data_dir>/run/mcp-*.json` files that belong to no live engine process at startup and logs how many it removed.
+
+### Changed
+- Native engine session ids (Codex threads, Gemini and Antigravity sessions) are stored per session in the daemon's `<data_dir>/run/` directory, independent of whether an MCP config file was written for the session, so resume works without one.
+- The daemon decides whether a steer message reaches a running turn from the engine process itself (`EngineHandle::supports_mid_turn_steer`) instead of the engine kind. TUI and Web PWA show "Steered active turn" or "Queued for next turn" from the daemon's recorded outcome instead of guessing from the engine kind (so a Codex session on the `exec` fallback says "Queued for next turn"); the "Queued (engine runs per turn)" toast is gone.
+
 ### Fixed
 - TUI: `Shift+Enter` inserts a newline instead of sending on terminals that support the kitty keyboard protocol (Ghostty, kitty, WezTerm, iTerm2, Alacritty, foot): the TUI now enables modifier reporting for Enter. `Option/Alt+Enter` and a trailing `\` before `Enter` also insert a newline, alongside `Ctrl+J`, so every terminal has a working chord.
 

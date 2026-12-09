@@ -1033,6 +1033,7 @@ mod tests {
             session_id: session.id,
             ts: now,
             payload: EventPayload::UserMessage {
+                steered: false,
                 delivery_id: Uuid::new_v4(),
                 text: "Use token ghp_1234567890abcdefghij123456 <script>".to_owned(),
                 attachments: Vec::new(),

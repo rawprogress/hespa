@@ -55,6 +55,12 @@ impl MultiEngineFactory {
         }
     }
 
+    /// Selects the Codex transport (`[engine.codex] transport`).
+    pub fn with_codex_transport(mut self, transport: hespa_proto::CodexTransport) -> Self {
+        self.codex = self.codex.with_transport(transport);
+        self
+    }
+
     pub fn with_agy_bin(mut self, agy_bin: impl Into<String>) -> Self {
         self.antigravity = AntigravityEngineFactory::new(agy_bin);
         self
@@ -321,6 +327,8 @@ fi
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         };
         let res = router.spawn(claude_cfg).await;
         assert!(matches!(
@@ -344,6 +352,8 @@ fi
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         };
         let (codex_handle, _rx) = router.spawn(codex_cfg).await.unwrap();
         assert!(!codex_handle.capabilities().supports_interactive_permissions);
@@ -364,6 +374,8 @@ fi
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         };
         let (gemini_handle, _rx) = router.spawn(gemini_cfg).await.unwrap();
         assert!(
@@ -388,6 +400,8 @@ fi
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         };
         let (agy_handle, _rx) = router.spawn(agy_cfg).await.unwrap();
         assert!(agy_handle.capabilities().supports_streaming);

@@ -576,6 +576,8 @@ impl SessionManager {
             sandbox_image,
             sandbox_network_none: bot_sandbox.network_none,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         };
 
         let spawn_res = self.engine_factory.spawn(config).await;

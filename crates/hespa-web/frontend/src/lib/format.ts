@@ -102,6 +102,11 @@ export function shortEngine(engine: EngineKind | string): string {
   return String(engine || "cli");
 }
 
+/** Toast for a message sent during a running turn, once the daemon recorded it. */
+export function steerOutcomeToast(steered: boolean): string {
+  return steered ? "Steered active turn" : "Queued for next turn";
+}
+
 export function engineDisplayName(engine: EngineKind | string): string {
   if (engine === "claude_code") return "Claude Code";
   if (engine === "codex") return "Codex CLI";

@@ -1474,6 +1474,7 @@ mod tests {
                 main.id,
                 bot.id,
                 EventPayload::UserMessage {
+                    steered: false,
                     delivery_id: Uuid::new_v4(),
                     text: "Secret key sk-ant-api03-abcdef1234567890".to_owned(),
                     attachments: Vec::new(),

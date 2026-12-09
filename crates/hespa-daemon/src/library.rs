@@ -108,6 +108,33 @@ pub fn sync_bot_library_for_engine(
     Ok(())
 }
 
+/// The assigned, non-archived MCP library items, name → entry in the `.mcp.json` entry
+/// format, for engines that take MCP servers through their own config surface instead
+/// of the workspace `.mcp.json` (Codex). Items with an empty name or content that is not
+/// a JSON object are skipped.
+pub fn library_mcp_servers(
+    items: &[LibraryItem],
+    meta_map: &HashMap<Uuid, LibraryItemMeta>,
+) -> BTreeMap<String, Value> {
+    let mut servers: BTreeMap<String, Value> = BTreeMap::new();
+    for item in items {
+        if item.kind != LibraryItemKind::Mcp || meta_map.get(&item.id).is_some_and(|m| m.archived) {
+            continue;
+        }
+        let name = item.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(&item.content) {
+            Ok(entry @ Value::Object(_)) => {
+                servers.insert(name.to_owned(), entry);
+            }
+            _ => warn!(server = %name, "skipping MCP library item with invalid JSON"),
+        }
+    }
+    servers
+}
+
 /// Builds a default `LibraryItemMeta` from `item`'s YAML frontmatter and evaluates live eligibility.
 pub fn default_meta_for_item(item: &LibraryItem) -> LibraryItemMeta {
     let fm = if item.kind == LibraryItemKind::Skill {
@@ -1123,6 +1150,29 @@ mod tests {
             content: content.to_owned(),
             created_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn library_mcp_servers_lists_assigned_non_archived_valid_entries_by_name() {
+        let github = make_mcp("github", r#"{"command":"npx","args":["github-mcp"]}"#);
+        let linear = make_mcp(
+            "linear",
+            r#"{"type":"http","url":"https://mcp.linear.app"}"#,
+        );
+        let archived = make_mcp("old", r#"{"command":"old-mcp"}"#);
+        let broken = make_mcp("broken", "not json");
+        let blank = make_mcp("  ", r#"{"command":"x"}"#);
+        let skill = make_skill("review", "# Review");
+        let mut meta = HashMap::new();
+        let mut archived_meta = default_meta_for_item(&archived);
+        archived_meta.archived = true;
+        meta.insert(archived.id, archived_meta);
+
+        let servers = library_mcp_servers(&[linear, skill, github, archived, broken, blank], &meta);
+        let names: Vec<&str> = servers.keys().map(String::as_str).collect();
+        assert_eq!(names, ["github", "linear"]);
+        assert_eq!(servers["github"]["args"][0], "github-mcp");
+        assert_eq!(servers["linear"]["url"], "https://mcp.linear.app");
     }
 
     #[test]

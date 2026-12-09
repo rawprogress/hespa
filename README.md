@@ -78,6 +78,24 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
   - **Tool guard hooks in every permission mode**: when an enabled `tool_pre` shell hook exists, the engine process registers a `PreToolUse` hook callback in its `initialize` request, so the hook runs for every tool call, including in `bypassPermissions`. The hook gets the tool call as JSON on stdin. `exit 2` (stderr is the reason) or `{"decision":"deny","reason":"…"}` on stdout denies the call; `{"decision":"allow"}` / `{"decision":"ask"}` and `{"additional_context":"…"}` (passed to the model) are supported too. A hook that fails (spawn error, timeout, other exit code) denies the call too, unless it was created with `--fail-open`. When hooks are added, toggled or removed, warm engine processes restart at their next idle point to pick them up (running turns are never interrupted).
   - **Live model and permission-mode switch**: changing a bot's model or permission mode (TUI, Web PWA, CLI, `/model`, `/mode`) updates warm engine processes via `set_model` / `set_permission_mode` without a restart, so the prompt cache stays warm. If the engine rejects the switch, the idle process is restarted and resumed on the next turn.
   - **Context meter & compaction marker**: the context-window fill of each session (from turn results, refined by `get_context_usage`) is shown in the TUI header, the Web PWA top bar, `hespa session list` and `hespa send`; `compact_boundary` events render as a "Context compacted" marker in the TUI, Web PWA, CLI stream and exports. `/compact` and `/context` pass straight through to Claude Code.
+- **Codex app-server**: Codex sessions run one warm `codex app-server` process (stdio JSON-RPC) per session instead of one `codex exec` per turn. Codex's own prompts, tools and skills stay untouched.
+  - Messages sent in steer mode while a turn runs go into that turn (`turn/steer`); interrupts use `turn/interrupt`. TUI, Web PWA and `hespa send --steer` report what the daemon did: "Steered active turn", or "Queued for next turn" when the engine cannot join a running turn (for example on the `exec` fallback).
+  - Command, file-change and permission approvals become the usual permission cards with allow once, allow for the rest of the session and deny; `requestUserInput` questions become question cards. Prompts that Codex resolves itself are withdrawn.
+  - The Codex thread id is kept per session under `<data_dir>/run/`, so sessions resume after a daemon restart (`thread/resume`) and forks start from the parent's thread (`thread/fork`).
+  - Token usage and the context window feed the context meter, `account/rateLimits/updated` the rate-limit display, `turn/plan/updated` the task list, and reasoning summaries the thinking stream.
+  - Hespa's loopback MCP server (token in an environment variable, never in argv) and the bot's library MCP servers are passed to Codex per thread; `~/.codex/config.toml` is never written.
+  - Permission modes are passed explicitly on every turn, so `~/.codex/config.toml` defaults never decide them, and `/mode` / `/model` changes apply from the next turn:
+
+    | Hespa mode | Codex `approvalPolicy` | Sandbox | Approvals reviewer |
+    |---|---|---|---|
+    | `manual` | `untrusted` | `workspace-write` | user |
+    | `acceptEdits` | `on-request` | `workspace-write` | user |
+    | `auto` | `on-request` | `workspace-write` | `auto_review` |
+    | `plan` | `on-request` | `read-only` | user |
+    | `dontAsk` | `never` | `workspace-write` | user |
+    | `bypassPermissions` | `never` | `danger-full-access` | user |
+
+  - When `codex app-server` is missing or its handshake fails, the session falls back to `codex exec --json` with a notice. `exec` cannot ask for approval, so `manual` and `acceptEdits` run with `never` inside the `workspace-write` sandbox there, `plan` stays `read-only`, `auto` uses `on-request` with `auto_review`, and `bypassPermissions` uses `--dangerously-bypass-approvals-and-sandbox`. Force it with `[engine.codex] transport = "exec"`; `hespa doctor` shows the configured transport.
 - **Bi-Temporal ACT-R Cognitive Memory (`hespa-memory`)**: Stores semantic `(subject, predicate, object)` facts in `memory.db` with `valid_from`/`valid_until`, `observed_at`, provenance, ACT-R power-law activation decay, 1-hop entity spreading, scope-safe invalidation, untrusted-turn write-blocking, instant `/remember` in TUI/Web/CLI, and live saved-fact toasts.
 
 ### Harness-MCP Tools
@@ -256,6 +274,12 @@ check = true     # set to false to never contact GitHub for updates
 # daemon environment variables (see SECURITY.md). Add more names here; HESPA_* never pass.
 # [engine]
 # env_passthrough = ["GH_TOKEN", "KUBECONFIG"]
+
+# Codex transport: "app-server" (default: one warm `codex app-server` per session with
+# steering, approval prompts, questions, resume and fork) or "exec" (`codex exec --json`
+# per turn). "app-server" falls back to "exec" by itself when it cannot start.
+# [engine.codex]
+# transport = "app-server"
 ```
 
 ### Repository Manifest (`.hespa.toml`)
@@ -450,7 +474,7 @@ Hespa uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts, 
 |---|---|
 | `Ctrl+L` | Model picker (`/model`) |
 | `Ctrl+G` | Reasoning effort picker (`/effort`) |
-| `Shift+Tab` | Cycle permission mode (`/mode`; `/mode auto` selects Claude Code's classifier-based `auto` mode, which other engines treat like `manual`) |
+| `Shift+Tab` | Cycle permission mode (`/mode`; `/mode auto` selects Claude Code's classifier-based `auto` mode; Codex maps it to its `auto_review` approvals reviewer, Gemini and Antigravity treat it like `manual`) |
 | Clickable UI pills & sidebar | Click Sidebar Workspace Dock bots/threads, top-bar nav (`Chat`, `Kanban`, `Playbooks`, `Memory`, `Rooms`, `Jobs`, `Inbox`, `Hooks`, `Audit`, `Hosts`), composer `model · effort · mode` pills, and `[copy]` buttons on fenced code blocks |
 | `/` | Open live slash-command popup (Hespa commands + native Claude Code commands) |
 | `@` | Open inline `@`-ContextRef autocomplete popup (`@file:`, `@folder:`, `@diff`, `@staged`, `@git:5`) |

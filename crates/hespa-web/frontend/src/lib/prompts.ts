@@ -86,12 +86,18 @@ export function planMarkdown(input: unknown): string | null {
   return plan ? plan : null;
 }
 
-/** Human-readable description of one Claude Code permission suggestion, e.g. `Bash(npm test:*)`. */
+/** Human-readable description of one permission suggestion: Claude Code rules such as
+ * `Bash(npm test:*)`, or a `session` grant (its `label`). */
 export function describeSuggestion(suggestion: unknown): string | null {
   const s = asRecord(suggestion);
   const kind = asString(s?.type);
   if (!s || !kind) return null;
   switch (kind) {
+    case "session": {
+      // Grant for the rest of the engine session (Codex `acceptForSession`).
+      const label = asString(s.label)?.trim();
+      return label ? label : null;
+    }
     case "addRules":
     case "replaceRules": {
       if (!Array.isArray(s.rules)) return null;

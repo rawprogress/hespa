@@ -187,7 +187,7 @@ async fn clickable_composer_status_strip_pills_open_pickers_and_cycle_mode() {
     assert_eq!(state.inbox_mode, InboxMode::Steer);
     assert_eq!(
         state.status_banner.as_deref(),
-        Some("Send mode → steer (mid-turn on Claude)")
+        Some("Send mode → steer (mid-turn on Claude Code and Codex)")
     );
 }
 
@@ -4012,10 +4012,11 @@ async fn queue_steer_pill_click_slash_commands_and_running_toasts() {
     assert_eq!(state.inbox_mode, InboxMode::Steer);
     assert_eq!(
         state.status_banner.as_deref(),
-        Some("Send mode → steer (mid-turn on Claude)")
+        Some("Send mode → steer (mid-turn on Claude Code and Codex)")
     );
 
-    // 2. Sending while Running in Steer mode on ClaudeCode emits InboxMode::Steer + "Steered active turn".
+    // 2. Sending while Running in Steer mode emits InboxMode::Steer; the toast follows the
+    // daemon's recorded outcome, not a guess from the engine kind.
     state.composer_set("pivot to unit tests");
     handle_key(
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
@@ -4023,18 +4024,25 @@ async fn queue_steer_pill_click_slash_commands_and_running_toasts() {
         Some(&tx),
     )
     .await;
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(ClientFrame::SendMessage {
-            session_id,
-            ref text,
-            mode: InboxMode::Steer,
-            ..
-        }) if session_id == sid && text == "pivot to unit tests"
-    ));
+    let Ok(ClientFrame::SendMessage {
+        session_id,
+        delivery_id,
+        ref text,
+        mode: InboxMode::Steer,
+        ..
+    }) = rx.try_recv()
+    else {
+        panic!("steer frame expected");
+    };
+    assert!(session_id == sid && text == "pivot to unit tests");
+    assert!(state.pending_steers.contains(&delivery_id));
+    assert_ne!(state.status_banner.as_deref(), Some("Steered active turn"));
+    record_user_message(&mut state, sid, delivery_id, true);
     assert_eq!(state.status_banner.as_deref(), Some("Steered active turn"));
+    assert!(state.pending_steers.is_empty());
 
-    // 3. On non-Claude engine (Codex), Steer while Running emits InboxMode::Steer + per-turn toast.
+    // 3. When the daemon queued it (no running turn to join, per-turn engine or the
+    // Codex `exec` fallback), the toast says so.
     state.bots[0].engine = EngineKind::Codex;
     state.composer_set("follow-up for codex");
     handle_key(
@@ -4043,19 +4051,20 @@ async fn queue_steer_pill_click_slash_commands_and_running_toasts() {
         Some(&tx),
     )
     .await;
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(ClientFrame::SendMessage {
-            session_id,
-            ref text,
-            mode: InboxMode::Steer,
-            ..
-        }) if session_id == sid && text == "follow-up for codex"
-    ));
-    assert_eq!(
-        state.status_banner.as_deref(),
-        Some("Queued (engine runs per turn)")
-    );
+    let Ok(ClientFrame::SendMessage {
+        delivery_id,
+        mode: InboxMode::Steer,
+        ..
+    }) = rx.try_recv()
+    else {
+        panic!("steer frame expected");
+    };
+    record_user_message(&mut state, sid, delivery_id, false);
+    assert_eq!(state.status_banner.as_deref(), Some("Queued for next turn"));
+    // Other clients' messages never touch this client's toast.
+    state.status_banner = None;
+    record_user_message(&mut state, sid, Uuid::new_v4(), true);
+    assert_eq!(state.status_banner, None);
 
     // 4. Bare `/queue` switches persistent mode to Queue; sending emits InboxMode::Queue + toast.
     state.bots[0].engine = EngineKind::ClaudeCode;
@@ -4098,15 +4107,18 @@ async fn queue_steer_pill_click_slash_commands_and_running_toasts() {
     )
     .await;
     assert_eq!(state.inbox_mode, InboxMode::Queue);
-    assert!(matches!(
-        rx.try_recv(),
-        Ok(ClientFrame::SendMessage {
-            session_id,
-            ref text,
-            mode: InboxMode::Steer,
-            ..
-        }) if session_id == sid && text == "check edge cases"
-    ));
+    let Ok(ClientFrame::SendMessage {
+        session_id,
+        delivery_id,
+        ref text,
+        mode: InboxMode::Steer,
+        ..
+    }) = rx.try_recv()
+    else {
+        panic!("steer frame expected");
+    };
+    assert!(session_id == sid && text == "check edge cases");
+    record_user_message(&mut state, sid, delivery_id, true);
     assert_eq!(state.status_banner.as_deref(), Some("Steered active turn"));
 
     // 6. Bare `/steer` switches mode to Steer; `/queue <message>` sends one-shot Queue without changing mode.
@@ -4139,6 +4151,24 @@ async fn queue_steer_pill_click_slash_commands_and_running_toasts() {
         }) if session_id == sid && text == "summarize later"
     ));
     assert_eq!(state.status_banner.as_deref(), Some("Queued for next turn"));
+}
+
+/// Simulates the daemon recording a user message of `sid`.
+fn record_user_message(state: &mut AppState, sid: Uuid, delivery_id: Uuid, steered: bool) {
+    let seq = state.last_seq_for_session(sid) + 1;
+    state.apply_server_frame(ServerFrame::Event {
+        event: hespa_proto::SessionEvent {
+            seq,
+            session_id: sid,
+            ts: chrono::Utc::now(),
+            payload: EventPayload::UserMessage {
+                delivery_id,
+                text: "msg".to_owned(),
+                attachments: Vec::new(),
+                steered,
+            },
+        },
+    });
 }
 
 fn press(code: KeyCode) -> KeyEvent {

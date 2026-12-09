@@ -1312,6 +1312,10 @@ impl EngineHandle for ClaudeProcessHandle {
             supports_interactive_permissions: true,
         }
     }
+
+    fn supports_mid_turn_steer(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -1339,6 +1343,8 @@ mod tests {
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         };
         let args = ClaudeEngineFactory::build_args(&cfg);
 
@@ -1388,6 +1394,8 @@ mod tests {
                 sandbox_image: None,
                 sandbox_network_none: false,
                 session_name: None,
+                state_dir: None,
+                extra_mcp_servers: Default::default(),
             };
             let args = ClaudeEngineFactory::build_args(&cfg);
             match expected {
@@ -1417,6 +1425,8 @@ mod tests {
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         };
         let args = ClaudeEngineFactory::build_args(&cfg);
         assert!(
@@ -1625,6 +1635,8 @@ echo '{"type":"system","subtype":"init","model":"claude-sonnet-4-6","claude_code
                 sandbox_image: None,
                 sandbox_network_none: false,
                 session_name: None,
+                state_dir: None,
+                extra_mcp_servers: Default::default(),
             })
             .await
             .unwrap();
@@ -1740,6 +1752,8 @@ cat > /dev/null
                     sandbox_image: None,
                     sandbox_network_none: false,
                     session_name: None,
+                    state_dir: None,
+                    extra_mcp_servers: Default::default(),
                 },
                 Some(hooks),
             )
@@ -1913,6 +1927,8 @@ cat > /dev/null
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: Some("  Fix the\n  login bug ".to_owned()),
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         };
         let args = ClaudeEngineFactory::build_args(&cfg);
         let pos = args.iter().position(|a| a == "--name");
@@ -1965,6 +1981,8 @@ cat > /dev/null
                 sandbox_image: None,
                 sandbox_network_none: false,
                 session_name: None,
+                state_dir: None,
+                extra_mcp_servers: Default::default(),
             })
             .await
             .unwrap();
@@ -2075,6 +2093,8 @@ echo '{{"type":"system","subtype":"init","model":"claude-opus-5-5","claude_code_
                 sandbox_image: None,
                 sandbox_network_none: false,
                 session_name: None,
+                state_dir: None,
+                extra_mcp_servers: Default::default(),
             })
             .await
             .unwrap();
@@ -2177,6 +2197,8 @@ esac
                 sandbox_image: None,
                 sandbox_network_none: false,
                 session_name: None,
+                state_dir: None,
+                extra_mcp_servers: Default::default(),
             })
             .await
             .unwrap();

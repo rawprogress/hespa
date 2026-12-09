@@ -498,10 +498,7 @@ impl EngineFactory for AntigravityEngineFactory {
 
         let (tx, rx) = mpsc::channel::<EventPayload>(256);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let native_id_sidecar = native_session_sidecar_path(
-            config.mcp_config_path.as_deref(),
-            config.engine_session_id,
-        );
+        let native_id_sidecar = native_session_sidecar_path(&config);
         let initial_conversation_id = if config.resume {
             load_native_session_id(native_id_sidecar.as_deref())
         } else {
@@ -1314,6 +1311,8 @@ mod tests {
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         }
     }
 
@@ -1708,6 +1707,8 @@ esac
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         };
 
         let (handle, mut rx) = factory.spawn(cfg.clone()).await.unwrap();
@@ -1754,7 +1755,11 @@ esac
         }
 
         // Sidecar persisted with 0o600
-        let sidecar = native_session_sidecar_path(Some(&mcp_path), sid).unwrap();
+        let sidecar = native_session_sidecar_path(&cfg).unwrap();
+        assert_eq!(
+            sidecar,
+            mcp_path.with_file_name(format!("native-session-{sid}.txt"))
+        );
         assert_eq!(
             load_native_session_id(Some(&sidecar)).as_deref(),
             Some("agy-conv-99")

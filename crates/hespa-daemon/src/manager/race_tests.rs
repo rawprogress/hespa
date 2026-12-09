@@ -134,6 +134,11 @@ impl EngineHandle for ManualHandle {
             supports_interactive_permissions: true,
         }
     }
+
+    /// Emulates Claude Code: messages sent during a turn join it.
+    fn supports_mid_turn_steer(&self) -> bool {
+        true
+    }
 }
 
 #[async_trait]
@@ -472,6 +477,23 @@ async fn wait_for_inbox(store: &Arc<Store>, delivery_id: Uuid, status: &str) {
     .await;
 }
 
+/// `(delivery_id, steered)` of every recorded user message, in order.
+fn steered_flags(store: &Arc<Store>, sid: Uuid) -> Vec<(Uuid, bool)> {
+    store
+        .replay_events(sid, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|ev| match ev.payload {
+            EventPayload::UserMessage {
+                delivery_id,
+                steered,
+                ..
+            } => Some((delivery_id, steered)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn steer_into_running_turn_is_delivered_once_and_finishes_with_that_turn() {
     let h = harness().await;
@@ -500,6 +522,11 @@ async fn steer_into_running_turn_is_delivered_once_and_finishes_with_that_turn()
     );
     // Tracked as part of the running turn, not reported done before the turn ends.
     assert_eq!(h.store.inbox_status(steer).as_deref(), Some("running"));
+    // The recorded user messages tell clients what happened to each delivery.
+    assert_eq!(
+        steered_flags(&h.store, sid),
+        [(first, false), (steer, true)]
+    );
 
     h.factory.reply(0, "both handled").await;
     wait_for_inbox(&h.store, steer, "done").await;

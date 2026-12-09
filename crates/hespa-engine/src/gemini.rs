@@ -248,10 +248,7 @@ impl EngineFactory for GeminiEngineFactory {
 
         let (tx, rx) = mpsc::channel::<EventPayload>(256);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let native_id_sidecar = native_session_sidecar_path(
-            config.mcp_config_path.as_deref(),
-            config.engine_session_id,
-        );
+        let native_id_sidecar = native_session_sidecar_path(&config);
         let initial_session_id = if config.resume {
             load_native_session_id(native_id_sidecar.as_deref())
         } else {
@@ -778,6 +775,8 @@ mod tests {
             sandbox_image: None,
             sandbox_network_none: false,
             session_name: None,
+            state_dir: None,
+            extra_mcp_servers: Default::default(),
         }
     }
 

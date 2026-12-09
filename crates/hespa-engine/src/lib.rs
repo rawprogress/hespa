@@ -110,6 +110,15 @@ pub struct LaunchConfig {
     /// Human-readable session title, passed to engines that can label their own session
     /// (Claude Code `--name`, shown in `claude --resume`).
     pub session_name: Option<String>,
+    /// Directory for Hespa's own per-session engine state files, such as the persisted
+    /// native thread/session id used to resume after a daemon restart (the daemon passes
+    /// `<data_dir>/run`). `None` falls back to the directory of `mcp_config_path`.
+    pub state_dir: Option<PathBuf>,
+    /// Extra MCP servers for the engine (the bot's library MCP servers), name → entry in
+    /// the Claude Code `.mcp.json` entry format (`command`/`args`/`env` or
+    /// `type`/`url`/`headers`). Claude Code reads them from the workspace `.mcp.json`;
+    /// other engines receive them through their own configuration surfaces.
+    pub extra_mcp_servers: std::collections::BTreeMap<String, Value>,
 }
 
 /// Handle to a running engine process for one active session.
@@ -152,6 +161,13 @@ pub trait EngineHandle: Send + Sync {
     async fn stop(&self) -> Result<(), EngineError>;
 
     fn capabilities(&self) -> EngineCapabilities;
+
+    /// Whether a message sent while a turn is running joins that turn (Claude Code
+    /// stream-json stdin, Codex `turn/steer`) instead of needing a turn of its own.
+    /// The daemon queues steer messages for handles that return `false`.
+    fn supports_mid_turn_steer(&self) -> bool {
+        false
+    }
 }
 
 /// Phase of a tool hook callback raised by the engine.
