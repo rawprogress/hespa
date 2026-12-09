@@ -50,7 +50,7 @@ fn sample_launch_config(sid: Uuid, resume: bool) -> LaunchConfig {
         sandbox_network_none: false,
         session_name: None,
         state_dir: None,
-        library_mcp_servers: Vec::new(),
+        extra_mcp_servers: Default::default(),
     }
 }
 
@@ -335,7 +335,7 @@ fn claude_build_args_invariants_for_new_and_resumed_sessions() {
         sandbox_network_none: false,
         session_name: None,
         state_dir: None,
-        library_mcp_servers: Vec::new(),
+        extra_mcp_servers: Default::default(),
     };
     let min_args = ClaudeEngineFactory::build_args(&minimal);
     assert!(!min_args.iter().any(|a| a == "--model"));
@@ -753,7 +753,7 @@ fn codex_jsonl_fixture_parsing_and_arg_construction() {
         sandbox_network_none: false,
         session_name: None,
         state_dir: None,
-        library_mcp_servers: Vec::new(),
+        extra_mcp_servers: Default::default(),
     };
     let atts = vec![Attachment::Image {
         path: "/tmp/ui.png".to_owned(),
@@ -848,7 +848,7 @@ fn gemini_jsonl_fixture_parsing_and_arg_construction() {
         sandbox_network_none: false,
         session_name: None,
         state_dir: None,
-        library_mcp_servers: Vec::new(),
+        extra_mcp_servers: Default::default(),
     };
     let args = GeminiEngineFactory::build_args(&cfg, Some("gem_sess_99"));
     assert_eq!(&args[0..3], &["-p", "--output-format", "stream-json"]);
@@ -956,7 +956,7 @@ esac
             sandbox_network_none: false,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         })
         .await
         .unwrap();
@@ -1025,7 +1025,7 @@ esac
             sandbox_network_none: false,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         })
         .await
         .unwrap();
@@ -1092,7 +1092,7 @@ esac
             sandbox_network_none: false,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         })
         .await
         .unwrap();

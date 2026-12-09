@@ -114,11 +114,11 @@ pub struct LaunchConfig {
     /// native thread/session id used to resume after a daemon restart (the daemon passes
     /// `<data_dir>/run`). `None` falls back to the directory of `mcp_config_path`.
     pub state_dir: Option<PathBuf>,
-    /// MCP servers assigned to the bot from Hespa's library, as `(name, entry)` pairs in
+    /// Extra MCP servers for the engine (the bot's library MCP servers), name → entry in
     /// the Claude Code `.mcp.json` entry format (`command`/`args`/`env` or
     /// `type`/`url`/`headers`). Claude Code reads them from the workspace `.mcp.json`;
     /// other engines receive them through their own configuration surfaces.
-    pub library_mcp_servers: Vec<(String, Value)>,
+    pub extra_mcp_servers: std::collections::BTreeMap<String, Value>,
 }
 
 /// Handle to a running engine process for one active session.

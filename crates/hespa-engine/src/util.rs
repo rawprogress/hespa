@@ -851,7 +851,7 @@ mod tests {
             sandbox_network_none: false,
             session_name: None,
             state_dir: state_dir.map(Path::to_path_buf),
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         }
     }
 

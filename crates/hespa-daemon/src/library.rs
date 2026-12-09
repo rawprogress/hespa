@@ -108,14 +108,14 @@ pub fn sync_bot_library_for_engine(
     Ok(())
 }
 
-/// The assigned, non-archived MCP library items as `(name, entry)` pairs in the
-/// `.mcp.json` entry format, for engines that take MCP servers through their own config
-/// surface instead of the workspace `.mcp.json` (Codex `-c mcp_servers.*`). Items with
-/// an empty name or content that is not a JSON object are skipped.
+/// The assigned, non-archived MCP library items, name → entry in the `.mcp.json` entry
+/// format, for engines that take MCP servers through their own config surface instead
+/// of the workspace `.mcp.json` (Codex). Items with an empty name or content that is not
+/// a JSON object are skipped.
 pub fn library_mcp_servers(
     items: &[LibraryItem],
     meta_map: &HashMap<Uuid, LibraryItemMeta>,
-) -> Vec<(String, Value)> {
+) -> BTreeMap<String, Value> {
     let mut servers: BTreeMap<String, Value> = BTreeMap::new();
     for item in items {
         if item.kind != LibraryItemKind::Mcp || meta_map.get(&item.id).is_some_and(|m| m.archived) {
@@ -132,7 +132,7 @@ pub fn library_mcp_servers(
             _ => warn!(server = %name, "skipping MCP library item with invalid JSON"),
         }
     }
-    servers.into_iter().collect()
+    servers
 }
 
 /// Builds a default `LibraryItemMeta` from `item`'s YAML frontmatter and evaluates live eligibility.
@@ -1169,10 +1169,10 @@ mod tests {
         meta.insert(archived.id, archived_meta);
 
         let servers = library_mcp_servers(&[linear, skill, github, archived, broken, blank], &meta);
-        let names: Vec<&str> = servers.iter().map(|(n, _)| n.as_str()).collect();
+        let names: Vec<&str> = servers.keys().map(String::as_str).collect();
         assert_eq!(names, ["github", "linear"]);
-        assert_eq!(servers[0].1["args"][0], "github-mcp");
-        assert_eq!(servers[1].1["url"], "https://mcp.linear.app");
+        assert_eq!(servers["github"]["args"][0], "github-mcp");
+        assert_eq!(servers["linear"]["url"], "https://mcp.linear.app");
     }
 
     #[test]

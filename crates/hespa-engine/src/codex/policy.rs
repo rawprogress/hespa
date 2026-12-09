@@ -263,7 +263,7 @@ fn library_server(name: &str, entry: &Value) -> Result<CodexMcpServer, String> {
 }
 
 /// Collects Hespa's loopback MCP server (from `mcp_config_path`) and the bot's library
-/// MCP servers (`library_mcp_servers`) for one Codex process.
+/// MCP servers (`extra_mcp_servers`) for one Codex process.
 pub fn codex_mcp_plan(config: &LaunchConfig) -> CodexMcpPlan {
     let mut plan = CodexMcpPlan::default();
     if let Some(mcp) = read_hespa_mcp_config(config.mcp_config_path.as_deref()) {
@@ -280,7 +280,7 @@ pub fn codex_mcp_plan(config: &LaunchConfig) -> CodexMcpPlan {
             },
         });
     }
-    for (name, entry) in &config.library_mcp_servers {
+    for (name, entry) in &config.extra_mcp_servers {
         match library_server(name.trim(), entry) {
             Ok(server) => plan.servers.push(server),
             Err(notice) => plan.skipped.push(notice),
@@ -449,7 +449,7 @@ mod tests {
             sandbox_network_none: false,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: library,
+            extra_mcp_servers: library.into_iter().collect(),
         }
     }
 

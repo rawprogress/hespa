@@ -776,7 +776,7 @@ mod tests {
             sandbox_network_none: false,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         }
     }
 

@@ -364,7 +364,7 @@ impl SessionManager {
             sandbox_network_none: bot_sandbox.network_none,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         };
 
         let (handle, mut rx) = self.engine_factory.spawn(config).await?;

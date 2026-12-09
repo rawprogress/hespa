@@ -328,7 +328,7 @@ fi
             sandbox_network_none: false,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         };
         let res = router.spawn(claude_cfg).await;
         assert!(matches!(
@@ -353,7 +353,7 @@ fi
             sandbox_network_none: false,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         };
         let (codex_handle, _rx) = router.spawn(codex_cfg).await.unwrap();
         assert!(!codex_handle.capabilities().supports_interactive_permissions);
@@ -375,7 +375,7 @@ fi
             sandbox_network_none: false,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         };
         let (gemini_handle, _rx) = router.spawn(gemini_cfg).await.unwrap();
         assert!(
@@ -401,7 +401,7 @@ fi
             sandbox_network_none: false,
             session_name: None,
             state_dir: None,
-            library_mcp_servers: Vec::new(),
+            extra_mcp_servers: Default::default(),
         };
         let (agy_handle, _rx) = router.spawn(agy_cfg).await.unwrap();
         assert!(agy_handle.capabilities().supports_streaming);

@@ -2132,12 +2132,12 @@ impl SessionManager {
 
     /// The bot's assigned library MCP servers handed to engines at spawn. A store error
     /// only drops the library servers (logged); the engine still starts.
-    fn bot_library_mcp_servers(&self, bot_id: Uuid) -> Vec<(String, Value)> {
+    fn bot_library_mcp_servers(&self, bot_id: Uuid) -> std::collections::BTreeMap<String, Value> {
         let items = match self.store.list_bot_library_items(bot_id) {
             Ok(items) => items,
             Err(err) => {
                 warn!(%bot_id, error = %err, "failed reading library MCP servers for engine spawn");
-                return Vec::new();
+                return Default::default();
             }
         };
         let meta_map = self.store.list_library_item_meta_rows().unwrap_or_default();
@@ -3545,7 +3545,7 @@ impl SessionManager {
             sandbox_network_none: bot_sandbox.network_none,
             session_name: Some(session.title.trim().to_owned()).filter(|t| !t.is_empty()),
             state_dir: Some(self.store.runtime_dir()),
-            library_mcp_servers: self.bot_library_mcp_servers(bot.id),
+            extra_mcp_servers: self.bot_library_mcp_servers(bot.id),
         };
 
         let tool_hooks = self.engine_tool_hooks(bot.engine, bot.id, session_id);
