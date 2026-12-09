@@ -7,7 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Added
 - **Codex app-server transport**: Codex sessions run one warm `codex app-server` process (stdio JSON-RPC, verified against codex-cli 0.160.0) per session instead of one `codex exec` per turn. Codex's own prompts, tools and skills are untouched.
-  - Steer-mode messages sent during a running turn go into that turn (`turn/steer`); if the turn ended in the meantime, they start a new one. The TUI and Web PWA now say "Steered active turn" for Codex too.
+  - Steer-mode messages sent during a running turn go into that turn (`turn/steer`); if the turn ended in the meantime, they start a new one.
   - Interrupts use `turn/interrupt`.
   - Command, file-change and additional-permission approvals become permission cards with allow once, allow for this session (`acceptForSession`) and deny, with the command or diff as description. `item/tool/requestUserInput` becomes a question card. Prompts Codex resolves by itself (`serverRequest/resolved`) are withdrawn. MCP elicitations are declined with a notice.
   - Threads resume after a daemon restart (`thread/resume`; a missing thread starts a new one with a notice) and forked sessions start from the parent's thread (`thread/fork`).
@@ -19,10 +19,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - The bot's library MCP servers are passed to Codex next to Hespa's loopback MCP server: per thread over the app-server protocol, as `-c mcp_servers.*` overrides for `exec`. Tokens and headers travel in environment variables, never in argv, and `~/.codex/config.toml` is never written.
 - `codex exec fork` is used for forked sessions on the `exec` transport.
 - Permission cards show the "Always allow" choice for engine `session` grants too (`hespa_proto::prompts::SESSION_SUGGESTION_TYPE`).
+- `hespa send --steer` steers the message into the running turn when the engine supports it and prints whether it was steered or queued.
+- Wire protocol: `user_message` events carry `steered: true` when the daemon handed the message to the running turn (omitted otherwise; additive).
+- The daemon removes stale `<data_dir>/run/mcp-*.json` files that belong to no live engine process at startup and logs how many it removed.
 
 ### Changed
 - Native engine session ids (Codex threads, Gemini and Antigravity sessions) are stored per session in the daemon's `<data_dir>/run/` directory, independent of whether an MCP config file was written for the session, so resume works without one.
-- The daemon decides whether a steer message reaches a running turn from the engine process itself (`EngineHandle::supports_mid_turn_steer`) instead of the engine kind.
+- The daemon decides whether a steer message reaches a running turn from the engine process itself (`EngineHandle::supports_mid_turn_steer`) instead of the engine kind. TUI and Web PWA show "Steered active turn" or "Queued for next turn" from the daemon's recorded outcome instead of guessing from the engine kind (so a Codex session on the `exec` fallback says "Queued for next turn"); the "Queued (engine runs per turn)" toast is gone.
 
 ### Fixed
 - TUI: `Shift+Enter` inserts a newline instead of sending on terminals that support the kitty keyboard protocol (Ghostty, kitty, WezTerm, iTerm2, Alacritty, foot): the TUI now enables modifier reporting for Enter. `Option/Alt+Enter` and a trailing `\` before `Enter` also insert a newline, alongside `Ctrl+J`, so every terminal has a working chord.
