@@ -2356,6 +2356,30 @@ pub fn write_session_mcp_config(
     Ok(path)
 }
 
+/// Deletes the session MCP config files (`mcp-*.json`) in `runtime_dir` that are not in
+/// `live`. Only regular files are touched; errors are ignored. Returns how many were
+/// removed.
+pub fn remove_stale_session_mcp_configs(
+    runtime_dir: &std::path::Path,
+    live: &std::collections::HashSet<std::path::PathBuf>,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(runtime_dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("mcp-")
+                && name.ends_with(".json")
+                && entry.file_type().is_ok_and(|t| t.is_file())
+                && !live.contains(&entry.path())
+        })
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4673,6 +4697,59 @@ mod tests {
             .await
             .unwrap();
         assert!(evo.contains("cross-bot access is disabled"), "{evo}");
+    }
+
+    #[test]
+    fn stale_session_mcp_configs_are_removed_except_live_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let run = tmp.path().join("run");
+        let write = |sid: Uuid| {
+            write_session_mcp_config(&run, sid, Uuid::new_v4(), "http://127.0.0.1:1/mcp", "t")
+                .unwrap()
+        };
+        let live = write(Uuid::new_v4());
+        let stale_a = write(Uuid::new_v4());
+        let stale_b = write(Uuid::new_v4());
+        let sidecar = run.join(format!("native-session-{}.txt", Uuid::new_v4()));
+        std::fs::write(&sidecar, "thread").unwrap();
+        std::fs::create_dir(run.join("mcp-dir.json")).unwrap();
+
+        let removed =
+            remove_stale_session_mcp_configs(&run, &std::iter::once(live.clone()).collect());
+        assert_eq!(removed, 2);
+        assert!(live.is_file());
+        assert!(!stale_a.exists() && !stale_b.exists());
+        // Native session ids and anything that is not a session MCP config stay.
+        assert!(sidecar.is_file());
+        assert!(run.join("mcp-dir.json").is_dir());
+        // A missing directory is not an error.
+        assert_eq!(
+            remove_stale_session_mcp_configs(&tmp.path().join("missing"), &Default::default()),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_startup_sweeps_stale_session_mcp_configs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let leftover = write_session_mcp_config(
+            &store.runtime_dir(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "http://127.0.0.1:1/mcp",
+            "old-token",
+        )
+        .unwrap();
+        let mgr = SessionManager::new_awaiting_startup(
+            Arc::clone(&store),
+            Arc::new(ReplayEngineFactory::builtin_fixture()),
+            None,
+            "test-host".to_owned(),
+        );
+        assert!(leftover.is_file());
+        mgr.complete_startup();
+        assert!(!leftover.exists());
     }
 
     #[cfg(unix)]

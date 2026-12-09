@@ -215,6 +215,8 @@ struct WarmProcess {
     /// Restart at the next idle point (before the next turn) to apply changed settings
     /// that cannot be switched on a running process, such as tool hook registration.
     restart_when_idle: bool,
+    /// The process's `<runtime_dir>/mcp-*.json`, kept by the stale-file sweep.
+    mcp_config_path: Option<PathBuf>,
 }
 
 /// Tool hook registration of a warm engine process, compared after hook changes.
@@ -522,8 +524,30 @@ impl SessionManager {
     /// item that was queued meanwhile. Idempotent.
     pub fn complete_startup(&self) {
         if !self.startup_complete.swap(true, Ordering::SeqCst) {
+            self.remove_stale_mcp_configs();
             self.drain_pending_inboxes();
         }
+    }
+
+    /// Removes `<runtime_dir>/mcp-*.json` files that belong to no live engine process
+    /// (left behind by a crash or an earlier daemon run; their tokens are void). Best
+    /// effort: returns the number of files removed.
+    pub fn remove_stale_mcp_configs(&self) -> usize {
+        let Ok(warm) = self.warm.try_lock() else {
+            debug!("engine processes busy; skipping the stale MCP config sweep");
+            return 0;
+        };
+        let live: HashSet<PathBuf> = warm
+            .values()
+            .filter_map(|proc| proc.mcp_config_path.clone())
+            .collect();
+        drop(warm);
+        let removed =
+            crate::mcp::remove_stale_session_mcp_configs(&self.store.runtime_dir(), &live);
+        if removed > 0 {
+            info!(removed, "removed stale session MCP config files");
+        }
+        removed
     }
 
     /// Triggers inbox pumping for every session with persisted `'pending'` inbox entries.
@@ -3520,6 +3544,7 @@ impl SessionManager {
                     steered_inbox_ids: Vec::new(),
                     tool_hooks: tool_hooks_registration,
                     restart_when_idle: false,
+                    mcp_config_path: mcp_config_path.clone(),
                 },
             );
         }
@@ -6292,6 +6317,7 @@ mod tests {
                 steered_inbox_ids: Vec::new(),
                 tool_hooks: None,
                 restart_when_idle: false,
+                mcp_config_path: None,
             },
         );
 
