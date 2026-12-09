@@ -230,6 +230,22 @@ fn slash_command_parser_covers_v03_commands_and_passes_through_unknown() {
     assert_eq!(parse_slash_command("/merge"), Some(SlashCommand::Merge));
     assert_eq!(parse_slash_command("/discard"), Some(SlashCommand::Discard));
     assert_eq!(parse_slash_command("/menu"), Some(SlashCommand::Menu));
+    assert_eq!(
+        parse_slash_command("/steer"),
+        Some(SlashCommand::Steer(String::new()))
+    );
+    assert_eq!(
+        parse_slash_command("/steer focus on tests"),
+        Some(SlashCommand::Steer("focus on tests".to_owned()))
+    );
+    assert_eq!(
+        parse_slash_command("/queue"),
+        Some(SlashCommand::Queue(String::new()))
+    );
+    assert_eq!(
+        parse_slash_command("/queue run benchmarks"),
+        Some(SlashCommand::Queue("run benchmarks".to_owned()))
+    );
     assert_eq!(parse_slash_command("/clear"), Some(SlashCommand::Clear));
     assert_eq!(parse_slash_command("/help"), Some(SlashCommand::Help));
 
