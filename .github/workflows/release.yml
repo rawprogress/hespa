@@ -22,6 +22,9 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+          # Native GitHub-hosted arm64 runner (no cross toolchain needed).
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
           - os: macos-latest
             target: aarch64-apple-darwin
           - os: macos-15-intel
@@ -66,7 +69,14 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
 
+    env:
+      # Must match `RELEASE_PUBLIC_KEY` in crates/hespa-daemon/src/update/mod.rs and install.sh.
+      HESPA_MINISIGN_PUBKEY: RWQwCpJHimub+6+v4itpBB3IhqM0OH4oW2AAQaabpqbuLAv0O2dnM01a
+
     steps:
+      - name: Checkout repository (CHANGELOG.md for release notes)
+        uses: actions/checkout@v7
+
       - name: Download all release archives
         uses: actions/download-artifact@v8
         with:
@@ -77,13 +87,54 @@ jobs:
         working-directory: dist
         run: sha256sum *.tar.gz > SHA256SUMS.txt
 
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      # Auto-update refuses unsigned releases, so never publish one.
+      - name: Sign SHA256SUMS.txt
+        working-directory: dist
+        env:
+          HESPA_MINISIGN_KEY: ${{ secrets.HESPA_MINISIGN_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HESPA_MINISIGN_KEY:-}" ]; then
+            echo "::error::Secret HESPA_MINISIGN_KEY is not set; refusing to publish an unsigned release (self-update would reject it)."
+            exit 1
+          fi
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$HESPA_MINISIGN_KEY" > "$key_file"
+          minisign -S -s "$key_file" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig \
+            -t "hespa ${GITHUB_REF_NAME} SHA256SUMS.txt" < /dev/null
+          # Fail if the secret does not match the public key embedded in the binary.
+          minisign -V -P "$HESPA_MINISIGN_PUBKEY" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
+
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          awk -v hdr="## [${version}]" '
+            index($0, "## [") == 1 { if (found) exit; if (index($0, hdr) == 1) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if grep -q '[^[:space:]]' release-notes.md; then
+            echo "from_changelog=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "from_changelog=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.from_changelog == 'true' && 'release-notes.md' || '' }}
+          generate_release_notes: ${{ steps.notes.outputs.from_changelog != 'true' }}
           files: |
             dist/*.tar.gz
             dist/SHA256SUMS.txt
+            dist/SHA256SUMS.txt.minisig
 
   publish-image:
     name: Build & Push OCI Image to GHCR (Podman)

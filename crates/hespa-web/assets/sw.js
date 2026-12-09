@@ -1,4 +1,7 @@
-const CACHE_NAME = "hespa-pwa-shell-v1";
+// Network-first shell cache. The daemon embeds these assets in its binary, so after a
+// self-update the network copy is always authoritative; the cache is only an offline
+// fallback. Bump the suffix whenever the caching strategy changes.
+const CACHE_NAME = "hespa-pwa-shell-v2";
 const SHELL_URLS = ["/", "/app.css", "/app.js", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
@@ -45,8 +48,12 @@ self.addEventListener("fetch", (event) => {
     req.mode === "navigate" || SHELL_URLS.includes(url.pathname);
   if (!isShell) return;
 
+  // Always revalidate with the daemon (ETag / no-cache) so a freshly updated daemon can
+  // never be shadowed by a stale HTTP or service-worker cache entry.
+  const fresh = req.mode === "navigate" ? fetch(req) : fetch(req, { cache: "no-cache" });
+
   event.respondWith(
-    fetch(req)
+    fresh
       .then((resp) => {
         if (resp && resp.ok && resp.type === "basic") {
           const clone = resp.clone();

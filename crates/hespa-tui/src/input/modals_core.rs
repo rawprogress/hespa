@@ -12,6 +12,7 @@ use super::actions::{
 };
 use super::modals_evo::handle_evolution_modal_key;
 use super::modals_playbooks::handle_playbooks_modal_key;
+use super::modals_update::{handle_updates_modal_key, handle_whats_new_key};
 use super::modals_v03::handle_v03_modal_key;
 use super::modals_v04::handle_v04_modal_key;
 use crate::app::{
@@ -27,6 +28,12 @@ pub(super) async fn handle_modal_key(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) -> bool {
+    // The one-time "What's new" notice is acknowledged to the daemon when dismissed.
+    if matches!(state.modal, Modal::WhatsNew { .. }) {
+        handle_whats_new_key(key, state, client_tx).await;
+        return false;
+    }
+
     // Sub-views step back cleanly on Esc before closing the modal.
     if key.code == KeyCode::Esc {
         match &mut state.modal {
@@ -890,6 +897,9 @@ pub(super) async fn handle_modal_key(
                 }
                 state.focus = Focus::Composer;
             }
+        }
+        Modal::Updates { .. } => {
+            handle_updates_modal_key(key, state, client_tx).await;
         }
         Modal::Help => {
             if matches!(

@@ -2708,3 +2708,137 @@ fn lost_tasks_render_as_muted_warning_and_unlisted_background_agents_as_unknown(
     assert_eq!(fg, state.theme.warning);
     assert_ne!(fg, state.theme.danger);
 }
+
+#[test]
+fn renders_update_badge_states_and_version_notice() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    let latest = crate::app::display_version(
+        state
+            .update_status
+            .as_ref()
+            .and_then(|s| s.latest_version.as_deref())
+            .unwrap(),
+    );
+    let available = render_to_string(124, 40, &state);
+    assert!(available.contains(&format!("↑ {latest}")));
+    assert!(state.last_header_update_rect.get().width > 0);
+    // Demo versions match, so no mismatch notice is shown.
+    assert!(!available.contains("Daemon still runs"));
+
+    let status = state.update_status.as_mut().unwrap();
+    status.phase = hespa_proto::UpdatePhase::WaitingForIdle;
+    let updating = render_to_string(124, 40, &state);
+    assert!(updating.contains("updating…"));
+    assert!(!updating.contains(&format!("↑ {latest}")));
+
+    state.update_status.as_mut().unwrap().phase = hespa_proto::UpdatePhase::Error;
+    assert!(render_to_string(124, 40, &state).contains("update failed"));
+
+    state.update_status.as_mut().unwrap().phase = hespa_proto::UpdatePhase::UpToDate;
+    let quiet = render_to_string(124, 40, &state);
+    assert!(!quiet.contains("updating…"));
+    assert!(!quiet.contains("update failed"));
+    assert!(!quiet.contains(&format!("↑ {latest}")));
+    assert_eq!(state.last_header_update_rect.get().width, 0);
+
+    // Live daemon on an older build: one-line dismissable notice under the header.
+    state.demo_mode = false;
+    state.update_status.as_mut().unwrap().current_version = "0.0.1".to_owned();
+    let notice = render_to_string(124, 40, &state);
+    assert!(notice.contains("Daemon still runs v0.0.1 — it restarts automatically when idle"));
+    assert!(state.last_version_notice_dismiss_rect.get().width > 0);
+    assert_clean_macos_ui(&notice);
+
+    state.dismiss_version_notice();
+    let dismissed = render_to_string(124, 40, &state);
+    assert!(!dismissed.contains("Daemon still runs"));
+    assert_eq!(state.last_version_notice_rect.get().width, 0);
+}
+
+#[test]
+fn renders_updates_modal_for_self_updating_and_managed_installs() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.modal = Modal::Updates {
+        selected: 0,
+        scroll: 0,
+    };
+    let rendered = render_to_string(124, 44, &state);
+    for needle in [
+        "Updates",
+        "Installed",
+        "Latest",
+        "Update available",
+        "standalone binary · updates itself",
+        "Update now to v",
+        "Check again",
+        "Automatic updates: on",
+        "RELEASE NOTES",
+        "Highlights",
+        "Esc close",
+    ] {
+        assert!(rendered.contains(needle), "missing `{needle}`");
+    }
+    assert_eq!(state.last_update_action_hits.borrow().len(), 3);
+    assert!(state.last_floating_modal_rect.get().width > 0);
+    assert_clean_macos_ui(&rendered);
+
+    let status = state.update_status.as_mut().unwrap();
+    status.can_self_update = false;
+    status.install_method = hespa_proto::InstallMethod::Homebrew;
+    status.manual_command = Some("brew upgrade hespa".to_owned());
+    status.auto_update = false;
+    let managed = render_to_string(124, 44, &state);
+    assert!(managed.contains("This install is managed by Homebrew. Update it with:"));
+    assert!(managed.contains("brew upgrade hespa"));
+    assert!(managed.contains("Copy update command"));
+    assert!(managed.contains("Automatic updates: off"));
+    assert!(!managed.contains("Update now"));
+
+    // No status from an older daemon yet.
+    state.update_status = None;
+    let unknown = render_to_string(100, 30, &state);
+    assert!(unknown.contains("has not reported update information"));
+    assert!(unknown.contains("Check again"));
+}
+
+#[test]
+fn renders_whats_new_notice_and_help_lists_update_command() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.update_status.as_mut().unwrap().just_updated = Some(hespa_proto::AppliedUpdate {
+        from_version: "0.4.0".to_owned(),
+        to_version: "0.5.0".to_owned(),
+        release_notes: Some("## Highlights\n\n- Automatic updates".to_owned()),
+        release_url: Some("https://example.invalid/releases/v0.5.0".to_owned()),
+    });
+    state.modal = Modal::WhatsNew { scroll: 0 };
+    let rendered = render_to_string(110, 36, &state);
+    assert!(rendered.contains("What's new"));
+    assert!(rendered.contains("Hespa updated v0.4.0 → v0.5.0"));
+    assert!(rendered.contains("Automatic updates"));
+    assert!(rendered.contains("https://example.invalid/releases/v0.5.0"));
+    assert!(rendered.contains("Enter / Esc dismiss"));
+    assert_clean_macos_ui(&rendered);
+
+    state.modal = Modal::Help;
+    let help = render_to_string(110, 36, &state);
+    assert!(help.contains("/update"));
+    assert!(help.contains("Updates & what's new"));
+}
+
+#[test]
+fn updates_modal_shows_disabled_reason_without_error_styling() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    let status = state.update_status.as_mut().unwrap();
+    status.phase = hespa_proto::UpdatePhase::Disabled;
+    status.error = Some("HESPA_DISABLE_UPDATE_CHECK is set".to_owned());
+    state.modal = Modal::Updates {
+        selected: 0,
+        scroll: 0,
+    };
+    let rendered = render_to_string(124, 44, &state);
+    assert!(rendered.contains("Update checks disabled"));
+    assert!(rendered.contains("Reason"));
+    assert!(rendered.contains("HESPA_DISABLE_UPDATE_CHECK is set"));
+    assert!(!rendered.contains("update failed"));
+    assert!(state.last_update_action_hits.borrow().is_empty());
+}

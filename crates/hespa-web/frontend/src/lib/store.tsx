@@ -87,6 +87,7 @@ import {
   reduceTaskState,
   type SessionTasksState,
 } from "./tasks";
+import { type SelfUpdateState, useSelfUpdate } from "./update";
 
 export interface BuiltinSlashCommand {
   name: string;
@@ -150,6 +151,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
     desc: "Switch neutral architectural appearance theme",
   },
   { name: "/onboard", hint: "", desc: "Open first-run setup & onboarding wizard" },
+  { name: "/update", hint: "[check | now]", desc: "Show Hespa version, check for or install updates" },
 ];
 
 export type ThemeMode = "dark" | "obsidian" | "slate" | "forest" | "light" | "sand";
@@ -226,7 +228,7 @@ export interface StreamingState {
   liveThinking: string;
 }
 
-export interface HespaStore {
+export interface HespaStore extends SelfUpdateState {
   connected: boolean;
   hostName: string;
   daemonVersion: string;
@@ -982,6 +984,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     },
     [showToast]
   );
+
+  const selfUpdate = useSelfUpdate(sendFrame);
+  const { handleUpdateFrame, noteDaemonVersion } = selfUpdate;
 
   const confirmAction = useCallback((cfg: ConfirmActionState) => {
     setConfirmDialog(cfg);
@@ -1822,6 +1827,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (arg) runHistorySearch(arg, null);
           return true;
         }
+        if (cmd === "/update" || cmd === "/updates" || cmd === "/upgrade") {
+          const sub = arg.toLowerCase();
+          if (sub === "check") {
+            selfUpdate.checkForUpdate();
+          } else if (sub === "now" || sub === "apply" || sub === "install") {
+            selfUpdate.applyUpdate();
+          }
+          selfUpdate.setUpdatesOpen(true);
+          return true;
+        }
         if (cmd === "/onboard" || cmd === "/setup") {
           setOnboardingOpen(true);
           return true;
@@ -2108,6 +2123,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       refreshEvolution,
       renameSession,
       runHistorySearch,
+      selfUpdate.applyUpdate,
+      selfUpdate.checkForUpdate,
+      selfUpdate.setUpdatesOpen,
       sendFrame,
       setActiveView,
       setBotSandbox,
@@ -2184,6 +2202,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "hello_ack": {
           setHostName(String(msg.host_name || "localhost"));
           setDaemonVersion(String(msg.daemon_version || "0.4.0"));
+          noteDaemonVersion(msg.daemon_version);
           if (Array.isArray(msg.engines)) setEngines(msg.engines as EngineAvailability[]);
           if (Array.isArray(msg.active_goals)) {
             const map: Record<string, SessionGoal> = {};
@@ -3157,6 +3176,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           break;
         }
+        case "update_status": {
+          handleUpdateFrame(msg);
+          break;
+        }
         case "auto_confirm_settings": {
           const frame = msg as unknown as Extract<
             ServerFrame,
@@ -3209,6 +3232,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             protocol_version: 5,
             client_name: "hespa-web",
             client_version: "0.4.0",
+            features: ["update_status"],
           })
         );
         if (pingTimer) window.clearInterval(pingTimer);
@@ -3249,7 +3273,15 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       if (pingTimer) window.clearInterval(pingTimer);
       wsRef.current?.close();
     };
-  }, [refreshView, selectSession, sendFrame, setEvolutionOpen, showToast]);
+  }, [
+    refreshView,
+    selectSession,
+    sendFrame,
+    setEvolutionOpen,
+    showToast,
+    handleUpdateFrame,
+    noteDaemonVersion,
+  ]);
 
   // Global Cmd+K / Ctrl+K shortcut
   useEffect(() => {
@@ -3461,6 +3493,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setKanbanContract,
       openRewindModal,
       refreshView,
+      updateStatus: selfUpdate.updateStatus,
+      updatesOpen: selfUpdate.updatesOpen,
+      setUpdatesOpen: selfUpdate.setUpdatesOpen,
+      daemonUpdatedTo: selfUpdate.daemonUpdatedTo,
+      daemonDowngraded: selfUpdate.daemonDowngraded,
+      checkForUpdate: selfUpdate.checkForUpdate,
+      applyUpdate: selfUpdate.applyUpdate,
+      setAutoUpdate: selfUpdate.setAutoUpdate,
+      ackUpdateNotes: selfUpdate.ackUpdateNotes,
+      reloadForUpdate: selfUpdate.reloadForUpdate,
     }),
     [
       connected,
@@ -3614,6 +3656,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setKanbanContract,
       openRewindModal,
       refreshView,
+      selfUpdate.updateStatus,
+      selfUpdate.updatesOpen,
+      selfUpdate.setUpdatesOpen,
+      selfUpdate.daemonUpdatedTo,
+      selfUpdate.daemonDowngraded,
+      selfUpdate.checkForUpdate,
+      selfUpdate.applyUpdate,
+      selfUpdate.setAutoUpdate,
+      selfUpdate.ackUpdateNotes,
+      selfUpdate.reloadForUpdate,
     ]
   );
 

@@ -170,6 +170,60 @@ pub fn uninstall_service() -> Result<()> {
     }
 }
 
+/// Restarts the installed background service so a new binary takes effect, but
+/// only when that service runs `exe` (never a different Hespa install).
+///
+/// Returns `Ok(true)` when a launchd/systemd service was restarted, `Ok(false)` when
+/// no matching service is installed or running.
+pub fn restart_service(exe: &Path) -> Result<bool> {
+    let base = BaseDirs::new().context("could not resolve home directory")?;
+    let home = base.home_dir();
+    if cfg!(target_os = "macos") {
+        let plist_path = home
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{LAUNCHD_LABEL}.plist"));
+        let runs_exe = fs::read_to_string(&plist_path)
+            .is_ok_and(|raw| raw.contains(&xml_escape(&exe.to_string_lossy())));
+        if !runs_exe {
+            return Ok(false);
+        }
+        let Some(domain) = macos_gui_domain() else {
+            return Ok(false);
+        };
+        let status = Command::new("launchctl")
+            .args(["kickstart", "-k", &format!("{domain}/{LAUNCHD_LABEL}")])
+            .status()
+            .context("failed invoking launchctl")?;
+        Ok(status.success())
+    } else if cfg!(target_os = "linux") {
+        let unit_path = home
+            .join(".config")
+            .join("systemd")
+            .join("user")
+            .join("hespa.service");
+        let runs_exe = fs::read_to_string(&unit_path)
+            .is_ok_and(|raw| raw.contains(exe.to_string_lossy().as_ref()));
+        if !runs_exe {
+            return Ok(false);
+        }
+        let active = Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", "hespa.service"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if !active {
+            return Ok(false);
+        }
+        let status = Command::new("systemctl")
+            .args(["--user", "restart", "hespa.service"])
+            .status()
+            .context("failed invoking systemctl")?;
+        Ok(status.success())
+    } else {
+        Ok(false)
+    }
+}
+
 pub fn service_status() -> Result<()> {
     let base = BaseDirs::new().context("could not resolve home directory")?;
     let home = base.home_dir();

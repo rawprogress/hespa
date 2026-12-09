@@ -19,8 +19,8 @@ use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::{
-    ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, GoalActionKind, InboxMode, LoopActionKind,
-    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
+    ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_UPDATE_STATUS, GoalActionKind,
+    InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -30,6 +30,7 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::manager::{DaemonBroadcast, SessionManager, health_json};
+use crate::update::UpdateCommand;
 
 const CLIENT_QUEUE_CAPACITY: usize = 256;
 
@@ -522,6 +523,7 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
                             protocol_version,
                             client_name,
                             client_version,
+                            features,
                         } => {
                             if protocol_version < MIN_PROTOCOL_VERSION {
                                 let _ = out_tx
@@ -555,6 +557,17 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
                                     hooks_count,
                                 })
                                 .await;
+                            // Older clients (and peers) break on unknown pushes: only
+                            // send update status to connections that advertise it.
+                            let wants_update_status =
+                                features.iter().any(|f| f == FEATURE_UPDATE_STATUS);
+                            if wants_update_status {
+                                let _ = out_tx
+                                    .send(ServerFrame::UpdateStatus {
+                                        status: manager.update_status(),
+                                    })
+                                    .await;
+                            }
 
                             // Start broadcast forwarding only after HelloAck is queued so
                             // no live notification can ever race ahead of the handshake.
@@ -562,6 +575,7 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
                                 manager.subscribe(),
                                 out_tx.clone(),
                                 Arc::clone(&subscriptions),
+                                wants_update_status,
                             ));
                         }
                         _ => {
@@ -601,6 +615,7 @@ fn spawn_broadcast_forwarder(
     mut bcast_rx: tokio::sync::broadcast::Receiver<DaemonBroadcast>,
     out_bcast: mpsc::Sender<ServerFrame>,
     subs_bcast: Arc<RwLock<HashSet<Uuid>>>,
+    wants_update_status: bool,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
@@ -901,6 +916,16 @@ fn spawn_broadcast_forwarder(
                         .send(ServerFrame::AutoConfirmSettings { memory, evolution })
                         .await
                         .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(DaemonBroadcast::UpdateStatus(status)) => {
+                    if wants_update_status
+                        && out_bcast
+                            .send(ServerFrame::UpdateStatus { status: *status })
+                            .await
+                            .is_err()
                     {
                         break;
                     }
@@ -2220,6 +2245,13 @@ async fn dispatch_frame(
             manager.set_auto_confirm(memory, evolution);
             Ok(Some(ServerFrame::AutoConfirmSettings { memory, evolution }))
         }
+        // Self-update requests reply via an `update_status` broadcast from the updater.
+        ClientFrame::CheckForUpdate => Ok(update_reply(manager, UpdateCommand::Check).await),
+        ClientFrame::ApplyUpdate => Ok(update_reply(manager, UpdateCommand::Apply).await),
+        ClientFrame::SetAutoUpdate { enabled } => {
+            Ok(update_reply(manager, UpdateCommand::SetAuto(enabled)).await)
+        }
+        ClientFrame::AckUpdateNotes => Ok(update_reply(manager, UpdateCommand::AckNotes).await),
     };
 
     match result {
@@ -2236,6 +2268,13 @@ async fn dispatch_frame(
                 .await;
         }
     }
+}
+
+async fn update_reply(manager: &SessionManager, cmd: UpdateCommand) -> Option<ServerFrame> {
+    manager
+        .update_command(cmd)
+        .await
+        .map(|status| ServerFrame::UpdateStatus { status })
 }
 
 fn evolution_snapshot_frame(manager: &SessionManager) -> Result<ServerFrame, String> {
@@ -2456,6 +2495,7 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             client_name: "peer-test".to_owned(),
             client_version: "0.3.0".to_owned(),
+            features: Vec::new(),
         })
         .unwrap();
         ws_a.send(WsMsg::Text(hello.clone().into())).await.unwrap();
@@ -2470,13 +2510,14 @@ mod tests {
             tokio::pin!(deadline);
             loop {
                 tokio::select! {
-                    _ = &mut deadline => panic!("timed out waiting for ServerFrame"),
-                    msg = ws.next() => {
-                        if let Some(Ok(WsMsg::Text(txt))) = msg {
-                            return serde_json::from_str::<ServerFrame>(txt.as_str()).unwrap();
-                        }
-                    }
-                }
+                                    _ = &mut deadline => panic!("timed out waiting for ServerFrame"),
+                                    msg = ws.next() => {
+                                        if let Some(Ok(WsMsg::Text(txt))) = msg {
+                                            let frame = serde_json::from_str::<ServerFrame>(txt.as_str()).unwrap();
+                if !matches!(frame, ServerFrame::UpdateStatus { .. }) { return frame; }
+                                        }
+                                    }
+                                }
             }
         }
 
@@ -2578,12 +2619,16 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             client_name: "clear-test".to_owned(),
             client_version: "0.1".to_owned(),
+            features: Vec::new(),
         })
         .unwrap();
         ws.send(WsMsg::Text(hello.into())).await.unwrap();
         let hello_ack = loop {
             if let Some(Ok(WsMsg::Text(txt))) = ws.next().await {
-                break serde_json::from_str::<ServerFrame>(&txt).unwrap();
+                let frame = serde_json::from_str::<ServerFrame>(&txt).unwrap();
+                if !matches!(frame, ServerFrame::UpdateStatus { .. }) {
+                    break frame;
+                }
             }
         };
         assert!(matches!(hello_ack, ServerFrame::HelloAck { .. }));
@@ -2596,7 +2641,10 @@ mod tests {
         ws.send(WsMsg::Text(sub.into())).await.unwrap();
         let replay = loop {
             if let Some(Ok(WsMsg::Text(txt))) = ws.next().await {
-                break serde_json::from_str::<ServerFrame>(&txt).unwrap();
+                let frame = serde_json::from_str::<ServerFrame>(&txt).unwrap();
+                if !matches!(frame, ServerFrame::UpdateStatus { .. }) {
+                    break frame;
+                }
             }
         };
         assert!(matches!(replay, ServerFrame::Replay { session_id, .. } if session_id == main.id));
@@ -2622,7 +2670,10 @@ mod tests {
         for _ in 0..2 {
             let frame = loop {
                 if let Some(Ok(WsMsg::Text(txt))) = ws.next().await {
-                    break serde_json::from_str::<ServerFrame>(&txt).unwrap();
+                    let frame = serde_json::from_str::<ServerFrame>(&txt).unwrap();
+                    if !matches!(frame, ServerFrame::UpdateStatus { .. }) {
+                        break frame;
+                    }
                 }
             };
             frames.push(frame);
@@ -2689,6 +2740,7 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             client_name: "live-sidebar-test".to_owned(),
             client_version: "0.4.0".to_owned(),
+            features: Vec::new(),
         })
         .unwrap();
         ws.send(WsMsg::Text(hello.into())).await.unwrap();
@@ -2702,13 +2754,14 @@ mod tests {
             tokio::pin!(deadline);
             loop {
                 tokio::select! {
-                    _ = &mut deadline => panic!("timed out waiting for ServerFrame"),
-                    msg = ws.next() => {
-                        if let Some(Ok(WsMsg::Text(txt))) = msg {
-                            return serde_json::from_str::<ServerFrame>(txt.as_str()).unwrap();
-                        }
-                    }
-                }
+                                    _ = &mut deadline => panic!("timed out waiting for ServerFrame"),
+                                    msg = ws.next() => {
+                                        if let Some(Ok(WsMsg::Text(txt))) = msg {
+                                            let frame = serde_json::from_str::<ServerFrame>(txt.as_str()).unwrap();
+                if !matches!(frame, ServerFrame::UpdateStatus { .. }) { return frame; }
+                                        }
+                                    }
+                                }
             }
         }
 
@@ -3114,6 +3167,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 client_name: "routines-test".to_owned(),
                 client_version: "0.1".to_owned(),
+                features: Vec::new(),
             },
         )
         .await;
@@ -3297,6 +3351,7 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
             client_name: "snapshot-test".to_owned(),
             client_version: "0.1".to_owned(),
+            features: Vec::new(),
         }))
         .await
         .unwrap();

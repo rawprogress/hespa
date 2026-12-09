@@ -11,6 +11,11 @@ import { OnboardingWizard } from "@/components/OnboardingWizard";
 import { SidebarContent } from "@/components/Sidebar";
 import { Timeline } from "@/components/Timeline";
 import { Topbar } from "@/components/Topbar";
+import {
+  UpdateReloadNotice,
+  UpdatesDialog,
+  WhatsNewDialog,
+} from "@/components/UpdateUI";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { HooksView, JobsView } from "@/components/views/AutomationViews";
@@ -59,39 +64,42 @@ function WorkspaceShell() {
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <Topbar />
 
-        {/* Toast Banner */}
-        {toast && (
-          <div
-            role="status"
-            aria-live="polite"
-            className={cn(
-              "fixed right-4 top-14 z-50 flex max-w-[min(420px,calc(100vw-32px))] items-center gap-2.5 rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg",
-              toast.ok ? "border-emerald-500/40" : "border-destructive/50"
-            )}
-          >
-            <span className="flex-1">{toast.text}</span>
-            {toast.actionLabel && toast.onAction && (
-              <Button
-                variant="default"
-                size="xs"
-                onClick={() => {
-                  toast.onAction?.();
-                  dismissToast();
-                }}
-              >
-                {toast.actionLabel}
-              </Button>
-            )}
-            <button
-              type="button"
-              onClick={dismissToast}
-              aria-label="Dismiss"
-              className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+        {/* Toast Stack: persistent reload notice + transient toast */}
+        <div className="pointer-events-none fixed right-4 top-14 z-50 flex w-max max-w-[min(420px,calc(100vw-32px))] flex-col items-end gap-2 [&>*]:pointer-events-auto">
+          <UpdateReloadNotice />
+          {toast && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={cn(
+                "flex max-w-full items-center gap-2.5 rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg",
+                toast.ok ? "border-emerald-500/40" : "border-destructive/50"
+              )}
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
+              <span className="flex-1">{toast.text}</span>
+              {toast.actionLabel && toast.onAction && (
+                <Button
+                  variant="default"
+                  size="xs"
+                  onClick={() => {
+                    toast.onAction?.();
+                    dismissToast();
+                  }}
+                >
+                  {toast.actionLabel}
+                </Button>
+              )}
+              <button
+                type="button"
+                onClick={dismissToast}
+                aria-label="Dismiss"
+                className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* Active Workspace View */}
         {activeView === "chat" && (
@@ -121,6 +129,8 @@ function WorkspaceShell() {
       <EvolutionModal />
       <OnboardingWizard />
       <WorkspaceModals />
+      <UpdatesDialog />
+      <WhatsNewDialog />
     </div>
   );
 }

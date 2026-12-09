@@ -4216,3 +4216,213 @@ async fn tasks_menu_entry_requires_a_session() {
         Some("Select a session first")
     );
 }
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn update_slash_command_menu_entry_and_modal_actions_send_frames() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    assert_eq!(
+        crate::app::fuzzy_filter_commands("updates")
+            .first()
+            .map(|c| c.action),
+        Some(crate::app::CommandAction::OpenUpdates)
+    );
+
+    state.composer_set("/update");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(
+        state.modal,
+        Modal::Updates {
+            selected: 0,
+            scroll: 0
+        }
+    );
+    draw_frame(124, 44, &state);
+
+    // Enter on the first row ("Update now") sends ApplyUpdate.
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ApplyUpdate)));
+
+    // Shortcuts: `a` toggles automatic updates, `c` checks again.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SetAutoUpdate { enabled: false })
+    ));
+    assert!(state.update_status.as_ref().is_some_and(|s| !s.auto_update));
+    handle_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::CheckForUpdate)));
+
+    // Mouse: clicking the "Check again" row runs it.
+    draw_frame(124, 44, &state);
+    let check_rect = state
+        .last_update_action_hits
+        .borrow()
+        .iter()
+        .find(|(_, a)| *a == crate::app::UpdateAction::CheckAgain)
+        .map(|(r, _)| *r)
+        .unwrap();
+    handle_mouse(
+        left_click(check_rect.x + 4, check_rect.y),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::CheckForUpdate)));
+    assert!(matches!(state.modal, Modal::Updates { selected: 1, .. }));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+
+    // Clicking the header badge reopens the dialog.
+    draw_frame(124, 44, &state);
+    let badge = state.last_header_update_rect.get();
+    assert!(badge.width > 0);
+    handle_mouse(left_click(badge.x + 1, badge.y), &mut state, Some(&tx)).await;
+    assert!(matches!(state.modal, Modal::Updates { .. }));
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn whats_new_dismiss_acks_and_version_notice_click_dismisses() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    let mut status = state.update_status.clone().unwrap();
+    status.current_version = "0.0.1".to_owned();
+    status.just_updated = Some(hespa_proto::AppliedUpdate {
+        from_version: "0.0.0".to_owned(),
+        to_version: "0.0.1".to_owned(),
+        release_notes: Some("- Notes".to_owned()),
+        release_url: None,
+    });
+    state.apply_server_frame(ServerFrame::UpdateStatus { status });
+    assert_eq!(state.modal, Modal::WhatsNew { scroll: 0 });
+
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::AckUpdateNotes)));
+
+    // Outside-click dismissal also acks.
+    state.whats_new_seen = None;
+    let mut again = state.update_status.clone().unwrap();
+    again.just_updated = Some(hespa_proto::AppliedUpdate {
+        from_version: "0.0.0".to_owned(),
+        to_version: "0.0.1".to_owned(),
+        release_notes: None,
+        release_url: None,
+    });
+    state.apply_update_status(again);
+    assert_eq!(state.modal, Modal::WhatsNew { scroll: 0 });
+    draw_frame(120, 40, &state);
+    handle_mouse(left_click(0, 0), &mut state, Some(&tx)).await;
+    assert_eq!(state.modal, Modal::None);
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::AckUpdateNotes)));
+
+    // The daemon runs an older build: the notice strip shows and `×` hides it.
+    draw_frame(120, 40, &state);
+    let dismiss = state.last_version_notice_dismiss_rect.get();
+    assert!(dismiss.width > 0);
+    handle_mouse(left_click(dismiss.x + 1, dismiss.y), &mut state, Some(&tx)).await;
+    assert!(state.visible_version_notice().is_none());
+    assert!(state.version_mismatch().is_some());
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn opening_updates_modal_checks_once_when_never_checked() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    let open = |state: &mut AppState| {
+        state.modal = Modal::None;
+        state.composer_set("/update");
+        state.slash_popup_dismissed = true;
+    };
+
+    // Never checked yet: opening the dialog sends exactly one CheckForUpdate.
+    state.update_status.as_mut().unwrap().last_checked_at = None;
+    open(&mut state);
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Updates { .. }));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::CheckForUpdate)));
+    assert!(rx.try_recv().is_err());
+
+    // Already checked, disabled, or a check in flight: no automatic check.
+    for (checked, phase) in [
+        (true, hespa_proto::UpdatePhase::Available),
+        (false, hespa_proto::UpdatePhase::Disabled),
+        (false, hespa_proto::UpdatePhase::Checking),
+    ] {
+        let status = state.update_status.as_mut().unwrap();
+        status.last_checked_at = checked.then(chrono::Utc::now);
+        status.phase = phase;
+        open(&mut state);
+        handle_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+        assert!(matches!(state.modal, Modal::Updates { .. }));
+        assert!(rx.try_recv().is_err(), "{phase:?} must not auto-check");
+    }
+
+    // `/update check` sends a single check even when never checked.
+    let status = state.update_status.as_mut().unwrap();
+    status.last_checked_at = None;
+    status.phase = hespa_proto::UpdatePhase::Idle;
+    state.modal = Modal::None;
+    state.composer_set("/update check");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::CheckForUpdate)));
+    assert!(rx.try_recv().is_err());
+}

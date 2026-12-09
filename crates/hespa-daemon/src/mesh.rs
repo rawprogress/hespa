@@ -166,6 +166,7 @@ async fn connect_and_hello(ws_url: &str, auth_token: Option<&str>) -> Result<WsS
             protocol_version: PROTOCOL_VERSION,
             client_name: "hespa-mesh".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            features: Vec::new(),
         },
     )
     .await?;

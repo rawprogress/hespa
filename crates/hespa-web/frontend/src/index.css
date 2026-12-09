@@ -323,6 +323,29 @@
   color: var(--muted-foreground);
 }
 
+/* Compact variant for release notes inside dialogs */
+.hespa-md.hespa-md-compact {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.hespa-md.hespa-md-compact h1,
+.hespa-md.hespa-md-compact h2,
+.hespa-md.hespa-md-compact h3,
+.hespa-md.hespa-md-compact h4 {
+  margin: 14px 0 6px;
+  font-size: 13px;
+}
+
+.hespa-md.hespa-md-compact > *:first-child {
+  margin-top: 0;
+}
+
+.hespa-md.hespa-md-compact ul,
+.hespa-md.hespa-md-compact ol {
+  margin-bottom: 8px;
+}
+
 .hespa-md ul,
 .hespa-md ol {
   margin: 0 0 10px;

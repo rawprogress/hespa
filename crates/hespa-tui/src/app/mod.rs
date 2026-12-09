@@ -10,6 +10,7 @@ pub mod modals;
 pub mod tasks;
 #[cfg(test)]
 mod tests;
+pub mod update;
 pub mod v5_parsers;
 
 use std::cell::{Cell, RefCell};
@@ -29,7 +30,7 @@ use hespa_proto::{
     PostfachItem, ProposalStatus, QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort,
     RecalledFact, RemoteHostState, Room, RoomMessage, SandboxMode, SearchHit, Session,
     SessionEvent, SessionGoal, SessionLoop, SlashCommandInfo, UpdateBotSpec, UpdateJobSpec,
-    UserCoreProposal, WorktreeDiffFile,
+    UpdateStatus, UserCoreProposal, WorktreeDiffFile,
 };
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -67,6 +68,11 @@ pub use tasks::{
     FinishedTask, RunningTask, SessionTasks, TASK_TYPE_AGENT, TASK_TYPE_BASH, TaskOutcome,
     TaskOverview, format_task_duration, is_agent_tool, running_indicator_text, task_outcome,
     task_type_label,
+};
+pub use update::{
+    TUI_VERSION, UpdateAction, UpdateBadge, VersionMismatch, compare_versions, display_version,
+    install_method_label, manual_update_hint, next_minor_version, phase_is_updating,
+    update_phase_label,
 };
 pub use v5_parsers::{
     ParsedGoalCommand, ParsedHandoffCommand, ParsedLoopCommand, ParsedSaveCommand,
@@ -266,6 +272,15 @@ pub struct AppState {
     pub auto_confirm_memory: bool,
     pub auto_confirm_evolution: bool,
 
+    // Self-update: daemon `UpdateStatus`, one-time "What's new" notice, version-mismatch notice
+    pub update_status: Option<UpdateStatus>,
+    /// `just_updated` notes received but not yet shown (waiting for a free screen).
+    pub whats_new_pending: bool,
+    /// `to_version` whose "What's new" notice was already shown in this TUI process.
+    pub whats_new_seen: Option<String>,
+    /// `VersionMismatch::key()` of the mismatch notice the user dismissed.
+    pub dismissed_version_notice: Option<String>,
+
     pub composer: String,
     pub composer_cursor: usize,
     pub composer_scroll: usize,
@@ -296,6 +311,15 @@ pub struct AppState {
     pub last_header_palette_rect: Cell<Rect>,
     /// Clickable active-bot switcher pill in the narrow `<88` header.
     pub last_header_bot_pill_rect: Cell<Rect>,
+    /// Clickable update badge (`↑ v0.5.0`, `updating…`) in the header.
+    pub last_header_update_rect: Cell<Rect>,
+    /// One-line TUI ↔ daemon version-mismatch notice strip and its `×` dismiss button.
+    pub last_version_notice_rect: Cell<Rect>,
+    pub last_version_notice_dismiss_rect: Cell<Rect>,
+    /// Clickable action rows inside `Modal::Updates`.
+    pub last_update_action_hits: RefCell<Vec<(Rect, UpdateAction)>>,
+    /// Maximum release-notes scroll offset in `Modal::Updates` / `Modal::WhatsNew`.
+    pub last_update_notes_max_scroll: Cell<u16>,
     pub last_nav_pills: RefCell<Vec<NavPillHit>>,
     pub last_sidebar_area: Cell<Rect>,
     pub last_sidebar_agents_area: Cell<Rect>,
@@ -436,6 +460,10 @@ impl AppState {
             evolution_summary: EvolutionSummary::default(),
             auto_confirm_memory: true,
             auto_confirm_evolution: true,
+            update_status: None,
+            whats_new_pending: false,
+            whats_new_seen: None,
+            dismissed_version_notice: None,
             composer: String::new(),
             composer_cursor: 0,
             composer_scroll: 0,
@@ -460,6 +488,11 @@ impl AppState {
             last_header_area: Cell::new(Rect::default()),
             last_header_palette_rect: Cell::new(Rect::default()),
             last_header_bot_pill_rect: Cell::new(Rect::default()),
+            last_header_update_rect: Cell::new(Rect::default()),
+            last_version_notice_rect: Cell::new(Rect::default()),
+            last_version_notice_dismiss_rect: Cell::new(Rect::default()),
+            last_update_action_hits: RefCell::new(Vec::new()),
+            last_update_notes_max_scroll: Cell::new(0),
             last_nav_pills: RefCell::new(Vec::new()),
             last_sidebar_area: Cell::new(Rect::default()),
             last_sidebar_agents_area: Cell::new(Rect::default()),
@@ -554,6 +587,7 @@ impl AppState {
             self.motion.skip_intro();
         }
         self.motion.advance(dt_ms);
+        self.maybe_open_whats_new();
     }
 
     /// Returns `true` when 60 FPS rendering should be used (active intro, transitions,

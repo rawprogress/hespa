@@ -1509,3 +1509,76 @@ fn routine_actions_delivery_update_and_runs_roundtrip() {
         "reply_kanban_task",
     );
 }
+
+#[test]
+fn self_update_frames_round_trip_with_snake_case_tags() {
+    assert_client_frame(&ClientFrame::CheckForUpdate, "check_for_update");
+    assert_client_frame(&ClientFrame::ApplyUpdate, "apply_update");
+    assert_client_frame(
+        &ClientFrame::SetAutoUpdate { enabled: false },
+        "set_auto_update",
+    );
+    assert_client_frame(&ClientFrame::AckUpdateNotes, "ack_update_notes");
+
+    let status = UpdateStatus {
+        current_version: "0.4.0".to_owned(),
+        latest_version: Some("0.5.0".to_owned()),
+        phase: UpdatePhase::WaitingForIdle,
+        install_method: InstallMethod::ReadOnly,
+        auto_update: true,
+        can_self_update: false,
+        manual_command: Some("brew upgrade hespa".to_owned()),
+        release_notes: Some("## Added\n- things".to_owned()),
+        release_url: Some("https://example.invalid/releases/v0.5.0".to_owned()),
+        last_checked_at: Some(Utc::now()),
+        error: None,
+        just_updated: Some(AppliedUpdate {
+            from_version: "0.3.0".to_owned(),
+            to_version: "0.4.0".to_owned(),
+            release_notes: None,
+            release_url: None,
+        }),
+    };
+    assert_server_frame(
+        &ServerFrame::UpdateStatus {
+            status: status.clone(),
+        },
+        "update_status",
+    );
+    let json = serde_json::to_value(&status).unwrap();
+    assert_eq!(json["phase"], "waiting_for_idle");
+    assert_eq!(json["install_method"], "read_only");
+
+    // Old/minimal payloads decode with defaults.
+    let minimal: ServerFrame =
+        serde_json::from_str(r#"{"type":"update_status","status":{"current_version":"1.0.0"}}"#)
+            .unwrap();
+    let ServerFrame::UpdateStatus { status } = minimal else {
+        panic!("expected update_status");
+    };
+    assert_eq!(status.phase, UpdatePhase::Idle);
+    assert!(status.just_updated.is_none());
+}
+
+#[test]
+fn hello_features_are_optional_and_omitted_when_empty() {
+    let legacy: ClientFrame = serde_json::from_str(
+        r#"{"type":"hello","protocol_version":5,"client_name":"old","client_version":"0.4.0"}"#,
+    )
+    .unwrap();
+    let ClientFrame::Hello { features, .. } = &legacy else {
+        panic!("expected hello");
+    };
+    assert!(features.is_empty());
+    assert!(!serde_json::to_string(&legacy).unwrap().contains("features"));
+
+    let modern = ClientFrame::Hello {
+        protocol_version: PROTOCOL_VERSION,
+        client_name: "hespa-tui".to_owned(),
+        client_version: "0.4.0".to_owned(),
+        features: vec![FEATURE_UPDATE_STATUS.to_owned()],
+    };
+    let json = serde_json::to_value(&modern).unwrap();
+    assert_eq!(json["features"][0], "update_status");
+    assert_client_frame(&modern, "hello");
+}

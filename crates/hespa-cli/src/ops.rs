@@ -1058,7 +1058,11 @@ fn unix_timestamp_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn snapshot_to_dir(data_dir: &Path, config_path: &Path, dest_dir: &Path) -> Result<usize> {
+pub(crate) fn snapshot_to_dir(
+    data_dir: &Path,
+    config_path: &Path,
+    dest_dir: &Path,
+) -> Result<usize> {
     fs::create_dir_all(dest_dir)?;
     let mut files_copied = 0usize;
 

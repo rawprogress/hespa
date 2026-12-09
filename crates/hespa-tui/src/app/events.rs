@@ -996,6 +996,9 @@ impl AppState {
                 self.auto_confirm_memory = memory;
                 self.auto_confirm_evolution = evolution;
             }
+            ServerFrame::UpdateStatus { status } => {
+                self.apply_update_status(status);
+            }
             ServerFrame::Error { code, message } => {
                 self.status_banner = Some(format!("Error ({code}): {message}"));
             }

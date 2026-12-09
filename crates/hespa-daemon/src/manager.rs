@@ -19,8 +19,8 @@ use hespa_proto::{
     LibraryItem, LibraryItemMeta, MemoryFact, MemoryStats, NotificationConfig, PendingPermission,
     PermissionBehavior, PostfachItem, QuotaStats, RecalledFact, RememberFactSpec, RemoteHostState,
     Room, RoomMessage, SearchHit, ServerFrame, Session, SessionEvent, SessionGoal, SessionKind,
-    SessionLoop, SessionStatus, TelegramConfig, UpdateBotSpec, UpdateJobSpec, UserCoreProposal,
-    WorktreeActionKind,
+    SessionLoop, SessionStatus, TelegramConfig, UpdateBotSpec, UpdateJobSpec, UpdatePhase,
+    UpdateStatus, UserCoreProposal, WorktreeActionKind,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -134,6 +134,7 @@ pub enum DaemonBroadcast {
         memory: bool,
         evolution: bool,
     },
+    UpdateStatus(Box<UpdateStatus>),
 }
 
 struct RoomDispatchTarget {
@@ -218,6 +219,8 @@ pub struct SessionManager {
     openai_idempotency: Arc<crate::openai_api::IdempotencyStore>,
     auto_confirm_memory: Arc<AtomicBool>,
     auto_confirm_evolution: Arc<AtomicBool>,
+    update_status: std::sync::RwLock<UpdateStatus>,
+    update_tx: std::sync::OnceLock<mpsc::Sender<crate::update::UpdateCommand>>,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -325,6 +328,12 @@ impl SessionManager {
             openai_idempotency: Arc::new(crate::openai_api::IdempotencyStore::new()),
             auto_confirm_memory: Arc::new(AtomicBool::new(true)),
             auto_confirm_evolution: Arc::new(AtomicBool::new(true)),
+            update_status: std::sync::RwLock::new(UpdateStatus {
+                current_version: env!("CARGO_PKG_VERSION").to_owned(),
+                phase: UpdatePhase::Disabled,
+                ..UpdateStatus::default()
+            }),
+            update_tx: std::sync::OnceLock::new(),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned
@@ -488,6 +497,108 @@ impl SessionManager {
         let _ = self
             .tx
             .send(DaemonBroadcast::AutoConfirmUpdated { memory, evolution });
+    }
+
+    /// Latest self-update status (sent to every client after `hello_ack`).
+    pub fn update_status(&self) -> UpdateStatus {
+        self.update_status
+            .read()
+            .map_or_else(|poisoned| poisoned.into_inner().clone(), |s| s.clone())
+    }
+
+    /// Stores and broadcasts a new self-update status.
+    pub fn set_update_status(&self, status: UpdateStatus) {
+        match self.update_status.write() {
+            Ok(mut guard) => *guard = status.clone(),
+            Err(poisoned) => *poisoned.into_inner() = status.clone(),
+        }
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::UpdateStatus(Box::new(status)));
+    }
+
+    /// Connects the self-updater task's command channel (first caller wins).
+    pub fn attach_updater(&self, tx: mpsc::Sender<crate::update::UpdateCommand>) {
+        let _ = self.update_tx.set(tx);
+    }
+
+    /// Forwards a self-update request. Returns the current status directly when
+    /// no updater is running (the updater otherwise broadcasts the new status).
+    pub async fn update_command(&self, cmd: crate::update::UpdateCommand) -> Option<UpdateStatus> {
+        if let Some(tx) = self.update_tx.get()
+            && tx.send(cmd).await.is_ok()
+        {
+            return None;
+        }
+        Some(self.update_status())
+    }
+
+    /// Why the daemon is not idle (a running turn, background task, permission
+    /// prompt, job, loop, room turn, or Kanban dispatch), or `None` when idle.
+    pub async fn busy_reason(&self) -> Option<String> {
+        {
+            let warm = self.warm.lock().await;
+            if warm.values().any(|p| p.running) {
+                return Some("a session is running a turn".to_owned());
+            }
+            if warm.values().any(|p| p.background_tasks > 0) {
+                return Some("an engine background task is running".to_owned());
+            }
+        }
+        if self
+            .pending_perms
+            .lock()
+            .await
+            .values()
+            .any(|m| !m.is_empty())
+        {
+            return Some("a permission prompt is pending".to_owned());
+        }
+        if !self.active_job_runs.lock().await.is_empty()
+            || !self.job_run_deliveries.lock().await.is_empty()
+        {
+            return Some("a job run is in progress".to_owned());
+        }
+        if !self.active_loop_turns.lock().await.is_empty() {
+            return Some("a session loop turn is in progress".to_owned());
+        }
+        if !self.active_room_turns.lock().await.is_empty() {
+            return Some("a War-Room turn is in progress".to_owned());
+        }
+        if self.kanban_dispatch_lock.try_lock().is_err() {
+            return Some("a Kanban dispatch is in progress".to_owned());
+        }
+        if self
+            .store
+            .list_sessions_with_pending_inbox()
+            .is_ok_and(|v| !v.is_empty())
+        {
+            return Some("queued messages are waiting to run".to_owned());
+        }
+        None
+    }
+
+    /// Snapshots `hespa.db` and `memory.db` (if present) into `dir` via `VACUUM INTO`.
+    pub async fn backup_databases_to(&self, dir: PathBuf) -> Result<Vec<String>, String> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("failed creating `{}`: {e}", dir.display()))?;
+            let mut files = Vec::new();
+            store
+                .backup_to(&dir.join("hespa.db"))
+                .map_err(|e| format!("failed backing up hespa.db: {e}"))?;
+            files.push("hespa.db".to_owned());
+            let memory_src = store.data_dir().join("memory.db");
+            if memory_src.is_file() {
+                vacuum_sqlite_file(&memory_src, &dir.join("memory.db"))
+                    .map_err(|e| format!("failed backing up memory.db: {e}"))?;
+                files.push("memory.db".to_owned());
+            }
+            Ok(files)
+        })
+        .await
+        .map_err(|e| format!("backup task failed: {e}"))?
     }
 
     pub(crate) fn broadcast(&self, msg: DaemonBroadcast) {

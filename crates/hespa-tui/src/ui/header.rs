@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
+use super::modals_update::update_badge_span;
 use super::widgets::{draw_hairline_h, fill_surface, render_mini_gauge};
 use super::{SPINNER_FRAMES, truncate};
 use crate::app::{AppState, NavPillHit, TopNavTab, engine_short_tag};
@@ -328,6 +329,23 @@ pub(super) fn draw_header(
         right_spans.push(Span::raw("  "));
     }
 
+    // Subtle self-update badge (`↑ v0.5.0`, `updating…`, `! update failed`).
+    let update_badge = update_badge_span(state);
+    let update_badge_w = update_badge
+        .as_ref()
+        .map_or(0, |b| UnicodeWidthStr::width(b.content.as_ref()) as u16);
+    let mut update_badge_offset: Option<u16> = None;
+    if let Some(badge) = update_badge {
+        update_badge_offset = Some(
+            right_spans
+                .iter()
+                .map(|s| UnicodeWidthStr::width(s.content.as_ref()) as u16)
+                .sum(),
+        );
+        right_spans.push(badge);
+        right_spans.push(Span::raw(" "));
+    }
+
     if state.demo_mode {
         right_spans.push(Span::styled(
             " DEMO ",
@@ -361,6 +379,18 @@ pub(super) fn draw_header(
         if pad > 0 {
             left_spans.push(Span::raw(" ".repeat(usize::from(pad))));
         }
+        let right_x = area_end.saturating_sub(right_w);
+        state
+            .last_header_update_rect
+            .set(match update_badge_offset {
+                Some(offset) => Rect {
+                    x: right_x.saturating_add(offset),
+                    y: top_row.y,
+                    width: update_badge_w,
+                    height: 1,
+                },
+                None => Rect::default(),
+            });
         // Record exact clickable rect for `[⌘K]`.
         let pal_x = area_end.saturating_sub(palette_w.saturating_add(1));
         state.last_header_palette_rect.set(Rect {
@@ -372,6 +402,7 @@ pub(super) fn draw_header(
         left_spans.extend(right_spans);
     } else {
         state.last_header_palette_rect.set(Rect::default());
+        state.last_header_update_rect.set(Rect::default());
     }
 
     frame.render_widget(

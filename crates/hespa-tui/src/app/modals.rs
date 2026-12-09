@@ -622,6 +622,15 @@ pub enum Modal {
         selected: usize,
     },
     Help,
+    /// Self-update overview: versions, phase, actions, and scrollable release notes.
+    Updates {
+        selected: usize,
+        scroll: u16,
+    },
+    /// One-time "Hespa updated vX → vY" notice; dismissing sends `AckUpdateNotes`.
+    WhatsNew {
+        scroll: u16,
+    },
 }
 
 impl Modal {

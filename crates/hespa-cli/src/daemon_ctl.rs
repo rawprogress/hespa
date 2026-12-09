@@ -4,7 +4,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use hespa_daemon::db::Store;
 use hespa_daemon::manager::SessionManager;
 use hespa_daemon::server;
+use hespa_daemon::update::{self, StartupAction, UpdateCommand, UpdaterOptions};
 use hespa_engine::pin::verify_claude_compatibility;
 use hespa_engine::router::MultiEngineFactory;
 use hespa_proto::{EngineKind, HespaConfig};
@@ -100,14 +101,56 @@ async fn shutdown_signal() {
     }
 }
 
-/// Runs the single-owner Hespa daemon in the foreground until `SIGINT` or `SIGTERM`.
+/// Replaces the current process image with `exe`, keeping argv, environment, and
+/// pid (works for detached daemons and launchd/systemd services alike).
+/// Only returns on failure.
+#[cfg(unix)]
+pub fn exec_binary(exe: &Path) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    Command::new(exe).args(std::env::args_os().skip(1)).exec()
+}
+
+/// Non-Unix fallback: spawn the new binary and exit this process.
+#[cfg(not(unix))]
+pub fn exec_binary(exe: &Path) -> std::io::Error {
+    match Command::new(exe).args(std::env::args_os().skip(1)).spawn() {
+        Ok(_) => std::process::exit(0),
+        Err(err) => err,
+    }
+}
+
+/// Resolves once the updater requests a restart into a freshly installed binary.
+async fn wait_for_restart(rx: &mut tokio::sync::watch::Receiver<Option<PathBuf>>) -> PathBuf {
+    loop {
+        if let Some(exe) = rx.borrow_and_update().clone() {
+            return exe;
+        }
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Runs the single-owner Hespa daemon in the foreground until `SIGINT` or `SIGTERM`
+/// (or until the self-updater installs a new binary, which is then exec'd in place).
 pub async fn run_daemon(
     bind: SocketAddr,
     data_dir: &Path,
+    config_path: &Path,
     cfg: &HespaConfig,
     claude_bin: &str,
     pin_claude: Option<String>,
 ) -> Result<()> {
+    let update_opts =
+        UpdaterOptions::detect(data_dir, Some(config_path.to_path_buf()), &cfg.update);
+    if !update_opts.exe.as_os_str().is_empty()
+        && let StartupAction::ExecRolledBack { exe } =
+            update::startup_guard(data_dir, &update_opts.exe, update::CURRENT_VERSION)
+    {
+        let err = exec_binary(&exe);
+        error!(error = %err, exe = %exe.display(), "failed to exec rolled-back binary");
+    }
+
     let multi_factory = Arc::new(
         MultiEngineFactory::from_binaries(claude_bin, pin_claude, &cfg.codex_bin, &cfg.gemini_bin)
             .with_agy_bin(cfg.agy_bin.clone()),
@@ -135,6 +178,25 @@ pub async fn run_daemon(
         .await;
     manager.set_playbooks_config(cfg.playbooks.clone()).await;
     manager.set_auto_confirm(cfg.auto_confirm_memory, cfg.auto_confirm_evolution);
+
+    // Self-updater: checks GitHub Releases on a jittered schedule (opt-out via
+    // `[update]` or HESPA_DISABLE_UPDATE_CHECK / HESPA_DISABLE_AUTOUPDATE).
+    let update_source = Arc::new(update_opts.github_source());
+    let update_handle = manager.start_updater(update_opts, update_source);
+    let mut restart_rx = update_handle.restart.clone();
+    {
+        let commands = update_handle.commands.clone();
+        let connect_addr = normalize_local_bind_addr(bind);
+        tokio::spawn(async move {
+            for _ in 0..240 {
+                if TcpStream::connect(connect_addr).await.is_ok() {
+                    let _ = commands.send(UpdateCommand::MarkHealthy).await;
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        });
+    }
 
     // Optional Telegram, Discord & Slack bridges running against the local WebSocket API.
     let mut channel_tasks = Vec::new();
@@ -279,6 +341,21 @@ pub async fn run_daemon(
             }
             shutdown_mgr.shutdown_all().await;
             let _ = fs::remove_file(&pid_path);
+        }
+        exe = wait_for_restart(&mut restart_rx) => {
+            info!(exe = %exe.display(), "restarting into updated Hespa binary");
+            for t in channel_tasks {
+                t.abort();
+            }
+            shutdown_mgr.shutdown_all().await;
+            // The pid is kept across exec; the new process rewrites daemon.pid.
+            let err = exec_binary(&exe);
+            error!(error = %err, "failed to exec updated binary; restoring previous binary");
+            if let Err(rollback_err) = update::state::swap_with_prev(&exe) {
+                error!(error = %rollback_err, "rollback after failed exec also failed");
+            }
+            let _ = fs::remove_file(&pid_path);
+            bail!("failed to restart into updated binary: {err}");
         }
     }
     Ok(())
@@ -476,6 +553,35 @@ fn engine_install_hint(engine: EngineKind) -> &'static str {
     }
 }
 
+fn format_doctor_update(status: &hespa_proto::UpdateStatus) -> String {
+    use hespa_proto::{InstallMethod, UpdatePhase};
+    let method = match status.install_method {
+        InstallMethod::Standalone => "standalone",
+        InstallMethod::Cargo => "cargo",
+        InstallMethod::Homebrew => "homebrew",
+        InstallMethod::Dev => "source build",
+        InstallMethod::ReadOnly => "read-only dir",
+    };
+    let state = match status.phase {
+        UpdatePhase::Disabled => "checks off".to_owned(),
+        UpdatePhase::Idle => "not checked yet".to_owned(),
+        UpdatePhase::UpToDate => "up to date".to_owned(),
+        UpdatePhase::Error => format!("error: {}", status.error.as_deref().unwrap_or("unknown")),
+        _ => match &status.latest_version {
+            Some(v) => format!("v{v} available (`hespa update`)"),
+            None => "update available".to_owned(),
+        },
+    };
+    let checked = status.last_checked_at.map_or_else(
+        || "never".to_owned(),
+        |t| t.format("%Y-%m-%d %H:%M UTC").to_string(),
+    );
+    format!(
+        "{state} | auto={} | install={method} | last check={checked}",
+        if status.auto_update { "on" } else { "off" }
+    )
+}
+
 fn format_doctor_engine_detail(e: &hespa_proto::EngineAvailability) -> String {
     let ver = e.version.as_deref().unwrap_or("-");
     if e.available && !e.models.is_empty() {
@@ -537,6 +643,12 @@ pub async fn run_doctor(
         .context("invalid daemon_bind in config.toml")?;
     let connect_addr = normalize_local_bind_addr(bind);
     let daemon_running = TcpStream::connect(connect_addr).await.is_ok();
+    // Local state only: `doctor` never contacts the network for updates.
+    let update_status = update::offline_status(UpdaterOptions::detect(
+        data_dir,
+        Some(config_path.to_path_buf()),
+        &cfg.update,
+    ));
 
     if json_output {
         let engines_json: Vec<serde_json::Value> = visible_engines
@@ -594,6 +706,7 @@ pub async fn run_doctor(
             },
             "daemon_running": daemon_running,
             "daemon_bind": cfg.daemon_bind,
+            "update": update_status,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
         if available_engines == 0 {
@@ -706,6 +819,7 @@ pub async fn run_doctor(
         println!("Daemon         : STOPPED on {bind} (start with `hespa daemon start`)");
     }
     service::service_status()?;
+    println!("Updates        : {}", format_doctor_update(&update_status));
 
     if available_engines == 0 {
         bail!(
@@ -739,6 +853,26 @@ mod tests {
         assert_eq!(normalize_local_bind_addr(explicit), explicit);
         assert_eq!(local_ws_url(explicit), "ws://100.64.0.5:7420/ws");
         Ok(())
+    }
+
+    #[test]
+    fn doctor_update_line_summarizes_status() {
+        use hespa_proto::{InstallMethod, UpdatePhase, UpdateStatus};
+        let mut status = UpdateStatus {
+            current_version: "0.4.0".to_owned(),
+            latest_version: Some("0.5.0".to_owned()),
+            phase: UpdatePhase::Available,
+            install_method: InstallMethod::Cargo,
+            auto_update: true,
+            ..UpdateStatus::default()
+        };
+        let line = format_doctor_update(&status);
+        assert!(line.starts_with("v0.5.0 available"));
+        assert!(line.contains("install=cargo"));
+        assert!(line.contains("last check=never"));
+        status.phase = UpdatePhase::Disabled;
+        status.auto_update = false;
+        assert!(format_doctor_update(&status).starts_with("checks off | auto=off"));
     }
 
     #[test]

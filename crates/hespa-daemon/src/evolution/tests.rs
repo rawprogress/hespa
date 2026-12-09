@@ -1144,6 +1144,7 @@ async fn websocket_evolution_frames_round_trip() {
         protocol_version: PROTOCOL_VERSION,
         client_name: "evo-ws-test".to_owned(),
         client_version: "0.4.0".to_owned(),
+        features: Vec::new(),
     }))
     .await
     .unwrap();

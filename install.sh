@@ -14,6 +14,8 @@
 set -eu
 
 REPO="${HESPA_REPO:-rawprogress/hespa}"
+# minisign public key that signs SHA256SUMS.txt of official releases (override for forks).
+MINISIGN_PUBKEY="${HESPA_MINISIGN_PUBKEY:-RWQwCpJHimub+6+v4itpBB3IhqM0OH4oW2AAQaabpqbuLAv0O2dnM01a}"
 VERSION="${HESPA_VERSION:-latest}"
 INSTALL_DIR="${HESPA_INSTALL_DIR:-$HOME/.local/bin}"
 RUN_ONBOARD=1
@@ -88,7 +90,8 @@ detect_target() {
       ;;
     Linux)
       case "$arch" in
-        x86_64|amd64) echo "x86_64-unknown-linux-gnu" ;;
+        x86_64|amd64)  echo "x86_64-unknown-linux-gnu" ;;
+        aarch64|arm64) echo "aarch64-unknown-linux-gnu" ;;
         *) die "Unsupported Linux architecture for pre-built binary: $arch (build from source with: cargo install --git https://github.com/${REPO}.git hespa-cli)" ;;
       esac
       ;;
@@ -133,6 +136,66 @@ verify_checksum() {
   ok "SHA-256 checksum verified (${actual})."
 }
 
+# Verifies SHA256SUMS.txt.minisig when a `minisign` binary is available (optional).
+verify_signature() {
+  sums_path="$1"
+  base_url="$2"
+  if ! command -v minisign >/dev/null 2>&1; then
+    say "minisign not found; skipping signature check (SHA-256 still verified)."
+    return 0
+  fi
+  if ! curl -fsSL "${base_url}/SHA256SUMS.txt.minisig" -o "${sums_path}.minisig" 2>/dev/null; then
+    warn "This release has no SHA256SUMS.txt.minisig signature; relying on SHA-256 only."
+    return 0
+  fi
+  if minisign -Vq -P "$MINISIGN_PUBKEY" -m "$sums_path" -x "${sums_path}.minisig" >/dev/null 2>&1; then
+    ok "minisign signature of SHA256SUMS.txt verified."
+  else
+    die "minisign signature verification FAILED for SHA256SUMS.txt — refusing to install."
+  fi
+}
+
+# After an upgrade, restart a running daemon/service so the new binary takes effect.
+restart_running_daemon() {
+  bin="${INSTALL_DIR}/hespa"
+  case "$(uname -s)" in
+    Darwin)
+      plist="$HOME/Library/LaunchAgents/dev.hespa.daemon.plist"
+      if [ -f "$plist" ] && grep -qF "$bin" "$plist" 2>/dev/null; then
+        if launchctl kickstart -k "gui/$(id -u)/dev.hespa.daemon" >/dev/null 2>&1; then
+          ok "Restarted the Hespa launchd service on the new version."
+          return 0
+        fi
+      fi
+      ;;
+    Linux)
+      unit="$HOME/.config/systemd/user/hespa.service"
+      if [ -f "$unit" ] && grep -qF "$bin" "$unit" 2>/dev/null \
+        && command -v systemctl >/dev/null 2>&1 \
+        && systemctl --user is-active --quiet hespa.service 2>/dev/null; then
+        if systemctl --user restart hespa.service >/dev/null 2>&1; then
+          ok "Restarted the Hespa systemd service on the new version."
+          return 0
+        fi
+      fi
+      ;;
+  esac
+
+  # Only query the daemon when a config exists (never create one before onboarding).
+  config_file="${HESPA_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/hespa/config.toml}"
+  [ -f "$config_file" ] || return 0
+  if "$bin" daemon status 2>/dev/null | grep -q "RUNNING"; then
+    say "Restarting the running Hespa daemon so the new version takes effect..."
+    "$bin" daemon stop >/dev/null 2>&1 || true
+    sleep 1
+    if "$bin" daemon start >/dev/null 2>&1; then
+      ok "Hespa daemon restarted."
+    else
+      warn "Could not restart the daemon automatically; run: hespa daemon start"
+    fi
+  fi
+}
+
 main() {
   need_cmd curl
   need_cmd tar
@@ -166,11 +229,15 @@ main() {
   curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${tmp_dir}/SHA256SUMS.txt" \
     || die "Failed to download ${base_url}/SHA256SUMS.txt"
 
+  verify_signature "${tmp_dir}/SHA256SUMS.txt" "$base_url"
   verify_checksum "${tmp_dir}/${archive_name}" "${archive_name}" "${tmp_dir}/SHA256SUMS.txt"
 
   mkdir -p "${tmp_dir}/extract" "$INSTALL_DIR"
   tar -xzf "${tmp_dir}/${archive_name}" -C "${tmp_dir}/extract"
   [ -f "${tmp_dir}/extract/hespa" ] || die "Release archive did not contain the 'hespa' binary."
+
+  upgrading=0
+  [ -x "${INSTALL_DIR}/hespa" ] && upgrading=1
 
   # Atomic replace so an existing running binary is never corrupted.
   cp "${tmp_dir}/extract/hespa" "${INSTALL_DIR}/.hespa.tmp.$$"
@@ -178,6 +245,9 @@ main() {
   mv -f "${INSTALL_DIR}/.hespa.tmp.$$" "${INSTALL_DIR}/hespa"
 
   ok "Installed Hespa ${VERSION} to ${INSTALL_DIR}/hespa"
+  if [ "$upgrading" -eq 1 ]; then
+    restart_running_daemon
+  fi
 
   case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;

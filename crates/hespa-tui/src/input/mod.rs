@@ -4,6 +4,7 @@ mod actions;
 mod modals_core;
 mod modals_evo;
 mod modals_playbooks;
+mod modals_update;
 mod modals_v03;
 mod modals_v04;
 #[cfg(test)]
@@ -349,7 +350,9 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::DiffView { .. }
         | Modal::Quota
         | Modal::Tasks { .. }
-        | Modal::Help => {}
+        | Modal::Help
+        | Modal::Updates { .. }
+        | Modal::WhatsNew { .. } => {}
     }
 }
 
@@ -383,9 +386,31 @@ pub async fn handle_mouse(
                     && modal_rect.height > 0
                     && !rect_contains(modal_rect, mouse.column, mouse.row)
                 {
-                    state.modal = Modal::None;
+                    if matches!(state.modal, Modal::WhatsNew { .. }) {
+                        modals_update::dismiss_whats_new(state, client_tx).await;
+                    } else {
+                        state.modal = Modal::None;
+                    }
                     return;
                 }
+            }
+            // 0a. Clickable action rows inside the floating Updates dialog.
+            if matches!(state.modal, Modal::Updates { .. }) {
+                let hit = state
+                    .last_update_action_hits
+                    .borrow()
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, mouse.column, mouse.row))
+                    .map(|(_, a)| *a);
+                if let Some(action) = hit {
+                    if let Some(idx) = state.update_actions().iter().position(|a| *a == action)
+                        && let Modal::Updates { selected, .. } = &mut state.modal
+                    {
+                        *selected = idx;
+                    }
+                    modals_update::run_update_action(action, state, client_tx).await;
+                }
+                return;
             }
             if state.modal == Modal::None && state.btw_overlay.is_some() {
                 let btw_rect = state.last_floating_modal_rect.get();
@@ -420,6 +445,28 @@ pub async fn handle_mouse(
                     state.open_bot_switcher();
                     state.trigger_modal_scrim();
                     return;
+                }
+
+                // 1a'. Clickable header update badge and version-mismatch notice strip.
+                if state.modal == Modal::None || state.modal.is_full_canvas() {
+                    if rect_contains(
+                        state.last_version_notice_dismiss_rect.get(),
+                        mouse.column,
+                        mouse.row,
+                    ) {
+                        state.dismiss_version_notice();
+                        return;
+                    }
+                    if rect_contains(state.last_header_update_rect.get(), mouse.column, mouse.row)
+                        || rect_contains(
+                            state.last_version_notice_rect.get(),
+                            mouse.column,
+                            mouse.row,
+                        )
+                    {
+                        modals_update::open_updates(state, client_tx).await;
+                        return;
+                    }
                 }
 
                 // 1b. Clickable `[⌘K]` Command Palette trigger in the calm header.
@@ -661,6 +708,11 @@ fn handle_mouse_wheel(col: u16, row: u16, scroll_up: bool, state: &mut AppState)
                 state.sidebar_cursor = (state.sidebar_cursor + 1).min(entries_len - 1);
             }
         }
+        return;
+    }
+
+    if matches!(state.modal, Modal::Updates { .. } | Modal::WhatsNew { .. }) {
+        modals_update::scroll_update_notes(state, scroll_up);
         return;
     }
 

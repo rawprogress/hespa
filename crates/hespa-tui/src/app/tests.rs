@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
-use hespa_proto::{EngineAvailability, EngineKind, EngineModelInfo, ServerFrame, SlashCommandInfo};
+use hespa_proto::{
+    AppliedUpdate, EngineAvailability, EngineKind, EngineModelInfo, InstallMethod, ServerFrame,
+    SlashCommandInfo, UpdatePhase, UpdateStatus,
+};
 
 use super::*;
 use crate::theme::Theme;
@@ -1131,6 +1134,18 @@ fn bg_info(task_id: &str, task_type: &str) -> hespa_proto::BackgroundTaskInfo {
     }
 }
 
+fn live_update_status(current: &str, latest: Option<&str>, phase: UpdatePhase) -> UpdateStatus {
+    UpdateStatus {
+        current_version: current.to_owned(),
+        latest_version: latest.map(str::to_owned),
+        phase,
+        install_method: InstallMethod::Standalone,
+        auto_update: true,
+        can_self_update: true,
+        ..UpdateStatus::default()
+    }
+}
+
 #[test]
 fn live_task_state_tracks_snapshots_progress_finish_and_turn_end() {
     let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
@@ -1300,4 +1315,201 @@ fn task_helpers_format_outcomes_and_indicator_text() {
     assert!(is_agent_tool("Agent"));
     assert!(is_agent_tool("Task"));
     assert!(!is_agent_tool("Bash"));
+}
+
+#[test]
+fn compare_versions_handles_prefix_prerelease_and_garbage() {
+    use std::cmp::Ordering;
+    assert_eq!(compare_versions("0.5.0", "0.4.9"), Some(Ordering::Greater));
+    assert_eq!(compare_versions("v0.4.0", "0.4.0"), Some(Ordering::Equal));
+    assert_eq!(compare_versions("0.10.0", "0.9.3"), Some(Ordering::Greater));
+    assert_eq!(
+        compare_versions("0.5.0-rc.1", "0.5.0"),
+        Some(Ordering::Less)
+    );
+    assert_eq!(compare_versions("1", "0.9.9"), Some(Ordering::Greater));
+    assert_eq!(compare_versions("nightly", "0.4.0"), None);
+    assert_eq!(display_version("v0.5.0"), "v0.5.0");
+    assert_eq!(display_version("0.5.0"), "v0.5.0");
+    assert_eq!(next_minor_version("0.4.2"), "0.5.0");
+}
+
+#[test]
+fn update_status_frame_drives_badge_and_actions() {
+    let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    assert_eq!(app.update_badge(), None);
+
+    app.apply_server_frame(ServerFrame::UpdateStatus {
+        status: live_update_status(TUI_VERSION, Some("99.0.0"), UpdatePhase::Available),
+    });
+    assert_eq!(
+        app.update_badge(),
+        Some(UpdateBadge::Available("v99.0.0".to_owned()))
+    );
+    assert_eq!(
+        app.update_actions(),
+        vec![
+            UpdateAction::UpdateNow,
+            UpdateAction::CheckAgain,
+            UpdateAction::ToggleAuto
+        ]
+    );
+    assert_eq!(
+        app.update_action_label(UpdateAction::ToggleAuto),
+        "Automatic updates: on"
+    );
+
+    for phase in [
+        UpdatePhase::Downloading,
+        UpdatePhase::WaitingForIdle,
+        UpdatePhase::Applying,
+    ] {
+        app.apply_update_status(live_update_status(TUI_VERSION, Some("99.0.0"), phase));
+        assert_eq!(app.update_badge(), Some(UpdateBadge::Updating));
+        assert!(!app.update_actions().contains(&UpdateAction::UpdateNow));
+    }
+    app.apply_update_status(live_update_status(TUI_VERSION, None, UpdatePhase::Error));
+    assert_eq!(app.update_badge(), Some(UpdateBadge::Error));
+    for phase in [
+        UpdatePhase::UpToDate,
+        UpdatePhase::Disabled,
+        UpdatePhase::Idle,
+        UpdatePhase::Checking,
+    ] {
+        app.apply_update_status(live_update_status(TUI_VERSION, None, phase));
+        assert_eq!(app.update_badge(), None, "{phase:?} must stay quiet");
+    }
+    app.apply_update_status(live_update_status(TUI_VERSION, None, UpdatePhase::Disabled));
+    assert!(app.update_actions().is_empty());
+
+    // Package-managed installs offer the manual command instead of "Update now".
+    let mut managed = live_update_status(TUI_VERSION, Some("99.0.0"), UpdatePhase::Available);
+    managed.can_self_update = false;
+    managed.install_method = InstallMethod::Cargo;
+    managed.manual_command = Some("cargo install hespa-cli --locked".to_owned());
+    app.apply_update_status(managed);
+    assert_eq!(
+        app.update_actions(),
+        vec![
+            UpdateAction::CopyCommand,
+            UpdateAction::CheckAgain,
+            UpdateAction::ToggleAuto
+        ]
+    );
+}
+
+#[test]
+fn whats_new_opens_once_waits_for_free_screen_and_acks() {
+    let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    let mut status = live_update_status(TUI_VERSION, None, UpdatePhase::UpToDate);
+    status.just_updated = Some(AppliedUpdate {
+        from_version: "0.0.1".to_owned(),
+        to_version: TUI_VERSION.to_owned(),
+        release_notes: Some("- Faster".to_owned()),
+        release_url: None,
+    });
+
+    // Another dialog is open: the notice waits instead of stealing focus.
+    app.modal = Modal::Help;
+    app.apply_server_frame(ServerFrame::UpdateStatus {
+        status: status.clone(),
+    });
+    assert_eq!(app.modal, Modal::Help);
+    assert!(app.whats_new_pending);
+    app.modal = Modal::None;
+    app.advance_motion(16);
+    assert_eq!(app.modal, Modal::WhatsNew { scroll: 0 });
+
+    // Dismissing clears the notes locally and requests a daemon ack in live mode.
+    assert!(app.ack_whats_new_local());
+    assert_eq!(app.modal, Modal::None);
+    assert!(
+        app.update_status
+            .as_ref()
+            .is_some_and(|s| s.just_updated.is_none())
+    );
+
+    // A stale re-broadcast of the same notes does not reopen the notice.
+    app.apply_update_status(status.clone());
+    assert_eq!(app.modal, Modal::None);
+    assert!(!app.whats_new_pending);
+
+    // Another client acknowledged: our open copy closes.
+    app.whats_new_seen = None;
+    app.apply_update_status(status.clone());
+    assert_eq!(app.modal, Modal::WhatsNew { scroll: 0 });
+    status.just_updated = None;
+    app.apply_update_status(status);
+    assert_eq!(app.modal, Modal::None);
+
+    // Demo mode never sends an ack.
+    let mut demo = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    assert!(!demo.ack_whats_new_local());
+}
+
+#[test]
+fn version_mismatch_detects_direction_auto_update_and_dismissal() {
+    let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    // Not connected and no status: nothing to compare against.
+    assert_eq!(app.version_mismatch(), None);
+
+    app.apply_update_status(live_update_status(TUI_VERSION, None, UpdatePhase::UpToDate));
+    assert_eq!(app.version_mismatch(), None);
+
+    app.apply_update_status(live_update_status("99.0.0", None, UpdatePhase::UpToDate));
+    let newer = app.version_mismatch();
+    assert_eq!(
+        newer,
+        Some(VersionMismatch::DaemonNewer {
+            daemon: "99.0.0".to_owned()
+        })
+    );
+    assert!(
+        newer
+            .as_ref()
+            .is_some_and(|m| m.message().contains("restart the TUI"))
+    );
+
+    let mut older = live_update_status("0.0.1", None, UpdatePhase::UpToDate);
+    app.apply_update_status(older.clone());
+    let notice = app.visible_version_notice();
+    assert!(notice.as_ref().is_some_and(|m| {
+        m.message() == "Daemon still runs v0.0.1 — it restarts automatically when idle"
+    }));
+    assert!(app.update_actions().contains(&UpdateAction::DismissNotice));
+
+    assert!(app.dismiss_version_notice());
+    assert_eq!(app.visible_version_notice(), None);
+    assert!(!app.update_actions().contains(&UpdateAction::DismissNotice));
+
+    // Turning auto-update off changes the advice, so the notice comes back.
+    older.auto_update = false;
+    app.apply_update_status(older);
+    assert!(app.visible_version_notice().is_some_and(|m| {
+        m.message()
+            .contains("hespa daemon stop && hespa daemon start")
+    }));
+
+    // Old daemons without `UpdateStatus` still get the HelloAck version compared.
+    let mut legacy = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    legacy.connected = true;
+    legacy.daemon_version = "0.0.1".to_owned();
+    assert!(matches!(
+        legacy.version_mismatch(),
+        Some(VersionMismatch::TuiNewer { .. })
+    ));
+
+    // Demo mode: an update is available, but versions match.
+    let demo = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    assert_eq!(demo.version_mismatch(), None);
+    assert!(matches!(
+        demo.update_badge(),
+        Some(UpdateBadge::Available(_))
+    ));
+    assert!(
+        demo.update_status
+            .as_ref()
+            .and_then(|s| s.release_notes.as_deref())
+            .is_some_and(|n| n.contains("Highlights"))
+    );
 }

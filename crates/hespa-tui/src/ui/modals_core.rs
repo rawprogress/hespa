@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 use super::modals_evo::draw_evolution_modal;
 use super::modals_playbooks::draw_playbooks_modal;
 use super::modals_tasks::draw_tasks_modal;
+use super::modals_update::{draw_updates_modal, draw_whats_new_modal};
 use super::modals_v03::draw_v03_modal;
 use super::modals_v04::draw_v04_modal;
 use super::{
@@ -691,6 +692,12 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Modal::Tasks { selected } => {
             draw_tasks_modal(frame, area, state, *selected);
         }
+        Modal::Updates { selected, scroll } => {
+            draw_updates_modal(frame, area, state, *selected, *scroll);
+        }
+        Modal::WhatsNew { scroll } => {
+            draw_whats_new_modal(frame, area, state, *scroll);
+        }
         Modal::Kanban { .. } | Modal::Hooks { .. } => {
             draw_v04_modal(frame, area, state);
         }
@@ -1083,6 +1090,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("/worktree /fork", "Git thread · fork", t),
         help_row("/attach /paste", "Attach files · clipboard", t),
         help_row("/intro /theme", "Boot anim · dark/light", t),
+        help_row("/update", "Updates & what's new", t),
     ];
 
     if inner.width >= 76 {

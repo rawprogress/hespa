@@ -3424,6 +3424,7 @@ fn spawn_ws_supervisor(
                     protocol_version: PROTOCOL_VERSION,
                     client_name: "hespa-telegram".to_owned(),
                     client_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    features: Vec::new(),
                 },
                 ClientFrame::ListBots,
             ];

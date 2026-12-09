@@ -3,6 +3,19 @@
 All notable changes to Hespa are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Automatic self-updates (on by default, opt-out)**: the daemon checks GitHub Releases 2–10 minutes after start and every 12 hours, verifies the minisign signature of `SHA256SUMS.txt` and the archive SHA-256, stages only the `hespa` binary, and applies it once no turn, permission prompt, job, loop, or Kanban dispatch is running, after a `pre-update-v<version>` database backup. The daemon re-execs in place; `hespa.prev` is kept and restored automatically if the new version fails to start three times.
+- `hespa update` (`--check`, `--rollback`, `--yes`, `--json`), an update line in `hespa doctor`, the `[update]` config section (`auto`, `check`, `repo`, `api_base_url` for mirrors), and the `HESPA_DISABLE_AUTOUPDATE` / `HESPA_DISABLE_UPDATE_CHECK` / `HESPA_UPDATE_API_URL` environment variables.
+- Wire protocol: `check_for_update`, `apply_update`, `set_auto_update`, `ack_update_notes` client frames and the `update_status` server frame. `hello` gains an optional `features` list; `update_status` is only pushed (after `hello_ack` and on every change) to clients advertising `"update_status"`, so older clients and mesh peers are unaffected.
+- Release workflow signs `SHA256SUMS.txt` with minisign (`SHA256SUMS.txt.minisig`) and uses the matching `CHANGELOG.md` section as release notes; `install.sh` restarts a running daemon or service after upgrading and verifies the signature when `minisign` is installed.
+
+- Prebuilt `aarch64-unknown-linux-gnu` release binaries (native GitHub arm64 runner); `install.sh` and the self-updater accept Linux ARM64.
+
+### Changed
+- `cargo install`, Homebrew, read-only, and source-checkout installs never replace their own binary; they report new releases together with the command to run.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added
