@@ -15,7 +15,6 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use hespa_proto::ContextRefSuggestion;
-use tokio::process::Command;
 use tokio::time::timeout;
 
 /// Hard byte cap for total appended `@`-context expansion.
@@ -519,8 +518,8 @@ async fn expand_git_log(workspace_root: &Path, count: usize) -> Option<String> {
 }
 
 async fn run_git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(args).kill_on_drop(true);
+    let mut cmd = crate::git_cmd::hardened_git(dir);
+    cmd.args(crate::git_cmd::harden_diff_args(args));
     timeout(GIT_CMD_TIMEOUT, cmd.output())
         .await
         .map_err(|_| "git timed out".to_owned())?

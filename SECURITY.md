@@ -38,6 +38,9 @@ Per-bot container sandboxing (`hespa bot sandbox <bot> docker|podman [--network-
 
 - **Strict fail-closed behavior:** If `docker` or `podman` is missing from `PATH` or cannot launch, Hespa returns an explicit `EngineError::Spawn` error and **never** silently falls back to host execution.
 - **Hardened container runtime flags:** `--rm -i --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory 4g`, binding only the bot workspace (`-v <workspace>:<workspace> -w <workspace>`) and read-only `:ro` MCP config if needed.
+- **Fail-closed configuration:** If a bot's sandbox configuration cannot be read, or holds an unrecognized mode, the engine is not spawned. It never degrades to host execution.
+- **Hardened daemon-side git:** The daemon runs `git` on the host against bot-writable repositories (turn checkpoints, `@diff`, worktree diff/merge/PR). Every such call disables repository hooks (`core.hooksPath=/dev/null`), `core.fsmonitor`, external diff drivers and textconv filters, pagers and editors, and the `ext::` transport, so a bot that controls `.git/` cannot make the daemon execute host commands. Daemon-driven commits therefore skip repository pre-commit hooks.
+- **No sandbox laundering via MCP:** `bot_create` called from a sandboxed bot creates a child with the same sandbox mode, image and network policy, and only in a new directory or inside the caller's own workspace. Agents can never schedule `backup` jobs, which would copy every bot's databases to an arbitrary path.
 - **Scoped env forwarding:** Passes only explicit `-e KEY` environment names (never raw secret values on argv, never leaking the full host environment), plus optional `--network none` for zero-egress execution.
 
 ### 3. Loopback Harness-MCP Isolation (`/mcp`) & Untrusted-Turn Privilege Dropping

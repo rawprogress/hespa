@@ -23,8 +23,8 @@ use chrono::{DateTime, Utc};
 use hespa_proto::{
     AuthMode, CreateBotSpec, CreateJobSpec, EngineKind, EpistemicState, EventPayload,
     EvolutionArtifactKind, EvolutionCandidateStatus, InboxMode, JobAction, JobDelivery, JobKind,
-    JobTarget, KanbanStatus, KanbanWorkspaceMode, PermissionMode, QuotaPolicy, ReasoningEffort,
-    RememberFactSpec, SessionKind, SessionStatus,
+    JobTarget, KanbanStatus, KanbanWorkspaceMode, QuotaPolicy, ReasoningEffort, RememberFactSpec,
+    SandboxMode, SessionKind, SessionStatus,
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -957,10 +957,18 @@ async fn execute_tool(
                 .and_then(Value::as_str)
                 .map(EngineKind::parse_str)
                 .unwrap_or(EngineKind::ClaudeCode);
-            let permissions = manager
-                .get_bot(ctx.bot_id)
-                .map(|b| b.permissions)
-                .unwrap_or(PermissionMode::Manual);
+            let caller = manager.get_bot(ctx.bot_id).map_err(|e| e.to_string())?;
+            let permissions = caller.permissions;
+            // Fail closed: a sandboxed bot must never be able to mint an unsandboxed one.
+            let caller_sandbox = manager
+                .list_bot_sandboxes()
+                .map_err(|e| format!("cannot read caller sandbox config: {e}"))?
+                .into_iter()
+                .find(|s| s.bot_id == ctx.bot_id)
+                .ok_or_else(|| "cannot read caller sandbox config".to_owned())?;
+            if caller_sandbox.mode != SandboxMode::Off {
+                check_sandboxed_child_workspace(&caller.workspace_path, workspace_path)?;
+            }
             let (bot, main) = manager
                 .create_bot(&CreateBotSpec {
                     name: name.to_owned(),
@@ -973,8 +981,28 @@ async fn execute_tool(
                     permissions,
                 })
                 .map_err(|e| e.to_string())?;
+            if caller_sandbox.mode != SandboxMode::Off
+                && let Err(err) = manager
+                    .set_bot_sandbox(
+                        bot.id,
+                        caller_sandbox.mode,
+                        caller_sandbox.image.as_deref(),
+                        caller_sandbox.network_none,
+                    )
+                    .await
+            {
+                let _ = manager.delete_bot(bot.id).await;
+                return Err(format!(
+                    "refusing to create an unsandboxed bot from a sandboxed caller: {err}"
+                ));
+            }
+            let sandbox_note = if caller_sandbox.mode == SandboxMode::Off {
+                String::new()
+            } else {
+                format!(", sandbox={} (inherited)", caller_sandbox.mode.as_str())
+            };
             Ok(format!(
-                "Created bot `{}` (id={}, main_session={})",
+                "Created bot `{}` (id={}, main_session={}{sandbox_note})",
                 bot.name, bot.id, main.id
             ))
         }
@@ -2170,6 +2198,30 @@ fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing required string argument `{key}`"))
 }
 
+/// A sandboxed bot may only create child bots whose workspace is either a brand-new
+/// directory or lies inside its own workspace. Otherwise the child's container would
+/// bind-mount an arbitrary existing host directory (e.g. `$HOME`), escaping the sandbox.
+fn check_sandboxed_child_workspace(caller_workspace: &str, requested: &str) -> Result<(), String> {
+    let requested_path = std::path::Path::new(requested);
+    if !requested_path.is_absolute() {
+        return Err("workspace_path must be an absolute path".to_owned());
+    }
+    if !requested_path.exists() {
+        return Ok(());
+    }
+    let canon_requested = std::fs::canonicalize(requested_path)
+        .map_err(|e| format!("cannot resolve workspace_path: {e}"))?;
+    let canon_caller = std::fs::canonicalize(caller_workspace)
+        .map_err(|e| format!("cannot resolve caller workspace: {e}"))?;
+    if canon_requested.starts_with(&canon_caller) {
+        Ok(())
+    } else {
+        Err(format!(
+            "sandboxed bots may only create bots in a new directory or inside their own workspace (`{caller_workspace}`)"
+        ))
+    }
+}
+
 fn parse_mcp_job_action(raw: Option<&Value>) -> Result<JobAction, String> {
     let Some(val) = raw else {
         return Ok(JobAction::default());
@@ -2181,18 +2233,24 @@ fn parse_mcp_job_action(raw: Option<&Value>) -> Result<JobAction, String> {
         return match s.trim().to_ascii_lowercase().as_str() {
             "" | "bot_prompt" => Ok(JobAction::BotPrompt),
             "evolve_layer_a" => Ok(JobAction::EvolveLayerA),
-            "backup" => Ok(JobAction::Backup {
-                dest_dir: None,
-                keep_last: None,
-            }),
+            "backup" => Err(MCP_BACKUP_REFUSED.to_owned()),
             other => Err(format!(
-                "invalid action `{other}`; expected `bot_prompt`, `evolve_layer_a`, `backup`, or a tagged JobAction JSON object"
+                "invalid action `{other}`; expected `bot_prompt`, `evolve_layer_a`, or a tagged JobAction JSON object"
             )),
         };
     }
-    serde_json::from_value::<JobAction>(val.clone())
-        .map_err(|e| format!("invalid `action` object: {e}"))
+    let action = serde_json::from_value::<JobAction>(val.clone())
+        .map_err(|e| format!("invalid `action` object: {e}"))?;
+    // Backup jobs copy every bot's `hespa.db` / `memory.db` to an arbitrary directory
+    // and prune `auto-*` folders there, so agents may never schedule them.
+    if matches!(action, JobAction::Backup { .. }) {
+        return Err(MCP_BACKUP_REFUSED.to_owned());
+    }
+    Ok(action)
 }
+
+const MCP_BACKUP_REFUSED: &str =
+    "backup jobs can only be created by the operator (CLI, TUI or Web PWA), not via MCP";
 
 /// Writes a temporary `--mcp-config` JSON file pointing Claude Code at the
 /// daemon's loopback `/mcp` endpoint with the session's Bearer token.
@@ -2231,6 +2289,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use hespa_engine::replay::ReplayEngineFactory;
+    use hespa_proto::PermissionMode;
     use tower::ServiceExt;
 
     use crate::db::Store;
@@ -3646,10 +3705,10 @@ mod tests {
             "params": {
                 "name": "schedule_create",
                 "arguments": {
-                    "name": "auto-backup",
+                    "name": "auto-evolve",
                     "kind": "cron",
                     "spec": "0 3 * * *",
-                    "action": { "kind": "backup", "keep_last": 14 },
+                    "action": "evolve_layer_a",
                     "delivery": "silent",
                     "use_local_tz": false
                 }
@@ -3680,13 +3739,7 @@ mod tests {
 
         let jobs = mgr.list_jobs(Some(bot.id)).unwrap();
         assert_eq!(jobs.len(), 1);
-        assert_eq!(
-            jobs[0].action,
-            JobAction::Backup {
-                dest_dir: None,
-                keep_last: Some(14),
-            }
-        );
+        assert_eq!(jobs[0].action, JobAction::EvolveLayerA);
         assert_eq!(jobs[0].delivery, JobDelivery::Silent);
         assert!(!jobs[0].use_local_tz);
     }
@@ -4070,5 +4123,127 @@ mod tests {
                 .unwrap()
                 .contains(&main.id)
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_refuses_backup_jobs_and_sandboxed_bot_create_inherits_sandbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+
+        let ws = tmp.path().join("boxed-parent");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "boxed-parent".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: String::new(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        mgr.set_bot_sandbox(bot.id, SandboxMode::Podman, Some("dev-image:1"), true)
+            .await
+            .unwrap();
+
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+        let call_mcp = |app: axum::Router,
+                        token: String,
+                        id: i64,
+                        name: &'static str,
+                        args: Value| async move {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(req.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let is_err = body["result"]["isError"].as_bool().unwrap_or(false);
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (is_err, text)
+        };
+
+        // 1. Backup jobs are refused in both the string and the tagged-object form.
+        let exfil = tmp.path().join("exfil");
+        for (idx, action) in [
+            json!("backup"),
+            json!({ "kind": "backup", "dest_dir": exfil.to_string_lossy(), "keep_last": 1 }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (is_err, txt) = call_mcp(
+                app.clone(),
+                token.clone(),
+                1 + idx as i64,
+                "schedule_create",
+                json!({ "name": "nightly", "kind": "every", "spec": "60", "prompt": "x", "action": action }),
+            )
+            .await;
+            assert!(
+                is_err && txt.contains("operator"),
+                "backup must be refused, got: {txt}"
+            );
+        }
+        assert!(mgr.list_jobs(None).unwrap().is_empty());
+
+        // 2. A sandboxed caller cannot point a child bot at an existing host directory.
+        let host_dir = tmp.path().join("host-secrets");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        let (is_err, txt) = call_mcp(
+            app.clone(),
+            token.clone(),
+            10,
+            "bot_create",
+            json!({ "name": "escape", "workspace_path": host_dir.to_string_lossy() }),
+        )
+        .await;
+        assert!(is_err, "existing host dir must be refused, got: {txt}");
+
+        // 3. A child bot in a fresh directory inherits the caller's sandbox.
+        let child_ws = tmp.path().join("child-ws");
+        let (is_err, txt) = call_mcp(
+            app.clone(),
+            token.clone(),
+            11,
+            "bot_create",
+            json!({ "name": "child", "workspace_path": child_ws.to_string_lossy() }),
+        )
+        .await;
+        assert!(!is_err, "fresh child workspace must be allowed, got: {txt}");
+        let child = mgr
+            .list_bots()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.name == "child")
+            .unwrap();
+        let child_box = store.get_bot_sandbox(child.id).unwrap();
+        assert_eq!(child_box.mode, SandboxMode::Podman);
+        assert_eq!(child_box.image.as_deref(), Some("dev-image:1"));
+        assert!(child_box.network_none);
     }
 }
