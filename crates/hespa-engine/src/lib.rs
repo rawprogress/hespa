@@ -1,10 +1,12 @@
 //! Engine abstraction and untouched native CLI adapters for Hespa
-//! (Claude Code, Codex CLI, Gemini CLI, and Antigravity CLI).
+//! (Claude Code, Codex CLI, Gemini CLI, Antigravity CLI, and any Agent Client
+//! Protocol agent).
 //!
 //! Core invariant: Hespa wraps official engine binaries over their documented
 //! structured JSON protocols without replacing system prompts, tools, skills,
 //! memory, or hooks.
 
+pub mod acp;
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
@@ -17,15 +19,17 @@ pub mod sandbox;
 pub mod secure_file;
 pub(crate) mod util;
 
+pub use acp::AcpEngineFactory;
 pub use antigravity::AntigravityEngineFactory;
 pub use util::output_with_busy_retry;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
 use hespa_proto::{
-    Attachment, AuthMode, EngineKind, EngineModelInfo, EventPayload, PermissionBehavior,
-    PermissionMode, ReasoningEffort, SandboxMode,
+    AcpAgentConfig, Attachment, AuthMode, EngineKind, EngineModelInfo, EventPayload,
+    PermissionBehavior, PermissionMode, ReasoningEffort, SandboxMode,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -117,8 +121,11 @@ pub struct LaunchConfig {
     /// Extra MCP servers for the engine (the bot's library MCP servers), name → entry in
     /// the Claude Code `.mcp.json` entry format (`command`/`args`/`env` or
     /// `type`/`url`/`headers`). Claude Code reads them from the workspace `.mcp.json`;
-    /// other engines receive them through their own configuration surfaces.
-    pub extra_mcp_servers: std::collections::BTreeMap<String, Value>,
+    /// other engines receive them through their own configuration surfaces (Codex
+    /// `-c mcp_servers.*`, ACP agents in `session/new`).
+    pub extra_mcp_servers: BTreeMap<String, Value>,
+    /// ACP agent launch settings (`EngineKind::Acp`).
+    pub acp: Option<AcpAgentConfig>,
 }
 
 /// Handle to a running engine process for one active session.

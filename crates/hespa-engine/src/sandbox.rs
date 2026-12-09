@@ -316,6 +316,7 @@ mod tests {
         network_none: bool,
     ) -> LaunchConfig {
         LaunchConfig {
+            acp: None,
             engine: EngineKind::ClaudeCode,
             engine_session_id: Uuid::new_v4(),
             resume: false,

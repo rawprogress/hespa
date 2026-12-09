@@ -1296,6 +1296,7 @@ mod tests {
         model: Option<&str>,
     ) -> LaunchConfig {
         LaunchConfig {
+            acp: None,
             engine: EngineKind::Antigravity,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -1692,6 +1693,7 @@ esac
 
         let sid = Uuid::new_v4();
         let cfg = LaunchConfig {
+            acp: None,
             engine: EngineKind::Antigravity,
             engine_session_id: sid,
             resume: false,
