@@ -1,9 +1,11 @@
 //! Deterministic, zero-I/O parser for Claude Code `stream-json` stdout lines.
 //!
-//! Tested directly against recorded `claude 2.1.336` transcripts so protocol
-//! drift is caught before a pinned CLI version is ever bumped.
+//! Tested directly against recorded `claude 2.1.336` / `2.1.340` transcripts so
+//! protocol drift is caught before a pinned CLI version is ever bumped.
 
-use hespa_proto::{EventPayload, RateLimitStatus, SlashCommandInfo, TurnUsage};
+use hespa_proto::{
+    BackgroundTaskInfo, EventPayload, RateLimitStatus, SlashCommandInfo, TaskUsage, TurnUsage,
+};
 use serde_json::Value;
 
 use crate::util::str_field;
@@ -109,6 +111,20 @@ pub fn parse_stream_value(val: &Value) -> Vec<EventPayload> {
     let Some(kind) = val.get("type").and_then(Value::as_str) else {
         return Vec::new();
     };
+
+    // Messages produced *inside* a subagent (Claude Code `Agent` tool) carry the id of the
+    // spawning `Agent` tool call. They are nested, never part of the main timeline.
+    if let Some(parent_tool_use_id) = parent_tool_use_id(val) {
+        return match kind {
+            "assistant" => wrap_subagent(&parent_tool_use_id, parse_assistant(val)),
+            // Only tool results are surfaced: the subagent's first `user` message is its
+            // prompt (plain text) and must never appear as a user message.
+            "user" => wrap_subagent(&parent_tool_use_id, parse_user(val)),
+            // Partial deltas are main-thread only today; ignore defensively so subagent
+            // text can never leak into the streamed main reply.
+            _ => Vec::new(),
+        };
+    }
 
     match kind {
         "system" => parse_system(val),
@@ -222,49 +238,134 @@ fn parse_system(val: &Value) -> Vec<EventPayload> {
             events.extend(mcp_notices);
             events
         }
-        "task_started" => {
-            let description = str_field(val, "description").filter(|s| !s.trim().is_empty());
-            let task_type = str_field(val, "task_type")
-                .or_else(|| str_field(val, "taskType"))
-                .filter(|s| !s.trim().is_empty());
-            let task_id = str_field(val, "task_id")
-                .or_else(|| str_field(val, "taskId"))
-                .filter(|s| !s.trim().is_empty());
-
-            let message = match (task_type, description, task_id) {
-                (Some(kind), Some(desc), _) => {
-                    format!("Background task started ({kind}): {desc}")
-                }
-                (None, Some(desc), _) => format!("Background task started: {desc}"),
-                (Some(kind), None, Some(id)) => format!("Background task started ({kind}): {id}"),
-                (None, None, Some(id)) => format!("Background task started: {id}"),
-                (Some(kind), None, None) => format!("Background task started ({kind})"),
-                (None, None, None) => "Background task started".to_owned(),
-            };
-            vec![EventPayload::SystemNotice { message }]
-        }
+        "task_started" => parse_task_started(val).into_iter().collect(),
+        "task_progress" => parse_task_progress(val).into_iter().collect(),
+        "task_notification" => parse_task_notification(val).into_iter().collect(),
+        // `task_updated` carries a status patch (`{"status":"completed","end_time":…}`) and is
+        // always followed by a `task_notification` with the full outcome, which is what
+        // becomes `TaskFinished`. Ignored to emit exactly one finish event per task.
+        "task_updated" => Vec::new(),
         "background_tasks_changed" => {
+            let task_list = val
+                .get("tasks")
+                .or_else(|| val.get("background_tasks"))
+                .or_else(|| val.get("backgroundTasks"))
+                .and_then(Value::as_array);
             let active_count = val
                 .get("active_count")
                 .or_else(|| val.get("activeCount"))
                 .or_else(|| val.get("count"))
                 .and_then(Value::as_u64)
                 .and_then(|n| u32::try_from(n).ok())
-                .or_else(|| {
-                    val.get("tasks")
-                        .or_else(|| val.get("background_tasks"))
-                        .or_else(|| val.get("backgroundTasks"))
-                        .and_then(Value::as_array)
-                        .and_then(|a| u32::try_from(a.len()).ok())
-                })
+                .or_else(|| task_list.and_then(|a| u32::try_from(a.len()).ok()))
                 .unwrap_or(0);
+            let tasks = task_list
+                .map(|arr| arr.iter().filter_map(parse_background_task).collect())
+                .unwrap_or_default();
             vec![EventPayload::BackgroundTasksChanged {
                 active_count,
-                tasks: Vec::new(),
+                tasks,
             }]
         }
         _ => Vec::new(),
     }
+}
+
+/// Non-empty `parent_tool_use_id` of a subagent message, if any.
+fn parent_tool_use_id(val: &Value) -> Option<String> {
+    str_field(val, "parent_tool_use_id").filter(|s| !s.trim().is_empty())
+}
+
+fn wrap_subagent(parent_tool_use_id: &str, events: Vec<EventPayload>) -> Vec<EventPayload> {
+    events
+        .into_iter()
+        .map(|event| EventPayload::SubagentActivity {
+            parent_tool_use_id: parent_tool_use_id.to_owned(),
+            event: Box::new(event),
+        })
+        .collect()
+}
+
+/// First non-blank string among `keys` (snake_case first, camelCase fallbacks).
+fn first_str(val: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|k| str_field(val, k))
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn task_id(val: &Value) -> Option<String> {
+    first_str(val, &["task_id", "taskId"])
+}
+
+fn task_tool_use_id(val: &Value) -> Option<String> {
+    first_str(val, &["tool_use_id", "toolUseId"])
+}
+
+fn task_description(val: &Value) -> String {
+    first_str(val, &["description"]).unwrap_or_default()
+}
+
+fn parse_task_usage(val: &Value) -> TaskUsage {
+    let usage = val.get("usage");
+    let field = |key: &str| usage.and_then(|u| u.get(key)).and_then(Value::as_u64);
+    TaskUsage {
+        total_tokens: field("total_tokens"),
+        tool_uses: field("tool_uses").and_then(|n| u32::try_from(n).ok()),
+        // Background shells report `duration_ms` at the top level instead of under `usage`.
+        duration_ms: field("duration_ms")
+            .or_else(|| val.get("duration_ms").and_then(Value::as_u64)),
+    }
+}
+
+fn parse_task_started(val: &Value) -> Option<EventPayload> {
+    Some(EventPayload::TaskStarted {
+        task_id: task_id(val)?,
+        tool_use_id: task_tool_use_id(val),
+        task_type: first_str(val, &["task_type", "taskType"])
+            .unwrap_or_else(|| "unknown".to_owned()),
+        description: task_description(val),
+        subagent_type: first_str(val, &["subagent_type", "subagentType"]),
+        is_backgrounded: val
+            .get("is_backgrounded")
+            .or_else(|| val.get("isBackgrounded"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn parse_task_progress(val: &Value) -> Option<EventPayload> {
+    Some(EventPayload::TaskProgress {
+        task_id: task_id(val)?,
+        tool_use_id: task_tool_use_id(val),
+        description: task_description(val),
+        last_tool_name: first_str(val, &["last_tool_name", "lastToolName"]),
+        usage: parse_task_usage(val),
+    })
+}
+
+fn parse_task_notification(val: &Value) -> Option<EventPayload> {
+    Some(EventPayload::TaskFinished {
+        task_id: task_id(val)?,
+        tool_use_id: task_tool_use_id(val),
+        status: first_str(val, &["status"]).unwrap_or_else(|| "unknown".to_owned()),
+        summary: first_str(val, &["summary"]).unwrap_or_default(),
+        output_file: first_str(val, &["output_file", "outputFile"]),
+        usage: parse_task_usage(val),
+    })
+}
+
+fn parse_background_task(item: &Value) -> Option<BackgroundTaskInfo> {
+    Some(BackgroundTaskInfo {
+        task_id: first_str(item, &["task_id", "taskId", "id"])?,
+        task_type: first_str(item, &["task_type", "taskType"])
+            .unwrap_or_else(|| "unknown".to_owned()),
+        description: task_description(item),
+        subagent_type: first_str(item, &["subagent_type", "subagentType"]),
+        start_time_ms: item
+            .get("start_time")
+            .or_else(|| item.get("startTime"))
+            .and_then(Value::as_u64),
+    })
 }
 
 fn parse_stream_event(val: &Value) -> Vec<EventPayload> {

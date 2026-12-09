@@ -76,6 +76,17 @@ import type {
   WorktreeActionKind,
   WorktreeDiffFile,
 } from "./types";
+import {
+  EMPTY_TASKS_STATE,
+  affectsTaskState,
+  applySubagentActivity,
+  applyTaskFinished,
+  applyTaskStarted,
+  applyToolCall,
+  foldTaskState,
+  reduceTaskState,
+  type SessionTasksState,
+} from "./tasks";
 
 export interface BuiltinSlashCommand {
   name: string;
@@ -90,6 +101,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/loop", hint: "<prompt | pause | resume | stop>", desc: "Run recurring prompt loop" },
   { name: "/btw", hint: "<question>", desc: "Ask side question without interrupting turn" },
   { name: "/bg", hint: "<prompt>", desc: "Launch background sub-thread" },
+  { name: "/tasks", hint: "", desc: "Show running subagents & background tasks" },
   { name: "/search", hint: "[query]", desc: "Full-text search across session transcripts" },
   { name: "/handoff", hint: "telegram | discord", desc: "Push summary to messaging bridge" },
   { name: "/save", hint: "[md | json | html]", desc: "Export transcript with secret redaction" },
@@ -448,6 +460,24 @@ export interface HespaStore {
 const HespaContext = createContext<HespaStore | null>(null);
 const StreamingContext = createContext<StreamingState>({ liveText: "", liveThinking: "" });
 
+/** Live subagent & background task state, kept apart so progress frames only re-render task UI. */
+export interface TasksContextValue {
+  /** Task state of the session currently shown (local or remote); empty for rooms. */
+  tasks: SessionTasksState;
+  tasksDialogOpen: boolean;
+  setTasksDialogOpen: (open: boolean) => void;
+}
+
+const TasksContext = createContext<TasksContextValue>({
+  tasks: EMPTY_TASKS_STATE,
+  tasksDialogOpen: false,
+  setTasksDialogOpen: () => {},
+});
+
+export function useBackgroundTasks(): TasksContextValue {
+  return useContext(TasksContext);
+}
+
 export function useHespa(): HespaStore {
   const ctx = useContext(HespaContext);
   if (!ctx) throw new Error("useHespa must be used inside HespaProvider");
@@ -518,6 +548,9 @@ function inspectEventEffects(ev: SessionEvent): EventEffects {
     case "user_message":
     case "tool_call":
     case "tool_result":
+    case "subagent_activity":
+    case "task_started":
+    case "task_finished":
     case "system_notice":
     case "goal_status_changed":
     case "loop_tick":
@@ -559,15 +592,13 @@ function appendEventToTimeline(prev: TimelineItem[], ev: SessionEvent): Timeline
         text: p.text,
       });
     case "tool_call":
-      return pushUnique({
-        id: `tc-${ev.seq}-${p.tool_use_id}`,
-        kind: "tool",
-        tool_use_id: p.tool_use_id,
-        tool_name: p.tool_name,
-        input: p.input,
-        result: null,
-        is_error: false,
-      });
+      return applyToolCall(prev, ev, p);
+    case "subagent_activity":
+      return applySubagentActivity(prev, ev, p);
+    case "task_started":
+      return applyTaskStarted(prev, ev, p);
+    case "task_finished":
+      return applyTaskFinished(prev, ev, p);
     case "tool_result": {
       const idx = prev.findIndex(
         (it) => it.kind === "tool" && it.tool_use_id === p.tool_use_id
@@ -664,6 +695,16 @@ function buildTimelineFromReplay(
   return { items, maxSeq, sessionModel, slashCommands, rateLimit };
 }
 
+function dropTaskState(
+  prev: Record<string, SessionTasksState>,
+  sessionId: string
+): Record<string, SessionTasksState> {
+  if (!(sessionId in prev)) return prev;
+  const next = { ...prev };
+  delete next[sessionId];
+  return next;
+}
+
 function loadInitialTheme(): ThemeMode {
   try {
     const saved = window.localStorage.getItem("hespa-theme");
@@ -726,6 +767,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
   const [sessionModel, setSessionModel] = useState<string | null>(null);
   const [rateLimit, setRateLimit] = useState<RateLimitStatus | null>(null);
+  const [tasksBySession, setTasksBySession] = useState<Record<string, SessionTasksState>>({});
+  const [tasksDialogOpen, setTasksDialogOpen] = useState(false);
   const [slashCommands, setSlashCommands] = useState<SlashCommandInfo[]>([]);
   const [inboxMode, setInboxMode] = useState<InboxMode>("queue");
   const [btwState, setBtwState] = useState<BtwState | null>(null);
@@ -969,6 +1012,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setPendingPermissions([]);
       setSessionModel(null);
       setBtwState(null);
+      setTasksBySession((prev) => dropTaskState(prev, sessionId));
       sendFrame({ type: "subscribe", session_id: sessionId, after_seq: 0 });
       sendFrame({ type: "mark_read", session_id: sessionId }, { silent: true });
     },
@@ -1029,6 +1073,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setIsStreaming(false);
       setPendingPermissions([]);
       setBtwState(null);
+      if (sessionId) setTasksBySession((prev) => dropTaskState(prev, sessionId));
       setActiveRemote({
         hostName: hostNameArg,
         botId,
@@ -1651,6 +1696,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         });
       }
 
+      // Subagent & background task list (works for local and remote sessions)
+      if (attachments.length === 0 && /^\/tasks(\s|$)/i.test(trimmed)) {
+        setTasksDialogOpen(true);
+        return true;
+      }
+
       // Remote host message
       if (activeRemoteRef.current) {
         const rem = activeRemoteRef.current;
@@ -2109,6 +2160,22 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
       }
       if (fx.rateLimit) setRateLimit(fx.rateLimit);
+      if (affectsTaskState(ev.payload.kind)) {
+        setTasksBySession((prev) => {
+          const cur = prev[ev.session_id] ?? EMPTY_TASKS_STATE;
+          const next = reduceTaskState(cur, ev, true);
+          return next === cur ? prev : { ...prev, [ev.session_id]: next };
+        });
+      }
+    };
+
+    const foldReplayTasks = (sid: string, evs: SessionEvent[]) => {
+      if (!evs.length) return;
+      setTasksBySession((prev) => {
+        const cur = prev[sid] ?? EMPTY_TASKS_STATE;
+        const next = foldTaskState(evs, cur);
+        return next === cur ? prev : { ...prev, [sid]: next };
+      });
     };
 
     const handleFrame = (msg: Record<string, unknown>) => {
@@ -2335,6 +2402,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const perms = (msg.pending_permissions as PendingPermission[]) || [];
           const isIncremental = incrementalReplaySessionRef.current === sid;
           incrementalReplaySessionRef.current = null;
+          foldReplayTasks(sid, evs);
 
           if (isIncremental) {
             const built = buildTimelineFromReplay(evs, []);
@@ -2481,6 +2549,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const perms = (msg.pending_permissions as PendingPermission[]) || [];
           const isIncremental = incrementalRemoteSessionRef.current === sid;
           incrementalRemoteSessionRef.current = null;
+          foldReplayTasks(sid, evs);
 
           if (isIncremental) {
             const built = buildTimelineFromReplay(evs, []);
@@ -3209,6 +3278,17 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     [liveText, liveThinking]
   );
 
+  const activeTasksKey = activeRoomId
+    ? null
+    : activeRemote
+      ? activeRemote.sessionId
+      : activeSessionId;
+  const activeTasks = (activeTasksKey && tasksBySession[activeTasksKey]) || EMPTY_TASKS_STATE;
+  const tasksValue = useMemo<TasksContextValue>(
+    () => ({ tasks: activeTasks, tasksDialogOpen, setTasksDialogOpen }),
+    [activeTasks, tasksDialogOpen]
+  );
+
   const value = useMemo<HespaStore>(
     () => ({
       connected,
@@ -3539,7 +3619,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <HespaContext.Provider value={value}>
-      <StreamingContext.Provider value={streamingValue}>{children}</StreamingContext.Provider>
+      <StreamingContext.Provider value={streamingValue}>
+        <TasksContext.Provider value={tasksValue}>{children}</TasksContext.Provider>
+      </StreamingContext.Provider>
     </HespaContext.Provider>
   );
 }

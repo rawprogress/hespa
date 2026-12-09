@@ -1109,3 +1109,195 @@ fn routines_slash_alias_job_runs_frames_presets_and_edit_spec() {
     assert_eq!(update_spec.use_local_tz, Some(false));
     assert_eq!(update_spec.active_hours, Some(None));
 }
+
+fn task_frame(session_id: Uuid, seq: i64, payload: EventPayload) -> ServerFrame {
+    ServerFrame::Event {
+        event: hespa_proto::SessionEvent {
+            seq,
+            session_id,
+            ts: chrono::Utc::now(),
+            payload,
+        },
+    }
+}
+
+fn bg_info(task_id: &str, task_type: &str) -> hespa_proto::BackgroundTaskInfo {
+    hespa_proto::BackgroundTaskInfo {
+        task_id: task_id.to_owned(),
+        task_type: task_type.to_owned(),
+        description: format!("{task_id} description"),
+        subagent_type: None,
+        start_time_ms: Some(1_000),
+    }
+}
+
+#[test]
+fn live_task_state_tracks_snapshots_progress_finish_and_turn_end() {
+    let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    let sid = Uuid::new_v4();
+    let rev0 = app.tasks_rev;
+
+    // Foreground subagent starts (durable).
+    app.apply_server_frame(task_frame(
+        sid,
+        1,
+        EventPayload::TaskStarted {
+            task_id: "agent_fg".to_owned(),
+            tool_use_id: Some("toolu_agent".to_owned()),
+            task_type: TASK_TYPE_AGENT.to_owned(),
+            description: "Explore repo".to_owned(),
+            subagent_type: Some("Explore".to_owned()),
+            is_backgrounded: false,
+        },
+    ));
+    assert_eq!(app.running_task_counts(sid), (1, 0));
+    assert!(app.tasks_rev != rev0);
+
+    // Background snapshot (ephemeral) lists a shell task; the foreground agent survives it.
+    app.apply_server_frame(task_frame(
+        sid,
+        0,
+        EventPayload::BackgroundTasksChanged {
+            active_count: 1,
+            tasks: vec![bg_info("bash_1", TASK_TYPE_BASH)],
+        },
+    ));
+    assert_eq!(app.running_task_counts(sid), (1, 1));
+
+    // Progress (ephemeral) updates last tool + tokens of the running agent.
+    app.apply_server_frame(task_frame(
+        sid,
+        0,
+        EventPayload::TaskProgress {
+            task_id: "agent_fg".to_owned(),
+            tool_use_id: Some("toolu_agent".to_owned()),
+            description: "Reading files".to_owned(),
+            last_tool_name: Some("Read".to_owned()),
+            usage: hespa_proto::TaskUsage {
+                total_tokens: Some(9_432),
+                tool_uses: Some(1),
+                duration_ms: Some(1_776),
+            },
+        },
+    ));
+    let overview = app.task_overview(sid);
+    let agent = overview
+        .running
+        .iter()
+        .find(|t| t.task_id == "agent_fg")
+        .expect("agent running");
+    assert_eq!(agent.last_tool_name.as_deref(), Some("Read"));
+    assert_eq!(agent.usage.total_tokens, Some(9_432));
+    assert_eq!(agent.activity.as_deref(), Some("Reading files"));
+
+    // Ephemeral events never land in the transcript; durable ones do.
+    let stored = app.events_by_session.get(&sid).map_or(0, Vec::len);
+    assert_eq!(stored, 1);
+
+    // Background shell finishes (durable) and the next snapshot drops it.
+    app.apply_server_frame(task_frame(
+        sid,
+        2,
+        EventPayload::TaskFinished {
+            task_id: "bash_1".to_owned(),
+            tool_use_id: None,
+            status: "completed".to_owned(),
+            summary: "done".to_owned(),
+            output_file: None,
+            usage: hespa_proto::TaskUsage::default(),
+        },
+    ));
+    assert_eq!(app.running_task_counts(sid), (1, 0));
+    let finished = app.task_overview(sid).finished;
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].task_id, "bash_1");
+
+    // Foreground agents cannot outlive their turn.
+    app.apply_server_frame(task_frame(
+        sid,
+        3,
+        EventPayload::TurnComplete {
+            usage: hespa_proto::TurnUsage::default(),
+            is_error: false,
+            result_text: None,
+        },
+    ));
+    assert_eq!(app.running_task_counts(sid), (0, 0));
+}
+
+#[test]
+fn snapshot_after_replay_is_the_source_of_truth_for_background_tasks() {
+    let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    let sid = Uuid::new_v4();
+    let started = |task_id: &str| hespa_proto::SessionEvent {
+        seq: 1,
+        session_id: sid,
+        ts: chrono::Utc::now(),
+        payload: EventPayload::TaskStarted {
+            task_id: task_id.to_owned(),
+            tool_use_id: Some("toolu_bg".to_owned()),
+            task_type: TASK_TYPE_AGENT.to_owned(),
+            description: "Background agent".to_owned(),
+            subagent_type: Some("general-purpose".to_owned()),
+            is_backgrounded: true,
+        },
+    };
+    app.apply_server_frame(ServerFrame::Replay {
+        session_id: sid,
+        events: vec![started("bg_agent")],
+        pending_permissions: Vec::new(),
+    });
+    // History without `TaskFinished` and without a snapshot is "status unknown", not running.
+    assert_eq!(app.running_task_counts(sid), (0, 0));
+
+    // The fresh snapshot sent after the Subscribe replay marks it running.
+    app.apply_server_frame(task_frame(
+        sid,
+        0,
+        EventPayload::BackgroundTasksChanged {
+            active_count: 1,
+            tasks: vec![bg_info("bg_agent", TASK_TYPE_AGENT)],
+        },
+    ));
+    assert_eq!(app.running_task_counts(sid), (1, 0));
+    let overview = app.task_overview(sid);
+    // Metadata from the replayed `TaskStarted` is preserved alongside the snapshot entry.
+    assert_eq!(overview.running[0].task_id, "bg_agent");
+
+    // A later snapshot without it (older engine: count only) drops it again.
+    app.apply_server_frame(task_frame(
+        sid,
+        0,
+        EventPayload::BackgroundTasksChanged {
+            active_count: 2,
+            tasks: Vec::new(),
+        },
+    ));
+    let overview = app.task_overview(sid);
+    assert!(overview.running.is_empty());
+    assert_eq!(overview.unlisted_active, 2);
+    assert_eq!(overview.running_counts(), (0, 2));
+}
+
+#[test]
+fn task_helpers_format_outcomes_and_indicator_text() {
+    assert_eq!(task_outcome("completed"), TaskOutcome::Completed);
+    assert_eq!(task_outcome("killed"), TaskOutcome::Stopped);
+    assert_eq!(task_outcome("lost"), TaskOutcome::Lost);
+    assert_eq!(task_outcome("failed"), TaskOutcome::Failed);
+    assert_eq!(task_outcome("something_new"), TaskOutcome::Failed);
+    assert_eq!(task_type_label("local_agent"), "subagent");
+    assert_eq!(task_type_label("local_bash"), "background");
+    assert_eq!(task_type_label("remote_agent"), "remote agent");
+    assert_eq!(format_task_duration(6_017), "6.0s");
+    assert_eq!(format_task_duration(72_000), "1m12s");
+    assert_eq!(
+        running_indicator_text(2, 1).as_deref(),
+        Some("2 subagents · 1 background")
+    );
+    assert_eq!(running_indicator_text(1, 0).as_deref(), Some("1 subagent"));
+    assert_eq!(running_indicator_text(0, 0), None);
+    assert!(is_agent_tool("Agent"));
+    assert!(is_agent_tool("Task"));
+    assert!(!is_agent_tool("Bash"));
+}

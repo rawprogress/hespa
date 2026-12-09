@@ -2,6 +2,8 @@
 //! transcript export (Markdown / JSON / standalone HTML) with secret redaction,
 //! and `/handoff` delivery to configured Telegram or Discord channels.
 
+use std::collections::{HashMap, HashSet};
+
 use chrono::Utc;
 use hespa_proto::{
     Bot, DiscordConfig, EventPayload, ExportFormat, HandoffTarget, HespaConfig, Session,
@@ -425,6 +427,18 @@ fn format_compact_transcript(
             EventPayload::ToolCall { tool_name, .. } => {
                 lines.push(format!("[Tool] {tool_name}"));
             }
+            // Subagent steps are summarized by their `TaskFinished` line instead.
+            EventPayload::TaskStarted { .. } => {
+                lines.push(format!("[Task] {}", task_started_line(&ev.payload)));
+            }
+            EventPayload::TaskFinished {
+                status, summary, ..
+            } => {
+                lines.push(format!(
+                    "[Task {status}] {}",
+                    truncate_chars(summary.trim(), 300)
+                ));
+            }
             EventPayload::SystemNotice { message } => {
                 lines.push(format!("[Notice] {}", truncate_chars(message.trim(), 300)));
             }
@@ -452,6 +466,7 @@ fn render_markdown(bot: &Bot, session: &Session, events: &[SessionEvent]) -> Str
         bot.engine.as_str(),
         Utc::now().to_rfc3339()
     );
+    let nested = SubagentSteps::collect(events);
     for ev in events {
         let ts = ev.ts.format("%Y-%m-%d %H:%M:%S UTC");
         match &ev.payload {
@@ -475,11 +490,23 @@ fn render_markdown(bot: &Bot, session: &Session, events: &[SessionEvent]) -> Str
                 out.push_str(&format!("## Assistant ({ts})\n\n{text}\n\n"));
             }
             EventPayload::ToolCall {
-                tool_name, input, ..
+                tool_use_id,
+                tool_name,
+                input,
             } => {
                 out.push_str(&format!(
                     "### Tool `{tool_name}` ({ts})\n\n```json\n{input}\n```\n\n"
                 ));
+                // A subagent's work is rendered right under the `Agent` call that spawned it.
+                for step in nested.under(tool_use_id) {
+                    render_markdown_subagent_step(&mut out, step);
+                }
+            }
+            EventPayload::SubagentActivity {
+                parent_tool_use_id, ..
+            } if !nested.has_parent(parent_tool_use_id) => {
+                // Parent call outside the exported range: keep the step in place.
+                render_markdown_subagent_step(&mut out, ev);
             }
             EventPayload::ToolResult {
                 content, is_error, ..
@@ -490,6 +517,20 @@ fn render_markdown(bot: &Bot, session: &Session, events: &[SessionEvent]) -> Str
                     "Tool Result"
                 };
                 out.push_str(&format!("#### {tag} ({ts})\n\n```\n{content}\n```\n\n"));
+            }
+            EventPayload::TaskStarted { .. } => {
+                out.push_str(&format!(
+                    "> **Task started ({ts})**: {}\n\n",
+                    task_started_line(&ev.payload)
+                ));
+            }
+            EventPayload::TaskFinished {
+                status, summary, ..
+            } => {
+                out.push_str(&format!(
+                    "> **Task finished: {status} ({ts})**: {}\n\n",
+                    summary.trim()
+                ));
             }
             EventPayload::SystemNotice { message } => {
                 out.push_str(&format!("> **Notice ({ts})**: {message}\n\n"));
@@ -547,6 +588,7 @@ fn render_json(bot: &Bot, session: &Session, events: &[SessionEvent]) -> String 
 fn render_html(bot: &Bot, session: &Session, events: &[SessionEvent]) -> String {
     let title = escape_html(&format!("{} — {}", bot.name, session.title));
     let mut body = String::new();
+    let nested = SubagentSteps::collect(events);
     for ev in events {
         let ts = ev.ts.format("%Y-%m-%d %H:%M:%S UTC");
         match &ev.payload {
@@ -577,12 +619,37 @@ fn render_html(bot: &Bot, session: &Session, events: &[SessionEvent]) -> String 
                 ));
             }
             EventPayload::ToolCall {
-                tool_name, input, ..
+                tool_use_id,
+                tool_name,
+                input,
             } => {
                 body.push_str(&format!(
                     "<article class=\"msg tool\"><header>Tool: {} · {ts}</header><pre>{}</pre></article>\n",
                     escape_html(tool_name),
                     escape_html(&input.to_string())
+                ));
+                for step in nested.under(tool_use_id) {
+                    render_html_subagent_step(&mut body, step);
+                }
+            }
+            EventPayload::SubagentActivity {
+                parent_tool_use_id, ..
+            } if !nested.has_parent(parent_tool_use_id) => {
+                render_html_subagent_step(&mut body, ev);
+            }
+            EventPayload::TaskStarted { .. } => {
+                body.push_str(&format!(
+                    "<article class=\"msg notice\"><header>Task started · {ts}</header><pre>{}</pre></article>\n",
+                    escape_html(&task_started_line(&ev.payload))
+                ));
+            }
+            EventPayload::TaskFinished {
+                status, summary, ..
+            } => {
+                body.push_str(&format!(
+                    "<article class=\"msg notice\"><header>Task finished: {} · {ts}</header><pre>{}</pre></article>\n",
+                    escape_html(status),
+                    escape_html(summary.trim())
                 ));
             }
             EventPayload::SystemNotice { message } | EventPayload::Error { message } => {
@@ -607,6 +674,7 @@ fn render_html(bot: &Bot, session: &Session, events: &[SessionEvent]) -> String 
          .msg{{border:1px solid #242730;background:#15171c;border-radius:10px;padding:12px 16px;margin-bottom:12px;}}\n\
          .msg.user{{border-color:#2f3a4f;background:#161b26;}}\n\
          .msg.tool{{background:#12141a;color:#aeb5c2;}}\n\
+         .msg.subagent{{margin-left:24px;background:#12141a;color:#aeb5c2;border-style:dashed;}}\n\
          .msg header{{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:#8b919d;margin-bottom:6px;}}\n\
          pre{{margin:0;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;}}\n\
          </style>\n</head>\n<body>\n<main>\n<h1>{title}</h1>\n\
@@ -616,6 +684,142 @@ fn render_html(bot: &Bot, session: &Session, events: &[SessionEvent]) -> String 
         bot.engine.as_str(),
         Utc::now().to_rfc3339()
     )
+}
+
+/// Subagent steps indexed by the `Agent` tool call that spawned them, so exports can
+/// render a subagent's work under its call instead of interleaved with the main thread.
+struct SubagentSteps<'a> {
+    by_parent: HashMap<&'a str, Vec<&'a SessionEvent>>,
+    tool_call_ids: HashSet<&'a str>,
+}
+
+impl<'a> SubagentSteps<'a> {
+    fn collect(events: &'a [SessionEvent]) -> Self {
+        let mut by_parent: HashMap<&str, Vec<&SessionEvent>> = HashMap::new();
+        let mut tool_call_ids = HashSet::new();
+        for ev in events {
+            match &ev.payload {
+                EventPayload::SubagentActivity {
+                    parent_tool_use_id, ..
+                } => by_parent
+                    .entry(parent_tool_use_id.as_str())
+                    .or_default()
+                    .push(ev),
+                EventPayload::ToolCall { tool_use_id, .. } => {
+                    tool_call_ids.insert(tool_use_id.as_str());
+                }
+                _ => {}
+            }
+        }
+        Self {
+            by_parent,
+            tool_call_ids,
+        }
+    }
+
+    fn under(&self, tool_use_id: &str) -> impl Iterator<Item = &&'a SessionEvent> {
+        self.by_parent.get(tool_use_id).into_iter().flatten()
+    }
+
+    fn has_parent(&self, parent_tool_use_id: &str) -> bool {
+        self.tool_call_ids.contains(parent_tool_use_id)
+    }
+}
+
+/// One-line description of a `TaskStarted` event, e.g.
+/// `Subagent Explore (background): List and read txt files`.
+fn task_started_line(payload: &EventPayload) -> String {
+    let EventPayload::TaskStarted {
+        task_type,
+        description,
+        subagent_type,
+        is_backgrounded,
+        ..
+    } = payload
+    else {
+        return String::new();
+    };
+    let kind = match subagent_type {
+        Some(sub) => format!("Subagent {sub}"),
+        None if task_type == "local_agent" => "Subagent".to_owned(),
+        None if task_type == "local_bash" => "Shell task".to_owned(),
+        None => format!("Task {task_type}"),
+    };
+    let mode = if *is_backgrounded {
+        " (background)"
+    } else {
+        ""
+    };
+    let description = description.trim();
+    if description.is_empty() {
+        format!("{kind}{mode}")
+    } else {
+        format!("{kind}{mode}: {description}")
+    }
+}
+
+fn quote_markdown(text: &str) -> String {
+    text.lines()
+        .map(|l| format!("> {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn render_markdown_subagent_step(out: &mut String, ev: &SessionEvent) {
+    let EventPayload::SubagentActivity { event, .. } = &ev.payload else {
+        return;
+    };
+    let ts = ev.ts.format("%Y-%m-%d %H:%M:%S UTC");
+    let block = match event.as_ref() {
+        EventPayload::AssistantText { text, .. } => {
+            format!("**Subagent ({ts})**\n\n{text}")
+        }
+        EventPayload::ToolCall {
+            tool_name, input, ..
+        } => format!("**Subagent tool `{tool_name}` ({ts})**\n\n```json\n{input}\n```"),
+        EventPayload::ToolResult {
+            content, is_error, ..
+        } => {
+            let tag = if *is_error {
+                "Subagent tool error"
+            } else {
+                "Subagent tool result"
+            };
+            format!("**{tag} ({ts})**\n\n```\n{content}\n```")
+        }
+        _ => return,
+    };
+    out.push_str(&quote_markdown(&block));
+    out.push_str("\n\n");
+}
+
+fn render_html_subagent_step(body: &mut String, ev: &SessionEvent) {
+    let EventPayload::SubagentActivity { event, .. } = &ev.payload else {
+        return;
+    };
+    let ts = ev.ts.format("%Y-%m-%d %H:%M:%S UTC");
+    let (header, content) = match event.as_ref() {
+        EventPayload::AssistantText { text, .. } => ("Subagent".to_owned(), text.clone()),
+        EventPayload::ToolCall {
+            tool_name, input, ..
+        } => (format!("Subagent tool: {tool_name}"), input.to_string()),
+        EventPayload::ToolResult {
+            content, is_error, ..
+        } => (
+            if *is_error {
+                "Subagent tool error".to_owned()
+            } else {
+                "Subagent tool result".to_owned()
+            },
+            content.clone(),
+        ),
+        _ => return,
+    };
+    body.push_str(&format!(
+        "<article class=\"msg subagent\"><header>{} · {ts}</header><pre>{}</pre></article>\n",
+        escape_html(&header),
+        escape_html(&content)
+    ));
 }
 
 fn escape_html(s: &str) -> String {
@@ -773,5 +977,134 @@ mod tests {
         assert_eq!(html_count, 1);
         assert!(html.contains("&lt;script&gt;"));
         assert!(!html.contains("ghp_123456"));
+    }
+
+    fn sample_bot_and_session() -> (Bot, Session) {
+        let now = Utc::now();
+        let bot = Bot {
+            id: Uuid::new_v4(),
+            name: "coder".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            workspace_path: "/tmp/ws".to_owned(),
+            persona: String::new(),
+            permissions: PermissionMode::BypassPermissions,
+            created_at: now,
+        };
+        let session = Session {
+            id: Uuid::new_v4(),
+            bot_id: bot.id,
+            kind: SessionKind::Main,
+            engine_session_id: Uuid::new_v4(),
+            title: "Main".to_owned(),
+            status: SessionStatus::Idle,
+            parent_id: None,
+            worktree_path: None,
+            unread_count: 0,
+            last_seq: 0,
+            pinned: false,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        (bot, session)
+    }
+
+    #[test]
+    fn export_renders_subagent_steps_under_agent_call_and_tasks_as_notices() {
+        let (bot, session) = sample_bot_and_session();
+        let nested = |event: EventPayload| EventPayload::SubagentActivity {
+            parent_tool_use_id: "toolu_agent".to_owned(),
+            event: Box::new(event),
+        };
+        let payloads = vec![
+            EventPayload::ToolCall {
+                tool_use_id: "toolu_agent".to_owned(),
+                tool_name: "Agent".to_owned(),
+                input: json!({"subagent_type": "Explore"}),
+            },
+            EventPayload::TaskStarted {
+                task_id: "a1".to_owned(),
+                tool_use_id: Some("toolu_agent".to_owned()),
+                task_type: "local_agent".to_owned(),
+                description: "List txt files".to_owned(),
+                subagent_type: Some("Explore".to_owned()),
+                is_backgrounded: true,
+            },
+            EventPayload::AssistantText {
+                text: "Main thread keeps going".to_owned(),
+                thinking_duration_ms: None,
+            },
+            nested(EventPayload::ToolCall {
+                tool_use_id: "toolu_sub".to_owned(),
+                tool_name: "Bash".to_owned(),
+                input: json!({"command": "ls *.txt"}),
+            }),
+            nested(EventPayload::ToolResult {
+                tool_use_id: "toolu_sub".to_owned(),
+                content: "a.txt".to_owned(),
+                is_error: false,
+            }),
+            nested(EventPayload::AssistantText {
+                text: "Found a.txt\nsecond line".to_owned(),
+                thinking_duration_ms: None,
+            }),
+            EventPayload::TaskFinished {
+                task_id: "a1".to_owned(),
+                tool_use_id: Some("toolu_agent".to_owned()),
+                status: "completed".to_owned(),
+                summary: "Found one file".to_owned(),
+                output_file: None,
+                usage: Default::default(),
+            },
+            // Orphan: its Agent call is outside the exported range.
+            EventPayload::SubagentActivity {
+                parent_tool_use_id: "toolu_elsewhere".to_owned(),
+                event: Box::new(EventPayload::AssistantText {
+                    text: "orphan step".to_owned(),
+                    thinking_duration_ms: None,
+                }),
+            },
+        ];
+        let events: Vec<SessionEvent> = payloads
+            .into_iter()
+            .enumerate()
+            .map(|(i, payload)| SessionEvent {
+                seq: i as i64 + 1,
+                session_id: session.id,
+                ts: Utc::now(),
+                payload,
+            })
+            .collect();
+
+        let (_, md, _) =
+            export_session_transcript(&bot, &session, &events, ExportFormat::Markdown, false);
+        let pos = |needle: &str| {
+            md.find(needle)
+                .unwrap_or_else(|| panic!("`{needle}` missing in:\n{md}"))
+        };
+        assert!(pos("### Tool `Agent`") < pos("Subagent tool `Bash`"));
+        assert!(pos("Subagent tool `Bash`") < pos("> Found a.txt\n> second line"));
+        assert!(pos("> Found a.txt") < pos("## Assistant"));
+        assert!(pos("**Task started") < pos("## Assistant"));
+        assert!(md.contains("Subagent Explore (background): List txt files"));
+        assert!(md.contains("**Task finished: completed"));
+        assert!(md.contains("> orphan step"));
+        assert_eq!(md.matches("Found a.txt").count(), 1);
+
+        let (_, html, _) =
+            export_session_transcript(&bot, &session, &events, ExportFormat::Html, false);
+        assert_eq!(html.matches("class=\"msg subagent\"").count(), 4);
+        assert!(html.find("Tool: Agent").unwrap() < html.find("Subagent tool: Bash").unwrap());
+        assert!(html.contains("Task finished: completed"));
+
+        // Compact recaps never carry subagent text as an answer line.
+        let recap = build_handoff_recap(&bot, &session, &events);
+        assert!(!recap.contains("Found a.txt"));
+        assert!(recap.contains("[Task completed] Found one file"));
+        assert!(recap.contains("[Task] Subagent Explore (background): List txt files"));
+        assert!(recap.contains("Assistant: Main thread keeps going"));
     }
 }

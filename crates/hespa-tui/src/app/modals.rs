@@ -617,6 +617,10 @@ pub enum Modal {
         focus: usize,
     },
     Quota,
+    /// `/tasks`: running and recently finished subagents / background tasks of the selected session.
+    Tasks {
+        selected: usize,
+    },
     Help,
 }
 

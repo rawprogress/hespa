@@ -25,10 +25,11 @@ use hespa_proto::{
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::db::{DbError, Store};
+use crate::engine_tasks::{EngineTaskTracker, TaskSnapshot, empty_snapshot_payload};
 use crate::mcp::{McpRegistry, write_session_mcp_config};
 use crate::mesh::MeshClient;
 use crate::notify::Notifier;
@@ -165,6 +166,10 @@ struct WarmProcess {
     running: bool,
     background_tasks: u32,
     active_inbox_id: Option<i64>,
+    /// Main-thread output (text, thinking, tools) arrived since the current turn began.
+    turn_output_seen: bool,
+    /// A `TaskFinished` arrived since the current turn began, before any turn output.
+    turn_saw_task_finish: bool,
 }
 
 /// Coordinates bots, sessions, durable inboxes, and warm engine processes.
@@ -184,6 +189,10 @@ pub struct SessionManager {
     pub(crate) active_loop_turns: Arc<Mutex<HashSet<Uuid>>>,
     pub(crate) active_turn_text: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
     active_turn_errors: Arc<Mutex<HashMap<Uuid, u32>>>,
+    /// Latest engine background task snapshot per session (sent to new subscribers).
+    task_snapshots: Arc<Mutex<HashMap<Uuid, TaskSnapshot>>>,
+    /// Task ids closed as `lost` per session, so a later engine report is not duplicated.
+    lost_tasks: Arc<Mutex<HashMap<Uuid, HashSet<String>>>>,
     pub(crate) gate_failure_streaks: Arc<Mutex<HashMap<Uuid, (String, u32)>>>,
     pub(crate) tx: broadcast::Sender<DaemonBroadcast>,
     pub(crate) pump_tx: mpsc::UnboundedSender<Uuid>,
@@ -289,6 +298,8 @@ impl SessionManager {
             active_loop_turns: Arc::new(Mutex::new(HashSet::new())),
             active_turn_text: Arc::new(Mutex::new(HashMap::new())),
             active_turn_errors: Arc::new(Mutex::new(HashMap::new())),
+            task_snapshots: Arc::new(Mutex::new(HashMap::new())),
+            lost_tasks: Arc::new(Mutex::new(HashMap::new())),
             gate_failure_streaks: Arc::new(Mutex::new(HashMap::new())),
             tx,
             pump_tx,
@@ -2564,6 +2575,8 @@ impl SessionManager {
                 proc.running = true;
                 proc.active_inbox_id = Some(item.id);
                 proc.last_activity = Instant::now();
+                proc.turn_output_seen = false;
+                proc.turn_saw_task_finish = false;
             }
         }
 
@@ -2775,6 +2788,8 @@ impl SessionManager {
                     last_activity: Instant::now(),
                     running: false,
                     background_tasks: 0,
+                    turn_output_seen: false,
+                    turn_saw_task_finish: false,
                     active_inbox_id: None,
                 },
             );
@@ -2785,9 +2800,29 @@ impl SessionManager {
         let bot_id = session.bot_id;
         let handle_for_cleanup = Arc::clone(&handle);
         tokio::spawn(async move {
+            let process_token = Uuid::new_v4();
+            let mut tasks = EngineTaskTracker::default();
             while let Some(payload) = rx.recv().await {
+                tasks.observe(&payload);
+                if let EventPayload::BackgroundTasksChanged {
+                    active_count,
+                    tasks: ref running,
+                } = payload
+                {
+                    mgr.task_snapshots.lock().await.insert(
+                        session_id,
+                        TaskSnapshot {
+                            process_token,
+                            active_count,
+                            tasks: running.clone(),
+                        },
+                    );
+                }
                 mgr.handle_engine_event(session_id, bot_id, payload).await;
             }
+            // Close tasks this process can no longer finish, before any early return below.
+            mgr.finish_orphaned_tasks(session_id, bot_id, process_token, &mut tasks)
+                .await;
             // Engine process exited: remove from warm pool & clean pending state,
             // unless a newer warm process has already replaced this session.
             let (replaced, stale_inbox) = {
@@ -2866,15 +2901,74 @@ impl SessionManager {
         bot_id: Uuid,
         payload: EventPayload,
     ) {
-        {
+        let mut phantom_turn_complete = false;
+        let self_started_turn = {
             let mut guard = self.warm.lock().await;
-            if let Some(proc) = guard.get_mut(&session_id) {
-                proc.last_activity = Instant::now();
-                if let EventPayload::BackgroundTasksChanged { active_count, .. } = payload {
-                    proc.background_tasks = active_count;
+            match guard.get_mut(&session_id) {
+                Some(proc) => {
+                    proc.last_activity = Instant::now();
+                    if let EventPayload::BackgroundTasksChanged { active_count, .. } = payload {
+                        proc.background_tasks = active_count;
+                    }
+                    if proc.running {
+                        if opens_engine_turn(&payload) {
+                            proc.turn_output_seen = true;
+                        } else if matches!(payload, EventPayload::TaskFinished { .. }) {
+                            proc.turn_saw_task_finish = true;
+                        } else if is_phantom_turn_complete(&payload)
+                            && !proc.turn_output_seen
+                            && proc.turn_saw_task_finish
+                        {
+                            // A resumed engine reports tasks that died with the previous
+                            // process and closes that report with an empty `result` before it
+                            // reads the queued user message. That result is not the answer to
+                            // the dispatched turn: drop it and keep waiting for the real one.
+                            proc.turn_saw_task_finish = false;
+                            phantom_turn_complete = true;
+                        }
+                    }
+                    // The engine began a turn on its own (e.g. Claude Code reacting to a
+                    // finished background task): track it like a dispatched turn so the
+                    // session shows `Running`, queued inbox items wait for it, and the idle
+                    // reaper leaves the process alone until its `TurnComplete`.
+                    let starts = !proc.running && opens_engine_turn(&payload);
+                    if starts {
+                        proc.running = true;
+                        proc.turn_output_seen = true;
+                        proc.turn_saw_task_finish = false;
+                    }
+                    starts
                 }
+                None => false,
+            }
+        };
+        if phantom_turn_complete {
+            debug!(%session_id, "ignoring empty engine result that only closed a stale task report");
+            return;
+        }
+        // Tasks this daemon already closed as `lost` may be reported again by a resumed
+        // engine (e.g. "didn't finish before the previous session ended"): keep one record.
+        if let EventPayload::TaskFinished { task_id, .. } = &payload {
+            let mut lost = self.lost_tasks.lock().await;
+            if let Some(ids) = lost.get_mut(&session_id)
+                && ids.remove(task_id)
+            {
+                if ids.is_empty() {
+                    lost.remove(&session_id);
+                }
+                return;
             }
         }
+        if self_started_turn {
+            self.begin_self_started_turn(session_id, bot_id).await;
+        }
+
+        // Subagent steps keep their audit/hook side effects, but never count as reply text.
+        let step = match &payload {
+            EventPayload::SubagentActivity { event, .. } => event.as_ref(),
+            other => other,
+        };
+        let is_subagent_step = matches!(payload, EventPayload::SubagentActivity { .. });
 
         // Track live rate-limit utilization for quota guardrails and analytics.
         if let EventPayload::RateLimit { ref info } = payload
@@ -2884,22 +2978,22 @@ impl SessionManager {
             *self.last_rate_limit_pct.write().await = Some(pct);
         }
 
-        // Record audit entry on tool calls.
-        if let EventPayload::ToolCall { ref tool_name, .. } = payload {
-            self.record_audit(
-                Some(bot_id),
-                Some(session_id),
-                "tool_call",
-                &format!("tool `{tool_name}` invoked"),
-            );
+        // Record audit entry on tool calls (including tool calls made inside subagents).
+        if let EventPayload::ToolCall { tool_name, .. } = step {
+            let detail = if is_subagent_step {
+                format!("tool `{tool_name}` invoked by subagent")
+            } else {
+                format!("tool `{tool_name}` invoked")
+            };
+            self.record_audit(Some(bot_id), Some(session_id), "tool_call", &detail);
         }
 
         // Fire ToolPost hooks asynchronously on tool completion & count tool retries for Layer-A GEPA telemetry.
-        if let EventPayload::ToolResult {
+        if let &EventPayload::ToolResult {
             ref tool_use_id,
             is_error,
             ..
-        } = payload
+        } = step
         {
             if is_error {
                 let mut eguard = self.active_turn_errors.lock().await;
@@ -2917,6 +3011,7 @@ impl SessionManager {
         }
 
         // Capture assistant text for active War-Room turns & v5 goals/loops/deliverables.
+        // Only main-thread text counts: `SubagentActivity` never reaches this match.
         if let EventPayload::AssistantText { ref text, .. } = payload {
             let trimmed = text.trim();
             if !trimmed.is_empty() {
@@ -3186,6 +3281,96 @@ impl SessionManager {
 
             // Dispatch next queued inbox message if any.
             let _ = self.pump_tx.send(session_id);
+        }
+    }
+
+    /// The session's latest engine background task snapshot (empty when no engine process
+    /// is running or it reported no tasks), as sent to clients right after a replay.
+    pub async fn background_tasks_snapshot(&self, session_id: Uuid) -> EventPayload {
+        self.task_snapshots
+            .lock()
+            .await
+            .get(&session_id)
+            .map_or_else(empty_snapshot_payload, TaskSnapshot::to_payload)
+    }
+
+    /// After an engine process ended: emits one durable `TaskFinished { status: "lost" }`
+    /// per task it left running, then clears the session snapshot it owned with an empty
+    /// `BackgroundTasksChanged` (unless a newer process already owns the snapshot).
+    async fn finish_orphaned_tasks(
+        &self,
+        session_id: Uuid,
+        bot_id: Uuid,
+        process_token: Uuid,
+        tasks: &mut EngineTaskTracker,
+    ) {
+        let orphans = tasks.drain_orphans();
+        if !orphans.is_empty() {
+            let mut lost = self.lost_tasks.lock().await;
+            let ids = lost.entry(session_id).or_default();
+            for payload in &orphans {
+                if let EventPayload::TaskFinished { task_id, .. } = payload {
+                    ids.insert(task_id.clone());
+                }
+            }
+            // Bound the set: only recent losses can be re-reported by a resumed engine.
+            if ids.len() > 256 {
+                ids.clear();
+            }
+        }
+        for payload in &orphans {
+            if let Err(err) = self.record_event_quiet(session_id, bot_id, payload.clone()) {
+                debug!(%session_id, error = %err, "could not record lost engine task");
+            }
+        }
+        let owned_snapshot = {
+            let mut snapshots = self.task_snapshots.lock().await;
+            match snapshots.get(&session_id) {
+                Some(snap) if snap.process_token == process_token => snapshots
+                    .remove(&session_id)
+                    .is_some_and(|snap| !snap.tasks.is_empty() || snap.active_count > 0),
+                Some(_) => return,
+                None => false,
+            }
+        };
+        if !orphans.is_empty() || owned_snapshot {
+            let _ = self.tx.send(DaemonBroadcast::Event(SessionEvent {
+                seq: 0,
+                session_id,
+                ts: Utc::now(),
+                payload: empty_snapshot_payload(),
+            }));
+        }
+    }
+
+    /// Marks a session `Running` for a turn the engine started without a user message
+    /// (the warm process is already flagged `running` by the caller).
+    async fn begin_self_started_turn(self: &Arc<Self>, session_id: Uuid, bot_id: Uuid) {
+        // Fresh reply-text capture for this turn (goals, loops, deliverables).
+        self.active_turn_text
+            .lock()
+            .await
+            .insert(session_id, Vec::new());
+        match self
+            .store
+            .update_session_status(session_id, SessionStatus::Running)
+        {
+            Ok(updated) => {
+                self.fire_hook_event(
+                    HookEvent::TurnStart,
+                    Some(bot_id),
+                    Some(session_id),
+                    serde_json::json!({
+                        "delivery_id": null,
+                        "session_title": updated.title,
+                        "self_started": true,
+                    }),
+                );
+                let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
+            }
+            Err(err) => {
+                warn!(%session_id, error = %err, "failed marking self-started engine turn as running");
+            }
         }
     }
 
@@ -3563,6 +3748,34 @@ fn truncate_run_summary(text: &str, max_chars: usize) -> String {
     let mut out: String = trimmed.chars().take(max_chars).collect();
     out.push('…');
     out
+}
+
+/// Main-thread engine output that only occurs inside a turn. Seeing one while no turn is
+/// tracked means the engine started a turn by itself. Task lifecycle events, background
+/// task snapshots, subagent steps, notices and errors may legitimately arrive between turns
+/// and never open one.
+/// An engine `result` that carries no work at all: no tokens and no error.
+fn is_phantom_turn_complete(payload: &EventPayload) -> bool {
+    matches!(
+        payload,
+        EventPayload::TurnComplete { usage, is_error: false, .. }
+            if usage.input_tokens == 0 && usage.output_tokens == 0
+    )
+}
+
+fn opens_engine_turn(payload: &EventPayload) -> bool {
+    // `SessionInit` is deliberately excluded: some engines emit it when a process starts,
+    // before any turn. A real self-started turn always produces text, thinking or tool output.
+    matches!(
+        payload,
+        EventPayload::TextDelta { .. }
+            | EventPayload::ThinkingDelta { .. }
+            | EventPayload::AssistantText { .. }
+            | EventPayload::AssistantThinking { .. }
+            | EventPayload::ToolCall { .. }
+            | EventPayload::ToolResult { .. }
+            | EventPayload::PermissionRequest { .. }
+    )
 }
 
 #[cfg(test)]
@@ -4933,5 +5146,605 @@ mod tests {
                 ..
             } if text == "echo:are you stuck?"
         )));
+    }
+
+    async fn replay_manager(
+        jsonl: &str,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Store>,
+        Arc<SessionManager>,
+        broadcast::Receiver<DaemonBroadcast>,
+        Session,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let factory = Arc::new(hespa_engine::replay::ReplayEngineFactory::from_jsonl(jsonl));
+        let mgr = SessionManager::new(Arc::clone(&store), factory, None, "test-host".to_owned());
+        let bcast = mgr.subscribe();
+        let ws = tmp.path().join("replay-bot");
+        let (_bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "replayer".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Test".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        (tmp, store, mgr, bcast, main)
+    }
+
+    /// Collects broadcasts until `turns` TurnCompletes were seen and the session reported
+    /// its final status after the last one.
+    async fn collect_until_turns_done(
+        bcast: &mut broadcast::Receiver<DaemonBroadcast>,
+        session_id: Uuid,
+        turns: usize,
+    ) -> (Vec<SessionStatus>, Vec<SessionEvent>) {
+        let mut statuses = Vec::new();
+        let mut events = Vec::new();
+        let mut completes = 0;
+        let deadline = tokio::time::sleep(Duration::from_secs(10));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                _ = &mut deadline => panic!("timed out; statuses={statuses:?} events={events:?}"),
+                msg = bcast.recv() => match msg {
+                    Ok(DaemonBroadcast::Event(ev)) if ev.session_id == session_id => {
+                        if matches!(ev.payload, EventPayload::TurnComplete { .. }) {
+                            completes += 1;
+                        }
+                        events.push(ev);
+                    }
+                    Ok(DaemonBroadcast::SessionUpdated(sess)) if sess.id == session_id => {
+                        statuses.push(sess.status);
+                        if completes == turns && sess.status == SessionStatus::Idle {
+                            return (statuses, events);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(err) => panic!("broadcast closed: {err}"),
+                },
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn self_started_engine_turn_switches_session_running_then_idle() {
+        let (_tmp, store, mgr, mut bcast, main) = replay_manager(include_str!(
+            "../../hespa-engine/tests/fixtures/claude_2_1_340_self_started_turn.jsonl"
+        ))
+        .await;
+
+        mgr.send_message(
+            main.id,
+            Uuid::new_v4(),
+            "start it".to_owned(),
+            InboxMode::Queue,
+        )
+        .await
+        .unwrap();
+        let (statuses, events) = collect_until_turns_done(&mut bcast, main.id, 2).await;
+
+        let mut transitions = statuses.clone();
+        transitions.dedup();
+        assert_eq!(
+            transitions,
+            [
+                SessionStatus::Running,
+                SessionStatus::Idle,
+                SessionStatus::Running,
+                SessionStatus::Idle
+            ],
+            "raw statuses: {statuses:?}"
+        );
+        // The second turn was opened by the engine itself (its own `system/init`).
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e.payload, EventPayload::SessionInit { .. }))
+                .count(),
+            2
+        );
+
+        assert!(!mgr.is_session_running(main.id).await);
+        assert_eq!(
+            store.get_session(main.id).unwrap().status,
+            SessionStatus::Idle
+        );
+        {
+            let guard = mgr.warm.lock().await;
+            let proc = guard.get(&main.id).unwrap();
+            assert!(!proc.running);
+            assert_eq!(proc.background_tasks, 0);
+        }
+        assert!(!mgr.active_turn_text.lock().await.contains_key(&main.id));
+
+        // Task lifecycle events are durable; background task snapshots are broadcast only.
+        let persisted = store.replay_events(main.id, 0).unwrap();
+        assert!(persisted.iter().any(|e| matches!(
+            &e.payload,
+            EventPayload::TaskStarted { task_id, .. } if task_id == "b9ji6w5h2"
+        )));
+        assert!(persisted.iter().any(|e| matches!(
+            &e.payload,
+            EventPayload::TaskFinished { task_id, .. } if task_id == "b9ji6w5h2"
+        )));
+        assert!(
+            !persisted
+                .iter()
+                .any(|e| matches!(e.payload, EventPayload::BackgroundTasksChanged { .. }))
+        );
+        assert!(events.iter().any(
+            |e| e.seq == 0 && matches!(e.payload, EventPayload::BackgroundTasksChanged { .. })
+        ));
+        assert_eq!(
+            persisted
+                .iter()
+                .filter(|e| matches!(e.payload, EventPayload::TurnComplete { .. }))
+                .count(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_message_waits_for_self_started_turn() {
+        let (_tmp, store, mgr, _bcast, main) = replay_manager("").await;
+        let bot_id = main.bot_id;
+        mgr.warm.lock().await.insert(
+            main.id,
+            WarmProcess {
+                handle: Arc::new(RecordingHandle {
+                    tx: Mutex::new(None),
+                    stops: Arc::new(AtomicUsize::new(0)),
+                }),
+                last_activity: Instant::now(),
+                running: false,
+                background_tasks: 0,
+                turn_output_seen: false,
+                turn_saw_task_finish: false,
+                active_inbox_id: None,
+            },
+        );
+
+        // Between turns, task bookkeeping never opens a turn...
+        for payload in [
+            EventPayload::TaskFinished {
+                task_id: "t1".to_owned(),
+                tool_use_id: None,
+                status: "completed".to_owned(),
+                summary: "done".to_owned(),
+                output_file: None,
+                usage: Default::default(),
+            },
+            EventPayload::BackgroundTasksChanged {
+                active_count: 0,
+                tasks: Vec::new(),
+            },
+            EventPayload::SubagentActivity {
+                parent_tool_use_id: "toolu_agent".to_owned(),
+                event: Box::new(EventPayload::AssistantText {
+                    text: "late subagent text".to_owned(),
+                    thinking_duration_ms: None,
+                }),
+            },
+        ] {
+            mgr.handle_engine_event(main.id, bot_id, payload).await;
+        }
+        assert!(!mgr.is_session_running(main.id).await);
+        assert_ne!(
+            store.get_session(main.id).unwrap().status,
+            SessionStatus::Running
+        );
+
+        // ...but main-thread output does, and blocks the inbox pump until TurnComplete.
+        mgr.handle_engine_event(
+            main.id,
+            bot_id,
+            EventPayload::AssistantText {
+                text: "self-started reply".to_owned(),
+                thinking_duration_ms: None,
+            },
+        )
+        .await;
+        assert!(mgr.is_session_running(main.id).await);
+        assert_eq!(
+            store.get_session(main.id).unwrap().status,
+            SessionStatus::Running
+        );
+        assert_eq!(
+            mgr.active_turn_text.lock().await.get(&main.id).cloned(),
+            Some(vec!["self-started reply".to_owned()])
+        );
+        mgr.pump_inbox_exclusive(main.id).await.unwrap();
+        assert!(
+            mgr.warm
+                .lock()
+                .await
+                .get(&main.id)
+                .is_some_and(|p| p.active_inbox_id.is_none()),
+            "pump must not dispatch while a self-started turn runs"
+        );
+
+        mgr.handle_engine_event(
+            main.id,
+            bot_id,
+            EventPayload::TurnComplete {
+                usage: TurnUsage::default(),
+                is_error: false,
+                result_text: Some("self-started reply".to_owned()),
+            },
+        )
+        .await;
+        assert!(!mgr.is_session_running(main.id).await);
+        assert_eq!(
+            store.get_session(main.id).unwrap().status,
+            SessionStatus::Idle
+        );
+    }
+
+    #[tokio::test]
+    async fn subagent_activity_never_contributes_to_turn_or_room_reply_text() {
+        let (_tmp, store, mgr, _bcast, main) = replay_manager(include_str!(
+            "../../hespa-engine/tests/fixtures/claude_2_1_340_subagent_background.jsonl"
+        ))
+        .await;
+        let bot_id = main.bot_id;
+        mgr.active_turn_text
+            .lock()
+            .await
+            .insert(main.id, Vec::new());
+        mgr.active_room_turns.lock().await.insert(
+            main.id,
+            ActiveRoomTurn {
+                room_id: Uuid::new_v4(),
+                bot_id,
+                bot_name: "replayer".to_owned(),
+                collected_text: Vec::new(),
+            },
+        );
+
+        for payload in [
+            EventPayload::SubagentActivity {
+                parent_tool_use_id: "toolu_agent".to_owned(),
+                event: Box::new(EventPayload::AssistantText {
+                    text: "subagent finding".to_owned(),
+                    thinking_duration_ms: None,
+                }),
+            },
+            EventPayload::AssistantText {
+                text: "main answer".to_owned(),
+                thinking_duration_ms: None,
+            },
+        ] {
+            mgr.handle_engine_event(main.id, bot_id, payload).await;
+        }
+
+        assert_eq!(
+            mgr.active_turn_text.lock().await.get(&main.id).cloned(),
+            Some(vec!["main answer".to_owned()])
+        );
+        assert_eq!(
+            mgr.active_room_turns
+                .lock()
+                .await
+                .get(&main.id)
+                .map(|t| t.collected_text.clone()),
+            Some(vec!["main answer".to_owned()])
+        );
+        // Subagent steps are still persisted for the timeline.
+        assert!(
+            store
+                .replay_events(main.id, 0)
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.payload, EventPayload::SubagentActivity { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn replayed_background_subagent_turn_keeps_subagent_text_out_of_reply() {
+        let (_tmp, store, mgr, mut bcast, main) = replay_manager(include_str!(
+            "../../hespa-engine/tests/fixtures/claude_2_1_340_subagent_background.jsonl"
+        ))
+        .await;
+        mgr.send_message(main.id, Uuid::new_v4(), "go".to_owned(), InboxMode::Queue)
+            .await
+            .unwrap();
+        let (_statuses, events) = collect_until_turns_done(&mut bcast, main.id, 1).await;
+
+        // Ephemeral progress is broadcast but never persisted.
+        assert!(
+            events
+                .iter()
+                .any(|e| e.seq == 0 && matches!(e.payload, EventPayload::TaskProgress { .. }))
+        );
+        let persisted = store.replay_events(main.id, 0).unwrap();
+        assert!(
+            !persisted
+                .iter()
+                .any(|e| matches!(e.payload, EventPayload::TaskProgress { .. }))
+        );
+        assert_eq!(
+            persisted
+                .iter()
+                .filter(|e| matches!(e.payload, EventPayload::TaskStarted { .. }))
+                .count(),
+            4
+        );
+        assert!(
+            persisted
+                .iter()
+                .any(|e| matches!(e.payload, EventPayload::SubagentActivity { .. }))
+        );
+        // No top-level event carries the subagent's answer.
+        assert!(!persisted.iter().any(|e| matches!(
+            &e.payload,
+            EventPayload::AssistantText { text, .. } if text.starts_with("`a.txt` contains")
+        )));
+        assert_eq!(
+            mgr.warm
+                .lock()
+                .await
+                .get(&main.id)
+                .map(|p| p.background_tasks),
+            Some(0)
+        );
+    }
+
+    /// Lines of the self-started fixture up to and including the first `result`: the turn
+    /// ends while its background shell `b9ji6w5h2` is still running.
+    fn first_turn_with_running_background_task() -> String {
+        include_str!("../../hespa-engine/tests/fixtures/claude_2_1_340_self_started_turn.jsonl")
+            .lines()
+            .scan(false, |done, line| {
+                if *done {
+                    return None;
+                }
+                *done = line.contains(r#""type":"result""#);
+                Some(format!("{line}\n"))
+            })
+            .collect()
+    }
+
+    /// Simulates an idle reap / restart: removes and stops the warm process, then waits for
+    /// the reader loop's final `Idle` status broadcast. `turns_done` is the number of
+    /// completed turns, used to skip the last turn's own trailing status broadcasts.
+    async fn stop_warm_process_and_wait(
+        mgr: &Arc<SessionManager>,
+        bcast: &mut broadcast::Receiver<DaemonBroadcast>,
+        session_id: Uuid,
+        turns_done: u32,
+    ) -> Vec<SessionEvent> {
+        // The final status broadcast of a turn is its unread-count bump.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(DaemonBroadcast::SessionUpdated(s)) = bcast.recv().await
+                    && s.id == session_id
+                    && s.unread_count == turns_done
+                {
+                    return;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        while bcast.try_recv().is_ok() {}
+
+        let handle = mgr
+            .warm
+            .lock()
+            .await
+            .remove(&session_id)
+            .map(|p| p.handle)
+            .unwrap();
+        handle.stop().await.unwrap();
+        let mut events = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match bcast.recv().await {
+                    Ok(DaemonBroadcast::Event(ev)) if ev.session_id == session_id => {
+                        events.push(ev);
+                    }
+                    Ok(DaemonBroadcast::SessionUpdated(s))
+                        if s.id == session_id && s.status == SessionStatus::Idle =>
+                    {
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(err) => panic!("broadcast closed: {err}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        events
+    }
+
+    #[tokio::test]
+    async fn engine_exit_closes_running_tasks_as_lost_and_clears_snapshot() {
+        let (_tmp, store, mgr, mut bcast, main) =
+            replay_manager(&first_turn_with_running_background_task()).await;
+        mgr.send_message(
+            main.id,
+            Uuid::new_v4(),
+            "start".to_owned(),
+            InboxMode::Queue,
+        )
+        .await
+        .unwrap();
+        collect_until_turns_done(&mut bcast, main.id, 1).await;
+
+        // The latest snapshot is kept for new subscribers.
+        assert!(matches!(
+            mgr.background_tasks_snapshot(main.id).await,
+            EventPayload::BackgroundTasksChanged { active_count: 1, ref tasks }
+                if tasks.len() == 1 && tasks[0].task_id == "b9ji6w5h2"
+        ));
+
+        let events = stop_warm_process_and_wait(&mgr, &mut bcast, main.id, 1).await;
+
+        // One durable `lost` finish for the orphaned shell, then an empty snapshot.
+        let lost: Vec<&SessionEvent> = events
+            .iter()
+            .filter(|e| matches!(e.payload, EventPayload::TaskFinished { .. }))
+            .collect();
+        assert_eq!(lost.len(), 1, "{events:?}");
+        assert!(lost[0].seq > 0);
+        assert!(matches!(
+            &lost[0].payload,
+            EventPayload::TaskFinished { task_id, tool_use_id: Some(tool), status, summary, .. }
+                if task_id == "b9ji6w5h2"
+                    && tool == "toolu_0154TKiMiMC7scNUMv6EUZdk"
+                    && status == "lost"
+                    && summary == "Engine process ended before the task finished"
+        ));
+        let lost_pos = events.iter().position(|e| e.seq == lost[0].seq).unwrap();
+        assert!(matches!(
+            events.get(lost_pos + 1),
+            Some(SessionEvent { seq: 0, payload: EventPayload::BackgroundTasksChanged { active_count: 0, tasks }, .. })
+                if tasks.is_empty()
+        ));
+        assert_eq!(
+            mgr.background_tasks_snapshot(main.id).await,
+            EventPayload::BackgroundTasksChanged {
+                active_count: 0,
+                tasks: Vec::new()
+            }
+        );
+        assert_eq!(
+            store
+                .replay_events(main.id, 0)
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(
+                    &e.payload,
+                    EventPayload::TaskFinished { status, .. } if status == "lost"
+                ))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn engine_exit_after_all_tasks_finished_emits_no_lost_tasks() {
+        let (_tmp, store, mgr, mut bcast, main) = replay_manager(include_str!(
+            "../../hespa-engine/tests/fixtures/claude_2_1_340_self_started_turn.jsonl"
+        ))
+        .await;
+        mgr.send_message(
+            main.id,
+            Uuid::new_v4(),
+            "start".to_owned(),
+            InboxMode::Queue,
+        )
+        .await
+        .unwrap();
+        collect_until_turns_done(&mut bcast, main.id, 2).await;
+
+        let events = stop_warm_process_and_wait(&mgr, &mut bcast, main.id, 2).await;
+        assert!(
+            !events.iter().any(|e| matches!(
+                e.payload,
+                EventPayload::TaskFinished { .. } | EventPayload::BackgroundTasksChanged { .. }
+            )),
+            "{events:?}"
+        );
+        let finishes = store
+            .replay_events(main.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|e| matches!(e.payload, EventPayload::TaskFinished { .. }))
+            .count();
+        assert_eq!(finishes, 1, "only the engine's own TaskFinished");
+    }
+
+    /// Recorded shape of a resumed Claude Code process whose previous process died with a
+    /// running background shell: the stale task report and an empty `result` arrive before
+    /// the real answer to the dispatched message.
+    const RESUMED_STALE_TASK_TURN: &str = concat!(
+        r#"{"type":"system","subtype":"init","cwd":"/tmp/hespa-fixture","session_id":"00000000-0000-0000-0000-000000000020","tools":["Bash"],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"bypassPermissions","apiKeySource":"none","claude_code_version":"2.1.340"}"#,
+        "\n",
+        r#"{"type":"system","subtype":"task_notification","task_id":"bstale01","tool_use_id":"toolu_stale","status":"stopped","summary":"Background shell command didn't finish before the previous session ended","session_id":"00000000-0000-0000-0000-000000000020"}"#,
+        "\n",
+        r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":12,"result":"","session_id":"00000000-0000-0000-0000-000000000020","total_cost_usd":0.0,"usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"id":"msg_pong","role":"assistant","content":[{"type":"text","text":"pong"}],"model":"claude-haiku-5-5","usage":{"input_tokens":2,"output_tokens":4}},"parent_tool_use_id":null,"session_id":"00000000-0000-0000-0000-000000000020"}"#,
+        "\n",
+        r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"result":"pong","session_id":"00000000-0000-0000-0000-000000000020","total_cost_usd":0.007,"usage":{"input_tokens":2,"output_tokens":4,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"#,
+        "\n",
+    );
+
+    #[tokio::test]
+    async fn empty_result_closing_stale_task_report_does_not_end_dispatched_turn() {
+        let (_tmp, _store, mgr, mut bcast, main) = replay_manager(RESUMED_STALE_TASK_TURN).await;
+
+        mgr.send_message(main.id, Uuid::new_v4(), "ping".to_owned(), InboxMode::Queue)
+            .await
+            .unwrap();
+        let (statuses, events) = collect_until_turns_done(&mut bcast, main.id, 1).await;
+
+        let mut transitions = statuses.clone();
+        transitions.dedup();
+        assert_eq!(
+            transitions,
+            [SessionStatus::Running, SessionStatus::Idle],
+            "raw statuses: {statuses:?}"
+        );
+        let completes: Vec<_> = events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                EventPayload::TurnComplete { result_text, .. } => Some(result_text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completes, [Some("pong".to_owned())]);
+        // The stale report itself stays visible.
+        assert!(events.iter().any(|e| matches!(
+            &e.payload,
+            EventPayload::TaskFinished { task_id, status, .. } if task_id == "bstale01" && status == "stopped"
+        )));
+    }
+
+    #[tokio::test]
+    async fn engine_report_for_task_already_closed_as_lost_is_not_duplicated() {
+        let (_tmp, store, mgr, _bcast, main) = replay_manager(RESUMED_STALE_TASK_TURN).await;
+        let bot_id = main.bot_id;
+        mgr.lost_tasks
+            .lock()
+            .await
+            .entry(main.id)
+            .or_default()
+            .insert("bstale01".to_owned());
+
+        let finished = |task_id: &str| EventPayload::TaskFinished {
+            task_id: task_id.to_owned(),
+            tool_use_id: None,
+            status: "stopped".to_owned(),
+            summary: "Background shell command didn't finish before the previous session ended"
+                .to_owned(),
+            output_file: None,
+            usage: hespa_proto::TaskUsage::default(),
+        };
+        mgr.handle_engine_event(main.id, bot_id, finished("bstale01"))
+            .await;
+        mgr.handle_engine_event(main.id, bot_id, finished("bother02"))
+            .await;
+
+        let recorded: Vec<String> = store
+            .replay_events(main.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.payload {
+                EventPayload::TaskFinished { task_id, .. } => Some(task_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recorded, ["bother02"]);
+        assert!(!mgr.lost_tasks.lock().await.contains_key(&main.id));
     }
 }

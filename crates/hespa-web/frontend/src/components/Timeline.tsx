@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
   ArrowDown,
+  Bot as BotIcon,
   Brain,
   Check,
   CheckCircle2,
@@ -18,6 +19,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { TaskStatusIcon, statusTextClass, useNowTicker } from "@/components/BackgroundTasks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,14 +36,25 @@ import {
   summarizeToolInput,
 } from "@/lib/format";
 import { computeLineDiff, renderMarkdown } from "@/lib/markdown";
-import { useHespa, useStreaming } from "@/lib/store";
+import { useBackgroundTasks, useHespa, useStreaming } from "@/lib/store";
+import {
+  agentInputFields,
+  formatTaskDuration,
+  isAgentToolItem,
+  plainLine,
+  taskStatusTone,
+  taskTypeLabel,
+  type TaskStatusTone,
+} from "@/lib/tasks";
 import type {
   Attachment,
   BtwState,
   DeliverableFile,
   EngineAvailability,
   PendingPermission,
-  TimelineItem,
+  SubagentStep,
+  TaskTimelineItem,
+  ToolTimelineItem,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -65,11 +78,7 @@ const DiffBlock = React.memo(function DiffBlock({
   );
 });
 
-const ToolCard = React.memo(function ToolCard({
-  item,
-}: {
-  item: Extract<TimelineItem, { kind: "tool" }>;
-}) {
+const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem }) {
   const [open, setOpen] = useState(false);
   const hasResult = item.result !== null;
   const summary = summarizeToolInput(item.tool_name, item.input);
@@ -197,6 +206,276 @@ const ThoughtCard = React.memo(function ThoughtCard({
         <div className="border-t border-border/60 px-3 py-2 font-mono text-xs whitespace-pre-wrap text-muted-foreground">
           {text}
         </div>
+      )}
+    </div>
+  );
+});
+
+function summarizeStep(step: SubagentStep): string {
+  if (step.kind === "tool") {
+    const summary = summarizeToolInput(step.tool_name, step.input);
+    return summary ? `${step.tool_name} ${summary}` : step.tool_name;
+  }
+  if (step.kind === "thinking") return "Thinking";
+  return plainLine(step.text);
+}
+
+function SubagentStepView({ step }: { step: SubagentStep }) {
+  if (step.kind === "thinking") {
+    return <ThoughtCard text={step.text} durationMs={step.duration_ms} />;
+  }
+  if (step.kind === "assistant") {
+    return (
+      <div className="text-[13px]">
+        <AssistantMessage text={step.text} />
+      </div>
+    );
+  }
+  return <ToolCard item={step} />;
+}
+
+/**
+ * Card for a Claude Code subagent (`Agent` / `Task` tool call). Its steps arrive as
+ * `subagent_activity` events and stay collapsed until the card is expanded.
+ */
+const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineItem }) {
+  const [open, setOpen] = useState(false);
+  const { tasks } = useBackgroundTasks();
+  const task = item.task ?? null;
+  const finished = task?.finished ?? null;
+  const live =
+    tasks.running.find((t) =>
+      task ? t.task_id === task.task_id : t.tool_use_id === item.tool_use_id
+    ) ?? null;
+  const input = agentInputFields(item.input);
+  const description = task?.description || input.description;
+  const subagentType = task?.subagent_type ?? input.subagentType;
+  const backgrounded = Boolean(task?.is_backgrounded);
+  const steps = item.steps ?? [];
+
+  let tone: TaskStatusTone | "unknown";
+  let statusLabel: string;
+  if (finished) {
+    tone = taskStatusTone(finished.status);
+    statusLabel = finished.status;
+  } else if (live?.confirmed) {
+    tone = "running";
+    statusLabel = "running";
+  } else if (item.is_error) {
+    tone = "error";
+    statusLabel = "failed";
+  } else if (!backgrounded) {
+    tone = item.result === null ? "running" : "success";
+    statusLabel = item.result === null ? "running" : "completed";
+  } else {
+    tone = "unknown";
+    statusLabel = "status unknown";
+  }
+
+  const isRunning = tone === "running";
+  const now = useNowTicker(isRunning);
+  const startedAt = live?.started_at_ms ?? task?.started_at_ms ?? null;
+  const durationMs = finished
+    ? (finished.usage.duration_ms ??
+      (startedAt != null && finished.finished_at_ms != null
+        ? finished.finished_at_ms - startedAt
+        : null))
+    : isRunning && startedAt != null
+      ? now - startedAt
+      : (live?.usage?.duration_ms ?? null);
+  const tokens = finished?.usage.total_tokens ?? live?.usage?.total_tokens ?? null;
+  const toolUses = finished?.usage.tool_uses ?? live?.usage?.tool_uses ?? null;
+
+  const meta: string[] = [];
+  const dur = formatTaskDuration(durationMs);
+  if (dur) meta.push(dur);
+  if (tokens) meta.push(`${formatTokens(tokens)} tok`);
+
+  const lastStep = steps.length ? summarizeStep(steps[steps.length - 1]) : "";
+  const collapsedLine = steps.length
+    ? `${steps.length} ${steps.length === 1 ? "step" : "steps"}${lastStep ? ` · ${lastStep}` : ""}`
+    : isRunning
+      ? live?.activity || "Starting…"
+      : "";
+  const resultText = finished?.summary || (!backgrounded ? item.result : null) || "";
+  const launchNote = backgrounded && item.result ? item.result : "";
+  const resultHtml = useMemo(
+    () => (open && resultText && tone !== "error" ? renderMarkdown(resultText) : ""),
+    [open, resultText, tone]
+  );
+
+  return (
+    <div
+      className={cn(
+        "rounded-lg border bg-card/70 transition-colors",
+        tone === "error" ? "border-destructive/40" : "border-border"
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full flex-col gap-0.5 rounded-lg px-3 py-2 text-left text-xs hover:bg-accent/50 cursor-pointer"
+      >
+        <span className="flex w-full items-center gap-2">
+          <TaskStatusIcon tone={tone} />
+          <BotIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="shrink-0 font-mono font-semibold text-foreground">{item.tool_name}</span>
+          {subagentType && (
+            <Badge variant="outline" className="shrink-0">
+              {subagentType}
+            </Badge>
+          )}
+          <span className="min-w-0 flex-1 truncate text-foreground/90">{description}</span>
+          {backgrounded && (
+            <Badge variant="secondary" className="hidden shrink-0 sm:inline-flex">
+              background
+            </Badge>
+          )}
+          <span
+            className={cn(
+              "shrink-0 font-mono text-[11px] tabular-nums",
+              statusTextClass(tone)
+            )}
+          >
+            {tone === "running" || tone === "success"
+              ? meta.join(" · ")
+              : [statusLabel, ...meta].join(" · ")}
+          </span>
+          <ChevronRight
+            className={cn(
+              "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
+              open && "rotate-90"
+            )}
+            aria-hidden
+          />
+        </span>
+        {!open && collapsedLine && (
+          <span className="block truncate pl-[22px] font-mono text-[11px] text-muted-foreground">
+            {collapsedLine}
+          </span>
+        )}
+        <span className="sr-only">Subagent status: {statusLabel}</span>
+      </button>
+
+      {open && (
+        <div className="space-y-3 border-t border-border p-3">
+          {input.prompt && (
+            <div className="space-y-1">
+              <div className="font-mono text-[11px] font-medium text-muted-foreground">Prompt</div>
+              <pre className="max-h-40 overflow-auto rounded-md border border-border bg-background p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-muted-foreground">
+                {input.prompt}
+              </pre>
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between font-mono text-[11px] font-medium text-muted-foreground">
+              <span>
+                {steps.length} {steps.length === 1 ? "step" : "steps"}
+              </span>
+              {toolUses ? (
+                <span className="tabular-nums">
+                  {toolUses} {toolUses === 1 ? "tool use" : "tool uses"}
+                </span>
+              ) : null}
+            </div>
+            {steps.length > 0 ? (
+              <div className="space-y-2 border-l border-border pl-3">
+                {steps.map((step) => (
+                  <SubagentStepView key={step.id} step={step} />
+                ))}
+              </div>
+            ) : (
+              <div className="text-xs text-muted-foreground">
+                {isRunning ? live?.activity || "Waiting for the first step…" : "No steps recorded."}
+              </div>
+            )}
+            {isRunning && steps.length > 0 && (
+              <div className="flex items-center gap-1.5 pl-3 font-mono text-[11px] text-muted-foreground">
+                <Loader2 className="h-3 w-3 animate-spin text-sky-400" aria-hidden />
+                {live?.activity || (live?.last_tool_name ? `Using ${live.last_tool_name}` : "Working…")}
+              </div>
+            )}
+          </div>
+
+          {launchNote && (
+            <div className="font-mono text-[11px] text-muted-foreground whitespace-pre-wrap break-words">
+              {launchNote}
+            </div>
+          )}
+
+          {resultText && (
+            <div className="space-y-1">
+              <div className="font-mono text-[11px] font-medium text-muted-foreground">
+                {tone === "error" ? "Error" : finished ? "Summary" : "Result"}
+              </div>
+              {tone === "error" ? (
+                <pre className="max-h-72 overflow-auto rounded-md border border-border bg-background p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-destructive">
+                  {resultText}
+                </pre>
+              ) : (
+                <div
+                  className="hespa-md max-h-72 overflow-auto rounded-md border border-border bg-background px-3 py-2 text-[13px]"
+                  dangerouslySetInnerHTML={{ __html: resultHtml }}
+                />
+              )}
+            </div>
+          )}
+          {finished?.output_file && (
+            <div className="truncate font-mono text-[11px] text-muted-foreground" title={finished.output_file}>
+              output · {finished.output_file}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+/** Compact muted row for non-agent engine tasks (background shell, Monitor, unknown kinds). */
+const TaskRow = React.memo(function TaskRow({ item }: { item: TaskTimelineItem }) {
+  const { tasks } = useBackgroundTasks();
+  const live = tasks.running.find((t) => t.task_id === item.task_id) ?? null;
+  const tone: TaskStatusTone | "unknown" = item.status
+    ? taskStatusTone(item.status)
+    : live?.confirmed
+      ? "running"
+      : "unknown";
+  const label = taskTypeLabel(item.task_type);
+  const verb = item.phase === "finished" ? item.status || "finished" : "started";
+  const detail =
+    item.phase === "finished" ? plainLine(item.summary) || item.description : item.description;
+  const duration =
+    item.phase === "finished"
+      ? formatTaskDuration(
+          item.usage?.duration_ms ??
+            (item.started_at_ms != null && item.finished_at_ms != null
+              ? item.finished_at_ms - item.started_at_ms
+              : null)
+        )
+      : "";
+  const isError = tone === "error" && item.phase === "finished";
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-2 px-1 text-xs",
+        isError ? "text-destructive" : "text-muted-foreground"
+      )}
+      title={item.output_file ? `Output: ${item.output_file}` : undefined}
+    >
+      <TaskStatusIcon tone={tone} />
+      <span
+        className={cn(
+          "shrink-0 font-medium",
+          item.phase === "finished" && tone === "warning" && statusTextClass(tone)
+        )}
+      >
+        {label} {verb}
+      </span>
+      {detail && <span className="min-w-0 flex-1 truncate">· {detail}</span>}
+      {duration && (
+        <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums">{duration}</span>
       )}
     </div>
   );
@@ -866,7 +1145,14 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
                   return <AssistantMessage key={item.id} text={item.text} />;
                 }
                 if (item.kind === "tool") {
-                  return <ToolCard key={item.id} item={item} />;
+                  return isAgentToolItem(item) ? (
+                    <AgentCard key={item.id} item={item} />
+                  ) : (
+                    <ToolCard key={item.id} item={item} />
+                  );
+                }
+                if (item.kind === "task") {
+                  return <TaskRow key={item.id} item={item} />;
                 }
                 if (item.kind === "deliverables") {
                   return <DeliverablesStrip key={item.id} files={item.files} />;

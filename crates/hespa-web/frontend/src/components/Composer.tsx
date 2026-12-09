@@ -10,6 +10,7 @@ import {
   Target,
   X,
 } from "lucide-react";
+import { BackgroundTasksChip } from "@/components/BackgroundTasks";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -878,6 +879,7 @@ export function Composer({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              {!activeRoom && <BackgroundTasksChip />}
               {isRunning && (
                 <Button
                   variant="destructive"

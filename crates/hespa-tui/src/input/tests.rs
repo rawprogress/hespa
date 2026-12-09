@@ -546,6 +546,12 @@ async fn mouse_click_in_sidebar_selects_thread_and_bot() {
     );
 
     handle_mouse(left_click(area.x + 4, area.y + 3), &mut state, None).await;
+    assert_eq!(
+        state.active_session().map(|s| s.title.as_str()),
+        Some("ws-auth-audit")
+    );
+
+    handle_mouse(left_click(area.x + 4, area.y + 4), &mut state, None).await;
     assert_eq!(state.active_bot().map(|b| b.name.as_str()), Some("ops"));
 }
 
@@ -4124,4 +4130,89 @@ async fn queue_steer_pill_click_slash_commands_and_running_toasts() {
         }) if session_id == sid && text == "summarize later"
     ));
     assert_eq!(state.status_banner.as_deref(), Some("Queued for next turn"));
+}
+
+fn press(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn select_session_titled(state: &mut AppState, title: &str) {
+    let sid = state
+        .sessions_by_bot
+        .values()
+        .flatten()
+        .find(|s| s.title == title)
+        .map(|s| s.id)
+        .unwrap();
+    state.selected_session_id = Some(sid);
+}
+
+#[test]
+fn tasks_slash_command_parses_and_is_listed_in_menu_and_popup() {
+    use crate::app::{
+        CommandAction, PALETTE_COMMANDS, SLASH_COMMANDS, SlashCommand, parse_slash_command,
+    };
+    assert_eq!(parse_slash_command("/tasks"), Some(SlashCommand::Tasks));
+    assert_eq!(parse_slash_command("  /TASKS  "), Some(SlashCommand::Tasks));
+    assert!(SLASH_COMMANDS.iter().any(|c| c.name == "/tasks"));
+    assert!(
+        PALETTE_COMMANDS
+            .iter()
+            .any(|c| c.action == CommandAction::OpenTasks && c.label == "Background Tasks")
+    );
+}
+
+#[tokio::test]
+async fn tasks_slash_command_opens_modal_and_enter_expands_subagent_card() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.motion.intro = None;
+    select_session_titled(&mut state, "ws-auth-audit");
+    state.focus = Focus::Composer;
+    state.composer_set("/tasks");
+    state.slash_popup_dismissed = true;
+    handle_key(press(KeyCode::Enter), &mut state, None).await;
+    assert_eq!(state.modal, Modal::Tasks { selected: 0 });
+    // Nothing is sent to the engine for a built-in command.
+    assert!(state.composer.is_empty());
+
+    // Row 0 = running background agent; Enter expands its card in the timeline.
+    assert!(!state.is_tool_expanded("toolu_demo_agent_notes"));
+    handle_key(press(KeyCode::Enter), &mut state, None).await;
+    assert_eq!(state.modal, Modal::None);
+    assert!(state.is_tool_expanded("toolu_demo_agent_notes"));
+
+    // Navigation clamps to the available rows (2 running + 3 finished).
+    state.open_tasks_modal();
+    for _ in 0..10 {
+        handle_key(press(KeyCode::Down), &mut state, None).await;
+    }
+    assert_eq!(state.modal, Modal::Tasks { selected: 4 });
+    handle_key(press(KeyCode::Up), &mut state, None).await;
+    assert_eq!(state.modal, Modal::Tasks { selected: 3 });
+    handle_key(press(KeyCode::Esc), &mut state, None).await;
+    assert_eq!(state.modal, Modal::None);
+}
+
+#[tokio::test]
+async fn clicking_status_strip_task_indicator_opens_tasks_modal() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.motion.intro = None;
+    select_session_titled(&mut state, "ws-auth-audit");
+    draw_frame(130, 40, &state);
+    let strip = state.last_status_strip_area.get();
+    let (start, end) = state.last_status_tasks_bounds.get();
+    assert!(end > start, "task indicator should be rendered");
+    handle_mouse(left_click(strip.x + start + 1, strip.y), &mut state, None).await;
+    assert_eq!(state.modal, Modal::Tasks { selected: 0 });
+}
+
+#[tokio::test]
+async fn tasks_menu_entry_requires_a_session() {
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    state.open_tasks_modal();
+    assert_eq!(state.modal, Modal::None);
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Select a session first")
+    );
 }

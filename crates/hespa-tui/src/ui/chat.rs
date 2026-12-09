@@ -11,9 +11,15 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use similar::{ChangeTag, TextDiff};
 
+use super::chat_tasks::{
+    TaskIndex, has_running_agent, push_agent_card, push_orphan_step, push_task_finished_line,
+    push_task_started_line,
+};
 use super::widgets::fill_surface;
 use super::{SPINNER_FRAMES, attachment_label, summarize_tool_input};
-use crate::app::{AppState, ChatCacheKey, ChatRowTarget, EmptyChatAction, Focus, format_file_size};
+use crate::app::{
+    AppState, ChatCacheKey, ChatRowTarget, EmptyChatAction, Focus, format_file_size, is_agent_tool,
+};
 use crate::fx::apply_shimmer_band;
 use crate::markdown::{render_markdown_rich_with_copied, wrap_lines_with_tag};
 
@@ -100,6 +106,7 @@ fn build_history_entries(
             }
         }
         let mut paired_tool_ids: HashSet<&str> = HashSet::new();
+        let task_index = TaskIndex::build(state, sid, events, wrap_width);
         let mut saw_recent_thinking = false;
         let mut in_activity_block = false;
         let engine_tag = state
@@ -235,10 +242,24 @@ fn build_history_entries(
                     in_activity_block = true;
                     paired_tool_ids.insert(tool_use_id.as_str());
                     let result = results_by_id.get(tool_use_id.as_str()).copied();
+                    let in_active_turn = last_turn_boundary.is_none_or(|b| ev_idx > b);
+                    if is_agent_tool(tool_name) {
+                        push_agent_card(
+                            &mut entries,
+                            state,
+                            &task_index,
+                            tool_use_id,
+                            tool_name,
+                            input,
+                            result,
+                            is_tool_live && in_active_turn,
+                            spinner,
+                        );
+                        continue;
+                    }
                     let summary = summarize_tool_input(tool_name, input);
                     let expanded = state.is_tool_expanded(tool_use_id);
                     let chevron = if expanded { "▾" } else { "▸" };
-                    let in_active_turn = last_turn_boundary.is_none_or(|b| ev_idx > b);
                     let (icon, icon_color) = match result {
                         None if is_tool_live && in_active_turn => (spinner, t.accent_secondary),
                         None => ("⊘", t.text_muted),
@@ -568,11 +589,31 @@ fn build_history_entries(
                 | EventPayload::SessionInit { .. }
                 | EventPayload::RateLimit { .. }
                 | EventPayload::BackgroundTasksChanged { .. }
-                // TODO(subagents): render nested subagent steps and task lifecycle.
-                | EventPayload::SubagentActivity { .. }
-                | EventPayload::TaskStarted { .. }
-                | EventPayload::TaskProgress { .. }
-                | EventPayload::TaskFinished { .. } => {}
+                | EventPayload::TaskProgress { .. } => {}
+                EventPayload::SubagentActivity {
+                    parent_tool_use_id,
+                    event,
+                } => {
+                    // Steps render nested inside their `Agent` card; only orphans render here.
+                    if !task_index.has_agent_card(parent_tool_use_id) {
+                        in_activity_block = true;
+                        push_orphan_step(&mut entries, t, &task_index, event, spinner);
+                    }
+                }
+                EventPayload::TaskStarted { .. } | EventPayload::TaskFinished { .. } => {
+                    if matches!(ev.payload, EventPayload::TaskFinished { .. }) && !in_activity_block
+                    {
+                        // A background task finishing after the turn ended.
+                        if entries.last().is_some_and(|(l, _)| l.width() > 0) {
+                            entries.push((Line::from(""), None));
+                        }
+                    }
+                    let pushed = push_task_started_line(&mut entries, t, &task_index, &ev.payload)
+                        || push_task_finished_line(&mut entries, t, &task_index, &ev.payload);
+                    if pushed {
+                        in_activity_block = true;
+                    }
+                }
             }
         }
     }
@@ -748,13 +789,10 @@ fn build_chat_cache_key(state: &AppState, wrap_width: usize) -> ChatCacheKey {
                     .get(&id)
                     .is_some_and(|s| !s.is_empty())
         });
-    let pending_tool_spinner = if is_tool_live {
-        sid.and_then(|id| {
-            has_pending_tool_call(state, id).then_some((state.tick as usize) % SPINNER_FRAMES.len())
-        })
-    } else {
-        None
-    };
+    let pending_tool_spinner = sid.and_then(|id| {
+        ((is_tool_live && has_pending_tool_call(state, id)) || has_running_agent(state, id))
+            .then_some((state.tick as usize) % SPINNER_FRAMES.len())
+    });
     let assistant_name = state
         .active_remote
         .as_ref()
@@ -776,6 +814,7 @@ fn build_chat_cache_key(state: &AppState, wrap_width: usize) -> ChatCacheKey {
         expanded_tools_len: state.expanded_tools.len(),
         expanded_thoughts_len: state.expanded_thoughts.len(),
         toggle_rev: state.chat_toggle_rev,
+        tasks_rev: state.tasks_rev,
         is_running,
         pending_tool_spinner,
         assistant_name,

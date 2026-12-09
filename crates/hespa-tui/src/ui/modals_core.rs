@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
 use super::modals_evo::draw_evolution_modal;
 use super::modals_playbooks::draw_playbooks_modal;
+use super::modals_tasks::draw_tasks_modal;
 use super::modals_v03::draw_v03_modal;
 use super::modals_v04::draw_v04_modal;
 use super::{
@@ -687,6 +688,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Modal::Help => {
             draw_help_modal(frame, area, state);
         }
+        Modal::Tasks { selected } => {
+            draw_tasks_modal(frame, area, state, *selected);
+        }
         Modal::Kanban { .. } | Modal::Hooks { .. } => {
             draw_v04_modal(frame, area, state);
         }
@@ -1021,7 +1025,7 @@ fn draw_bot_switcher(
 
 fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let t = &state.theme;
-    let popup_h = area.height.saturating_sub(2).clamp(18, 23);
+    let popup_h = area.height.saturating_sub(2).clamp(19, 24);
     let popup = centered_rect(84, popup_h, area);
     state.last_floating_modal_rect.set(popup);
     frame.render_widget(Clear, popup);
@@ -1075,6 +1079,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("/room /pairing", "War-rooms · pairing", t),
         help_row("/audit /library", "Audit · skills & MCP", t),
         help_row("/rewind /diff", "Checkpoints · worktree", t),
+        help_row("/tasks /quota", "Subagents & bg tasks · spend", t),
         help_row("/worktree /fork", "Git thread · fork", t),
         help_row("/attach /paste", "Attach files · clipboard", t),
         help_row("/intro /theme", "Boot anim · dark/light", t),

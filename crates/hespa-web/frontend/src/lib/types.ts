@@ -145,6 +145,22 @@ export interface TurnUsage {
   duration_ms: number;
 }
 
+/** Resource usage of an engine task, as far as the engine reports it. */
+export interface TaskUsage {
+  total_tokens: number | null;
+  tool_uses: number | null;
+  duration_ms: number | null;
+}
+
+/** A running engine background task as reported in `background_tasks_changed`. */
+export interface BackgroundTaskInfo {
+  task_id: string;
+  task_type: string;
+  description: string;
+  subagent_type: string | null;
+  start_time_ms: number | null;
+}
+
 export interface RateLimitStatus {
   status: string;
   rate_limit_type: string | null;
@@ -210,7 +226,34 @@ export type EventPayload =
       slash_commands?: SlashCommandInfo[];
     }
   | { kind: "rate_limit"; info: RateLimitStatus }
-  | { kind: "background_tasks_changed"; active_count: number }
+  | { kind: "background_tasks_changed"; active_count: number; tasks?: BackgroundTaskInfo[] }
+  | { kind: "subagent_activity"; parent_tool_use_id: string; event: EventPayload }
+  | {
+      kind: "task_started";
+      task_id: string;
+      tool_use_id: string | null;
+      task_type: string;
+      description: string;
+      subagent_type: string | null;
+      is_backgrounded: boolean;
+    }
+  | {
+      kind: "task_progress";
+      task_id: string;
+      tool_use_id: string | null;
+      description: string;
+      last_tool_name: string | null;
+      usage: TaskUsage;
+    }
+  | {
+      kind: "task_finished";
+      task_id: string;
+      tool_use_id: string | null;
+      status: string;
+      summary: string;
+      output_file: string | null;
+      usage: TaskUsage;
+    }
   | { kind: "turn_complete"; usage: TurnUsage; is_error: boolean; result_text?: string | null }
   | { kind: "error"; message: string }
   | { kind: "system_notice"; message: string }
@@ -543,8 +586,26 @@ export interface EngineAvailability {
   models?: EngineModelInfo[];
 }
 
-export type TimelineItem =
-  | { id: string; kind: "user"; text: string; attachments: Attachment[]; ts?: string }
+/** Engine task metadata attached to an `Agent`/`Task` tool card (from `task_started`/`task_finished`). */
+export interface AgentTaskMeta {
+  task_id: string;
+  task_type: string;
+  description: string;
+  subagent_type: string | null;
+  is_backgrounded: boolean;
+  /** Unix ms of the `task_started` event. */
+  started_at_ms: number | null;
+  finished: {
+    status: string;
+    summary: string;
+    output_file: string | null;
+    usage: TaskUsage;
+    finished_at_ms: number | null;
+  } | null;
+}
+
+/** One step performed inside a subagent, nested under its `Agent` tool card. */
+export type SubagentStep =
   | { id: string; kind: "thinking"; text: string; duration_ms?: number | null }
   | { id: string; kind: "assistant"; text: string }
   | {
@@ -555,8 +616,49 @@ export type TimelineItem =
       input: unknown;
       result: string | null;
       is_error: boolean;
-    }
+    };
+
+export interface ToolTimelineItem {
+  id: string;
+  kind: "tool";
+  tool_use_id: string;
+  tool_name: string;
+  input: unknown;
+  result: string | null;
+  is_error: boolean;
+  /** Subagent steps (only for `Agent`/`Task` tool calls). */
+  steps?: SubagentStep[];
+  /** Engine task behind this tool call (only for `Agent`/`Task` tool calls). */
+  task?: AgentTaskMeta | null;
+}
+
+/** Compact status row for a non-agent engine task (background shell, Monitor, unknown kinds). */
+export interface TaskTimelineItem {
+  id: string;
+  kind: "task";
+  phase: "started" | "finished";
+  task_id: string;
+  tool_use_id: string | null;
+  task_type: string;
+  description: string;
+  subagent_type: string | null;
+  is_backgrounded: boolean;
+  /** Final status once the task finished (`completed`, `failed`, `killed`, …). */
+  status: string | null;
+  summary: string;
+  output_file: string | null;
+  usage: TaskUsage | null;
+  started_at_ms: number | null;
+  finished_at_ms: number | null;
+}
+
+export type TimelineItem =
+  | { id: string; kind: "user"; text: string; attachments: Attachment[]; ts?: string }
+  | { id: string; kind: "thinking"; text: string; duration_ms?: number | null }
+  | { id: string; kind: "assistant"; text: string }
+  | ToolTimelineItem
   | { id: string; kind: "notice"; text: string; err: boolean }
+  | TaskTimelineItem
   | {
       id: string;
       kind: "goal_divider";

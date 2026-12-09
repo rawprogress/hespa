@@ -241,6 +241,66 @@ pub fn translate_event_to_acp_update(
             "sessionUpdate": "agent_message_chunk",
             "content": { "type": "text", "text": format!("\n[Error] {message}\n") },
         }),
+        // Subagent tool calls become their own tool calls, tagged with the spawning `Agent`
+        // call. Subagent text/thinking is never streamed as the agent's message: its outcome
+        // arrives via the `Agent` tool result or the task's `TaskFinished` summary.
+        EventPayload::SubagentActivity {
+            parent_tool_use_id,
+            event,
+        } => {
+            let meta = json!({ "hespa": { "parentToolCallId": parent_tool_use_id } });
+            match event.as_ref() {
+                EventPayload::ToolCall {
+                    tool_use_id,
+                    tool_name,
+                    input,
+                } => json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": tool_use_id,
+                    "title": format!("{tool_name} (subagent)"),
+                    "kind": "other",
+                    "status": "in_progress",
+                    "rawInput": input,
+                    "_meta": meta,
+                }),
+                EventPayload::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": tool_use_id,
+                    "status": if *is_error { "failed" } else { "completed" },
+                    "content": [{
+                        "type": "content",
+                        "content": { "type": "text", "text": content },
+                    }],
+                    "_meta": meta,
+                }),
+                _ => return None,
+            }
+        }
+        // A finished engine task (subagent, background shell, monitor) updates the tool call
+        // that started it with its final status and summary.
+        EventPayload::TaskFinished {
+            tool_use_id: Some(tool_use_id),
+            status,
+            summary,
+            ..
+        } => {
+            let mut update = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": tool_use_id,
+                "status": if status == "completed" { "completed" } else { "failed" },
+            });
+            if !summary.trim().is_empty() {
+                update["content"] = json!([{
+                    "type": "content",
+                    "content": { "type": "text", "text": summary },
+                }]);
+            }
+            update
+        }
         _ => return None,
     };
 
@@ -794,5 +854,108 @@ mod tests {
             }))),
             PermissionBehavior::Reject { .. }
         ));
+    }
+
+    #[test]
+    fn subagent_steps_and_tasks_map_to_tool_updates_never_to_agent_messages() {
+        let sid = Uuid::new_v4();
+        let nested = |event: EventPayload| EventPayload::SubagentActivity {
+            parent_tool_use_id: "toolu_agent".to_owned(),
+            event: Box::new(event),
+        };
+
+        let call = translate_event_to_acp_update(
+            sid,
+            &nested(EventPayload::ToolCall {
+                tool_use_id: "toolu_sub".to_owned(),
+                tool_name: "Bash".to_owned(),
+                input: json!({ "command": "ls" }),
+            }),
+            false,
+            false,
+        )
+        .expect("nested tool call");
+        let update = &call["params"]["update"];
+        assert_eq!(update["sessionUpdate"], "tool_call");
+        assert_eq!(update["toolCallId"], "toolu_sub");
+        assert_eq!(update["title"], "Bash (subagent)");
+        assert_eq!(update["_meta"]["hespa"]["parentToolCallId"], "toolu_agent");
+
+        let result = translate_event_to_acp_update(
+            sid,
+            &nested(EventPayload::ToolResult {
+                tool_use_id: "toolu_sub".to_owned(),
+                content: "a.txt".to_owned(),
+                is_error: true,
+            }),
+            false,
+            false,
+        )
+        .expect("nested tool result");
+        assert_eq!(
+            result["params"]["update"]["sessionUpdate"],
+            "tool_call_update"
+        );
+        assert_eq!(result["params"]["update"]["status"], "failed");
+
+        // Subagent prose and thinking never become agent message/thought chunks.
+        for inner in [
+            EventPayload::AssistantText {
+                text: "subagent answer".to_owned(),
+                thinking_duration_ms: None,
+            },
+            EventPayload::AssistantThinking {
+                text: "hmm".to_owned(),
+                duration_ms: None,
+            },
+        ] {
+            assert!(translate_event_to_acp_update(sid, &nested(inner), false, false).is_none());
+        }
+
+        // Task lifecycle: only the finish updates the originating tool call.
+        let started = EventPayload::TaskStarted {
+            task_id: "t1".to_owned(),
+            tool_use_id: Some("toolu_agent".to_owned()),
+            task_type: "local_agent".to_owned(),
+            description: "Explore".to_owned(),
+            subagent_type: Some("Explore".to_owned()),
+            is_backgrounded: true,
+        };
+        assert!(translate_event_to_acp_update(sid, &started, false, false).is_none());
+        let progress = EventPayload::TaskProgress {
+            task_id: "t1".to_owned(),
+            tool_use_id: Some("toolu_agent".to_owned()),
+            description: "Running".to_owned(),
+            last_tool_name: Some("Bash".to_owned()),
+            usage: Default::default(),
+        };
+        assert!(translate_event_to_acp_update(sid, &progress, false, false).is_none());
+        let finished = EventPayload::TaskFinished {
+            task_id: "t1".to_owned(),
+            tool_use_id: Some("toolu_agent".to_owned()),
+            status: "completed".to_owned(),
+            summary: "Found a.txt".to_owned(),
+            output_file: None,
+            usage: Default::default(),
+        };
+        let fin = translate_event_to_acp_update(sid, &finished, false, false).expect("finished");
+        assert_eq!(fin["params"]["update"]["sessionUpdate"], "tool_call_update");
+        assert_eq!(fin["params"]["update"]["toolCallId"], "toolu_agent");
+        assert_eq!(fin["params"]["update"]["status"], "completed");
+        assert_eq!(
+            fin["params"]["update"]["content"][0]["content"]["text"],
+            "Found a.txt"
+        );
+        let killed = EventPayload::TaskFinished {
+            task_id: "t2".to_owned(),
+            tool_use_id: Some("toolu_bash".to_owned()),
+            status: "killed".to_owned(),
+            summary: String::new(),
+            output_file: None,
+            usage: Default::default(),
+        };
+        let k = translate_event_to_acp_update(sid, &killed, false, false).expect("killed");
+        assert_eq!(k["params"]["update"]["status"], "failed");
+        assert!(k["params"]["update"].get("content").is_none());
     }
 }

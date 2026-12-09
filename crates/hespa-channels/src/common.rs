@@ -7,9 +7,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hespa_proto::{
     Attachment, Bot, ChannelKind, DEFAULT_GOAL_MAX_TURNS, DEFAULT_LOOP_MAX_TICKS, DeliverableFile,
-    ExportFormat, GoalActionKind, GoalContract, GoalStatus, HandoffTarget, KanbanStatus,
-    KanbanTask, LoopActionKind, PermissionMode, ReasoningEffort, RecalledFact, SessionGoal,
-    SessionLoop,
+    EventPayload, ExportFormat, GoalActionKind, GoalContract, GoalStatus, HandoffTarget,
+    KanbanStatus, KanbanTask, LoopActionKind, PermissionMode, ReasoningEffort, RecalledFact,
+    SessionGoal, SessionLoop,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1183,6 +1183,141 @@ pub(crate) fn format_loop_tick(tick: u32, max_ticks: u32, detail: &str, markdown
     }
 }
 
+/// Maximum characters of a task summary shown in a chat notice.
+const TASK_SUMMARY_MAX_CHARS: usize = 200;
+
+/// Formats an engine task lifecycle event (`TaskStarted` / `TaskFinished`) as one compact
+/// chat line. Returns `None` for every other event: subagent steps (`SubagentActivity`) and
+/// live progress (`TaskProgress`) are never sent to chats.
+#[must_use]
+pub(crate) fn format_task_event(payload: &EventPayload, markdown: bool) -> Option<String> {
+    let code = |s: &str| {
+        if markdown {
+            format!("`{s}`")
+        } else {
+            s.to_owned()
+        }
+    };
+    let with_detail = |prefix: String, detail: &str| {
+        let detail = compact_task_text(detail);
+        if detail.is_empty() {
+            prefix
+        } else {
+            format!("{prefix}: {detail}")
+        }
+    };
+    match payload {
+        EventPayload::TaskStarted {
+            task_type,
+            description,
+            subagent_type,
+            is_backgrounded,
+            ..
+        } => {
+            let prefix = match (subagent_type, task_type.as_str()) {
+                (Some(sub), _) if *is_backgrounded => {
+                    format!("Subagent {} started in background", code(sub))
+                }
+                (Some(sub), _) => format!("Subagent {} started", code(sub)),
+                (None, "local_agent") => "Subagent started".to_owned(),
+                (None, _) if *is_backgrounded => "Background task started".to_owned(),
+                (None, _) => "Task started".to_owned(),
+            };
+            Some(with_detail(prefix, description))
+        }
+        EventPayload::TaskFinished {
+            status, summary, ..
+        } => Some(with_detail(format!("Task finished ({status})"), summary)),
+        _ => None,
+    }
+}
+
+/// Live session events for one subagent run (nested steps, progress, start, finish and a
+/// background task snapshot), shared by the bridge tests.
+#[cfg(test)]
+pub(crate) fn subagent_task_test_events(session_id: Uuid) -> Vec<hespa_proto::SessionEvent> {
+    let payloads = [
+        EventPayload::TaskStarted {
+            task_id: "a1".to_owned(),
+            tool_use_id: Some("toolu_agent".to_owned()),
+            task_type: "local_agent".to_owned(),
+            description: "List and read txt files".to_owned(),
+            subagent_type: Some("Explore".to_owned()),
+            is_backgrounded: false,
+        },
+        EventPayload::SubagentActivity {
+            parent_tool_use_id: "toolu_agent".to_owned(),
+            event: Box::new(EventPayload::ToolCall {
+                tool_use_id: "toolu_sub".to_owned(),
+                tool_name: "Bash".to_owned(),
+                input: Value::Null,
+            }),
+        },
+        EventPayload::TaskProgress {
+            task_id: "a1".to_owned(),
+            tool_use_id: Some("toolu_agent".to_owned()),
+            description: "Running ls".to_owned(),
+            last_tool_name: Some("Bash".to_owned()),
+            usage: hespa_proto::TaskUsage::default(),
+        },
+        EventPayload::SubagentActivity {
+            parent_tool_use_id: "toolu_agent".to_owned(),
+            event: Box::new(EventPayload::AssistantText {
+                text: "subagent private answer".to_owned(),
+                thinking_duration_ms: None,
+            }),
+        },
+        EventPayload::BackgroundTasksChanged {
+            active_count: 0,
+            tasks: Vec::new(),
+        },
+        EventPayload::TaskFinished {
+            task_id: "a1".to_owned(),
+            tool_use_id: Some("toolu_agent".to_owned()),
+            status: "completed".to_owned(),
+            summary: "Found a.txt".to_owned(),
+            output_file: None,
+            usage: hespa_proto::TaskUsage::default(),
+        },
+    ];
+    payloads
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, payload)| {
+            let durable = payload.is_durable();
+            serde_json::from_value(serde_json::json!({
+                "seq": if durable { i + 1 } else { 0 },
+                "session_id": session_id,
+                "ts": "2026-12-09T00:00:00Z",
+                "payload": payload,
+            }))
+            .ok()
+        })
+        .collect()
+}
+
+/// Chat lines the bridges must send for [`subagent_task_test_events`].
+#[cfg(test)]
+pub(crate) const SUBAGENT_TASK_TEST_LINES: [&str; 2] = [
+    "Subagent `Explore` started: List and read txt files",
+    "Task finished (completed): Found a.txt",
+];
+
+/// First non-empty line of `text`, truncated for a single chat notice line.
+fn compact_task_text(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if line.chars().count() > TASK_SUMMARY_MAX_CHARS {
+        let short: String = line.chars().take(TASK_SUMMARY_MAX_CHARS).collect();
+        format!("{short}…")
+    } else {
+        line.to_owned()
+    }
+}
+
 /// Formats a `ServerFrame::BtwReply` side answer cleanly.
 #[must_use]
 pub(crate) fn format_btw_reply(
@@ -2164,5 +2299,89 @@ mod tests {
             format_pairing_reply(ChannelKind::Telegram, "WXYZ6789"),
             "Pairing required. Approve on host: hespa pairing approve telegram WXYZ6789"
         );
+    }
+
+    #[test]
+    fn format_task_event_renders_compact_lines_and_skips_subagent_steps() {
+        let started =
+            |subagent_type: Option<&str>, task_type: &str, bg: bool| EventPayload::TaskStarted {
+                task_id: "t1".to_owned(),
+                tool_use_id: None,
+                task_type: task_type.to_owned(),
+                description: "List and read txt files".to_owned(),
+                subagent_type: subagent_type.map(str::to_owned),
+                is_backgrounded: bg,
+            };
+        assert_eq!(
+            format_task_event(&started(Some("Explore"), "local_agent", false), true).as_deref(),
+            Some("Subagent `Explore` started: List and read txt files")
+        );
+        assert_eq!(
+            format_task_event(&started(Some("Explore"), "local_agent", true), false).as_deref(),
+            Some("Subagent Explore started in background: List and read txt files")
+        );
+        assert_eq!(
+            format_task_event(&started(None, "local_bash", true), true).as_deref(),
+            Some("Background task started: List and read txt files")
+        );
+        assert_eq!(
+            format_task_event(&started(None, "local_agent", false), true).as_deref(),
+            Some("Subagent started: List and read txt files")
+        );
+
+        let long = "x".repeat(500);
+        let finished = EventPayload::TaskFinished {
+            task_id: "t1".to_owned(),
+            tool_use_id: None,
+            status: "completed".to_owned(),
+            summary: format!("\n{long}\nsecond line"),
+            output_file: None,
+            usage: Default::default(),
+        };
+        let line = format_task_event(&finished, true).unwrap();
+        assert!(line.starts_with("Task finished (completed): xxx"));
+        assert!(line.ends_with('…'));
+        assert!(!line.contains('\n'));
+        assert_eq!(
+            line.chars().count(),
+            "Task finished (completed): ".len() + 201
+        );
+
+        let bare = EventPayload::TaskFinished {
+            task_id: "t2".to_owned(),
+            tool_use_id: None,
+            status: "killed".to_owned(),
+            summary: String::new(),
+            output_file: None,
+            usage: Default::default(),
+        };
+        assert_eq!(
+            format_task_event(&bare, false).as_deref(),
+            Some("Task finished (killed)")
+        );
+
+        // Subagent steps and live progress are never sent.
+        for silent in [
+            EventPayload::SubagentActivity {
+                parent_tool_use_id: "toolu_agent".to_owned(),
+                event: Box::new(EventPayload::AssistantText {
+                    text: "subagent answer".to_owned(),
+                    thinking_duration_ms: None,
+                }),
+            },
+            EventPayload::TaskProgress {
+                task_id: "t1".to_owned(),
+                tool_use_id: None,
+                description: "Running".to_owned(),
+                last_tool_name: None,
+                usage: Default::default(),
+            },
+            EventPayload::BackgroundTasksChanged {
+                active_count: 1,
+                tasks: Vec::new(),
+            },
+        ] {
+            assert!(format_task_event(&silent, true).is_none());
+        }
     }
 }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { X } from "lucide-react";
+import { BackgroundTasksDialog } from "@/components/BackgroundTasks";
 import { CommandPalette } from "@/components/CommandPalette";
 import { Composer } from "@/components/Composer";
 import { DiffReviewDialog } from "@/components/DiffReviewDialog";
@@ -115,6 +116,7 @@ function WorkspaceShell() {
 
       <InboxSheet />
       <CommandPalette />
+      <BackgroundTasksDialog />
       <DiffReviewDialog />
       <EvolutionModal />
       <OnboardingWizard />

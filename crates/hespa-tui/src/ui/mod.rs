@@ -4,11 +4,13 @@
 //! editorial chat & diff cards, and full mouse + macOS-native keyboard ergonomics.
 
 mod chat;
+mod chat_tasks;
 mod composer;
 mod header;
 mod modals_core;
 mod modals_evo;
 mod modals_playbooks;
+mod modals_tasks;
 mod modals_v03;
 mod modals_v04;
 mod sidebar;

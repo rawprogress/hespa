@@ -4,6 +4,7 @@
 pub mod context_refs;
 pub mod db;
 pub mod deliverables;
+pub mod engine_tasks;
 pub mod evolution;
 pub(crate) mod git_cmd;
 pub mod github;

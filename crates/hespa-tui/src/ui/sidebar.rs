@@ -408,6 +408,12 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                     } else {
                         String::new()
                     };
+                    let task_count = state.sidebar_task_count(sess.id);
+                    let tasks_str = if task_count > 0 {
+                        format!(" ⏵{task_count}")
+                    } else {
+                        String::new()
+                    };
                     let mut s_spans = vec![Span::styled(
                         guide,
                         Style::default().fg(if is_active_sess {
@@ -428,6 +434,7 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                         prefix_w += 2;
                     }
                     let suffix_w = UnicodeWidthStr::width(status_suffix.as_str())
+                        + UnicodeWidthStr::width(tasks_str.as_str())
                         + UnicodeWidthStr::width(unread_str.as_str());
                     let title_cap = inner_w.saturating_sub(prefix_w + suffix_w + 1).max(8);
                     let display_title = if *in_kanban_group {
@@ -454,6 +461,9 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                             status_suffix,
                             Style::default().fg(t.accent_secondary),
                         ));
+                    }
+                    if !tasks_str.is_empty() {
+                        s_spans.push(Span::styled(tasks_str, Style::default().fg(t.text_muted)));
                     }
                     if !unread_str.is_empty() {
                         s_spans.push(Span::styled(

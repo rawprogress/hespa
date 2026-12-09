@@ -986,17 +986,31 @@ async fn dispatch_frame(
             after_seq,
         } => {
             subscriptions.write().await.insert(session_id);
-            manager
-                .replay(session_id, after_seq)
-                .await
-                .map(|(events, pending_permissions)| {
-                    Some(ServerFrame::Replay {
-                        session_id,
-                        events,
-                        pending_permissions,
-                    })
-                })
-                .map_err(|e| e.to_string())
+            match manager.replay(session_id, after_seq).await {
+                Ok((events, pending_permissions)) => {
+                    let _ = out_tx
+                        .send(ServerFrame::Replay {
+                            session_id,
+                            events,
+                            pending_permissions,
+                        })
+                        .await;
+                    // Background tasks are ephemeral (never replayed): follow the replay
+                    // with the engine's current snapshot so running tasks survive reloads.
+                    let _ = out_tx
+                        .send(ServerFrame::Event {
+                            event: hespa_proto::SessionEvent {
+                                seq: 0,
+                                session_id,
+                                ts: Utc::now(),
+                                payload: manager.background_tasks_snapshot(session_id).await,
+                            },
+                        })
+                        .await;
+                    Ok(None)
+                }
+                Err(e) => Err(e.to_string()),
+            }
         }
         ClientFrame::Unsubscribe { session_id } => {
             subscriptions.write().await.remove(&session_id);
@@ -2586,6 +2600,17 @@ mod tests {
             }
         };
         assert!(matches!(replay, ServerFrame::Replay { session_id, .. } if session_id == main.id));
+        // The replay is followed by the (empty: no engine process yet) task snapshot.
+        let snapshot = loop {
+            if let Some(Ok(WsMsg::Text(txt))) = ws.next().await {
+                break serde_json::from_str::<ServerFrame>(&txt).unwrap();
+            }
+        };
+        assert!(matches!(
+            snapshot,
+            ServerFrame::Event { event } if event.seq == 0
+                && event.payload == EventPayload::BackgroundTasksChanged { active_count: 0, tasks: Vec::new() }
+        ));
 
         let clear = serde_json::to_string(&ClientFrame::ClearSession {
             session_id: main.id,
@@ -3195,6 +3220,126 @@ mod tests {
         let postfach = store.list_postfach(false).unwrap();
         assert_eq!(postfach.len(), 1);
         assert!(postfach[0].summary.contains("[ChannelPush]"));
+
+        let _ = ws.close(None).await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_subscribe_sends_running_background_task_snapshot_after_replay() {
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        // First turn of the self-started fixture: a background shell is still running when
+        // the turn ends, and the (replay) engine process stays alive.
+        let fixture = include_str!(
+            "../../hespa-engine/tests/fixtures/claude_2_1_340_self_started_turn.jsonl"
+        );
+        let first_turn: String = fixture
+            .lines()
+            .scan(false, |done, line| {
+                if *done {
+                    return None;
+                }
+                *done = line.contains(r#""type":"result""#);
+                Some(format!("{line}\n"))
+            })
+            .collect();
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::from_jsonl(first_turn));
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        let (_bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "bg".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: tmp.path().join("bg-bot").to_string_lossy().into_owned(),
+                persona: "Background".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+
+        let mut bcast = mgr.subscribe();
+        mgr.send_message(
+            main.id,
+            uuid::Uuid::new_v4(),
+            "start".to_owned(),
+            hespa_proto::InboxMode::Queue,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(crate::manager::DaemonBroadcast::Event(ev)) = bcast.recv().await
+                    && matches!(ev.payload, EventPayload::TurnComplete { .. })
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(Arc::clone(&mgr));
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        let send = |frame: &ClientFrame| WsMsg::Text(serde_json::to_string(frame).unwrap().into());
+
+        ws.send(send(&ClientFrame::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_name: "snapshot-test".to_owned(),
+            client_version: "0.1".to_owned(),
+        }))
+        .await
+        .unwrap();
+        ws.send(send(&ClientFrame::Subscribe {
+            session_id: main.id,
+            after_seq: 0,
+        }))
+        .await
+        .unwrap();
+
+        let mut frames = Vec::new();
+        while frames.len() < 3 {
+            if let Some(Ok(WsMsg::Text(txt))) = ws.next().await {
+                frames.push(serde_json::from_str::<ServerFrame>(&txt).unwrap());
+            }
+        }
+        assert!(matches!(frames[0], ServerFrame::HelloAck { .. }));
+        // Ephemeral snapshots are never part of the durable replay...
+        let ServerFrame::Replay { events, .. } = &frames[1] else {
+            panic!("expected Replay, got {:?}", frames[1]);
+        };
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.payload, EventPayload::BackgroundTasksChanged { .. }))
+        );
+        // ...so the live snapshot follows immediately.
+        let ServerFrame::Event { event } = &frames[2] else {
+            panic!("expected snapshot event, got {:?}", frames[2]);
+        };
+        assert_eq!(event.seq, 0);
+        assert_eq!(event.session_id, main.id);
+        let EventPayload::BackgroundTasksChanged {
+            active_count,
+            tasks,
+        } = &event.payload
+        else {
+            panic!("expected BackgroundTasksChanged, got {:?}", event.payload);
+        };
+        assert_eq!(*active_count, 1);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].task_id, "b9ji6w5h2");
+        assert_eq!(tasks[0].task_type, "local_bash");
 
         let _ = ws.close(None).await;
         server_task.abort();
