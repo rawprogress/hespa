@@ -49,6 +49,9 @@ const ACTIVE_MEMORY_SNAPSHOT_LIMIT: usize = 12;
 /// Strict byte budget for the `[Active Memory]` startup snapshot block (UTF-8 safe).
 const ACTIVE_MEMORY_SNAPSHOT_MAX_BYTES: usize = 1500;
 
+/// Deny message for an `AskUserQuestion` raised in a turn nobody attends.
+pub const UNATTENDED_QUESTION_REPLY: &str = "No user is attached to this run. Continue with your best judgment and state the assumptions you made.";
+
 #[derive(Debug, Error)]
 pub enum ManagerError {
     #[error(transparent)]
@@ -244,6 +247,12 @@ pub struct SessionManager {
     job_run_deliveries: Arc<Mutex<HashMap<Uuid, ActiveJobRun>>>,
     active_job_runs: Arc<Mutex<HashMap<Uuid, ActiveJobRun>>>,
     pub(crate) loop_deliveries: Arc<Mutex<HashSet<Uuid>>>,
+    /// Deliveries a connected client (TUI, Web, CLI, channel bridge) sent: a human can
+    /// answer the turn's questions. Every other origin (jobs, Kanban, goals, loops,
+    /// War-Rooms, MCP delegation, `/v1`, webhooks) runs unattended.
+    pub(crate) attended_deliveries: Arc<Mutex<HashSet<Uuid>>>,
+    /// Sessions whose running turn started from an unattended delivery.
+    unattended_turns: Arc<Mutex<HashSet<Uuid>>>,
     pub(crate) active_loop_turns: Arc<Mutex<HashSet<Uuid>>>,
     pub(crate) active_turn_text: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
     active_turn_errors: Arc<Mutex<HashMap<Uuid, u32>>>,
@@ -387,6 +396,8 @@ impl SessionManager {
             job_run_deliveries: Arc::new(Mutex::new(HashMap::new())),
             active_job_runs: Arc::new(Mutex::new(HashMap::new())),
             loop_deliveries: Arc::new(Mutex::new(HashSet::new())),
+            attended_deliveries: Arc::new(Mutex::new(HashSet::new())),
+            unattended_turns: Arc::new(Mutex::new(HashSet::new())),
             active_loop_turns: Arc::new(Mutex::new(HashSet::new())),
             active_turn_text: Arc::new(Mutex::new(HashMap::new())),
             active_turn_errors: Arc::new(Mutex::new(HashMap::new())),
@@ -2716,6 +2727,15 @@ impl SessionManager {
         let Some(handle) = steer_handle else {
             return Ok(false);
         };
+        // A person steering into a running turn can answer its questions from now on.
+        if self
+            .attended_deliveries
+            .lock()
+            .await
+            .remove(&item.delivery_id)
+        {
+            self.unattended_turns.lock().await.remove(&session_id);
+        }
         if let Err(err) = handle
             .send_user_message_with_attachments(item.delivery_id, &item.text, &item.attachments)
             .await
@@ -2927,6 +2947,90 @@ impl SessionManager {
         .await
     }
 
+    /// Records whether the turn starting from `delivery_id` has a person who can answer.
+    async fn mark_turn_attendance(&self, session_id: Uuid, delivery_id: Uuid) {
+        let attended = self.attended_deliveries.lock().await.remove(&delivery_id);
+        let mut unattended = self.unattended_turns.lock().await;
+        if attended {
+            unattended.remove(&session_id);
+        } else {
+            unattended.insert(session_id);
+        }
+    }
+
+    /// Human-readable origin of the unattended turn running in `session_id`.
+    async fn unattended_origin(&self, session_id: Uuid) -> &'static str {
+        if self.active_job_runs.lock().await.contains_key(&session_id) {
+            "a scheduled job"
+        } else if self
+            .active_room_turns
+            .lock()
+            .await
+            .contains_key(&session_id)
+        {
+            "a War-Room turn"
+        } else if self.active_loop_turns.lock().await.contains(&session_id) {
+            "a session loop"
+        } else {
+            "an automated run"
+        }
+    }
+
+    /// In a turn nobody attends, answers an `AskUserQuestion` prompt right away with a
+    /// deny the model can act on, and leaves a visible notice in the session history, so
+    /// autonomous runs never hang on a question. Returns `true` when it answered.
+    async fn auto_answer_unattended_question(
+        &self,
+        session_id: Uuid,
+        bot_id: Uuid,
+        request_id: &str,
+        input: &Value,
+    ) -> bool {
+        if !self.unattended_turns.lock().await.contains(&session_id) {
+            return false;
+        }
+        let origin = self.unattended_origin(session_id).await;
+        let deny = PermissionBehavior::Reject {
+            reason: Some(UNATTENDED_QUESTION_REPLY.to_owned()),
+        };
+        let first = prompts::parse_questions(input)
+            .into_iter()
+            .next()
+            .map(|q| q.question)
+            .unwrap_or_default();
+        self.record_audit(
+            Some(bot_id),
+            Some(session_id),
+            "permission",
+            &format!("question auto-answered in {origin} (no user attached): {first}"),
+        );
+        let _ = self.record_event_quiet(
+            session_id,
+            bot_id,
+            EventPayload::PermissionDecision {
+                request_id: request_id.to_owned(),
+                behavior: deny.clone(),
+            },
+        );
+        let _ = self.record_event_quiet(
+            session_id,
+            bot_id,
+            EventPayload::SystemNotice {
+                message: format!(
+                    "No user is attached to {origin}: the question \"{first}\" was answered automatically and the bot continues with its best judgment."
+                ),
+            },
+        );
+        let handle = {
+            let guard = self.warm.lock().await;
+            guard.get(&session_id).map(|p| Arc::clone(&p.handle))
+        };
+        if let Some(h) = handle {
+            let _ = h.respond_permission(request_id, deny, input.clone()).await;
+        }
+        true
+    }
+
     /// Withdraws every pending prompt of `session_id` (interrupt, turn end, process exit)
     /// and tells clients with a durable `PermissionCancelled` event per prompt.
     async fn cancel_pending_prompts(&self, session_id: Uuid, reason: &str) {
@@ -3003,6 +3107,8 @@ impl SessionManager {
         let Some(item) = self.store.claim_next_inbox(session_id)? else {
             return Ok(());
         };
+        self.mark_turn_attendance(session_id, item.delivery_id)
+            .await;
 
         // Bind War-Room reply capture if this inbox item originated from a War-Room.
         let is_room_turn =
@@ -3459,6 +3565,7 @@ impl SessionManager {
             );
             mgr.cancel_pending_prompts(session_id, "Engine process exited")
                 .await;
+            mgr.unattended_turns.lock().await.remove(&session_id);
             mgr.active_room_turns.lock().await.remove(&session_id);
             if let Some(active_run) = mgr.active_job_runs.lock().await.remove(&session_id) {
                 let duration_ms =
@@ -3820,6 +3927,14 @@ impl SessionManager {
                 return;
             }
 
+            if PromptKind::of(tool_name, input) == PromptKind::Question
+                && self
+                    .auto_answer_unattended_question(session_id, bot_id, request_id, input)
+                    .await
+            {
+                return;
+            }
+
             let perm = PendingPermission {
                 request_id: request_id.clone(),
                 session_id,
@@ -3902,6 +4017,7 @@ impl SessionManager {
         if is_turn_complete {
             // A finished turn can no longer use an unanswered prompt.
             self.cancel_pending_prompts(session_id, "Turn ended").await;
+            self.unattended_turns.lock().await.remove(&session_id);
             let collected_turn_text = self
                 .active_turn_text
                 .lock()

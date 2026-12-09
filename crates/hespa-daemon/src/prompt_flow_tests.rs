@@ -424,3 +424,58 @@ async fn engine_cancel_retires_the_prompt_and_is_gated_by_feature() {
     );
     h.server.abort();
 }
+
+#[tokio::test]
+async fn unattended_turns_auto_answer_questions_but_keep_plan_reviews_waiting() {
+    let h = harness(&[
+        (fixture_line("\"AskUserQuestion\",\"display_name\""), None),
+        (fixture_line("\"ExitPlanMode\",\"display_name\""), None),
+    ])
+    .await;
+    let mut ws = subscribed_client(&h, vec![FEATURE_INTERACTIVE_PROMPTS.to_owned()]).await;
+
+    // An internal origin (jobs, Kanban, goals, `/v1`, MCP delegation) has nobody to ask.
+    h.mgr
+        .dispatch_internal_turn(h.session_id, "nightly job".to_owned())
+        .await
+        .unwrap();
+    let notice = wait_event(&mut ws, |p| match p {
+        EventPayload::SystemNotice { message } if message.contains("No user is attached") => {
+            Some(message.clone())
+        }
+        _ => None,
+    })
+    .await;
+    assert!(notice.contains("Which color?"), "{notice}");
+    wait_turn_complete(&mut ws).await;
+    let responses = read_responses(&h.dir);
+    assert_eq!(
+        responses[0]["response"]["response"],
+        json!({"behavior": "deny", "message": crate::manager::UNATTENDED_QUESTION_REPLY})
+    );
+    let (_, pending) = h.mgr.replay(h.session_id, 0).await.unwrap();
+    assert!(pending.is_empty());
+    let history = h.mgr.replay(h.session_id, 0).await.unwrap().0;
+    assert!(history.iter().any(|e| matches!(
+        &e.payload,
+        EventPayload::PermissionDecision { behavior: PermissionBehavior::Reject { reason: Some(r) }, .. }
+            if r == crate::manager::UNATTENDED_QUESTION_REPLY
+    )));
+
+    // A plan review in an unattended turn still waits for the operator.
+    h.mgr
+        .dispatch_internal_turn(h.session_id, "plan job".to_owned())
+        .await
+        .unwrap();
+    let (rid, tool, _) = wait_request(&mut ws).await;
+    assert_eq!(tool, "ExitPlanMode");
+    let (_, pending) = h.mgr.replay(h.session_id, 0).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(read_responses(&h.dir).len(), 1);
+    h.mgr
+        .respond_permission(h.session_id, &rid, PermissionBehavior::AllowOnce)
+        .await
+        .unwrap();
+    wait_turn_complete(&mut ws).await;
+    h.server.abort();
+}
