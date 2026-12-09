@@ -1065,10 +1065,45 @@ impl EngineHandle for ClaudeProcessHandle {
         self.write_frame(&frame).await
     }
 
+    async fn set_permission_mode(&self, mode: PermissionMode) -> Result<(), EngineError> {
+        self.control
+            .request(
+                json!({
+                    "subtype": "set_permission_mode",
+                    "mode": control::permission_mode_wire(mode)
+                }),
+                control::CONTROL_REQUEST_TIMEOUT,
+            )
+            .await
+            .map(|_| ())
+    }
+
+    async fn set_model(&self, model: Option<&str>) -> Result<(), EngineError> {
+        let body = self
+            .control
+            .request(
+                control::set_model_request(model),
+                control::CONTROL_REQUEST_TIMEOUT,
+            )
+            .await?;
+        let requested = model.map(str::trim).filter(|m| !m.is_empty());
+        let applied = requested.map(|requested| {
+            body.get("model")
+                .and_then(Value::as_str)
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or(requested)
+                .to_owned()
+        });
+        if let Ok(mut guard) = self.expected_model.lock() {
+            *guard = applied;
+        }
+        Ok(())
+    }
+
     async fn stop(&self) -> Result<(), EngineError> {
         // Close stdin first to request clean exit.
         {
-            let mut guard = self.stdin.lock().await;
+            let mut guard = self.control.stdin.lock().await;
             let _ = guard.take();
         }
         let mut child = self.child.lock().await;

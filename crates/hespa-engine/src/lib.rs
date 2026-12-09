@@ -54,6 +54,10 @@ pub enum EngineError {
     HealthCheck(String),
     #[error("engine version `{actual}` does not match pinned prefix `{pinned}`")]
     VersionMismatch { pinned: String, actual: String },
+    #[error("engine does not support `{0}` on a running process")]
+    Unsupported(&'static str),
+    #[error("engine rejected control request `{subtype}`: {message}")]
+    ControlRequest { subtype: String, message: String },
     #[error("failed to read attachment `{path}`: {source}")]
     AttachmentRead {
         path: String,
@@ -127,6 +131,20 @@ pub trait EngineHandle: Send + Sync {
     ) -> Result<(), EngineError>;
 
     async fn interrupt(&self) -> Result<(), EngineError>;
+
+    /// Switches the permission mode of the running process without restarting it
+    /// (Claude Code `set_permission_mode` control request). Callers fall back to a
+    /// restart when this returns an error.
+    async fn set_permission_mode(&self, _mode: PermissionMode) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported("set_permission_mode"))
+    }
+
+    /// Switches the model of the running process without restarting it (Claude Code
+    /// `set_model` control request; `None` selects the engine default). Callers fall
+    /// back to a restart when this returns an error.
+    async fn set_model(&self, _model: Option<&str>) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported("set_model"))
+    }
 
     async fn stop(&self) -> Result<(), EngineError>;
 

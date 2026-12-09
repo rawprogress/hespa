@@ -950,16 +950,97 @@ impl SessionManager {
                 let reset = self.store.reset_session_engine_context(s.id)?;
                 let _ = self.tx.send(DaemonBroadcast::SessionUpdated(reset));
             }
-        } else {
-            let launch_config_changed = previous.model != updated.model
-                || previous.effort != updated.effort
-                || previous.permissions != updated.permissions;
-            if launch_config_changed {
-                self.stop_idle_bot_processes(bot_id).await?;
-            }
+        } else if previous.effort != updated.effort {
+            // Effort is a launch flag only: restart idle processes (resumed on next turn).
+            self.stop_idle_bot_processes(bot_id).await?;
+        } else if previous.model != updated.model || previous.permissions != updated.permissions {
+            self.switch_warm_processes_live(&previous, &updated).await?;
         }
 
         Ok(updated)
+    }
+
+    /// Applies a model / permission-mode change to the bot's warm engine processes in
+    /// place (Claude Code `set_model` / `set_permission_mode`), keeping the process and
+    /// its prompt cache warm. A process that cannot switch live falls back to the restart
+    /// path: idle ones are stopped and resume with the new config on their next turn;
+    /// running ones keep their config until they go idle, as before.
+    async fn switch_warm_processes_live(
+        &self,
+        previous: &Bot,
+        updated: &Bot,
+    ) -> Result<(), ManagerError> {
+        let mode_changed = previous.permissions != updated.permissions;
+        let model_changed = previous.model != updated.model;
+        let session_ids: HashSet<Uuid> = self
+            .store
+            .list_sessions(updated.id)?
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        let handles: Vec<(Uuid, Arc<dyn EngineHandle>)> = {
+            let guard = self.warm.lock().await;
+            guard
+                .iter()
+                .filter(|(sid, _)| session_ids.contains(sid))
+                .map(|(sid, p)| (*sid, Arc::clone(&p.handle)))
+                .collect()
+        };
+        for (sid, handle) in handles {
+            let mut outcome = Ok(());
+            if mode_changed {
+                outcome = handle.set_permission_mode(updated.permissions).await;
+            }
+            if outcome.is_ok() && model_changed {
+                outcome = handle.set_model(updated.model.as_deref()).await;
+            }
+            match outcome {
+                Ok(()) => {
+                    info!(
+                        bot_id = %updated.id,
+                        session_id = %sid,
+                        "switched model/permission mode on warm engine process without restart"
+                    );
+                    self.record_audit(
+                        Some(updated.id),
+                        Some(sid),
+                        "engine_switch",
+                        &format!(
+                            "live switch: mode={} model={}",
+                            updated.permissions.as_cli_arg(),
+                            updated.model.as_deref().unwrap_or("default")
+                        ),
+                    );
+                }
+                Err(err) => {
+                    let stopped = {
+                        let mut guard = self.warm.lock().await;
+                        let idle_same = guard.get(&sid).is_some_and(|p| {
+                            Arc::ptr_eq(&p.handle, &handle) && !p.running && p.background_tasks == 0
+                        });
+                        if idle_same {
+                            guard.remove(&sid);
+                        }
+                        idle_same
+                    };
+                    if stopped {
+                        info!(
+                            session_id = %sid,
+                            error = %err,
+                            "live engine switch unavailable; restarting idle process on next turn"
+                        );
+                        let _ = handle.stop().await;
+                    } else {
+                        warn!(
+                            session_id = %sid,
+                            error = %err,
+                            "live engine switch failed on a busy process; new config applies after it goes idle"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Resets the active engine conversation context for `session_id` (`/clear`)
