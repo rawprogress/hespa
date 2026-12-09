@@ -129,23 +129,18 @@ impl SessionManager {
             .await
     }
 
-    /// Untrusted internal turn dispatch (e.g. GitHub webhooks) that tags the
-    /// delivery so the turn runs with untrusted MCP tool restrictions active.
+    /// Untrusted internal turn dispatch (e.g. GitHub webhooks). The target session is
+    /// durably tainted *before* the payload is enqueued, so the turn (and every later
+    /// turn that resumes this context) runs with the untrusted MCP tool allowlist, even
+    /// if the daemon restarts while the delivery is still queued.
     pub async fn dispatch_untrusted_internal_turn(
         self: &Arc<Self>,
         session_id: Uuid,
         prompt: String,
     ) -> Result<(), ManagerError> {
-        let delivery_id = Uuid::new_v4();
-        self.mark_delivery_untrusted(delivery_id).await;
-        if let Err(err) = self
-            .send_message(session_id, delivery_id, prompt, InboxMode::Queue)
+        self.mark_session_untrusted(session_id).await;
+        self.send_message(session_id, Uuid::new_v4(), prompt, InboxMode::Queue)
             .await
-        {
-            self.unmark_delivery_untrusted(delivery_id).await;
-            return Err(err);
-        }
-        Ok(())
     }
 
     /// Synchronous inbox enqueue for autonomous continuations inside `handle_engine_event`,

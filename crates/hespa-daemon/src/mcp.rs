@@ -713,22 +713,39 @@ fn v04_tool_definitions() -> Vec<Value> {
     ]
 }
 
-const UNTRUSTED_BLOCKED_TOOLS: &[&str] = &[
-    "memory_remember",
-    "memory_invalidate",
-    "user_core_propose",
-    "bot_create",
-    "schedule_create",
-    "schedule_delete",
-    "kanban_create",
-    "bot_message",
-    "remote_bot_message",
-    "playbook_contribute",
-    "playbook_queue_add",
-    "skill_propose",
-    "job_scratch_write",
-    "evolution_propose",
+/// Tools a session may call while it carries the untrusted taint (it has ingested
+/// webhook / GitHub content). This is an allowlist: any tool not listed here, including
+/// every tool added in the future, is denied by default. Everything allowed is either
+/// read-only, scoped to the caller's own task, or gated by shell quality gates.
+/// `thread_open` is allowed because the child thread inherits the taint.
+const UNTRUSTED_ALLOWED_TOOLS: &[&str] = &[
+    "thread_open",
+    "thread_done",
+    "nothing_to_do",
+    "history_search",
+    "knowledge_search",
+    "memory_recall",
+    "memory_history",
+    "bot_list",
+    "schedule_list",
+    "kanban_list",
+    "kanban_show",
+    "kanban_comment",
+    "kanban_block",
+    "kanban_request_review",
+    "goal_status",
+    "goal_complete",
+    "playbook_list",
+    "playbook_search",
+    "playbook_read",
+    "job_scratch_read",
+    "evolution_status",
+    "evolution_archive_list",
 ];
+
+fn untrusted_tool_allowed(tool_name: &str) -> bool {
+    UNTRUSTED_ALLOWED_TOOLS.contains(&tool_name)
+}
 
 async fn execute_tool(
     manager: &Arc<SessionManager>,
@@ -736,11 +753,12 @@ async fn execute_tool(
     tool_name: &str,
     args: &Value,
 ) -> Result<String, String> {
-    if UNTRUSTED_BLOCKED_TOOLS.contains(&tool_name)
-        && manager.is_session_untrusted(ctx.session_id).await
-    {
+    let untrusted = manager.is_session_untrusted(ctx.session_id).await;
+    if untrusted && !untrusted_tool_allowed(tool_name) {
         return Err(format!(
-            "Blocked: `{tool_name}` is disabled during untrusted webhook turns."
+            "Blocked: `{tool_name}` is disabled during untrusted webhook turns. This session has \
+             ingested external (webhook/GitHub) content, so privileged Hespa tools stay disabled \
+             for its lifetime; ask the operator to continue in a fresh thread."
         ));
     }
 
@@ -756,6 +774,11 @@ async fn execute_tool(
                 .create_thread_with_worktree(ctx.bot_id, title, use_worktree)
                 .await
                 .map_err(|e| e.to_string())?;
+            // A thread opened from tainted context inherits the taint: otherwise an
+            // injected payload could launder itself into a fully trusted turn.
+            if manager.is_session_untrusted(ctx.session_id).await {
+                manager.mark_session_untrusted(thread.id).await;
+            }
             let prompt = format!(
                 "[Thread `{title}` opened from Main]\n\n{task}\n\nWhen finished, call the `thread_done` MCP tool with a concise summary."
             );
@@ -873,7 +896,12 @@ async fn execute_tool(
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(10)
                 .min(50);
-            let scope = if all_bots { None } else { Some(ctx.bot_id) };
+            // Tainted sessions may only search their own bot's history.
+            let scope = if all_bots && !untrusted {
+                None
+            } else {
+                Some(ctx.bot_id)
+            };
             let hits = manager
                 .search_history(query, scope, limit)
                 .map_err(|e| e.to_string())?;
@@ -3870,6 +3898,177 @@ mod tests {
         assert_eq!(
             store.list_evolution_candidates(Some(bot.id)).unwrap().len(),
             1
+        );
+    }
+
+    #[tokio::test]
+    async fn untrusted_taint_is_durable_inherited_and_allowlist_default_denies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+
+        let ws = tmp.path().join("taint-bot");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "taint".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Taint tester".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let task = mgr
+            .create_kanban_task(&crate::db::CreateKanbanSpec {
+                board: None,
+                title: "Issue task".to_owned(),
+                body: String::new(),
+                assignee_bot_id: Some(bot.id),
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                parent_ids: Vec::new(),
+                goal_mode: false,
+                quality_gate_cmd: None,
+            })
+            .unwrap();
+
+        // 1. Taint is persisted and reloaded by a fresh manager (daemon restart).
+        mgr.mark_session_untrusted(main.id).await;
+        mgr.mark_kanban_task_untrusted(task.id).await;
+        assert!(
+            store
+                .list_untrusted_session_ids()
+                .unwrap()
+                .contains(&main.id)
+        );
+        assert!(
+            store
+                .list_untrusted_kanban_task_ids()
+                .unwrap()
+                .contains(&task.id)
+        );
+        let restarted = SessionManager::new(
+            Arc::clone(&store),
+            Arc::new(ReplayEngineFactory::builtin_fixture()),
+            None,
+            "test".to_owned(),
+        );
+        assert!(restarted.is_session_untrusted(main.id).await);
+        assert!(restarted.is_kanban_task_untrusted(task.id).await);
+
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+        let call_mcp = |app: axum::Router,
+                        token: String,
+                        id: i64,
+                        name: &'static str,
+                        args: Value| async move {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(req.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let is_err = body["result"]["isError"].as_bool().unwrap_or(false);
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (is_err, text)
+        };
+
+        // 2. The taint is sticky: it is not lifted by finishing a turn, so a later
+        //    (operator-initiated) turn in the same context stays restricted.
+        let (err_mem, txt_mem) = call_mcp(
+            app.clone(),
+            token.clone(),
+            1,
+            "memory_remember",
+            json!({ "subject": "a", "predicate": "b", "object": "c" }),
+        )
+        .await;
+        assert!(err_mem && txt_mem.contains("untrusted"), "got: {txt_mem}");
+
+        // 3. Allowlist default-denies tools that previously slipped through the
+        //    blocklist (self-completion) and any unknown/future tool.
+        let (err_done, txt_done) = call_mcp(
+            app.clone(),
+            token.clone(),
+            2,
+            "kanban_complete",
+            json!({ "task_id": task.id.to_string(), "summary": "done" }),
+        )
+        .await;
+        assert!(err_done && txt_done.contains("Blocked"), "got: {txt_done}");
+        let (err_future, txt_future) = call_mcp(
+            app.clone(),
+            token.clone(),
+            3,
+            "future_privileged_tool",
+            json!({}),
+        )
+        .await;
+        assert!(
+            err_future && txt_future.contains("Blocked"),
+            "got: {txt_future}"
+        );
+
+        // 4. Read-only tools stay available.
+        let (err_list, txt_list) =
+            call_mcp(app.clone(), token.clone(), 4, "kanban_list", json!({})).await;
+        assert!(!err_list, "kanban_list must stay allowed, got: {txt_list}");
+
+        // 5. `thread_open` is allowed, but the child thread inherits the taint.
+        let (err_open, txt_open) = call_mcp(
+            app.clone(),
+            token.clone(),
+            5,
+            "thread_open",
+            json!({ "title": "child", "task": "inspect the payload" }),
+        )
+        .await;
+        assert!(!err_open, "thread_open must stay allowed, got: {txt_open}");
+        let child = store
+            .list_sessions(bot.id)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.title == "child")
+            .unwrap();
+        assert!(mgr.is_session_untrusted(child.id).await);
+        assert!(
+            store
+                .list_untrusted_session_ids()
+                .unwrap()
+                .contains(&child.id)
+        );
+
+        // 6. Explicit operator clear lifts the taint durably.
+        mgr.clear_session_untrusted(main.id).await;
+        assert!(
+            !store
+                .list_untrusted_session_ids()
+                .unwrap()
+                .contains(&main.id)
         );
     }
 }
