@@ -456,7 +456,7 @@ Hespa uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts, 
 | `@` | Open inline `@`-ContextRef autocomplete popup (`@file:`, `@folder:`, `@diff`, `@staged`, `@git:5`) |
 | `Ctrl+K` | Open structured Main Menu / Command Palette (`/menu`) |
 | `Ctrl+P` | Open Inbox digests & `USER.md` proposals (`/inbox`) |
-| `Ctrl+J` | Insert newline in composer (`Enter` sends) |
+| `Shift+Enter` / `Option+Enter` / `Ctrl+J` / `\` + `Enter` | Insert newline in composer (`Enter` sends). `Shift+Enter` needs a terminal with the kitty keyboard protocol (Ghostty, kitty, WezTerm, iTerm2, Alacritty, foot); the other chords work everywhere (`Option+Enter` needs Option-as-Meta on macOS) |
 | `y` / `a` / `n` | Permission prompt: **Allow once** / **Always allow** (only when Claude suggests a rule, shown on the bar, e.g. `Bash(npm test:*)`) / **Reject** (supports rejection reason) |
 | `o` / `Enter` | Open a pending **question** (`AskUserQuestion`: pick options or type your own answer) or **plan review** (`ExitPlanMode`: approve & auto-accept edits / approve & review manually / keep planning with feedback) |
 | `Ctrl+N` | Create a new bot |

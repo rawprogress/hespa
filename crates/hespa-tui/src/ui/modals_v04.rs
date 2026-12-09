@@ -833,11 +833,11 @@ fn draw_kanban_modal(
                 .is_some_and(|st| matches!(st, KanbanStatus::Blocked | KanbanStatus::Review));
             let hint_line = match *input_mode {
                 KanbanDetailInputMode::Comment => modal_hint(
-                    "Enter post comment   Shift+Enter/Ctrl+J newline   Esc cancel",
+                    "Enter post comment   Shift/Opt+Enter newline   Esc cancel",
                     t,
                 ),
                 KanbanDetailInputMode::ReplyAndResume => modal_hint(
-                    "Enter send & resume bot   Shift+Enter/Ctrl+J newline   Esc cancel",
+                    "Enter send & resume bot   Shift/Opt+Enter newline   Esc cancel",
                     t,
                 ),
                 KanbanDetailInputMode::None => {

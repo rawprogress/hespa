@@ -411,7 +411,7 @@ async fn handle_kanban_modal_key(
         } => {
             if input_mode != KanbanDetailInputMode::None {
                 match key.code {
-                    KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    KeyCode::Enter if super::is_newline_enter(&key) => {
                         comment_input.push('\n');
                         state.modal = Modal::Kanban {
                             status_filter,

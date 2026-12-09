@@ -1071,7 +1071,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("Ctrl+M / Ctrl+\\", "Mouse / sidebar", t),
         help_row("y / a / n", "Allow / always / deny", t),
         help_row("o / Enter", "Answer Q · review plan", t),
-        help_row("Ctrl+J / Shift+Ent", "Newline in input", t),
+        help_row("Shift/Opt+Enter", "Newline (or Ctrl+J, \\+Enter)", t),
         help_row("Tab / Esc", "Focus / interrupt", t),
         help_row("Click", "Top nav · pills · cards", t),
     ];
