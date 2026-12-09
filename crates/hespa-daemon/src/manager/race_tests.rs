@@ -1,8 +1,8 @@
-//! Session/turn race regression tests driven by a manually controlled engine.
+//! Session/turn correctness regression tests.
 //!
 //! `ManualFactory` spawns fake engine processes whose events, exit, and spawn timing
 //! are scripted by the test, so interleavings that are rare with a real CLI become
-//! deterministic.
+//! deterministic. `RecordingReplayFactory` runs the recorded Claude Code fixtures.
 
 use std::future::Future;
 
@@ -174,6 +174,28 @@ impl EngineFactory for ManualFactory {
     }
 }
 
+/// Replays a recorded Claude Code transcript and records every launch config.
+#[derive(Clone)]
+struct RecordingReplayFactory {
+    inner: hespa_engine::replay::ReplayEngineFactory,
+    launches: Arc<Mutex<Vec<LaunchConfig>>>,
+}
+
+#[async_trait]
+impl EngineFactory for RecordingReplayFactory {
+    async fn spawn(
+        &self,
+        config: LaunchConfig,
+    ) -> Result<(Box<dyn EngineHandle>, mpsc::Receiver<EventPayload>), EngineError> {
+        self.launches.lock().await.push(config.clone());
+        self.inner.spawn(config).await
+    }
+
+    async fn check_health(&self) -> Result<EngineHealth, EngineError> {
+        self.inner.check_health().await
+    }
+}
+
 async fn wait_until<F, Fut>(what: &str, mut check: F)
 where
     F: FnMut() -> Fut,
@@ -317,4 +339,116 @@ async fn late_exit_of_old_process_keeps_new_process_mcp_token_and_config() {
     assert!(new_cfg.exists(), "the new process must keep its MCP config");
     assert_eq!(h.factory.launches().await[1].mcp_config_path, Some(new_cfg));
     assert_eq!(h.factory.sends().await.last().map(|s| s.process), Some(1));
+}
+
+#[tokio::test]
+async fn forked_claude_session_resumes_its_own_transcript_after_restart() {
+    use hespa_engine::claude::ClaudeEngineFactory;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let factory = RecordingReplayFactory {
+        inner: hespa_engine::replay::ReplayEngineFactory::builtin_fixture(),
+        launches: Arc::new(Mutex::new(Vec::new())),
+    };
+    let mgr = SessionManager::new(
+        Arc::clone(&store),
+        Arc::new(factory.clone()),
+        None,
+        "test-host".to_owned(),
+    );
+    let (_bot, main) = mgr.create_bot(&bot_spec(&tmp)).unwrap();
+    store.mark_engine_started(main.id).unwrap();
+    let fork = mgr.fork_session(main.id, "fork").unwrap();
+    let parent_engine_id = store.get_session(main.id).unwrap().engine_session_id;
+
+    let mut bcast = mgr.subscribe();
+    let turn_done = |bcast: &mut broadcast::Receiver<DaemonBroadcast>| {
+        let mut rx = bcast.resubscribe();
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), async move {
+                loop {
+                    if let Ok(DaemonBroadcast::Event(ev)) = rx.recv().await
+                        && ev.session_id == fork.id
+                        && matches!(ev.payload, EventPayload::TurnComplete { .. })
+                    {
+                        return;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+
+    let first = turn_done(&mut bcast);
+    mgr.send_message(
+        fork.id,
+        Uuid::new_v4(),
+        "start".to_owned(),
+        InboxMode::Queue,
+    )
+    .await
+    .unwrap();
+    first.await;
+
+    // Restart the engine process (idle reap / daemon restart) and send a follow-up.
+    let mgr_ref = Arc::clone(&mgr);
+    let fork_id = fork.id;
+    wait_until("the fork turn is idle", || {
+        let mgr = Arc::clone(&mgr_ref);
+        async move {
+            !mgr.warm
+                .lock()
+                .await
+                .get(&fork_id)
+                .is_some_and(|p| p.running)
+        }
+    })
+    .await;
+    let handle = mgr
+        .warm
+        .lock()
+        .await
+        .remove(&fork.id)
+        .map(|p| p.handle)
+        .unwrap();
+    handle.stop().await.unwrap();
+    let second = turn_done(&mut bcast);
+    mgr.send_message(
+        fork.id,
+        Uuid::new_v4(),
+        "again".to_owned(),
+        InboxMode::Queue,
+    )
+    .await
+    .unwrap();
+    second.await;
+
+    let persisted = store.get_session(fork.id).unwrap().engine_session_id;
+    let launches = factory.launches.lock().await.clone();
+    assert_eq!(launches.len(), 2);
+
+    // First spawn forks the parent transcript under the persisted fork id...
+    let fork_args = ClaudeEngineFactory::build_args(&launches[0]);
+    assert!(fork_args.windows(3).any(|w| w
+        == [
+            "--fork-session",
+            "--resume",
+            parent_engine_id.to_string().as_str()
+        ]));
+    assert!(
+        fork_args
+            .windows(2)
+            .any(|w| w == ["--session-id", persisted.to_string().as_str()])
+    );
+
+    // ...so the restart resumes exactly that transcript instead of losing the context.
+    let resume_args = ClaudeEngineFactory::build_args(&launches[1]);
+    assert!(
+        resume_args
+            .windows(2)
+            .any(|w| w == ["--resume", persisted.to_string().as_str()])
+    );
+    assert!(!resume_args.iter().any(|a| a == "--fork-session"));
 }

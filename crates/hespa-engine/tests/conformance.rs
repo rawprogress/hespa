@@ -601,7 +601,8 @@ async fn claude_fork_session_args_and_multimodal_image_encoding() {
     let sid = Uuid::new_v4();
     let parent_id = Uuid::new_v4();
 
-    // Fresh fork passes `--fork-session --resume <parent_id>` instead of `--session-id`.
+    // Fresh fork passes `--fork-session --resume <parent_id>` and pins the new
+    // session to `--session-id <sid>` so later `--resume <sid>` finds the fork.
     let mut fork_cfg = sample_launch_config(sid, false);
     fork_cfg.fork_from_session_id = Some(parent_id);
     let fork_args = ClaudeEngineFactory::build_args(&fork_cfg);
@@ -610,7 +611,12 @@ async fn claude_fork_session_args_and_multimodal_image_encoding() {
             .windows(3)
             .any(|w| { w == ["--fork-session", "--resume", parent_id.to_string().as_str()] })
     );
-    assert!(!fork_args.iter().any(|a| a == "--session-id"));
+    assert!(
+        fork_args
+            .windows(2)
+            .any(|w| w == ["--session-id", sid.to_string().as_str()])
+    );
+    assert_eq!(fork_args.iter().filter(|a| *a == "--session-id").count(), 1);
 
     // Once resumed, `--resume <sid>` takes precedence over `fork_from_session_id`.
     let mut resumed_fork_cfg = sample_launch_config(sid, true);
