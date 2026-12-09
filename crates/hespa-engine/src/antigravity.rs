@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hespa_proto::{
-    Attachment, EngineModelInfo, EventPayload, PermissionBehavior, PermissionMode, ReasoningEffort,
-    SandboxMode, TurnUsage,
+    Attachment, EngineKind, EngineModelInfo, EventPayload, PermissionBehavior, PermissionMode,
+    ReasoningEffort, SandboxMode, TurnUsage,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -26,6 +26,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use crate::env::EnvProfile;
 use crate::sandbox;
 use crate::util::{
     CancelSlot, build_prompt_with_attachments, compute_loopback_no_proxy,
@@ -118,6 +119,7 @@ impl AntigravityEngineFactory {
     /// Applies loopback `NO_PROXY` hygiene so HTTP proxies never intercept
     /// Hespa's loopback MCP server.
     fn configure_env(cmd: &mut Command) {
+        crate::env::apply_filtered_env(cmd, EnvProfile::Engine(EngineKind::Antigravity));
         configure_loopback_no_proxy(cmd);
     }
 
@@ -131,7 +133,7 @@ impl AntigravityEngineFactory {
     }
 
     async fn read_version(&self) -> Result<String, EngineError> {
-        read_binary_version(&self.binary, false).await
+        read_binary_version(&self.binary, EngineKind::Antigravity).await
     }
 }
 
@@ -282,7 +284,12 @@ async fn discover_agy_models(binary: &str) -> Vec<EngineModelInfo> {
         .kill_on_drop(true);
     AntigravityEngineFactory::configure_env(&mut cmd);
 
-    let Ok(Ok(output)) = tokio::time::timeout(MODEL_LIST_TIMEOUT, cmd.output()).await else {
+    let Ok(Ok(output)) = tokio::time::timeout(
+        MODEL_LIST_TIMEOUT,
+        crate::util::output_with_busy_retry(&mut cmd),
+    )
+    .await
+    else {
         return Vec::new();
     };
     if !output.status.success() {

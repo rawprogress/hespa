@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use hespa_proto::{
-    Attachment, AuthMode, EngineModelInfo, EventPayload, PermissionBehavior, PermissionMode,
-    ReasoningEffort, SandboxMode, TurnUsage,
+    Attachment, AuthMode, EngineKind, EngineModelInfo, EventPayload, PermissionBehavior,
+    PermissionMode, ReasoningEffort, SandboxMode, TurnUsage,
 };
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -22,6 +22,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tracing::debug;
 use uuid::Uuid;
 
+use crate::env::EnvProfile;
 use crate::sandbox;
 use crate::util::{
     CancelSlot, build_prompt_with_attachments, collect_auth_env, compute_loopback_no_proxy,
@@ -96,6 +97,7 @@ impl CodexEngineFactory {
 
     /// Applies strict environment hygiene to the child `Command` according to `AuthMode`.
     fn configure_env(cmd: &mut Command, auth_mode: &AuthMode) -> Result<(), EngineError> {
+        crate::env::apply_filtered_env(cmd, EnvProfile::Engine(EngineKind::Codex));
         configure_loopback_no_proxy(cmd);
         configure_auth_env(cmd, auth_mode, "OPENAI_API_KEY", &[], "OPENAI_BASE_URL")
     }
@@ -123,7 +125,7 @@ impl CodexEngineFactory {
     }
 
     async fn read_version(&self) -> Result<String, EngineError> {
-        read_binary_version(&self.binary, false).await
+        read_binary_version(&self.binary, EngineKind::Codex).await
     }
 }
 
@@ -225,10 +227,10 @@ impl EngineFactory for CodexEngineFactory {
 
     async fn check_health(&self) -> Result<EngineHealth, EngineError> {
         let version = self.read_version().await?;
-        let status_out = Command::new(&self.binary)
-            .args(["login", "status"])
-            .output()
-            .await;
+        let mut status_cmd = Command::new(&self.binary);
+        status_cmd.args(["login", "status"]);
+        crate::env::apply_filtered_env(&mut status_cmd, EnvProfile::Engine(EngineKind::Codex));
+        let status_out = crate::util::output_with_busy_retry(&mut status_cmd).await;
 
         let (logged_in, auth_method) = match status_out {
             Ok(out) => {

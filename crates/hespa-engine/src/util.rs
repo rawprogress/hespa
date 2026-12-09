@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hespa_proto::{Attachment, AuthMode, EventPayload, TurnUsage};
+use hespa_proto::{Attachment, AuthMode, EngineKind, EventPayload, TurnUsage};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, Command};
@@ -12,6 +12,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use crate::EngineError;
+use crate::env::EnvProfile;
 
 /// Maximum bytes retained from a subprocess stderr stream to avoid unbounded growth.
 const MAX_STDERR_BYTES: usize = 8_192;
@@ -293,17 +294,20 @@ fn is_executable_file(path: &Path) -> bool {
 /// Reads `<binary> --version`, returning a clean error with stderr or exit status on failure.
 pub(crate) async fn read_binary_version(
     binary: &str,
-    disable_autoupdater: bool,
+    engine: EngineKind,
 ) -> Result<String, EngineError> {
     let mut cmd = Command::new(binary);
     cmd.arg("--version");
-    if disable_autoupdater {
+    crate::env::apply_filtered_env(&mut cmd, EnvProfile::Engine(engine));
+    if engine == EngineKind::ClaudeCode {
         cmd.env("DISABLE_AUTOUPDATER", "1");
     }
-    let output = cmd.output().await.map_err(|source| EngineError::Spawn {
-        binary: binary.to_owned(),
-        source,
-    })?;
+    let output = output_with_busy_retry(&mut cmd)
+        .await
+        .map_err(|source| EngineError::Spawn {
+            binary: binary.to_owned(),
+            source,
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         let detail = if stderr.is_empty() {
@@ -382,18 +386,47 @@ pub(crate) fn configure_auth_env(
 pub(crate) fn spawn_with_busy_retry(
     cmd: &mut tokio::process::Command,
 ) -> std::io::Result<tokio::process::Child> {
-    const ATTEMPTS: u64 = 6;
     let mut attempt = 0;
     loop {
         match cmd.spawn() {
-            Err(err)
-                if err.kind() == std::io::ErrorKind::ExecutableFileBusy
-                    && attempt + 1 < ATTEMPTS =>
-            {
-                attempt += 1;
-                std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
-            }
-            other => return other,
+            Err(err) => match busy_retry_delay(&err, attempt) {
+                Some(delay) => {
+                    attempt += 1;
+                    std::thread::sleep(delay);
+                }
+                None => return Err(err),
+            },
+            ok => return ok,
+        }
+    }
+}
+
+/// Maximum spawn attempts when the executable is busy (`ETXTBSY`).
+const BUSY_RETRY_ATTEMPTS: u64 = 6;
+
+/// Delay before retry number `attempt + 1`, or `None` when `err` is not `ETXTBSY` or the
+/// attempts are used up.
+fn busy_retry_delay(err: &std::io::Error, attempt: u64) -> Option<std::time::Duration> {
+    (err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt + 1 < BUSY_RETRY_ATTEMPTS)
+        .then(|| std::time::Duration::from_millis(25 * (attempt + 1)))
+}
+
+/// Async sibling of [`spawn_with_busy_retry`] for one-shot probes (`--version`, `--help`,
+/// auth status, model lists): runs `cmd` to completion, retrying briefly on `ETXTBSY`.
+pub async fn output_with_busy_retry(
+    cmd: &mut tokio::process::Command,
+) -> std::io::Result<std::process::Output> {
+    let mut attempt = 0;
+    loop {
+        match cmd.output().await {
+            Err(err) => match busy_retry_delay(&err, attempt) {
+                Some(delay) => {
+                    attempt += 1;
+                    tokio::time::sleep(delay).await;
+                }
+                None => return Err(err),
+            },
+            ok => return ok,
         }
     }
 }
@@ -850,5 +883,37 @@ mod tests {
 
         let without_note = prepend_first_turn_context("Review PR #12".to_owned(), None);
         assert_eq!(without_note, "Review PR #12");
+    }
+
+    #[test]
+    fn busy_retry_delay_only_retries_etxtbsy_with_growing_backoff() {
+        let busy = std::io::Error::from(std::io::ErrorKind::ExecutableFileBusy);
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(
+            busy_retry_delay(&busy, 0),
+            Some(std::time::Duration::from_millis(25))
+        );
+        assert_eq!(
+            busy_retry_delay(&busy, 4),
+            Some(std::time::Duration::from_millis(125))
+        );
+        // Six attempts in total: the fifth retry is the last one.
+        assert_eq!(busy_retry_delay(&busy, 5), None);
+        assert_eq!(busy_retry_delay(&missing, 0), None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn output_with_busy_retry_runs_command_and_fails_fast_on_other_errors() {
+        let mut ok = Command::new("sh");
+        ok.arg("-c").arg("printf probe");
+        let out = output_with_busy_retry(&mut ok).await.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "probe");
+
+        let started = std::time::Instant::now();
+        let mut missing = Command::new("definitely-missing-hespa-probe-binary-xyz");
+        let err = output_with_busy_retry(&mut missing).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
     }
 }

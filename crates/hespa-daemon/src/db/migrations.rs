@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 13;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 14;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -606,6 +606,41 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             );
         }
         apply_step(conn, 13, &sql)?;
+    }
+
+    if user_version < 14 {
+        // Provenance of daemon-side shell commands: commands authored by an agent (MCP
+        // `schedule_create` / `kanban_create`, `.hespa.toml` gates) never run on the host
+        // for a session that carries the untrusted taint.
+        let job_cols = table_columns(conn, "jobs")?;
+        let task_cols = table_columns(conn, "kanban_tasks")?;
+        let goal_cols = table_columns(conn, "session_goals")?;
+        let mut sql = String::new();
+        if !job_cols.contains("pre_check_origin_session") {
+            sql.push_str("ALTER TABLE jobs ADD COLUMN pre_check_origin_session TEXT;\n");
+        }
+        if !task_cols.contains("quality_gate_from_agent") {
+            sql.push_str(
+                "ALTER TABLE kanban_tasks ADD COLUMN quality_gate_from_agent INTEGER NOT NULL DEFAULT 0;\n",
+            );
+        }
+        if !goal_cols.contains("gates_from_agent") {
+            sql.push_str(
+                "ALTER TABLE session_goals ADD COLUMN gates_from_agent INTEGER NOT NULL DEFAULT 0;\n",
+            );
+        }
+        // Existing rows have no recorded provenance. Gates of untrusted tasks came from the
+        // agent-writable `.hespa.toml`, and goals of tainted sessions are treated the same
+        // way (fail closed); the operator can re-set them from the CLI, TUI or Web.
+        sql.push_str(
+            "
+            UPDATE kanban_tasks SET quality_gate_from_agent = 1
+                WHERE untrusted = 1 AND quality_gate_cmd IS NOT NULL;
+            UPDATE session_goals SET gates_from_agent = 1
+                WHERE session_id IN (SELECT id FROM sessions WHERE untrusted = 1);
+            ",
+        );
+        apply_step(conn, 14, &sql)?;
     }
 
     Ok(())

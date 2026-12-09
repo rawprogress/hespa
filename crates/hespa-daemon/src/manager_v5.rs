@@ -3,7 +3,7 @@
 //! Power Session Ops (`/btw`, `/bg`, `/handoff`, `/save`), `@`-ContextRef,
 //! Deliverable Mode registration, and Event-Hooks / Outbound Webhooks.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::db::{CreateKanbanSpec, DbError, UpdateKanbanPatch};
 use crate::manager::{DaemonBroadcast, ManagerError, SessionManager};
+use crate::shell_exec::{CommandOrigin, ShellExec};
 
 const BTW_TURN_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -205,6 +206,10 @@ impl SessionManager {
 
     /// Persists a `SessionGoal` record without immediately dispatching a prompt
     /// (used when Kanban attaches a goal alongside its own task briefing prompt).
+    ///
+    /// `gates_from_agent` records whether `quality_gates` were authored by an agent (MCP or
+    /// `.hespa.toml`); such gates never run on the host for a tainted session.
+    #[allow(clippy::too_many_arguments)]
     pub fn attach_goal_record(
         &self,
         session_id: Uuid,
@@ -213,6 +218,7 @@ impl SessionManager {
         subgoals: Vec<String>,
         quality_gates: Vec<String>,
         max_turns: u32,
+        gates_from_agent: bool,
     ) -> Result<SessionGoal, ManagerError> {
         let clean_obj = objective.trim();
         if clean_obj.is_empty() {
@@ -243,7 +249,43 @@ impl SessionManager {
             created_at: now,
             updated_at: now,
         };
-        Ok(self.store.upsert_session_goal(&goal)?)
+        let saved = self.store.upsert_session_goal(&goal)?;
+        self.store
+            .set_goal_gates_from_agent(session_id, gates_from_agent)?;
+        Ok(saved)
+    }
+
+    /// Runs `goal`'s quality gates for `session_id`: inside the bot's sandbox container
+    /// when it has one, otherwise on the host unless the gates were authored by an agent
+    /// and the session is tainted (then they are refused without running).
+    pub(crate) async fn run_goal_gates(
+        &self,
+        session_id: Uuid,
+        bot_id: Uuid,
+        workspace: &Path,
+        goal: &SessionGoal,
+    ) -> crate::goals::GateRunOutcome {
+        if goal.quality_gates.is_empty() {
+            return crate::goals::run_quality_gates(&ShellExec::host(), workspace, &[]).await;
+        }
+        let exec = match self.shell_exec_for_bot(bot_id).await {
+            Ok(exec) => exec,
+            Err(err) => {
+                return crate::goals::GateRunOutcome::refused(format!(
+                    "quality gates not run: bot sandbox configuration unavailable ({err})"
+                ));
+            }
+        };
+        // Unknown provenance is treated as agent-authored (fail closed).
+        let origin = match self.store.goal_gates_from_agent(session_id) {
+            Ok(false) => CommandOrigin::Operator,
+            Ok(true) | Err(_) => CommandOrigin::Agent,
+        };
+        let tainted = self.is_session_untrusted(session_id).await;
+        if let Err(reason) = exec.authorize(origin, tainted, "the goal's quality gates") {
+            return crate::goals::GateRunOutcome::refused(reason);
+        }
+        crate::goals::run_quality_gates(&exec, workspace, &goal.quality_gates).await
     }
 
     pub async fn set_goal(
@@ -256,6 +298,7 @@ impl SessionManager {
         max_turns: u32,
     ) -> Result<SessionGoal, ManagerError> {
         let sess = self.store.get_session(session_id)?;
+        // `set_goal` is operator-only (CLI, TUI `/goal`, Web).
         let goal = self.attach_goal_record(
             session_id,
             objective,
@@ -263,6 +306,7 @@ impl SessionManager {
             subgoals,
             quality_gates,
             max_turns,
+            false,
         )?;
 
         let _ = self.record_event_quiet(
@@ -402,7 +446,9 @@ impl SessionManager {
         };
 
         let workspace = self.session_workspace_path(session_id)?;
-        let gate_outcome = crate::goals::run_quality_gates(&workspace, &goal.quality_gates).await;
+        let gate_outcome = self
+            .run_goal_gates(session_id, sess.bot_id, &workspace, &goal)
+            .await;
         goal.last_gate_summary = Some(gate_outcome.summary.clone());
         goal.updated_at = Utc::now();
 
@@ -1094,6 +1140,29 @@ impl SessionManager {
         Ok((session, board_name))
     }
 
+    /// Blocks the running Kanban task bound to `session_id` without consuming retries
+    /// (used when retrying cannot help, e.g. refused quality gates).
+    fn on_kanban_task_blocked(&self, session_id: Uuid, reason: &str) {
+        let Ok(Some(task)) = self.store.get_kanban_task_by_session(session_id) else {
+            return;
+        };
+        if task.status != KanbanStatus::Running {
+            return;
+        }
+        let _ = self
+            .store
+            .add_kanban_comment(task.id, "daemon", &format!("Blocked: {reason}"));
+        let _ = self.set_kanban_runtime_state(
+            task.id,
+            KanbanStatus::Blocked,
+            task.session_id,
+            task.worktree_path.as_deref(),
+            &task.artifacts,
+            task.retries,
+            Some(reason),
+        );
+    }
+
     fn on_kanban_task_failed(&self, session_id: Uuid, reason: &str) {
         let Ok(Some(task)) = self.store.get_kanban_task_by_session(session_id) else {
             return;
@@ -1569,7 +1638,7 @@ impl SessionManager {
             let ws = self
                 .session_workspace_path(session_id)
                 .unwrap_or_else(|_| PathBuf::from("."));
-            let gate_outcome = crate::goals::run_quality_gates(&ws, &goal.quality_gates).await;
+            let gate_outcome = self.run_goal_gates(session_id, bot_id, &ws, &goal).await;
             goal.last_gate_summary = Some(gate_outcome.summary.clone());
 
             if !goal.quality_gates.is_empty() {
@@ -1594,7 +1663,38 @@ impl SessionManager {
             }
 
             let has_marker = !turn_failed && crate::goals::has_goal_complete_marker(reply_text);
-            if gate_outcome.all_passed && has_marker {
+            if gate_outcome.refused {
+                // Retrying cannot help: pause until the operator sets the gates or a sandbox.
+                self.gate_failure_streaks.lock().await.remove(&session_id);
+                goal.status = GoalStatus::Paused;
+                if let Ok(saved) = self.store.update_session_goal(&goal) {
+                    let detail = gate_outcome
+                        .failure_detail
+                        .clone()
+                        .unwrap_or_else(|| gate_outcome.summary.clone());
+                    let _ = self.record_event_quiet(
+                        session_id,
+                        bot_id,
+                        EventPayload::GoalStatusChanged {
+                            status: GoalStatus::Paused,
+                            turns_used: saved.turns_used,
+                            max_turns: saved.max_turns,
+                            detail: detail.clone(),
+                        },
+                    );
+                    let _ = self
+                        .tx
+                        .send(DaemonBroadcast::GoalUpdated(session_id, Some(saved)));
+                    self.record_audit(
+                        Some(bot_id),
+                        Some(session_id),
+                        "goal_gates_refused",
+                        &detail,
+                    );
+                    self.on_kanban_task_blocked(session_id, &detail);
+                    goal_handled_failure = true;
+                }
+            } else if gate_outcome.all_passed && has_marker {
                 self.gate_failure_streaks.lock().await.remove(&session_id);
                 goal.status = GoalStatus::Achieved;
                 if let Ok(saved) = self.store.update_session_goal(&goal) {

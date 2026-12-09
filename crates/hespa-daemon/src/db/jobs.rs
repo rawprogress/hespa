@@ -59,7 +59,18 @@ impl Store {
         .ok_or(DbError::JobNotFound(job_id))
     }
 
+    /// Creates an operator-authored job (CLI, TUI, Web).
     pub fn create_job(&self, spec: &CreateJobSpec) -> Result<Job, DbError> {
+        self.create_job_with_origin(spec, None)
+    }
+
+    /// Creates a job, recording the agent session that authored its `pre_check_cmd`
+    /// (`None` = operator).
+    pub fn create_job_with_origin(
+        &self,
+        spec: &CreateJobSpec,
+        pre_check_origin_session: Option<Uuid>,
+    ) -> Result<Job, DbError> {
         // Verify bot exists.
         let _ = self.get_bot(spec.bot_id)?;
 
@@ -137,10 +148,15 @@ impl Store {
             created_at: now,
         };
 
+        let pre_check_origin = job
+            .pre_check_cmd
+            .as_ref()
+            .and(pre_check_origin_session)
+            .map(|id| id.to_string());
         let conn = self.lock_conn();
         conn.execute(
-            "INSERT INTO jobs (id, bot_id, name, kind, spec, prompt, target, active_hours, idle_only, pre_check_cmd, quota_policy, action_json, delivery, use_local_tz, enabled, webhook_secret, next_run_at, last_run_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            "INSERT INTO jobs (id, bot_id, name, kind, spec, prompt, target, active_hours, idle_only, pre_check_cmd, quota_policy, action_json, delivery, use_local_tz, enabled, webhook_secret, next_run_at, last_run_at, created_at, pre_check_origin_session)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 job.id.to_string(),
                 job.bot_id.to_string(),
@@ -161,6 +177,7 @@ impl Store {
                 job.next_run_at.map(|dt| dt.to_rfc3339()),
                 job.last_run_at.map(|dt| dt.to_rfc3339()),
                 job.created_at.to_rfc3339(),
+                pre_check_origin,
             ],
         )?;
         Ok(job)
@@ -285,11 +302,35 @@ impl Store {
                 job_id.to_string(),
             ],
         )?;
+        if affected > 0 && spec.pre_check_cmd.is_some() {
+            // `update_job` is operator-only: a pre-check (re)set here is operator-authored.
+            conn.execute(
+                "UPDATE jobs SET pre_check_origin_session = NULL WHERE id = ?1",
+                params![job_id.to_string()],
+            )?;
+        }
         drop(conn);
         if affected == 0 {
             return Err(DbError::JobNotFound(job_id));
         }
         self.get_job(job_id)
+    }
+
+    /// The agent session that authored `job_id`'s `pre_check_cmd`, or `None` when the
+    /// operator set it.
+    pub fn job_pre_check_origin(&self, job_id: Uuid) -> Result<Option<Uuid>, DbError> {
+        let conn = self.lock_conn();
+        let raw: Option<Option<String>> = conn
+            .query_row(
+                "SELECT pre_check_origin_session FROM jobs WHERE id = ?1",
+                params![job_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(raw) = raw else {
+            return Err(DbError::JobNotFound(job_id));
+        };
+        Ok(raw.and_then(|s| Uuid::parse_str(&s).ok()))
     }
 
     pub fn delete_job(&self, job_id: Uuid) -> Result<(), DbError> {

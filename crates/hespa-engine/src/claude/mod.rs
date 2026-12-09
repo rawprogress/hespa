@@ -16,7 +16,8 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use base64::Engine as _;
 use hespa_proto::{
-    Attachment, AuthMode, EngineModelInfo, EventPayload, PermissionBehavior, SandboxMode,
+    Attachment, AuthMode, EngineKind, EngineModelInfo, EventPayload, PermissionBehavior,
+    SandboxMode,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -25,6 +26,7 @@ use tokio::sync::{Mutex, mpsc};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use crate::env::EnvProfile;
 use crate::pin::parse_auth_status_json;
 use crate::sandbox;
 use crate::util::{
@@ -152,6 +154,7 @@ impl ClaudeEngineFactory {
 
     /// Applies strict environment hygiene to the child `Command`.
     fn configure_env(cmd: &mut Command, auth_mode: &AuthMode) -> Result<(), EngineError> {
+        crate::env::apply_filtered_env(cmd, EnvProfile::Engine(EngineKind::ClaudeCode));
         cmd.env("DISABLE_AUTOUPDATER", "1");
         cmd.env("CLAUDE_CODE_TERMINAL_MCP_TOOLS", TERMINAL_MCP_TOOLS);
         cmd.env("MCP_TOOL_TIMEOUT", "120000");
@@ -250,7 +253,7 @@ impl ClaudeEngineFactory {
     }
 
     async fn read_version(&self) -> Result<String, EngineError> {
-        read_binary_version(&self.binary, true).await
+        read_binary_version(&self.binary, EngineKind::ClaudeCode).await
     }
 }
 
@@ -539,10 +542,11 @@ impl EngineFactory for ClaudeEngineFactory {
 
     async fn check_health(&self) -> Result<EngineHealth, EngineError> {
         let version = self.read_version().await?;
-        let auth_out = Command::new(&self.binary)
-            .args(["auth", "status", "--json"])
-            .env("DISABLE_AUTOUPDATER", "1")
-            .output()
+        let mut auth_cmd = Command::new(&self.binary);
+        auth_cmd.args(["auth", "status", "--json"]);
+        crate::env::apply_filtered_env(&mut auth_cmd, EnvProfile::Engine(EngineKind::ClaudeCode));
+        auth_cmd.env("DISABLE_AUTOUPDATER", "1");
+        let auth_out = crate::util::output_with_busy_retry(&mut auth_cmd)
             .await
             .map_err(|source| EngineError::Spawn {
                 binary: self.binary.clone(),

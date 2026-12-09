@@ -1111,6 +1111,9 @@ fn v04_competitive_upgrade_types_and_frames_roundtrip() {
         secret_cmd: Some("op read {ref}".to_owned()),
         collect_debounce_ms: 1500,
         sandbox_image: Some("ubuntu:24.04".to_owned()),
+        engine: EngineSettings {
+            env_passthrough: vec!["GH_TOKEN".to_owned()],
+        },
         ..HespaConfig::default()
     };
     assert_roundtrip(&cfg);

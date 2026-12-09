@@ -982,7 +982,7 @@ async fn dispatch_frame(
             title,
             worktree,
         } => manager
-            .create_thread_with_worktree(bot_id, &title, worktree)
+            .create_thread_with_worktree(bot_id, &title, worktree, false)
             .await
             .map(|_| None)
             .map_err(|e| e.to_string()),
@@ -1583,6 +1583,7 @@ async fn dispatch_frame(
                 parent_ids,
                 goal_mode,
                 quality_gate_cmd,
+                quality_gate_from_agent: false,
             })
             .map(|_| None)
             .map_err(|e| e.to_string()),

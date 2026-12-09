@@ -246,6 +246,11 @@ auto = true      # download and apply signed releases automatically when idle
 check = true     # set to false to never contact GitHub for updates
 # repo = "owner/hespa"   # pull releases from a fork instead
 # api_base_url = "https://mirror.example.com/api"   # GitHub-compatible mirror (env: HESPA_UPDATE_API_URL)
+
+# Engine CLIs, sandbox runtimes and daemon-run shell commands only inherit an allowlist of
+# daemon environment variables (see SECURITY.md). Add more names here; HESPA_* never pass.
+# [engine]
+# env_passthrough = ["GH_TOKEN", "KUBECONFIG"]
 ```
 
 ### Repository Manifest (`.hespa.toml`)
@@ -262,6 +267,8 @@ github_label = "hespa"
 playbooks = ["rust", "postgres"]
 # preview_cmd = "pnpm dev --port $HESPA_PORT"
 ```
+
+`worktree_setup`, `default_gates`, quality gates and job pre-checks run inside the bot's container when it has a `docker`/`podman` sandbox. On the host, commands written by an agent (MCP or `.hespa.toml`) are refused for sessions that ingested untrusted content, unless the bot runs in `bypassPermissions` (job pre-checks written by such a session are always refused).
 
 ---
 
