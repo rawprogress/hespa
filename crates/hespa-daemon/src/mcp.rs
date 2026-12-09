@@ -4694,6 +4694,47 @@ mod tests {
         assert!(check_kanban_complete_allowed(&task, coder, review_session).is_ok());
     }
 
+    #[test]
+    fn kanban_review_verdict_is_reviewer_only_and_review_only() {
+        let coder = Uuid::new_v4();
+        let reviewer = Uuid::new_v4();
+        let coder_session = Uuid::new_v4();
+        let review_session = Uuid::new_v4();
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let mut task = store
+            .create_kanban_task(&crate::db::CreateKanbanSpec {
+                board: None,
+                title: "t".to_owned(),
+                body: String::new(),
+                assignee_bot_id: None,
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::Worktree,
+                parent_ids: Vec::new(),
+                goal_mode: false,
+                quality_gate_cmd: None,
+                quality_gate_from_agent: false,
+            })
+            .unwrap();
+        task.assignee_bot_id = Some(coder);
+        task.session_id = Some(coder_session);
+        task.status = KanbanStatus::Review;
+        // No reviewer configured: nobody can record a verdict through MCP.
+        assert!(check_kanban_verdict_allowed(&task, coder, coder_session).is_err());
+        task.reviewer_bot_id = Some(reviewer);
+        assert!(check_kanban_verdict_allowed(&task, coder, coder_session).is_err());
+        assert!(check_kanban_verdict_allowed(&task, reviewer, review_session).is_ok());
+        // Same bot reviewing itself must use a separate session.
+        task.reviewer_bot_id = Some(coder);
+        assert!(check_kanban_verdict_allowed(&task, coder, coder_session).is_err());
+        assert!(check_kanban_verdict_allowed(&task, coder, review_session).is_ok());
+        task.status = KanbanStatus::Running;
+        assert!(check_kanban_verdict_allowed(&task, coder, review_session).is_err());
+        // Tainted reviewers may still record verdicts (an approval waits for the operator).
+        assert!(untrusted_tool_allowed("kanban_review_verdict"));
+        assert!(!untrusted_tool_allowed("kanban_complete"));
+    }
+
     #[tokio::test]
     async fn goal_achieved_without_reviewer_honors_ci_contract() {
         let tmp = tempfile::tempdir().unwrap();

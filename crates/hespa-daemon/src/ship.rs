@@ -1637,7 +1637,13 @@ impl SessionManager {
         match self.verify_kanban_done_contract(task.id).await {
             Ok(()) => {
                 let _ = self.save_ship(task.id, |s| {
-                    s.note = Some("CI green".to_owned());
+                    if !s
+                        .note
+                        .as_deref()
+                        .is_some_and(|n| n.starts_with("No CI checks"))
+                    {
+                        s.note = Some("CI green".to_owned());
+                    }
                 });
                 let _ = self.store.add_kanban_comment(
                     task.id,

@@ -1142,6 +1142,29 @@ default_gates = ["cargo test"]
     }
 
     #[test]
+    fn ci_events_expose_head_sha_branch_and_run_id() {
+        let check_run = json!({
+            "head_sha": "0123abcd",
+            "details_url": "https://github.com/acme/app/actions/runs/77/job/9",
+            "check_suite": { "head_branch": "hespa/x-1", "head_sha": "0123abcd" }
+        });
+        assert_eq!(ci_event_branch("check_run", &check_run), "hespa/x-1");
+        assert_eq!(
+            ci_event_head_sha("check_run", &check_run).as_deref(),
+            Some("0123abcd")
+        );
+        assert_eq!(ci_event_run_id("check_run", &check_run), Some(77));
+
+        let workflow_run = json!({ "id": 55, "head_branch": "hespa/y", "head_sha": "beef" });
+        assert_eq!(ci_event_branch("workflow_run", &workflow_run), "hespa/y");
+        assert_eq!(ci_event_run_id("workflow_run", &workflow_run), Some(55));
+
+        let suite = json!({ "head_branch": "hespa/z", "head_sha": "not-hex!" });
+        assert_eq!(ci_event_branch("check_suite", &suite), "hespa/z");
+        assert_eq!(ci_event_head_sha("check_suite", &suite), None);
+    }
+
+    #[test]
     fn constant_time_eq_checks_exact_equality() {
         assert!(constant_time_eq(b"sha256=abc", b"sha256=abc"));
         assert!(!constant_time_eq(b"sha256=abc", b"sha256=abd"));
