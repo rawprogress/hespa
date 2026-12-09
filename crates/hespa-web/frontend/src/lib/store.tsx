@@ -8,10 +8,10 @@ import React, {
   useState,
 } from "react";
 import {
-  engineSupportsMidTurnSteer,
   formatModelOption,
   getAuthToken,
   modelsForEngine,
+  steerOutcomeToast,
   uuidv4,
 } from "./format";
 import type {
@@ -933,6 +933,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const kanbanTasksRef = useRef<KanbanTask[]>([]);
   const sessionsByBotRef = useRef<Record<string, Session[]>>({});
   const botsRef = useRef<Bot[]>([]);
+  /** Steer-mode deliveries sent during a running turn, waiting for the daemon's
+   * `user_message` event to say whether they were steered or queued. */
+  const pendingSteersRef = useRef<Set<string>>(new Set());
   const enginesRef = useRef<EngineAvailability[]>([]);
   const themeRef = useRef<ThemeMode>(theme);
   const lastEventSeqRef = useRef<number>(0);
@@ -1006,6 +1009,20 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       }, action ? 7000 : 4200);
     },
     []
+  );
+
+  /** After a message is sent during a running turn: queued messages say so right away;
+   * steer-mode messages wait for the daemon's `user_message` event (steered or queued). */
+  const noteRunningSend = useCallback(
+    (botId: string | null, sid: string, deliveryId: string, mode: InboxMode) => {
+      const sess = botId
+        ? (sessionsByBotRef.current[botId] || []).find((x) => x.id === sid)
+        : undefined;
+      if (sess?.status !== "running") return;
+      if (mode === "steer") pendingSteersRef.current.add(deliveryId);
+      else showToast(steerOutcomeToast(false), true);
+    },
+    [showToast]
   );
 
   const dismissToast = useCallback(() => {
@@ -2062,30 +2079,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             showToast("Select a bot thread first", false);
             return false;
           }
+          const deliveryId = uuidv4();
           const sent = sendFrame({
             type: "send_message",
             session_id: sid,
-            delivery_id: uuidv4(),
+            delivery_id: deliveryId,
             text: arg,
             mode: targetMode,
             attachments: [],
           });
-          if (sent) {
-            const activeSess = bid
-              ? (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid)
-              : undefined;
-            if (activeSess?.status === "running") {
-              const activeBot = botsRef.current.find((b) => b.id === bid);
-              showToast(
-                targetMode === "queue"
-                  ? "Queued for next turn"
-                  : engineSupportsMidTurnSteer(activeBot?.engine)
-                    ? "Steered active turn"
-                    : "Queued (engine runs per turn)",
-                true
-              );
-            }
-          }
+          if (sent) noteRunningSend(bid, sid, deliveryId, targetMode);
           return sent;
         }
         if (cmd === "/goal" && sid) {
@@ -2167,10 +2170,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
 
+      const deliveryId = uuidv4();
       const sent = sendFrame({
         type: "send_message",
         session_id: sid,
-        delivery_id: uuidv4(),
+        delivery_id: deliveryId,
         text: trimmed,
         mode: inboxMode,
         attachments: attachments.map((a) =>
@@ -2185,22 +2189,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               }
         ),
       });
-      if (sent) {
-        const activeSess = bid
-          ? (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid)
-          : undefined;
-        if (activeSess?.status === "running") {
-          const activeBot = botsRef.current.find((b) => b.id === bid);
-          showToast(
-            inboxMode === "queue"
-              ? "Queued for next turn"
-              : engineSupportsMidTurnSteer(activeBot?.engine)
-                ? "Steered active turn"
-                : "Queued (engine runs per turn)",
-            true
-          );
-        }
-      }
+      if (sent) noteRunningSend(bid, sid, deliveryId, inboxMode);
       return sent;
     },
     [
@@ -2209,6 +2198,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       confirmAction,
       deleteSession,
       inboxMode,
+      noteRunningSend,
       openRewindModal,
       openThreadModal,
       pinSession,
@@ -2554,6 +2544,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "event": {
           const ev = msg.event as SessionEvent;
+          if (
+            ev.payload.kind === "user_message" &&
+            pendingSteersRef.current.delete(ev.payload.delivery_id)
+          ) {
+            showToast(steerOutcomeToast(ev.payload.steered === true), true);
+          }
           if (ev.session_id !== activeSessionRef.current) break;
           if (ev.seq > lastEventSeqRef.current) {
             lastEventSeqRef.current = ev.seq;

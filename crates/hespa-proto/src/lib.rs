@@ -1046,6 +1046,10 @@ pub enum EventPayload {
         text: String,
         #[serde(default)]
         attachments: Vec<Attachment>,
+        /// `true` when the daemon handed this message to the engine's running turn (steer
+        /// mode); `false` (omitted) when it starts or waits for a turn of its own.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        steered: bool,
     },
     TextDelta {
         text: String,

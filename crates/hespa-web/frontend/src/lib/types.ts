@@ -218,7 +218,14 @@ export type PermissionBehavior =
   | { kind: "reject"; reason: string | null };
 
 export type EventPayload =
-  | { kind: "user_message"; delivery_id: string; text: string; attachments?: Attachment[] }
+  | {
+      kind: "user_message";
+      delivery_id: string;
+      text: string;
+      attachments?: Attachment[];
+      /** The daemon handed this message to the running turn (steer mode). */
+      steered?: boolean;
+    }
   | { kind: "text_delta"; text: string }
   | { kind: "thinking_delta"; text: string }
   | { kind: "assistant_thinking"; text: string; duration_ms?: number | null }

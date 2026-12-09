@@ -6,6 +6,7 @@ pub mod commands;
 pub mod composer;
 mod demo;
 mod events;
+pub(crate) use events::steer_outcome_toast;
 pub mod modals;
 pub mod prompts;
 pub mod tasks;
@@ -218,6 +219,9 @@ pub struct AppState {
     pub quota_stats: Option<QuotaStats>,
     pub pending_attachments: Vec<Attachment>,
     pub inbox_mode: InboxMode,
+    /// Steer-mode deliveries sent while a turn ran, waiting for the daemon to say whether
+    /// they joined that turn or were queued (`UserMessage::steered`).
+    pub pending_steers: HashSet<Uuid>,
     pub permission_reject: Option<PermissionRejectDraft>,
     /// Question answers kept when the question modal is dismissed with Esc (reopen resumes).
     pub stashed_question: Option<QuestionDraft>,
@@ -425,6 +429,7 @@ impl AppState {
             quota_stats: None,
             pending_attachments: Vec::new(),
             inbox_mode: InboxMode::Queue,
+            pending_steers: HashSet::new(),
             permission_reject: None,
             stashed_question: None,
             mouse_capture_enabled: true,

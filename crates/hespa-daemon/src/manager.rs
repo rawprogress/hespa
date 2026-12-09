@@ -196,6 +196,16 @@ impl WarmProcess {
     }
 }
 
+/// Outcome of offering a steer message to the session's running turn.
+enum SteerClaim {
+    /// Claimed for the running turn; deliver it through this handle.
+    Steer(Arc<dyn EngineHandle>),
+    /// The inbox pump already took it as a turn of its own.
+    AlreadyClaimed,
+    /// No running turn, or the engine cannot join messages to one: queue it.
+    NotSteerable,
+}
+
 struct WarmProcess {
     handle: Arc<dyn EngineHandle>,
     last_activity: Instant,
@@ -2706,6 +2716,19 @@ impl SessionManager {
             return Ok(());
         };
 
+        // If steer mode is requested and the session is already running, hand the
+        // message to the warm process ONLY when its engine can join it to the running
+        // turn (Claude Code stream-json stdin, Codex app-server `turn/steer`). Per-turn
+        // subprocess engines (Codex `exec`, Gemini, Antigravity) queue steer messages
+        // cleanly so mid-flight turns and `proc.running` state are never corrupted. The
+        // decision is made before the user event is recorded, so the event tells clients
+        // whether the message was steered or queued.
+        let claim = if mode == InboxMode::Steer {
+            self.claim_steer(session_id, &item).await?
+        } else {
+            SteerClaim::NotSteerable
+        };
+
         let user_ev = self.store.append_event(
             session_id,
             session.bot_id,
@@ -2713,53 +2736,71 @@ impl SessionManager {
                 delivery_id,
                 text: text.clone(),
                 attachments: attachments.clone(),
+                steered: matches!(claim, SteerClaim::Steer(_)),
             },
         )?;
         let _ = self.tx.send(DaemonBroadcast::Event(user_ev));
 
-        // If steer mode is requested and the session is already running, hand the
-        // message to the warm process ONLY when its engine can join it to the running
-        // turn (Claude Code stream-json stdin, Codex app-server `turn/steer`). Per-turn
-        // subprocess engines (Codex `exec`, Gemini, Antigravity) queue steer messages
-        // cleanly so mid-flight turns and `proc.running` state are never corrupted.
-        if mode == InboxMode::Steer && self.try_steer(session_id, &item).await? {
-            return Ok(());
+        match claim {
+            SteerClaim::Steer(handle) => self.deliver_steer(session_id, &item, handle).await,
+            SteerClaim::AlreadyClaimed => Ok(()),
+            SteerClaim::NotSteerable => self.pump_inbox(session_id).await,
         }
-
-        self.pump_inbox(session_id).await
     }
 
     /// Steers `item` into the session's running turn. Returns `false` when no turn is
     /// running or the engine cannot join messages to a running turn (the caller queues
     /// it instead).
-    ///
-    /// The exact inbox row is claimed while the warm-process lock is held, so it is
-    /// delivered at most once: either here or by the inbox pump as its own turn, never
-    /// both. A steered row stays `running` and is finished together with the turn it
-    /// joined (or failed if the engine process exits first).
+    #[cfg(test)]
     async fn try_steer(
         self: &Arc<Self>,
         session_id: Uuid,
         item: &crate::db::InboxItem,
     ) -> Result<bool, ManagerError> {
-        let steer_handle = {
-            let mut guard = self.warm.lock().await;
-            match guard.get_mut(&session_id) {
-                Some(proc) if proc.running && proc.handle.supports_mid_turn_steer() => {
-                    if !self.store.claim_inbox_item(item.id)? {
-                        // Already claimed (and delivered) by the pump: nothing left to do.
-                        return Ok(true);
-                    }
-                    proc.last_activity = Instant::now();
-                    proc.steered_inbox_ids.push(item.id);
-                    Some(Arc::clone(&proc.handle))
-                }
-                _ => None,
+        match self.claim_steer(session_id, item).await? {
+            SteerClaim::Steer(handle) => {
+                self.deliver_steer(session_id, item, handle).await?;
+                Ok(true)
             }
-        };
-        let Some(handle) = steer_handle else {
-            return Ok(false);
-        };
+            SteerClaim::AlreadyClaimed => Ok(true),
+            SteerClaim::NotSteerable => Ok(false),
+        }
+    }
+
+    /// Claims `item` for the session's running turn when its engine can join messages
+    /// to a running turn.
+    ///
+    /// The exact inbox row is claimed while the warm-process lock is held, so it is
+    /// delivered at most once: either by [`Self::deliver_steer`] or by the inbox pump as
+    /// its own turn, never both. A steered row stays `running` and is finished together
+    /// with the turn it joined (or failed if the engine process exits first).
+    async fn claim_steer(
+        self: &Arc<Self>,
+        session_id: Uuid,
+        item: &crate::db::InboxItem,
+    ) -> Result<SteerClaim, ManagerError> {
+        let mut guard = self.warm.lock().await;
+        match guard.get_mut(&session_id) {
+            Some(proc) if proc.running && proc.handle.supports_mid_turn_steer() => {
+                if !self.store.claim_inbox_item(item.id)? {
+                    // Already claimed (and delivered) by the pump: nothing left to do.
+                    return Ok(SteerClaim::AlreadyClaimed);
+                }
+                proc.last_activity = Instant::now();
+                proc.steered_inbox_ids.push(item.id);
+                Ok(SteerClaim::Steer(Arc::clone(&proc.handle)))
+            }
+            _ => Ok(SteerClaim::NotSteerable),
+        }
+    }
+
+    /// Sends a claimed steer message to the running turn.
+    async fn deliver_steer(
+        self: &Arc<Self>,
+        session_id: Uuid,
+        item: &crate::db::InboxItem,
+        handle: Arc<dyn EngineHandle>,
+    ) -> Result<(), ManagerError> {
         // A person steering into a running turn can answer its questions from now on.
         if self.is_attended_delivery(item).await {
             self.unattended_turns.lock().await.remove(&session_id);
@@ -2774,7 +2815,7 @@ impl SessionManager {
             let _ = self.store.complete_inbox(item.id, false);
             return Err(ManagerError::Engine(err));
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Sends an interrupt control request to an active session, with a 3-second
@@ -5475,9 +5516,10 @@ mod tests {
         assert_eq!(*sends.lock().await, vec!["turn-1".to_owned()]);
 
         // Send InboxMode::Steer while turn 1 is still running on Codex -> MUST be queued, NOT sent mid-flight!
+        let steer_delivery = Uuid::new_v4();
         mgr.send_message(
             main.id,
-            Uuid::new_v4(),
+            steer_delivery,
             "steered-2".to_owned(),
             InboxMode::Steer,
         )
@@ -5488,6 +5530,20 @@ mod tests {
             vec!["turn-1".to_owned()],
             "Codex must queue InboxMode::Steer instead of cancelling mid-flight"
         );
+        // The recorded user message says it was queued, so clients do not claim a steer.
+        let queued = store
+            .replay_events(main.id, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|ev| match ev.payload {
+                EventPayload::UserMessage {
+                    delivery_id,
+                    steered,
+                    ..
+                } if delivery_id == steer_delivery => Some(steered),
+                _ => None,
+            });
+        assert_eq!(queued, Some(false));
 
         // Complete turn 1 -> pump worker must cleanly dispatch steered-2 next!
         let tx = tx_slot.lock().await.clone().unwrap();

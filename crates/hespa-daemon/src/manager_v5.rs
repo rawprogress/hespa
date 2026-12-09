@@ -206,6 +206,7 @@ impl SessionManager {
                 session_id,
                 session.bot_id,
                 EventPayload::UserMessage {
+                    steered: false,
                     delivery_id,
                     text: prompt,
                     attachments: Vec::new(),

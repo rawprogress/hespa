@@ -290,6 +290,7 @@ impl AppState {
                     session_id: main1,
                     ts: now,
                     payload: EventPayload::UserMessage {
+                        steered: false,
                         delivery_id: Uuid::new_v4(),
                         text: "Verify untouched Claude Code CLI, Harness-MCP tools, and SQLite WAL locking.".to_owned(),
                         attachments: Vec::new(),
@@ -771,6 +772,7 @@ impl AppState {
                     session_id: remote_main_sid,
                     ts: now - ChronoDuration::minutes(4),
                     payload: EventPayload::UserMessage {
+                        steered: false,
                         delivery_id: Uuid::new_v4(),
                         text: "Check release build throughput on M4.".to_owned(),
                         attachments: Vec::new(),
@@ -1575,6 +1577,7 @@ impl AppState {
         push(
             0,
             EventPayload::UserMessage {
+                steered: false,
                 delivery_id: Uuid::new_v4(),
                 text: "Audit the WebSocket handlers for missing auth checks and run the e2e suite in the background.".to_owned(),
                 attachments: Vec::new(),

@@ -1055,6 +1055,15 @@ impl AppState {
         if self.apply_task_event(&event) {
             return;
         }
+        if let EventPayload::UserMessage {
+            delivery_id,
+            steered,
+            ..
+        } = &event.payload
+            && self.pending_steers.remove(delivery_id)
+        {
+            self.status_banner = Some(steer_outcome_toast(*steered).to_owned());
+        }
         match &event.payload {
             EventPayload::TextDelta { text } => {
                 self.stream_buffer.entry(sid).or_default().push_str(text);
@@ -1130,5 +1139,14 @@ impl AppState {
         if event.seq == 0 || !list.iter().any(|e| e.seq == event.seq) {
             list.push(event);
         }
+    }
+}
+
+/// Toast for a steer-mode message sent while a turn ran, once the daemon recorded it.
+pub(crate) fn steer_outcome_toast(steered: bool) -> &'static str {
+    if steered {
+        "Steered active turn"
+    } else {
+        "Queued for next turn"
     }
 }

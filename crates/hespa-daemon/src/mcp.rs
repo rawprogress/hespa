@@ -4622,6 +4622,7 @@ mod tests {
                     session.id,
                     bot.id,
                     EventPayload::UserMessage {
+                        steered: false,
                         delivery_id: Uuid::new_v4(),
                         text: text.to_owned(),
                         attachments: Vec::new(),

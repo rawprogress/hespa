@@ -947,6 +947,7 @@ fn attachment_variants_helpers_and_serde_roundtrip() {
         "send_message",
     );
     let ev = EventPayload::UserMessage {
+        steered: false,
         delivery_id,
         text: "Review these attachments".to_owned(),
         attachments,
@@ -954,6 +955,29 @@ fn attachment_variants_helpers_and_serde_roundtrip() {
     let ev_val = assert_roundtrip(&ev);
     assert_eq!(ev_val["attachments"][0]["kind"], json!("image"));
     assert_eq!(ev_val["attachments"][1]["kind"], json!("file"));
+    // `steered` is additive: omitted when false, defaulted when absent (older daemons).
+    assert!(ev_val.get("steered").is_none());
+    let steered: EventPayload = serde_json::from_value(json!({
+        "kind": "user_message",
+        "delivery_id": delivery_id,
+        "text": "also this",
+        "steered": true,
+    }))
+    .unwrap();
+    assert!(matches!(
+        steered,
+        EventPayload::UserMessage { steered: true, .. }
+    ));
+    let old: EventPayload = serde_json::from_value(json!({
+        "kind": "user_message",
+        "delivery_id": delivery_id,
+        "text": "hi",
+    }))
+    .unwrap();
+    assert!(matches!(
+        old,
+        EventPayload::UserMessage { steered: false, .. }
+    ));
 }
 
 #[test]

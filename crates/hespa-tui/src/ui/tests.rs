@@ -366,6 +366,7 @@ fn wrapped_line_scrolling_tracks_exact_max_scroll_and_offsets() {
                 session_id: sid,
                 ts: now,
                 payload: EventPayload::UserMessage {
+                    steered: false,
                     delivery_id: Uuid::new_v4(),
                     text: "TOP_MARKER_START".to_owned(),
                     attachments: Vec::new(),
@@ -1097,6 +1098,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
             session_id: orig_session_id,
             ts: now,
             payload: EventPayload::UserMessage {
+                steered: false,
                 delivery_id: Uuid::new_v4(),
                 text: "Review these attachments".to_owned(),
                 attachments: vec![
@@ -2917,6 +2919,7 @@ fn task_checklist_renders_once_per_turn_with_latest_state() {
             seq,
             sid,
             EventPayload::UserMessage {
+                steered: false,
                 delivery_id: Uuid::new_v4(),
                 text: text.to_owned(),
                 attachments: Vec::new(),

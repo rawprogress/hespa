@@ -1371,26 +1371,22 @@ pub(super) fn toggle_inbox_mode(state: &mut AppState) {
     set_inbox_mode(next, state);
 }
 
-fn running_send_toast(mode: InboxMode, state: &AppState) -> Option<String> {
-    let is_running = state
+fn active_session_running(state: &AppState) -> bool {
+    state
         .active_session()
-        .is_some_and(|s| s.status == SessionStatus::Running);
-    if !is_running {
+        .is_some_and(|s| s.status == SessionStatus::Running)
+}
+
+/// Toast for the offline demo, which has no daemon to report the steer outcome.
+fn demo_send_toast(mode: InboxMode, state: &AppState) -> Option<String> {
+    if !active_session_running(state) {
         return None;
     }
-    Some(match mode {
-        InboxMode::Queue => "Queued for next turn".to_owned(),
-        InboxMode::Steer => {
-            if state
-                .active_bot()
-                .is_some_and(|b| b.engine.supports_mid_turn_steer())
-            {
-                "Steered active turn".to_owned()
-            } else {
-                "Queued (engine runs per turn)".to_owned()
-            }
-        }
-    })
+    let steered = mode == InboxMode::Steer
+        && state
+            .active_bot()
+            .is_some_and(|b| b.engine.supports_mid_turn_steer());
+    Some(crate::app::steer_outcome_toast(steered).to_owned())
 }
 
 pub(super) async fn send_user_message(
@@ -1413,6 +1409,7 @@ pub(super) async fn send_user_message(
                     session_id: sid,
                     ts: chrono::Utc::now(),
                     payload: EventPayload::UserMessage {
+                        steered: false,
                         delivery_id: Uuid::new_v4(),
                         text,
                         attachments,
@@ -1443,30 +1440,20 @@ pub(super) async fn send_user_message(
                     session_id: sid,
                     ts: chrono::Utc::now(),
                     payload: EventPayload::UserMessage {
+                        steered: false,
                         delivery_id: Uuid::new_v4(),
                         text,
                         attachments,
                     },
                 });
-            if let Some(toast) = running_send_toast(mode, state) {
+            if let Some(toast) = demo_send_toast(mode, state) {
                 state.status_banner = Some(toast);
             }
         } else {
             state.status_banner = Some("Select a session first".to_owned());
         }
     } else if let (Some(sid), Some(tx)) = (state.selected_session_id, client_tx) {
-        let _ = tx
-            .send(ClientFrame::SendMessage {
-                session_id: sid,
-                delivery_id: Uuid::new_v4(),
-                text,
-                mode,
-                attachments,
-            })
-            .await;
-        if let Some(toast) = running_send_toast(mode, state) {
-            state.status_banner = Some(toast);
-        }
+        send_to_session(sid, text, mode, attachments, state, tx).await;
     } else if state.selected_session_id.is_none() {
         state.status_banner = Some("Select a session first".to_owned());
     }
@@ -1979,18 +1966,37 @@ pub(super) async fn send_engine_slash_command(
                 .await;
         }
     } else if let (Some(sid), Some(tx)) = (state.selected_session_id, client_tx) {
-        let _ = tx
-            .send(ClientFrame::SendMessage {
-                session_id: sid,
-                delivery_id: Uuid::new_v4(),
-                text: cmd_str,
-                mode,
-                attachments: Vec::new(),
-            })
-            .await;
-        if let Some(toast) = running_send_toast(mode, state) {
-            state.status_banner = Some(toast);
-        }
+        send_to_session(sid, cmd_str, mode, Vec::new(), state, tx).await;
+    }
+}
+
+/// Sends a message to the selected local session. While a turn runs, a queued message
+/// says so right away; a steer-mode message waits for the daemon's `UserMessage` event,
+/// which says whether it joined the running turn or was queued.
+async fn send_to_session(
+    sid: Uuid,
+    text: String,
+    mode: InboxMode,
+    attachments: Vec<Attachment>,
+    state: &mut AppState,
+    tx: &mpsc::Sender<ClientFrame>,
+) {
+    let delivery_id = Uuid::new_v4();
+    let running = active_session_running(state);
+    if running && mode == InboxMode::Steer {
+        state.pending_steers.insert(delivery_id);
+    }
+    let _ = tx
+        .send(ClientFrame::SendMessage {
+            session_id: sid,
+            delivery_id,
+            text,
+            mode,
+            attachments,
+        })
+        .await;
+    if running && mode == InboxMode::Queue {
+        state.status_banner = Some(crate::app::steer_outcome_toast(false).to_owned());
     }
 }
 

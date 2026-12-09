@@ -1039,6 +1039,15 @@ fn attachment_from_path(path: &Path) -> Result<Attachment> {
     ))
 }
 
+/// `hespa send --steer` line once the daemon recorded the message.
+fn steer_outcome_line(steered: bool) -> &'static str {
+    if steered {
+        "[steered into the running turn]"
+    } else {
+        "[queued for next turn]"
+    }
+}
+
 fn select_target_session(
     sessions: &[hespa_proto::Session],
     explicit_session: Option<Uuid>,
@@ -1066,6 +1075,7 @@ pub async fn run_send(
     images: &[PathBuf],
     explicit_session: Option<Uuid>,
     auto_approve: bool,
+    mode: InboxMode,
 ) -> Result<()> {
     // Validate & canonicalize all attachments before connecting.
     let mut attachments = Vec::with_capacity(images.len());
@@ -1094,13 +1104,14 @@ pub async fn run_send(
     .await?;
     let _ = recv_frame(&mut ws).await?;
 
+    let delivery_id = Uuid::new_v4();
     send_frame(
         &mut ws,
         &ClientFrame::SendMessage {
             session_id: target.id,
-            delivery_id: Uuid::new_v4(),
+            delivery_id,
             text: message.to_owned(),
-            mode: InboxMode::Queue,
+            mode,
             attachments,
         },
     )
@@ -1110,6 +1121,13 @@ pub async fn run_send(
     loop {
         match recv_frame(&mut ws).await? {
             ServerFrame::Event { event } if event.session_id == target.id => match event.payload {
+                EventPayload::UserMessage {
+                    delivery_id: recorded,
+                    steered,
+                    ..
+                } if recorded == delivery_id && mode == InboxMode::Steer => {
+                    eprintln!("{}", steer_outcome_line(steered));
+                }
                 EventPayload::TextDelta { text } => {
                     streamed_any = true;
                     print!("{text}");
@@ -2640,6 +2658,12 @@ fn parse_cli_remember_args(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steer_outcome_line_follows_the_daemon_decision() {
+        assert_eq!(steer_outcome_line(true), "[steered into the running turn]");
+        assert_eq!(steer_outcome_line(false), "[queued for next turn]");
+    }
 
     #[test]
     fn attachment_from_path_canonicalizes_and_validates_files() -> Result<()> {
