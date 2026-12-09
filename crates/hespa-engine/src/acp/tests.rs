@@ -478,6 +478,8 @@ fn write_mcp_config(dir: &Path) -> PathBuf {
 async fn handshake_streams_text_thoughts_usage_and_session_init() {
     let tmp = tempfile::tempdir().unwrap();
     let (handle, mut rx) = spawn(launch(tmp.path(), "", PermissionMode::Manual)).await;
+    // ACP has no mid-turn steering: the daemon queues steer messages for the next turn.
+    assert!(!handle.supports_mid_turn_steer());
 
     // Commands may arrive after `session/new` returns: a later `SessionInit` carries them.
     let first = until(&mut rx, |e| {
