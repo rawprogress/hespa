@@ -5,8 +5,8 @@ use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 use hespa_proto::{
-    Bot, BotSandboxConfig, ClientFrame, CreateBotSpec, CreateLibraryItemSpec, EngineKind,
-    EpistemicState, EventPayload, GoalActionKind, GoalStatus, InboxMode, LibraryItem,
+    Attachment, Bot, BotSandboxConfig, ClientFrame, CreateBotSpec, CreateLibraryItemSpec,
+    EngineKind, EpistemicState, EventPayload, GoalActionKind, GoalStatus, InboxMode, LibraryItem,
     LoopActionKind, LoopStatus, MemoryFact, PermissionBehavior, PermissionMode, ReasoningEffort,
     RememberFactSpec, SandboxMode, Session, SessionEvent, SessionGoal, SessionKind, SessionLoop,
     SessionStatus, UpdateBotSpec, WorktreeActionKind,
@@ -835,6 +835,9 @@ pub(super) async fn execute_command_action(
         CommandAction::SwitchMode => {
             state.open_mode_picker();
         }
+        CommandAction::ToggleSendMode => {
+            toggle_inbox_mode(state);
+        }
         CommandAction::NewBot => state.open_create_bot_modal(),
         CommandAction::EditBot => {
             state.open_edit_bot_modal();
@@ -1283,6 +1286,123 @@ pub(super) async fn cycle_active_bot_mode(
     apply_bot_mode(next, state, client_tx).await;
 }
 
+pub(super) fn set_inbox_mode(mode: InboxMode, state: &mut AppState) {
+    state.inbox_mode = mode;
+    state.status_banner = Some(match mode {
+        InboxMode::Steer => "Send mode → steer (mid-turn on Claude)".to_owned(),
+        InboxMode::Queue => "Send mode → queue".to_owned(),
+    });
+}
+
+pub(super) fn toggle_inbox_mode(state: &mut AppState) {
+    let next = match state.inbox_mode {
+        InboxMode::Queue => InboxMode::Steer,
+        InboxMode::Steer => InboxMode::Queue,
+    };
+    set_inbox_mode(next, state);
+}
+
+fn running_send_toast(mode: InboxMode, state: &AppState) -> Option<String> {
+    let is_running = state
+        .active_session()
+        .is_some_and(|s| s.status == SessionStatus::Running);
+    if !is_running {
+        return None;
+    }
+    Some(match mode {
+        InboxMode::Queue => "Queued for next turn".to_owned(),
+        InboxMode::Steer => {
+            if state
+                .active_bot()
+                .is_some_and(|b| b.engine == EngineKind::ClaudeCode)
+            {
+                "Steered active turn".to_owned()
+            } else {
+                "Queued (engine runs per turn)".to_owned()
+            }
+        }
+    })
+}
+
+pub(super) async fn send_user_message(
+    text: String,
+    mode: InboxMode,
+    attachments: Vec<Attachment>,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    state.scroll_offset = 0;
+    if let Some((host_name, _, sid)) = state.active_remote.clone() {
+        if state.demo_mode {
+            let next_seq = state.last_seq_for_session(sid) + 1;
+            state
+                .events_by_session
+                .entry(sid)
+                .or_default()
+                .push(SessionEvent {
+                    seq: next_seq,
+                    session_id: sid,
+                    ts: chrono::Utc::now(),
+                    payload: EventPayload::UserMessage {
+                        delivery_id: Uuid::new_v4(),
+                        text,
+                        attachments,
+                    },
+                });
+        } else if let Some(tx) = client_tx {
+            let _ = tx
+                .send(ClientFrame::RemoteSendMessage {
+                    host_name,
+                    session_id: sid,
+                    delivery_id: Uuid::new_v4(),
+                    text,
+                })
+                .await;
+        }
+        return;
+    }
+
+    if state.demo_mode {
+        if let Some(sid) = state.selected_session_id {
+            let next_seq = state.last_seq_for_session(sid) + 1;
+            state
+                .events_by_session
+                .entry(sid)
+                .or_default()
+                .push(SessionEvent {
+                    seq: next_seq,
+                    session_id: sid,
+                    ts: chrono::Utc::now(),
+                    payload: EventPayload::UserMessage {
+                        delivery_id: Uuid::new_v4(),
+                        text,
+                        attachments,
+                    },
+                });
+            if let Some(toast) = running_send_toast(mode, state) {
+                state.status_banner = Some(toast);
+            }
+        } else {
+            state.status_banner = Some("Select a session first".to_owned());
+        }
+    } else if let (Some(sid), Some(tx)) = (state.selected_session_id, client_tx) {
+        let _ = tx
+            .send(ClientFrame::SendMessage {
+                session_id: sid,
+                delivery_id: Uuid::new_v4(),
+                text,
+                mode,
+                attachments,
+            })
+            .await;
+        if let Some(toast) = running_send_toast(mode, state) {
+            state.status_banner = Some(toast);
+        }
+    } else if state.selected_session_id.is_none() {
+        state.status_banner = Some("Select a session first".to_owned());
+    }
+}
+
 pub(super) async fn execute_slash_command(
     cmd: SlashCommand,
     state: &mut AppState,
@@ -1318,6 +1438,24 @@ pub(super) async fn execute_slash_command(
             } else {
                 state.status_banner =
                     Some("Unknown mode (bypass, acceptEdits, plan, manual)".to_owned());
+            }
+        }
+        SlashCommand::Steer(arg) => {
+            let msg = arg.trim().to_owned();
+            if msg.is_empty() {
+                set_inbox_mode(InboxMode::Steer, state);
+            } else {
+                let attachments = std::mem::take(&mut state.pending_attachments);
+                send_user_message(msg, InboxMode::Steer, attachments, state, client_tx).await;
+            }
+        }
+        SlashCommand::Queue(arg) => {
+            let msg = arg.trim().to_owned();
+            if msg.is_empty() {
+                set_inbox_mode(InboxMode::Queue, state);
+            } else {
+                let attachments = std::mem::take(&mut state.pending_attachments);
+                send_user_message(msg, InboxMode::Queue, attachments, state, client_tx).await;
             }
         }
         SlashCommand::Goal(arg) => {
@@ -1747,9 +1885,10 @@ pub(super) async fn execute_slash_command(
 
 pub(super) async fn send_engine_slash_command(
     cmd_str: String,
-    state: &AppState,
+    state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
+    let mode = state.inbox_mode;
     if let Some((host_name, _, sid)) = state.active_remote.clone() {
         if let Some(tx) = client_tx {
             let _ = tx
@@ -1767,10 +1906,13 @@ pub(super) async fn send_engine_slash_command(
                 session_id: sid,
                 delivery_id: Uuid::new_v4(),
                 text: cmd_str,
-                mode: InboxMode::Queue,
+                mode,
                 attachments: Vec::new(),
             })
             .await;
+        if let Some(toast) = running_send_toast(mode, state) {
+            state.status_banner = Some(toast);
+        }
     }
 }
 
