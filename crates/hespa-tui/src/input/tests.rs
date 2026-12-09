@@ -1061,6 +1061,7 @@ async fn live_remote_streaming_routes_messages_interrupt_permissions_and_returns
             created_at: chrono::Utc::now(),
         }],
     });
+    state.focus_prompt();
     handle_key(
         KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
         &mut state,
@@ -1103,6 +1104,7 @@ async fn reject_with_reason_empty_enter_copy_code_and_ctrl_m_work() {
     let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
 
     // Local plain `n` on empty composer then empty Enter sends Reject { reason: None }
+    state.focus_prompt();
     handle_key(
         KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
         &mut state,
@@ -4550,6 +4552,12 @@ async fn press_key(state: &mut AppState, tx: &mpsc::Sender<ClientFrame>, code: K
     handle_key(KeyEvent::new(code, KeyModifiers::NONE), state, Some(tx)).await;
 }
 
+/// Focuses the active prompt bar (as Tab would) and presses `code` on it.
+async fn bar_key(state: &mut AppState, tx: &mpsc::Sender<ClientFrame>, code: KeyCode) {
+    assert!(state.focus_prompt(), "no pending prompt to focus");
+    press_key(state, tx, code).await;
+}
+
 async fn type_text(state: &mut AppState, tx: &mpsc::Sender<ClientFrame>, text: &str) {
     for c in text.chars() {
         press_key(state, tx, KeyCode::Char(c)).await;
@@ -4569,7 +4577,7 @@ async fn question_modal_single_and_multi_select_send_exact_answer_question_frame
     let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
 
     // `o` on the prompt bar opens the question modal.
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     assert!(matches!(state.modal, Modal::Question(_)));
 
     // Q1 (single-select): ↓ + Enter selects "Blue" and advances to Q2.
@@ -4647,7 +4655,7 @@ async fn question_free_text_replaces_selection_survives_esc_and_routes_remote() 
     )]);
     let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
 
-    press_key(&mut state, &tx, KeyCode::Enter).await;
+    bar_key(&mut state, &tx, KeyCode::Enter).await;
     assert!(matches!(state.modal, Modal::Question(_)));
     // Select Red first, then type an "Other…" answer that replaces it.
     press_key(&mut state, &tx, KeyCode::Char(' ')).await;
@@ -4675,7 +4683,7 @@ async fn question_free_text_replaces_selection_survives_esc_and_routes_remote() 
     assert_eq!(state.modal, Modal::None);
     assert!(state.active_pending_permission().is_some());
     assert!(rx.try_recv().is_err());
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     let Modal::Question(draft) = &state.modal else {
         panic!("question modal did not reopen");
     };
@@ -4704,7 +4712,7 @@ async fn question_free_text_replaces_selection_survives_esc_and_routes_remote() 
             Vec::new(),
         )],
     );
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     press_key(&mut state, &tx, KeyCode::Enter).await; // select "Yes" -> cursor jumps to Submit
     press_key(&mut state, &tx, KeyCode::Enter).await; // submit
     assert!(matches!(
@@ -4743,7 +4751,7 @@ async fn plan_review_actions_send_allow_always_allow_once_and_feedback_reject() 
     };
 
     // `a` inside the card = approve & auto-accept edits.
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     assert!(matches!(state.modal, Modal::PlanReview(_)));
     press_key(&mut state, &tx, KeyCode::Char('a')).await;
     assert_eq!(state.modal, Modal::None);
@@ -4759,7 +4767,7 @@ async fn plan_review_actions_send_allow_always_allow_once_and_feedback_reject() 
 
     // → + Enter = approve, review edits manually.
     reset(&mut state, "plan-2");
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     press_key(&mut state, &tx, KeyCode::Right).await;
     press_key(&mut state, &tx, KeyCode::Enter).await;
     assert!(matches!(
@@ -4770,7 +4778,7 @@ async fn plan_review_actions_send_allow_always_allow_once_and_feedback_reject() 
 
     // `n` = keep planning with typed feedback as the reject reason.
     reset(&mut state, "plan-3");
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     press_key(&mut state, &tx, KeyCode::Char('n')).await;
     assert!(state.modal.is_text_input_submode());
     type_text(&mut state, &tx, "split step 2").await;
@@ -4787,7 +4795,7 @@ async fn plan_review_actions_send_allow_always_allow_once_and_feedback_reject() 
 
     // `n` straight from the prompt bar + empty feedback sends the default reason.
     reset(&mut state, "plan-4");
-    press_key(&mut state, &tx, KeyCode::Char('n')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('n')).await;
     assert!(matches!(&state.modal, Modal::PlanReview(d) if d.feedback.is_some()));
     press_key(&mut state, &tx, KeyCode::Enter).await;
     assert!(matches!(
@@ -4800,7 +4808,7 @@ async fn plan_review_actions_send_allow_always_allow_once_and_feedback_reject() 
 
     // `y` straight from the prompt bar approves with manual edit review.
     reset(&mut state, "plan-5");
-    press_key(&mut state, &tx, KeyCode::Char('y')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('y')).await;
     assert!(matches!(
         rx.try_recv(),
         Ok(ClientFrame::RespondPermission { ref request_id, behavior: PermissionBehavior::AllowOnce, .. })
@@ -4809,7 +4817,7 @@ async fn plan_review_actions_send_allow_always_allow_once_and_feedback_reject() 
 
     // Esc dismisses the card without answering.
     reset(&mut state, "plan-6");
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     press_key(&mut state, &tx, KeyCode::Esc).await;
     assert_eq!(state.modal, Modal::None);
     assert!(rx.try_recv().is_err());
@@ -4839,7 +4847,7 @@ async fn always_allow_is_offered_only_with_engine_suggestions_and_names_the_rule
             .iter()
             .any(|(_, a)| *a == crate::app::PromptBarAction::AllowAlways)
     );
-    press_key(&mut state, &tx, KeyCode::Char('a')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('a')).await;
     assert!(rx.try_recv().is_err());
     assert!(
         state
@@ -4918,7 +4926,7 @@ async fn permission_cancelled_closes_open_prompt_ui_and_stops_keys_answering() {
         });
     };
 
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     assert!(matches!(state.modal, Modal::Question(_)));
     cancel(&mut state, "q-cancel");
     assert_eq!(state.modal, Modal::None);
@@ -4947,7 +4955,7 @@ async fn permission_cancelled_closes_open_prompt_ui_and_stops_keys_answering() {
             Vec::new(),
         )],
     );
-    press_key(&mut state, &tx, KeyCode::Char('n')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('n')).await;
     assert!(state.permission_reject.is_some());
     cancel(&mut state, "p-cancel");
     assert!(state.permission_reject.is_none());
@@ -4970,7 +4978,7 @@ async fn permission_cancelled_closes_open_prompt_ui_and_stops_keys_answering() {
         )],
     );
     state.composer_set("");
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     assert!(matches!(state.modal, Modal::PlanReview(_)));
     state.apply_server_frame(ServerFrame::Event {
         event: hespa_proto::SessionEvent {
@@ -5049,7 +5057,7 @@ async fn question_modal_and_plan_card_respond_to_mouse_clicks() {
             Vec::new(),
         )],
     );
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     draw_frame(140, 44, &state);
     let r = hit(
         &state,
@@ -5071,17 +5079,17 @@ async fn demo_prompts_answer_locally_without_a_daemon() {
     let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
 
     // Demo queue: Write (auto-accept edits) -> Bash (npm test) -> question -> plan.
-    press_key(&mut state, &tx, KeyCode::Char('a')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('a')).await;
     assert_eq!(
         state.status_banner.as_deref(),
         Some("Always allowed · auto-accept edits")
     );
-    press_key(&mut state, &tx, KeyCode::Char('a')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('a')).await;
     assert_eq!(
         state.status_banner.as_deref(),
         Some("Always allowed · Bash(npm test:*)")
     );
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     assert!(matches!(state.modal, Modal::Question(_)));
     press_key(&mut state, &tx, KeyCode::Enter).await; // SQLite -> Q2
     press_key(&mut state, &tx, KeyCode::Char(' ')).await; // cargo fmt
@@ -5091,7 +5099,7 @@ async fn demo_prompts_answer_locally_without_a_daemon() {
     press_key(&mut state, &tx, KeyCode::Enter).await;
     assert_eq!(state.modal, Modal::None);
     assert_eq!(state.status_banner.as_deref(), Some("2 answers sent"));
-    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    bar_key(&mut state, &tx, KeyCode::Char('o')).await;
     assert!(matches!(state.modal, Modal::PlanReview(_)));
     press_key(&mut state, &tx, KeyCode::Char('a')).await;
     assert!(state.active_pending_permission().is_none());
@@ -5246,4 +5254,443 @@ async fn acp_agent_field_cycles_presets_accepts_commands_and_requires_an_agent()
         Ok(ClientFrame::UpdateBot { ref spec, .. })
             if spec.acp.as_ref().and_then(|a| a.preset.as_deref()) == Some("opencode")
     ));
+}
+
+fn set_active_status(state: &mut AppState, sid: Uuid, status: hespa_proto::SessionStatus) {
+    for list in state.sessions_by_bot.values_mut() {
+        for s in list.iter_mut().filter(|s| s.id == sid) {
+            s.status = status;
+        }
+    }
+}
+
+async fn ctrl(state: &mut AppState, tx: &mpsc::Sender<ClientFrame>, c: char) -> bool {
+    handle_key(
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL),
+        state,
+        Some(tx),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn typing_in_the_composer_never_answers_a_pending_prompt() {
+    let nil = Uuid::nil();
+    for (tool, input) in [
+        ("Bash", serde_json::json!({"command": "rm -rf target"})),
+        ("AskUserQuestion", two_questions_input()),
+        (
+            "ExitPlanMode",
+            serde_json::json!({"plan": "# Plan\n\n1. Do it"}),
+        ),
+    ] {
+        let suggestions = vec![serde_json::json!({
+            "type": "addRules", "behavior": "allow", "destination": "session",
+            "rules": [{"toolName": "Bash", "ruleContent": "rm:*"}]
+        })];
+        let (mut state, _sid) =
+            live_prompt_state(vec![prompt_perm(nil, "p-safe", tool, input, suggestions)]);
+        let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+        // Enter on the empty composer must not open or answer the prompt either.
+        press_key(&mut state, &tx, KeyCode::Enter).await;
+        type_text(&mut state, &tx, "yes, but also allow nothing").await;
+        assert_eq!(state.composer, "yes, but also allow nothing", "{tool}");
+        assert_eq!(state.modal, Modal::None, "{tool}");
+        assert!(state.permission_reject.is_none(), "{tool}");
+        assert!(rx.try_recv().is_err(), "{tool}: no frame may be sent");
+        assert!(state.active_pending_permission().is_some(), "{tool}");
+
+        // Chat focus does not answer either (`o` there opens the tool output pager).
+        state.composer_clear();
+        state.focus = Focus::Chat;
+        for c in ['y', 'a', 'n', 'o'] {
+            press_key(&mut state, &tx, KeyCode::Char(c)).await;
+        }
+        assert!(
+            !matches!(state.modal, Modal::Question(_) | Modal::PlanReview(_)),
+            "{tool}"
+        );
+        state.modal = Modal::None;
+        assert!(state.permission_reject.is_none(), "{tool}");
+        assert!(rx.try_recv().is_err(), "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn tab_and_arrows_focus_the_prompt_bar_and_enter_runs_the_selected_button() {
+    let nil = Uuid::nil();
+    let (mut state, sid) = live_prompt_state(vec![prompt_perm(
+        nil,
+        "p-focus",
+        "Bash",
+        serde_json::json!({"command": "cargo test"}),
+        Vec::new(),
+    )]);
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    let out = draw_frame(140, 40, &state);
+    assert!(out.contains("Tab to focus"));
+
+    // Tab: composer -> prompt bar. Esc returns to the composer without answering.
+    press_key(&mut state, &tx, KeyCode::Tab).await;
+    assert_eq!(state.focus, Focus::Prompt);
+    let out = draw_frame(140, 40, &state);
+    assert!(out.contains("Esc back"));
+    press_key(&mut state, &tx, KeyCode::Esc).await;
+    assert_eq!(state.focus, Focus::Composer);
+    assert!(rx.try_recv().is_err());
+
+    // ↓ from the bottom of the chat reaches the bar; → selects Reject; ← back to Allow.
+    state.focus = Focus::Chat;
+    state.scroll_offset = 0;
+    press_key(&mut state, &tx, KeyCode::Down).await;
+    assert_eq!(state.focus, Focus::Prompt);
+    press_key(&mut state, &tx, KeyCode::Right).await;
+    assert_eq!(state.prompt_bar_selected, 1);
+    press_key(&mut state, &tx, KeyCode::Right).await;
+    assert_eq!(state.prompt_bar_selected, 1, "clamped to the last button");
+    press_key(&mut state, &tx, KeyCode::Left).await;
+    // Unrelated letters are swallowed with a hint, never typed or answered.
+    press_key(&mut state, &tx, KeyCode::Char('x')).await;
+    assert!(state.composer.is_empty());
+    assert!(rx.try_recv().is_err());
+    press_key(&mut state, &tx, KeyCode::Enter).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RespondPermission { ref request_id, behavior: PermissionBehavior::AllowOnce, .. })
+            if request_id == "p-focus"
+    ));
+    state.pending_permissions.remove(&sid);
+    press_key(&mut state, &tx, KeyCode::Char('h')).await;
+    assert_eq!(state.focus, Focus::Composer);
+    assert_eq!(state.composer, "h");
+}
+
+#[tokio::test]
+async fn prompt_focus_never_carries_over_to_a_newly_arrived_prompt() {
+    let nil = Uuid::nil();
+    let (mut state, sid) = live_prompt_state(vec![prompt_perm(
+        nil,
+        "p-old",
+        "Bash",
+        serde_json::json!({"command": "ls"}),
+        Vec::new(),
+    )]);
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    assert!(state.focus_prompt());
+    // The prompt is answered elsewhere and a new one arrives before the next key.
+    state.pending_permissions.insert(
+        sid,
+        vec![prompt_perm(
+            sid,
+            "p-new",
+            "Bash",
+            serde_json::json!({"command": "rm -rf /"}),
+            Vec::new(),
+        )],
+    );
+    assert_eq!(state.effective_focus(), Focus::Composer);
+    press_key(&mut state, &tx, KeyCode::Char('y')).await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(state.composer, "y");
+}
+
+#[tokio::test]
+async fn clicking_the_prompt_bar_focuses_it() {
+    let nil = Uuid::nil();
+    let (mut state, _sid) = live_prompt_state(vec![prompt_perm(
+        nil,
+        "p-click",
+        "Bash",
+        serde_json::json!({"command": "ls"}),
+        Vec::new(),
+    )]);
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    draw_frame(140, 40, &state);
+    let bar = state.last_prompt_bar_area.get();
+    assert!(bar.width > 0);
+    // Summary row (above the buttons) focuses without answering.
+    handle_mouse(left_click(bar.x + 3, bar.y + 1), &mut state, Some(&tx)).await;
+    assert_eq!(state.focus, Focus::Prompt);
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn ctrl_c_clears_then_interrupts_then_arms_exit_like_claude_code() {
+    let (mut state, sid) = live_prompt_state(Vec::new());
+    state.pending_permissions.clear();
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    let t0 = std::time::Instant::now();
+
+    // 1. Non-empty composer: Ctrl+C clears it (↑ restores it), no quit, no exit armed.
+    type_text(&mut state, &tx, "half a thought").await;
+    assert!(!crate::input::handle_ctrl_c(&mut state, Some(&tx), t0).await);
+    assert!(state.composer.is_empty());
+    assert!(!state.exit_armed(t0));
+    press_key(&mut state, &tx, KeyCode::Up).await;
+    assert_eq!(state.composer, "half a thought");
+    state.composer_clear();
+
+    // 2. Empty composer + running turn: Ctrl+C interrupts.
+    set_active_status(&mut state, sid, hespa_proto::SessionStatus::Running);
+    assert!(state.active_turn_running());
+    assert!(!crate::input::handle_ctrl_c(&mut state, Some(&tx), t0).await);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::Interrupt { session_id }) if session_id == sid
+    ));
+    set_active_status(&mut state, sid, hespa_proto::SessionStatus::Idle);
+    state.exit_armed_until = None;
+
+    // 3. Idle: first Ctrl+C arms and shows the hint, the second within 1.5 s exits.
+    assert!(!crate::input::handle_ctrl_c(&mut state, Some(&tx), t0).await);
+    assert!(state.exit_armed(t0));
+    let out = draw_frame(140, 40, &state);
+    assert!(out.contains("Press Ctrl+C again to exit"));
+    let late = t0 + std::time::Duration::from_millis(1600);
+    assert!(!state.exit_armed(late), "window expires");
+    assert!(!crate::input::handle_ctrl_c(&mut state, Some(&tx), late).await);
+    assert!(
+        crate::input::handle_ctrl_c(
+            &mut state,
+            Some(&tx),
+            late + std::time::Duration::from_millis(200)
+        )
+        .await
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn ctrl_d_exits_only_on_an_empty_composer() {
+    let (mut state, _sid) = live_prompt_state(Vec::new());
+    let (tx, _rx) = mpsc::channel::<ClientFrame>(16);
+    type_text(&mut state, &tx, "ab").await;
+    press_key(&mut state, &tx, KeyCode::Left).await;
+    assert!(!ctrl(&mut state, &tx, 'd').await);
+    assert_eq!(state.composer, "a");
+    state.composer_clear();
+    assert!(ctrl(&mut state, &tx, 'd').await);
+    // Ctrl+C through the real key path arms first, never quits straight away.
+    let (mut state, _sid) = live_prompt_state(Vec::new());
+    assert!(!ctrl(&mut state, &tx, 'c').await);
+    assert!(ctrl(&mut state, &tx, 'c').await);
+}
+
+#[tokio::test]
+async fn truncated_tool_card_shows_more_lines_and_opens_a_searchable_pager() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.expand_tools = true;
+    let (tx, _rx) = mpsc::channel::<ClientFrame>(16);
+    let rendered = draw_frame(140, 70, &state);
+    // 27-line cargo test result previews 10 lines, then "+17 more lines".
+    assert!(rendered.contains("… +17 more lines"), "{rendered}");
+    assert!(!rendered.contains("finished in 0.42s"));
+
+    // Clicking the "+N more lines" row opens the pager on that tool.
+    let chat_area = state.last_chat_area.get();
+    let row = state
+        .last_chat_hit_rows
+        .borrow()
+        .iter()
+        .position(|hit| hit.as_ref() == Some(&ChatRowTarget::ToolOutput("toolu_demo_1".to_owned())))
+        .unwrap();
+    handle_mouse(
+        left_click(chat_area.x + 8, chat_area.y + row as u16),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    let Modal::OutputPager(pager) = &state.modal else {
+        panic!("pager did not open: {:?}", state.modal);
+    };
+    assert!(pager.title.starts_with("Bash"));
+    assert!(
+        pager
+            .lines
+            .iter()
+            .any(|l| l.text.contains("finished in 0.42s"))
+    );
+
+    // G jumps to the end: the last line is visible.
+    press_key(&mut state, &tx, KeyCode::Char('G')).await;
+    let out = draw_frame(140, 40, &state);
+    assert!(out.contains("finished in 0.42s"));
+    assert!(out.contains("Full output"));
+
+    // `/` + query + Enter searches (case-insensitive); n / N wrap through matches.
+    press_key(&mut state, &tx, KeyCode::Char('g')).await;
+    press_key(&mut state, &tx, KeyCode::Char('/')).await;
+    assert!(state.modal.is_text_input_submode());
+    type_text(&mut state, &tx, "WORKTREE").await;
+    press_key(&mut state, &tx, KeyCode::Enter).await;
+    let Modal::OutputPager(pager) = &state.modal else {
+        panic!("pager closed");
+    };
+    assert_eq!(pager.matches.len(), 2);
+    let first = pager.scroll;
+    assert!(pager.lines[first].text.contains("worktree::tests::creates"));
+    press_key(&mut state, &tx, KeyCode::Char('n')).await;
+    press_key(&mut state, &tx, KeyCode::Char('n')).await;
+    let Modal::OutputPager(pager) = &state.modal else {
+        panic!("pager closed");
+    };
+    assert_eq!(pager.scroll, first, "n wraps around");
+    press_key(&mut state, &tx, KeyCode::Char('N')).await;
+    let out = draw_frame(140, 40, &state);
+    assert!(out.contains("\"WORKTREE\" 2/2"), "{out}");
+    assert_clean_ui_labels(&out);
+
+    // Esc while typing a search cancels only the search; the next Esc closes.
+    press_key(&mut state, &tx, KeyCode::Char('/')).await;
+    press_key(&mut state, &tx, KeyCode::Esc).await;
+    assert!(matches!(state.modal, Modal::OutputPager(_)));
+    press_key(&mut state, &tx, KeyCode::Esc).await;
+    assert_eq!(state.modal, Modal::None);
+}
+
+fn assert_clean_ui_labels(rendered: &str) {
+    let forbidden = ["Al", "t+"].concat();
+    assert!(!rendered.contains(&forbidden));
+}
+
+#[tokio::test]
+async fn chat_keys_select_tool_cards_and_slash_output_opens_the_pager() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let (tx, _rx) = mpsc::channel::<ClientFrame>(16);
+    let ids = state.tool_use_ids();
+    assert!(ids.len() >= 2, "{ids:?}");
+
+    // `[` from nothing selects the latest card, `[` again the previous one.
+    state.focus = Focus::Chat;
+    press_key(&mut state, &tx, KeyCode::Char('[')).await;
+    assert_eq!(state.selected_tool_id.as_ref(), ids.last());
+    press_key(&mut state, &tx, KeyCode::Char('[')).await;
+    assert_eq!(state.selected_tool_id.as_ref(), ids.get(ids.len() - 2));
+    let rendered = draw_frame(140, 60, &state);
+    assert!(rendered.contains("▶"), "selected card is marked");
+    press_key(&mut state, &tx, KeyCode::Char(']')).await;
+    assert_eq!(state.selected_tool_id.as_ref(), ids.last());
+
+    // `o` opens the selected card.
+    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    assert!(matches!(state.modal, Modal::OutputPager(_)));
+    press_key(&mut state, &tx, KeyCode::Char('q')).await;
+    assert_eq!(state.modal, Modal::None);
+
+    // `/output` from the composer opens it too.
+    state.focus = Focus::Composer;
+    state.composer_set("/output");
+    press_key(&mut state, &tx, KeyCode::Enter).await;
+    assert!(matches!(state.modal, Modal::OutputPager(_)));
+}
+
+#[tokio::test]
+async fn new_prompt_auto_focuses_only_when_the_user_is_not_typing() {
+    let nil = Uuid::nil();
+    let perm = |rid: &str| {
+        prompt_perm(
+            nil,
+            rid,
+            "Bash",
+            serde_json::json!({"command": "cargo test"}),
+            Vec::new(),
+        )
+    };
+    let quiet = AppState::PROMPT_AUTOFOCUS_QUIET;
+
+    // Idle user, empty composer: the new prompt takes focus, exactly once.
+    let (mut state, sid) = live_prompt_state(vec![perm("p-idle")]);
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    let t0 = std::time::Instant::now();
+    state.last_key_at = Some(t0);
+    assert!(state.auto_focus_new_prompt(t0 + quiet));
+    assert_eq!(state.focus, Focus::Prompt);
+    press_key(&mut state, &tx, KeyCode::Esc).await;
+    assert_eq!(state.focus, Focus::Composer);
+    assert!(
+        !state.auto_focus_new_prompt(std::time::Instant::now() + quiet),
+        "a prompt is considered only once"
+    );
+    assert_eq!(state.focus, Focus::Composer);
+    assert!(rx.try_recv().is_err());
+
+    // A key 500 ms before the prompt arrived: it stays unfocused (even later on), and
+    // the typed text lands in the composer.
+    state
+        .pending_permissions
+        .insert(sid, vec![perm("p-typing")]);
+    let t1 = std::time::Instant::now();
+    state.last_key_at = Some(t1);
+    assert!(!state.auto_focus_new_prompt(t1 + std::time::Duration::from_millis(500)));
+    assert!(!state.auto_focus_new_prompt(t1 + quiet * 2));
+    assert_eq!(state.effective_focus(), Focus::Composer);
+    let out = draw_frame(140, 40, &state);
+    assert!(out.contains("Tab to focus"));
+    type_text(&mut state, &tx, "yes, but").await;
+    assert_eq!(state.composer, "yes, but");
+    assert!(rx.try_recv().is_err());
+
+    // A non-empty composer blocks auto-focus even after a long pause.
+    state.pending_permissions.insert(sid, vec![perm("p-draft")]);
+    let t2 = std::time::Instant::now();
+    assert!(!state.auto_focus_new_prompt(t2 + quiet * 3));
+    assert_eq!(state.effective_focus(), Focus::Composer);
+
+    // Never typed at all (fresh start), composer empty: focuses.
+    state.composer_clear();
+    state.pending_permissions.insert(sid, vec![perm("p-fresh")]);
+    state.last_key_at = None;
+    assert!(state.auto_focus_new_prompt(std::time::Instant::now()));
+    assert_eq!(state.focus, Focus::Prompt);
+}
+
+#[tokio::test]
+async fn chained_prompts_auto_focus_one_after_another_but_composer_typing_blocks_it() {
+    let nil = Uuid::nil();
+    let perm = |rid: &str| {
+        prompt_perm(
+            nil,
+            rid,
+            "Bash",
+            serde_json::json!({"command": "ls"}),
+            Vec::new(),
+        )
+    };
+    let (mut state, sid) = live_prompt_state(vec![perm("chain-1")]);
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    assert!(state.auto_focus_new_prompt(std::time::Instant::now()));
+
+    // Answering with `y` on the focused bar does not count as typing: the next prompt,
+    // arriving right away, takes focus too and `y` answers it.
+    press_key(&mut state, &tx, KeyCode::Char('y')).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RespondPermission { ref request_id, .. }) if request_id == "chain-1"
+    ));
+    state.pending_permissions.insert(sid, vec![perm("chain-2")]);
+    assert!(state.auto_focus_new_prompt(std::time::Instant::now()));
+    press_key(&mut state, &tx, KeyCode::Char('y')).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RespondPermission { ref request_id, .. }) if request_id == "chain-2"
+    ));
+
+    // A key typed into the composer (even if deleted again) blocks the next one.
+    state.pending_permissions.remove(&sid);
+    press_key(&mut state, &tx, KeyCode::Char('h')).await;
+    press_key(&mut state, &tx, KeyCode::Backspace).await;
+    assert!(state.composer.is_empty());
+    state.pending_permissions.insert(sid, vec![perm("chain-3")]);
+    assert!(!state.auto_focus_new_prompt(std::time::Instant::now()));
+    assert_eq!(state.effective_focus(), Focus::Composer);
+
+    // So does a paste into the composer.
+    state.composer_clear();
+    state.pending_permissions.insert(sid, vec![perm("chain-4")]);
+    state.last_key_at = None;
+    handle_paste("x", &mut state);
+    state.composer_clear();
+    assert!(!state.auto_focus_new_prompt(std::time::Instant::now()));
+    assert!(rx.try_recv().is_err());
 }

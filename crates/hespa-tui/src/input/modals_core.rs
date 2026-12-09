@@ -38,6 +38,12 @@ pub(super) async fn handle_modal_key(
         return false;
     }
 
+    // The full-output pager owns Esc (cancel search first, then close).
+    if matches!(state.modal, Modal::OutputPager(_)) {
+        super::modals_pager::handle_pager_key(key, state);
+        return false;
+    }
+
     // Question modal and plan review card own Esc (dismiss keeps the prompt pending).
     if matches!(state.modal, Modal::Question(_) | Modal::PlanReview(_)) {
         super::modals_prompts::handle_prompt_modal_key(key, state, client_tx).await;

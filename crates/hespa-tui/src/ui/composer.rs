@@ -504,7 +504,7 @@ pub(super) fn draw_composer_status_strip(frame: &mut Frame<'_>, area: Rect, stat
 
 pub(super) fn draw_composer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let t = &state.theme;
-    let focused = state.focus == Focus::Composer;
+    let focused = state.effective_focus() == Focus::Composer;
     fill_surface(frame, area, t.bg);
 
     if area.width < 8 || area.height < 3 {
@@ -850,7 +850,13 @@ pub(super) fn draw_footer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             Span::styled(" focus", Style::default().fg(t.text_muted)),
         ]
     };
-    if let Some(banner) = &state.status_banner {
+    if state.exit_armed(std::time::Instant::now()) {
+        spans.push(Span::styled("   ·   ", Style::default().fg(t.border)));
+        spans.push(Span::styled(
+            "Press Ctrl+C again to exit",
+            Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
+        ));
+    } else if let Some(banner) = &state.status_banner {
         spans.push(Span::styled("   ·   ", Style::default().fg(t.border)));
         spans.push(Span::styled(
             banner.clone(),

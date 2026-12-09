@@ -8,6 +8,7 @@ mod demo;
 mod events;
 pub(crate) use events::steer_outcome_toast;
 pub mod modals;
+pub mod pager;
 pub mod prompts;
 pub mod tasks;
 #[cfg(test)]
@@ -66,10 +67,11 @@ pub use modals::{
     PermissionRejectDraft, PlaybookModalMode, PlaybookModalTab, RoomsModalMode, SidebarEntry,
     TopNavTab,
 };
+pub use pager::{OutputPager, PagerLine, PagerLineKind};
 pub use prompts::{
     PLAN_ACTIONS, PLAN_REJECT_DEFAULT_REASON, PlanAction, PlanDraft, PromptBarAction,
     PromptModalHit, QuestionDraft, always_allow_label, decision_banner, plan_behavior,
-    plan_summary, prompt_kind,
+    plan_summary, prompt_bar_actions, prompt_kind,
 };
 pub use tasks::{
     FinishedTask, RunningTask, SessionTasks, TASK_TYPE_AGENT, TASK_TYPE_BASH, TaskOutcome,
@@ -315,6 +317,22 @@ pub struct AppState {
     pub tick: u64,
     pub motion: MotionState,
     pub status_banner: Option<String>,
+    /// Set by a Ctrl+C that had nothing to clear or interrupt: a second Ctrl+C before this
+    /// instant exits (Claude Code convention). The footer shows the hint while it is armed.
+    pub exit_armed_until: Option<std::time::Instant>,
+    /// Highlighted button on the prompt bar while it has keyboard focus.
+    pub prompt_bar_selected: usize,
+    /// Request id of the prompt that received `Focus::Prompt`: focus never carries over
+    /// to a different (newly arrived) prompt.
+    pub focused_prompt_id: Option<String>,
+    /// Time of the last key or paste that went to the composer (auto-focus guard for new
+    /// prompts; keys answering a focused prompt do not count).
+    pub last_key_at: Option<std::time::Instant>,
+    /// Request id of the last prompt considered for auto-focus (each prompt only once).
+    pub auto_focus_checked_id: Option<String>,
+    /// Tool card last clicked or toggled: the target of `o` / Enter in the chat pane and of
+    /// `/output` (opens the full-output pager).
+    pub selected_tool_id: Option<String>,
     pub initial_bots_loaded: bool,
 
     /// Layout metrics updated during rendering for accurate mouse hit-testing and scroll clamping.
@@ -344,6 +362,10 @@ pub struct AppState {
     /// Clickable prompt bar actions (`[y] Allow once`, `[a] Always: …`, `[n] Reject`,
     /// `[o] Answer` / `[o] Review plan`).
     pub last_permission_action_hits: RefCell<Vec<(Rect, PromptBarAction)>>,
+    /// Visible body rows of the full-output pager in the last frame (PgUp / PgDn step).
+    pub last_pager_height: Cell<u16>,
+    /// Prompt bar area of the last frame (click focuses the bar).
+    pub last_prompt_bar_area: Cell<Rect>,
     /// Clickable rows / tabs / buttons inside the question modal and plan review card.
     pub last_prompt_modal_hits: RefCell<Vec<(Rect, PromptModalHit)>>,
     /// Maximum plan scroll offset in `Modal::PlanReview`.
@@ -502,6 +524,12 @@ impl AppState {
             tick: 0,
             motion: MotionState::default(),
             status_banner: None,
+            exit_armed_until: None,
+            prompt_bar_selected: 0,
+            focused_prompt_id: None,
+            last_key_at: None,
+            auto_focus_checked_id: None,
+            selected_tool_id: None,
             initial_bots_loaded: demo_mode,
             last_terminal_size: Cell::new((0, 0)),
             last_header_area: Cell::new(Rect::default()),
@@ -522,6 +550,8 @@ impl AppState {
             last_chat_jump_pill_rect: Cell::new(Rect::default()),
             last_chat_hit_rows: RefCell::new(Vec::new()),
             last_permission_action_hits: RefCell::new(Vec::new()),
+            last_prompt_bar_area: Cell::new(Rect::default()),
+            last_pager_height: Cell::new(0),
             last_prompt_modal_hits: RefCell::new(Vec::new()),
             last_plan_max_scroll: Cell::new(0),
             last_floating_modal_rect: Cell::new(Rect::default()),
@@ -579,6 +609,104 @@ impl AppState {
     pub fn active_pending_permission(&self) -> Option<&PendingPermission> {
         let sid = self.active_session_id()?;
         self.pending_permissions.get(&sid).and_then(|v| v.first())
+    }
+
+    /// `true` while the active session's turn is running (streaming, tools, or waiting
+    /// for a permission answer): Ctrl+C then interrupts instead of arming exit.
+    pub fn active_turn_running(&self) -> bool {
+        let Some(sid) = self.active_session_id() else {
+            return false;
+        };
+        self.active_session().is_some_and(|s| {
+            matches!(
+                s.status,
+                hespa_proto::SessionStatus::Running | hespa_proto::SessionStatus::WaitingPermission
+            )
+        }) || self.stream_buffer.get(&sid).is_some_and(|s| !s.is_empty())
+            || self
+                .thinking_buffer
+                .get(&sid)
+                .is_some_and(|s| !s.is_empty())
+    }
+
+    /// Window after a Ctrl+C in which a second Ctrl+C exits.
+    pub const EXIT_CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
+
+    /// Arms "press Ctrl+C again to exit" until `now + EXIT_CONFIRM_WINDOW`.
+    pub fn arm_exit(&mut self, now: std::time::Instant) {
+        self.exit_armed_until = Some(now + Self::EXIT_CONFIRM_WINDOW);
+    }
+
+    /// `true` while a second Ctrl+C would exit.
+    pub fn exit_armed(&self, now: std::time::Instant) -> bool {
+        self.exit_armed_until.is_some_and(|until| now < until)
+    }
+
+    /// Keyboard focus as rendered: `Focus::Prompt` falls back to the composer once the
+    /// prompt it was given to is gone (answered here or elsewhere, session switched, or
+    /// replaced by a newer prompt), so a fresh prompt never inherits focus.
+    pub fn effective_focus(&self) -> Focus {
+        if self.focus == Focus::Prompt
+            && self.active_pending_permission().map(|p| &p.request_id)
+                != self.focused_prompt_id.as_ref()
+        {
+            Focus::Composer
+        } else {
+            self.focus
+        }
+    }
+
+    /// Typing pause required before a newly arrived prompt grabs keyboard focus.
+    pub const PROMPT_AUTOFOCUS_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// Gives a newly arrived prompt keyboard focus, once per prompt, but only when it is
+    /// safe: no dialog is open, the composer (and attachment strip) is empty and nothing
+    /// was typed or pasted into the composer in the last [`Self::PROMPT_AUTOFOCUS_QUIET`]. Otherwise the bar stays
+    /// unfocused with its "Tab to focus" hint, so text being typed ("yes, but…") can
+    /// never answer it. Called by the event loop before every frame.
+    pub fn auto_focus_new_prompt(&mut self, now: std::time::Instant) -> bool {
+        let Some(id) = self
+            .active_pending_permission()
+            .map(|p| p.request_id.clone())
+        else {
+            return false;
+        };
+        if self.auto_focus_checked_id.as_deref() == Some(id.as_str()) {
+            return false;
+        }
+        self.auto_focus_checked_id = Some(id);
+        let quiet = self
+            .last_key_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Self::PROMPT_AUTOFOCUS_QUIET);
+        if quiet
+            && self.modal == Modal::None
+            && self.composer.is_empty()
+            && self.pending_attachments.is_empty()
+            && self.permission_reject.is_none()
+            && self.effective_focus() != Focus::Prompt
+        {
+            return self.focus_prompt();
+        }
+        false
+    }
+
+    /// Moves keyboard focus onto the active prompt bar (no-op without a pending prompt).
+    pub fn focus_prompt(&mut self) -> bool {
+        let Some(id) = self
+            .active_pending_permission()
+            .map(|p| p.request_id.clone())
+        else {
+            return false;
+        };
+        self.focused_prompt_id = Some(id);
+        self.prompt_bar_selected = 0;
+        self.focus = Focus::Prompt;
+        true
+    }
+
+    /// Normalizes a stale `Focus::Prompt` (see [`Self::effective_focus`]).
+    pub fn normalize_focus(&mut self) {
+        self.focus = self.effective_focus();
     }
 
     /// Starts (or replays) the 4-phase `HESPA` startup animation.

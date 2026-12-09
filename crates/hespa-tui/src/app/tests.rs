@@ -1529,3 +1529,78 @@ fn version_mismatch_detects_direction_auto_update_and_dismissal() {
             .is_some_and(|n| n.contains("Highlights"))
     );
 }
+
+#[test]
+fn pager_shows_the_full_diff_and_output_and_searches_with_wraparound() {
+    use crate::app::pager::tool_pager_lines;
+    use crate::app::{OutputPager, PagerLineKind};
+
+    let old: String = (0..40).map(|i| format!("line {i}\n")).collect();
+    let new: String = (0..40).map(|i| format!("LINE {i}\n")).collect();
+    let input = serde_json::json!({"file_path": "src/a.rs", "old_string": old, "new_string": new});
+    let output: String = (0..50).map(|i| format!("out {i}\n")).collect();
+    let lines = tool_pager_lines("Edit", &input, Some((&output, false)));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.kind == PagerLineKind::Removed)
+            .count(),
+        40
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.kind == PagerLineKind::Added)
+            .count(),
+        40
+    );
+    assert!(lines.iter().any(|l| l.text == "out 49"));
+
+    let mut pager = OutputPager::new("Edit", lines);
+    pager.scroll = 5;
+    pager.set_query("line 3");
+    // "line 3", "line 30".."line 39" (case-insensitive: also "LINE 3x").
+    assert_eq!(pager.matches.len(), 22);
+    assert!(pager.scroll >= 5);
+    let first = pager.current_match;
+    for _ in 0..22 {
+        assert!(pager.step_match(true));
+    }
+    assert_eq!(pager.current_match, first);
+    assert!(pager.step_match(false));
+    pager.set_query("");
+    assert!(pager.matches.is_empty());
+    assert!(!pager.step_match(true));
+    pager.scroll_by(10_000);
+    assert_eq!(pager.scroll, pager.max_scroll());
+
+    let text = pager.plain_text();
+    assert!(text.contains("- line 0\n"));
+    assert!(text.contains("+ LINE 0\n"));
+    assert!(text.ends_with("out 49\n"));
+}
+
+#[test]
+fn pager_falls_back_to_pretty_json_and_marks_errors() {
+    use crate::app::PagerLineKind;
+    use crate::app::pager::tool_pager_lines;
+    let lines = tool_pager_lines(
+        "Bash",
+        &serde_json::json!({"command": "false"}),
+        Some(("boom\nbang", true)),
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.text.contains("\"command\": \"false\""))
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.kind == PagerLineKind::Error)
+            .count(),
+        2
+    );
+    let pending = tool_pager_lines("Bash", &serde_json::json!({}), None);
+    assert!(pending.iter().any(|l| l.text == "(no result yet)"));
+}

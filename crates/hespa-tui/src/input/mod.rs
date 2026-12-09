@@ -3,6 +3,7 @@
 mod actions;
 mod modals_core;
 mod modals_evo;
+mod modals_pager;
 mod modals_playbooks;
 mod modals_prompts;
 mod modals_update;
@@ -14,7 +15,7 @@ mod tests;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use hespa_proto::{ClientFrame, PermissionBehavior};
-use modals_prompts::{bar_action_for_key, handle_prompt_modal_click, run_bar_action};
+use modals_prompts::{handle_prompt_bar_key, handle_prompt_modal_click, run_bar_action};
 use tokio::sync::mpsc;
 
 use actions::{
@@ -56,6 +57,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
                 draft.reason.push_str(&single_line);
             } else {
                 state.focus = Focus::Composer;
+                state.last_key_at = Some(std::time::Instant::now());
                 if let Some(paths) = parse_pasted_file_paths(text) {
                     let atts = paths.iter().map(|p| attachment_from_disk_path(p)).collect();
                     let msg = state.queue_attachments(atts);
@@ -358,6 +360,11 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
             _ => protected_paths.push_str(&single_line),
         },
         Modal::Question(draft) if draft.editing => draft.push_str(&single_line),
+        Modal::OutputPager(pager) => {
+            if let Some(query) = &mut pager.search_input {
+                query.push_str(&single_line);
+            }
+        }
         Modal::PlanReview(draft) => {
             if let Some(feedback) = &mut draft.feedback {
                 feedback.push_str(&single_line);
@@ -592,6 +599,11 @@ pub async fn handle_mouse(
                     run_bar_action(action, state, client_tx).await;
                     return;
                 }
+                // A click elsewhere on the bar gives it keyboard focus.
+                if rect_contains(state.last_prompt_bar_area.get(), mouse.column, mouse.row) {
+                    state.focus_prompt();
+                    return;
+                }
             }
 
             // 2b. Clickable `[×]` remove buttons on queued attachment chips.
@@ -670,12 +682,24 @@ pub async fn handle_mouse(
                 if let Some(hit) = target {
                     match hit {
                         ChatRowTarget::ToolCard(tool_use_id) => {
+                            state.selected_tool_id = Some(tool_use_id.clone());
                             let expanded = state.toggle_tool_card(&tool_use_id);
                             state.status_banner = Some(if expanded {
                                 "Tool card expanded".to_owned()
                             } else {
                                 "Tool card collapsed".to_owned()
                             });
+                        }
+                        ChatRowTarget::ToolOutput(tool_use_id) => {
+                            if state.open_tool_output(Some(&tool_use_id)) {
+                                state.trigger_modal_scrim();
+                            }
+                        }
+                        ChatRowTarget::ThoughtOutput(seq) => {
+                            if let Some(pager) = state.thought_pager(seq) {
+                                state.modal = Modal::OutputPager(Box::new(pager));
+                                state.trigger_modal_scrim();
+                            }
                         }
                         ChatRowTarget::ThoughtBlock(seq) => {
                             let expanded = state.toggle_thought_block(seq);
@@ -730,6 +754,10 @@ fn handle_mouse_wheel(col: u16, row: u16, scroll_up: bool, state: &mut AppState)
     }
     if matches!(state.modal, Modal::PlanReview(_)) {
         modals_prompts::scroll_plan_wheel(state, scroll_up);
+        return;
+    }
+    if let Modal::OutputPager(pager) = &mut state.modal {
+        pager.scroll_by(if scroll_up { -3 } else { 3 });
         return;
     }
 
@@ -1299,9 +1327,24 @@ pub async fn handle_key(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) -> bool {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('q' | 'c'))
-    {
-        return true;
+    state.normalize_focus();
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        match key.code {
+            KeyCode::Char('q') => return true,
+            KeyCode::Char('c') => {
+                return handle_ctrl_c(state, client_tx, std::time::Instant::now()).await;
+            }
+            // Ctrl+D on an empty composer exits (shell convention); with text it deletes
+            // the character under the cursor.
+            KeyCode::Char('d')
+                if state.modal == Modal::None
+                    && state.permission_reject.is_none()
+                    && state.composer.is_empty() =>
+            {
+                return true;
+            }
+            _ => {}
+        }
     }
 
     // Any keypress during the startup intro skips smoothly straight into the workspace.
@@ -1396,6 +1439,7 @@ pub async fn handle_key(
                 return false;
             }
             KeyCode::Char('v') if state.permission_reject.is_none() => {
+                state.last_key_at = Some(std::time::Instant::now());
                 paste_from_clipboard(state);
                 return false;
             }
@@ -1467,16 +1511,11 @@ pub async fn handle_key(
         return false;
     }
 
-    // Direct single-key prompt responses when chat/composer is focused and the composer is
-    // empty (never steal sidebar keys like `a` for archive!): `y` / `a` / `n` for
-    // permissions, `o` / Enter to answer a question or review a plan, `n` to decline or
-    // keep planning, `a` / `y` to approve a plan.
-    if key.modifiers.is_empty()
-        && state.focus != Focus::Sidebar
-        && state.composer.is_empty()
-        && let Some(action) = bar_action_for_key(state, key.code)
-    {
-        run_bar_action(action, state, client_tx).await;
+    // Single-key prompt responses (`y` / `a` / `n` / `o`, ←/→ + Enter) act only while the
+    // prompt bar itself has keyboard focus (Tab or ↓ from the chat reaches it). Typing in
+    // the composer ("yes, but…") can never answer a prompt by accident.
+    if state.focus == Focus::Prompt && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+        handle_prompt_bar_key(key, state, client_tx).await;
         return false;
     }
 
@@ -1500,10 +1539,14 @@ pub async fn handle_key(
     let sidebar_shown = state.sidebar_visible && state.last_sidebar_area.get().width > 0;
     match key.code {
         KeyCode::Tab => {
+            // Composer → prompt bar (when a prompt is pending) → sidebar / chat.
+            if state.focus == Focus::Composer && state.focus_prompt() {
+                return false;
+            }
             state.focus = match state.focus {
                 Focus::Sidebar => Focus::Chat,
                 Focus::Chat => Focus::Composer,
-                Focus::Composer => {
+                Focus::Composer | Focus::Prompt => {
                     if sidebar_shown {
                         sync_sidebar_cursor_to_active(state);
                         Focus::Sidebar
@@ -1528,6 +1571,7 @@ pub async fn handle_key(
                         }
                     }
                     Focus::Composer => Focus::Chat,
+                    Focus::Prompt => Focus::Composer,
                 };
             }
         }
@@ -1541,32 +1585,84 @@ pub async fn handle_key(
             {
                 state.pending_attachments.clear();
                 state.status_banner = Some("Attachments cleared".to_owned());
-            } else if let Some((host_name, _, sid)) = state.active_remote.clone() {
-                if let Some(tx) = client_tx {
-                    let _ = tx
-                        .send(ClientFrame::RemoteInterrupt {
-                            host_name,
-                            session_id: sid,
-                        })
-                        .await;
-                }
-                state.status_banner = Some("Remote interrupt requested".to_owned());
-            } else if let Some(sid) = state.selected_session_id
-                && let Some(tx) = client_tx
-            {
-                let _ = tx.send(ClientFrame::Interrupt { session_id: sid }).await;
-                state.status_banner = Some("Interrupt requested".to_owned());
+            } else {
+                request_interrupt(state, client_tx).await;
             }
         }
         _ => match state.focus {
             Focus::Sidebar => handle_sidebar_key(key, state, client_tx).await,
             Focus::Chat => handle_chat_key(key, state),
-            Focus::Composer => {
+            Focus::Composer | Focus::Prompt => {
                 handle_composer_key(key, state, client_tx).await;
             }
         },
     }
 
+    false
+}
+
+/// Sends an interrupt for the active (local or remote) session's running turn and
+/// returns the status line describing it (`None` when there is no session to interrupt).
+async fn request_interrupt(
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) -> Option<&'static str> {
+    let label = if let Some((host_name, _, sid)) = state.active_remote.clone() {
+        if let Some(tx) = client_tx {
+            let _ = tx
+                .send(ClientFrame::RemoteInterrupt {
+                    host_name,
+                    session_id: sid,
+                })
+                .await;
+        }
+        "Remote interrupt requested"
+    } else if let Some(sid) = state.selected_session_id
+        && let Some(tx) = client_tx
+    {
+        let _ = tx.send(ClientFrame::Interrupt { session_id: sid }).await;
+        "Interrupt requested"
+    } else if state.demo_mode && state.selected_session_id.is_some() {
+        "Interrupt requested"
+    } else {
+        return None;
+    };
+    state.status_banner = Some(label.to_owned());
+    Some(label)
+}
+
+/// Ctrl+C, Claude Code style. In order: a second Ctrl+C inside the confirm window exits;
+/// otherwise cancel an inline reject reason, clear a non-empty composer (the text stays
+/// in ↑ history), or interrupt the running turn; with nothing to do, arm the exit and show
+/// "Press Ctrl+C again to exit". Returns `true` to quit.
+pub(crate) async fn handle_ctrl_c(
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+    now: std::time::Instant,
+) -> bool {
+    if state.exit_armed(now) {
+        return true;
+    }
+    if state.modal == Modal::None {
+        if state.permission_reject.take().is_some() {
+            state.status_banner = Some("Reject cancelled".to_owned());
+            return false;
+        }
+        if !state.composer.is_empty() {
+            let draft = state.composer.trim().to_owned();
+            if !draft.is_empty() {
+                state.composer_push_history(&draft);
+            }
+            state.composer_clear();
+            state.status_banner = Some("Composer cleared · ↑ restores it".to_owned());
+            return false;
+        }
+        if state.active_turn_running() && request_interrupt(state, client_tx).await.is_some() {
+            state.arm_exit(now);
+            return false;
+        }
+    }
+    state.arm_exit(now);
     false
 }
 
@@ -1823,6 +1919,9 @@ fn handle_chat_key(key: KeyEvent, state: &mut AppState) {
         KeyCode::Up | KeyCode::Char('k') => {
             state.scroll_up(3);
         }
+        // ↓ past the bottom of the transcript moves focus onto a pending prompt bar,
+        // which sits right below the chat.
+        KeyCode::Down if state.scroll_offset == 0 && state.focus_prompt() => {}
         KeyCode::Down | KeyCode::Char('j') => {
             state.scroll_down(3);
         }
@@ -1835,6 +1934,13 @@ fn handle_chat_key(key: KeyEvent, state: &mut AppState) {
         KeyCode::End | KeyCode::Char('G') => {
             state.scroll_offset = 0;
         }
+        // `[` / `]` select the previous / next tool card, `o` / Enter open the selected
+        // (or latest) one in the full-output pager.
+        KeyCode::Char('[') => state.step_selected_tool(false),
+        KeyCode::Char(']') => state.step_selected_tool(true),
+        KeyCode::Char('o') | KeyCode::Enter if state.open_tool_output(None) => {
+            state.trigger_modal_scrim();
+        }
         _ => {}
     }
 }
@@ -1844,6 +1950,9 @@ async fn handle_composer_key(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
+    // Only composer typing delays prompt auto-focus; keys that answer a focused prompt
+    // do not, so chained prompts take focus one after another.
+    state.last_key_at = Some(std::time::Instant::now());
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
             KeyCode::Char('j') => {
@@ -1862,6 +1971,12 @@ async fn handle_composer_key(
                 state.composer_home();
                 return;
             }
+            KeyCode::Char('d') => {
+                state.composer_delete();
+                return;
+            }
+            // Unbound Ctrl+letter chords never insert their letter into the draft.
+            KeyCode::Char(_) if !key.modifiers.contains(KeyModifiers::ALT) => return,
             _ => {}
         }
     }

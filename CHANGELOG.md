@@ -5,8 +5,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- CLI: every argument that names a session (`session fork/rename/pin/archive/delete/interrupt`, `send --session`, `answer`, `export`, `btw`, `handoff`, `goal`, `loop` and the new commands below) accepts a full UUID, a unique id prefix (hex, at least 4 characters, hyphens optional), an exact title, `bot/title`, or a bot name / bot UUID for that bot's Main session. Ambiguous references fail with a short candidate list.
+- CLI commands mirroring the TUI slash commands: `hespa diff <session> [--stat]`, `hespa merge <session> [--rebase] [--yes]`, `hespa discard <session> [--yes]` (both ask on a terminal and refuse without `--yes` otherwise), `hespa pr <session> [--title] [--body]`, `hespa rewind <session> [--to <#|id-prefix>] [--yes]` (lists checkpoints without `--to`), `hespa follow <session> [--history N]` (live tail until Ctrl+C; `--json` prints one event per line) and `hespa copy <session> [--print]` (pbcopy, wl-copy, xclip or xsel from `PATH`, printing the reply when none is found).
+- Web PWA slash commands `/diff`, `/merge [rebase]`, `/discard`, `/epic [spec]`, `/room [name]`, `/hosts`, `/help` and `/copy`, matching the TUI.
+- TUI full-output pager: truncated tool cards, `Edit` diffs, results and thoughts end in a clickable `… +N more lines` row instead of being cut off silently. The pager shows the complete input, diff and result, soft-wrapped, with `j`/`k`, `Space`/`b`, `g`/`G`, `/` search with `n`/`N`, `c` to copy and `Esc` to close. In the chat pane `[` / `]` select a tool card and `o` / `Enter` open it; `/output` and the command menu ("Full Tool Output") open the selected or latest tool.
+- TUI `Ctrl+C` works like Claude Code: it clears a non-empty composer (`↑` restores the text), interrupts a running turn when the composer is empty, and otherwise shows "Press Ctrl+C again to exit"; a second `Ctrl+C` within 1.5 s exits. `Ctrl+D` exits on an empty composer.
+
 ### Fixed
 - ACP engine: when an agent crashes, the error now reliably includes the last stderr lines (the reason) instead of sometimes only "exited"; the exit report waits briefly for stderr to reach EOF.
+- TUI: prompt shortcuts (`y` / `a` / `n` / `o` / `Enter`) no longer answer a permission, question or plan prompt while you type in the composer (typing "yes, but…" used to approve). They act only while the prompt bar has keyboard focus (`Tab` from the composer, `↓` from the bottom of the chat, or a click), which is shown with a highlighted border and button; `←` / `→` + `Enter` run the highlighted button and `Esc` returns to the composer. A newly arrived prompt takes focus by itself only when the composer is empty and nothing was typed or pasted into the composer in the last 2 s (answering a prompt does not count, so chained prompts take focus one after another); otherwise it waits with a "Tab to focus" hint. Focus never carries over from one prompt to the next. Mouse clicks on the buttons work as before.
+- TUI: `Ctrl` + an unbound letter no longer inserts that letter into the composer.
 
 ## [0.4.3] - 2026-12-09
 

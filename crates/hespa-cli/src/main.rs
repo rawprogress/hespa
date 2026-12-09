@@ -9,12 +9,16 @@ mod backup;
 mod client;
 mod commands;
 mod commands_evo;
+mod commands_session;
 mod commands_v04;
 mod config;
 mod daemon_ctl;
 mod ops;
 mod prompts_cli;
+mod resolve;
 mod service;
+#[cfg(test)]
+mod session_cmd_tests;
 mod update_cmd;
 
 use std::io::IsTerminal;
@@ -24,7 +28,6 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
-use uuid::Uuid;
 
 use crate::commands::{
     BotAction, HostAction, InboxAction, JobAction, KnowledgeAction, LibraryAction, MemoryAction,
@@ -35,6 +38,7 @@ use crate::commands_v04::{
     CliExportFormat, CliHandoffTarget, GoalActionCmd, HookActionCmd, KanbanAction, LoopActionCmd,
     PlaybookAction,
 };
+use crate::resolve::SESSION_REF_HELP;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -150,9 +154,10 @@ enum Commands {
         #[arg(long = "image", short = 'i', visible_alias = "attach")]
         images: Vec<PathBuf>,
 
-        /// Target a specific session UUID instead of the bot's Main session.
+        /// Target a session of this bot instead of its Main session: session UUID,
+        /// unique id prefix or title.
         #[arg(long)]
-        session: Option<Uuid>,
+        session: Option<String>,
 
         /// Automatically approve interactive tool permission requests during this turn.
         #[arg(long)]
@@ -171,8 +176,8 @@ enum Commands {
     /// as `N=answer`. Permissions and plans: pass `--decision`. Without either, asks
     /// interactively on a terminal.
     Answer {
-        /// Session UUID with the pending prompt.
-        session: Uuid,
+        /// Session with the pending prompt: session UUID, unique id prefix, title or bot name.
+        session: String,
 
         /// Answers to the pending question(s).
         answers: Vec<String>,
@@ -188,6 +193,97 @@ enum Commands {
         /// Reason for `deny`, or feedback for `keep-planning`.
         #[arg(long)]
         reason: Option<String>,
+    },
+
+    /// Show the file-by-file Git worktree diff of a thread against its base branch.
+    Diff {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Only print the per-file summary (status, path, +/-), no patches.
+        #[arg(long)]
+        stat: bool,
+    },
+
+    /// Merge a worktree thread into its base branch (asks for confirmation).
+    Merge {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Rebase the worktree branch onto the base branch before merging.
+        #[arg(long)]
+        rebase: bool,
+
+        /// Do not ask for confirmation (required when stdin is not a terminal).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+
+    /// Discard a worktree thread's worktree and branch without merging (asks for confirmation).
+    Discard {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Do not ask for confirmation (required when stdin is not a terminal).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+
+    /// Open a GitHub pull request for a worktree thread and print its URL (needs `gh`
+    /// on the daemon host).
+    Pr {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Pull request title (defaults to the thread title).
+        #[arg(long)]
+        title: Option<String>,
+
+        /// Pull request body.
+        #[arg(long)]
+        body: Option<String>,
+    },
+
+    /// List a session's turn checkpoints or rewind its files to one (asks for confirmation).
+    ///
+    /// Without `--to` the checkpoints are listed, newest first, numbered from 1.
+    Rewind {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// List checkpoints (the default without `--to`).
+        #[arg(long, conflicts_with = "to")]
+        list: bool,
+
+        /// Checkpoint to restore: 1-based index from `--list` (1 = newest), checkpoint
+        /// UUID or unique id prefix.
+        #[arg(long)]
+        to: Option<String>,
+
+        /// Do not ask for confirmation (required when stdin is not a terminal).
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+
+    /// Tail a session live (replies, tool calls, prompts, turn summaries) until Ctrl+C.
+    Follow {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Number of recent history events to print first (0 = live events only).
+        #[arg(long, default_value_t = commands_session::DEFAULT_FOLLOW_HISTORY)]
+        history: u32,
+    },
+
+    /// Copy a session's last assistant reply to the clipboard (pbcopy, wl-copy, xclip or
+    /// xsel; prints it when none is available).
+    Copy {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Print the reply to stdout instead of copying it.
+        #[arg(long)]
+        print: bool,
     },
 
     /// Full-text search across persisted session history (SQLite FTS5).
@@ -292,7 +388,8 @@ enum Commands {
 
     /// Export a session transcript (`md`, `json`, or `html`) with automatic secret redaction.
     Export {
-        session_id: Uuid,
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
 
         #[arg(long, value_enum, default_value_t = CliExportFormat::Md)]
         format: CliExportFormat,
@@ -307,11 +404,16 @@ enum Commands {
     },
 
     /// Ask an ephemeral read-only side question against a session without interrupting it.
-    Btw { session_id: Uuid, question: String },
+    Btw {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+        question: String,
+    },
 
     /// Hand off a session summary directly to Telegram or Discord.
     Handoff {
-        session_id: Uuid,
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
 
         #[arg(value_enum)]
         target: CliHandoffTarget,
@@ -647,7 +749,7 @@ async fn main() -> Result<()> {
                 &bot,
                 &message,
                 &images,
-                session,
+                session.as_deref(),
                 auto_approve,
                 mode,
             )
@@ -659,7 +761,46 @@ async fn main() -> Result<()> {
             request,
             decision,
             reason,
-        }) => prompts_cli::run_answer(&ws_url, session, request, &answers, decision, reason).await,
+        }) => prompts_cli::run_answer(&ws_url, &session, request, &answers, decision, reason).await,
+        Some(Commands::Diff { session, stat }) => {
+            commands_session::run_diff(&ws_url, &session, stat, json_output).await
+        }
+        Some(Commands::Merge {
+            session,
+            rebase,
+            yes,
+        }) => {
+            let action = if rebase {
+                hespa_proto::WorktreeActionKind::RebaseMerge
+            } else {
+                hespa_proto::WorktreeActionKind::Merge
+            };
+            commands_session::run_worktree_change(&ws_url, &session, action, yes, json_output).await
+        }
+        Some(Commands::Discard { session, yes }) => {
+            commands_session::run_worktree_change(
+                &ws_url,
+                &session,
+                hespa_proto::WorktreeActionKind::Discard,
+                yes,
+                json_output,
+            )
+            .await
+        }
+        Some(Commands::Pr {
+            session,
+            title,
+            body,
+        }) => commands_session::run_pr(&ws_url, &session, title, body, json_output).await,
+        Some(Commands::Rewind {
+            session, to, yes, ..
+        }) => commands_session::run_rewind(&ws_url, &session, to, yes, json_output).await,
+        Some(Commands::Follow { session, history }) => {
+            commands_session::run_follow(&ws_url, &session, history, json_output).await
+        }
+        Some(Commands::Copy { session, print }) => {
+            commands_session::run_copy(&ws_url, &session, print, json_output).await
+        }
         Some(Commands::Search { query, limit }) => {
             commands::run_search(&ws_url, &query, limit, json_output).await
         }
@@ -697,20 +838,19 @@ async fn main() -> Result<()> {
         Some(Commands::Goal { action }) => commands_v04::run_goal_command(&ws_url, action).await,
         Some(Commands::Loop { action }) => commands_v04::run_loop_command(&ws_url, action).await,
         Some(Commands::Export {
-            session_id,
+            session,
             format,
             out,
             no_redact,
-        }) => commands_v04::run_export_command(&ws_url, session_id, format, out, no_redact).await,
-        Some(Commands::Btw {
-            session_id,
-            question,
-        }) => commands_v04::run_btw_command(&ws_url, session_id, question).await,
+        }) => commands_v04::run_export_command(&ws_url, &session, format, out, no_redact).await,
+        Some(Commands::Btw { session, question }) => {
+            commands_v04::run_btw_command(&ws_url, &session, question).await
+        }
         Some(Commands::Handoff {
-            session_id,
+            session,
             target,
             chat_id,
-        }) => commands_v04::run_handoff_command(&ws_url, session_id, target, chat_id).await,
+        }) => commands_v04::run_handoff_command(&ws_url, &session, target, chat_id).await,
         Some(Commands::Audit { kind, limit }) => {
             commands::run_audit_command(&ws_url, kind, limit, json_output).await
         }
@@ -811,6 +951,8 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use uuid::Uuid;
+
     use super::*;
 
     #[test]
@@ -1216,7 +1358,7 @@ mod tests {
             Some(Commands::Goal {
                 action:
                     GoalActionCmd::Set {
-                        session_id,
+                        session,
                         gates,
                         max_turns,
                         verify,
@@ -1224,7 +1366,7 @@ mod tests {
                     },
                 ..
             }) => {
-                assert_eq!(session_id, sid);
+                assert_eq!(session, sid.to_string());
                 assert_eq!(gates.len(), 2);
                 assert_eq!(max_turns, 12);
                 assert_eq!(verify.as_deref(), Some("cargo test --workspace"));
@@ -1316,18 +1458,18 @@ mod tests {
         assert!(matches!(
             exp.command,
             Some(Commands::Export {
-                session_id,
+                ref session,
                 format: CliExportFormat::Html,
                 out: Some(_),
                 no_redact: true,
                 ..
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let btw = Cli::try_parse_from(["hespa", "btw", &sid_str, "Which file defines Store?"])?;
         assert!(matches!(
             btw.command,
-            Some(Commands::Btw { session_id, .. }) if session_id == sid
+            Some(Commands::Btw { ref session, .. }) if *session == sid_str
         ));
 
         let handoff = Cli::try_parse_from([
@@ -1341,11 +1483,11 @@ mod tests {
         assert!(matches!(
             handoff.command,
             Some(Commands::Handoff {
-                session_id,
+                ref session,
                 target: CliHandoffTarget::Telegram,
                 chat_id: Some(_),
                 ..
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let send = Cli::try_parse_from([
@@ -1580,16 +1722,16 @@ mod tests {
         assert!(matches!(
             sfork.command,
             Some(Commands::Session {
-                action: SessionAction::Fork { session_id, .. }
-            }) if session_id == sid
+                action: SessionAction::Fork { ref session, .. }
+            }) if *session == sid_str
         ));
 
         let sint = Cli::try_parse_from(["hespa", "session", "interrupt", &sid_str])?;
         assert!(matches!(
             sint.command,
             Some(Commands::Session {
-                action: SessionAction::Interrupt { session_id }
-            }) if session_id == sid
+                action: SessionAction::Interrupt { ref session }
+            }) if *session == sid_str
         ));
 
         // Bot update & bot create --base-url.
@@ -1699,7 +1841,7 @@ mod tests {
                 session: Some(s),
                 auto_approve: true,
                 ..
-            }) if s == sid
+            }) if s == sid_str
         ));
         Ok(())
     }
@@ -2462,10 +2604,10 @@ mod tests {
             ren.command,
             Some(Commands::Session {
                 action: SessionAction::Rename {
-                    session_id,
+                    ref session,
                     ref title,
                 }
-            }) if session_id == sid && title == "Release prep"
+            }) if *session == sid_str && title == "Release prep"
         ));
 
         let pin = Cli::try_parse_from(["hespa", "session", "pin", &sid_str])?;
@@ -2473,10 +2615,10 @@ mod tests {
             pin.command,
             Some(Commands::Session {
                 action: SessionAction::Pin {
-                    session_id,
+                    ref session,
                     unpin: false,
                 }
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let unpin = Cli::try_parse_from(["hespa", "session", "pin", &sid_str, "--unpin"])?;
@@ -2484,10 +2626,10 @@ mod tests {
             unpin.command,
             Some(Commands::Session {
                 action: SessionAction::Pin {
-                    session_id,
+                    ref session,
                     unpin: true,
                 }
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let arch = Cli::try_parse_from(["hespa", "session", "archive", &sid_str])?;
@@ -2495,10 +2637,10 @@ mod tests {
             arch.command,
             Some(Commands::Session {
                 action: SessionAction::Archive {
-                    session_id,
+                    ref session,
                     unarchive: false,
                 }
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let unarch = Cli::try_parse_from(["hespa", "session", "archive", &sid_str, "--unarchive"])?;
@@ -2506,20 +2648,162 @@ mod tests {
             unarch.command,
             Some(Commands::Session {
                 action: SessionAction::Archive {
-                    session_id,
+                    ref session,
                     unarchive: true,
                 }
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let del = Cli::try_parse_from(["hespa", "session", "delete", &sid_str])?;
         assert!(matches!(
             del.command,
             Some(Commands::Session {
-                action: SessionAction::Delete { session_id }
-            }) if session_id == sid
+                action: SessionAction::Delete { ref session }
+            }) if *session == sid_str
         ));
 
+        Ok(())
+    }
+
+    #[test]
+    fn session_arguments_accept_references_not_only_uuids() -> Result<()> {
+        let fork = Cli::try_parse_from(["hespa", "session", "fork", "coder/Refactor", "B"])?;
+        assert!(matches!(
+            fork.command,
+            Some(Commands::Session {
+                action: SessionAction::Fork { ref session, .. }
+            }) if session == "coder/Refactor"
+        ));
+        let answer = Cli::try_parse_from(["hespa", "answer", "1a2b", "2"])?;
+        assert!(matches!(
+            answer.command,
+            Some(Commands::Answer { ref session, .. }) if session == "1a2b"
+        ));
+        let send = Cli::try_parse_from([
+            "hespa",
+            "send",
+            "coder",
+            "more",
+            "--session",
+            "Release prep",
+            "--steer",
+        ])?;
+        assert!(matches!(
+            send.command,
+            Some(Commands::Send {
+                session: Some(ref s),
+                steer: true,
+                ..
+            }) if s == "Release prep"
+        ));
+        let goal = Cli::try_parse_from(["hespa", "goal", "status", "coder"])?;
+        assert!(matches!(
+            goal.command,
+            Some(Commands::Goal {
+                action: GoalActionCmd::Status { ref session }
+            }) if session == "coder"
+        ));
+        let help = Cli::try_parse_from(["hespa", "export", "--help"])
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(help.contains(SESSION_REF_HELP), "{help}");
+        Ok(())
+    }
+
+    #[test]
+    fn parses_worktree_session_commands() -> Result<()> {
+        let diff = Cli::try_parse_from(["hespa", "--json", "diff", "coder/Refactor", "--stat"])?;
+        assert!(diff.json);
+        assert!(matches!(
+            diff.command,
+            Some(Commands::Diff { ref session, stat: true }) if session == "coder/Refactor"
+        ));
+
+        let merge = Cli::try_parse_from(["hespa", "merge", "1a2b", "--rebase", "--yes"])?;
+        assert!(matches!(
+            merge.command,
+            Some(Commands::Merge { ref session, rebase: true, yes: true }) if session == "1a2b"
+        ));
+        let merge = Cli::try_parse_from(["hespa", "merge", "Refactor"])?;
+        assert!(matches!(
+            merge.command,
+            Some(Commands::Merge {
+                rebase: false,
+                yes: false,
+                ..
+            })
+        ));
+
+        let discard = Cli::try_parse_from(["hespa", "discard", "Refactor", "-y"])?;
+        assert!(matches!(
+            discard.command,
+            Some(Commands::Discard { yes: true, .. })
+        ));
+
+        let pr = Cli::try_parse_from([
+            "hespa", "pr", "Refactor", "--title", "Fix auth", "--body", "Details",
+        ])?;
+        assert!(matches!(
+            pr.command,
+            Some(Commands::Pr {
+                title: Some(ref t),
+                body: Some(ref b),
+                ..
+            }) if t == "Fix auth" && b == "Details"
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["hespa", "pr", "Refactor"])?.command,
+            Some(Commands::Pr {
+                title: None,
+                body: None,
+                ..
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_rewind_follow_and_copy() -> Result<()> {
+        let list = Cli::try_parse_from(["hespa", "rewind", "coder", "--list"])?;
+        assert!(matches!(
+            list.command,
+            Some(Commands::Rewind {
+                list: true,
+                to: None,
+                yes: false,
+                ..
+            })
+        ));
+        let to = Cli::try_parse_from(["hespa", "rewind", "coder", "--to", "2", "--yes"])?;
+        assert!(matches!(
+            to.command,
+            Some(Commands::Rewind {
+                to: Some(ref t),
+                yes: true,
+                ..
+            }) if t == "2"
+        ));
+        assert!(Cli::try_parse_from(["hespa", "rewind", "coder", "--list", "--to", "1"]).is_err());
+
+        let follow = Cli::try_parse_from(["hespa", "follow", "coder"])?;
+        assert!(matches!(
+            follow.command,
+            Some(Commands::Follow { history, .. })
+                if history == commands_session::DEFAULT_FOLLOW_HISTORY
+        ));
+        let follow = Cli::try_parse_from(["hespa", "follow", "coder", "--history", "0"])?;
+        assert!(matches!(
+            follow.command,
+            Some(Commands::Follow { history: 0, .. })
+        ));
+
+        let copy = Cli::try_parse_from(["hespa", "copy", "coder", "--print"])?;
+        assert!(matches!(
+            copy.command,
+            Some(Commands::Copy { ref session, print: true }) if session == "coder"
+        ));
+        assert!(Cli::try_parse_from(["hespa", "copy"]).is_err());
         Ok(())
     }
 }

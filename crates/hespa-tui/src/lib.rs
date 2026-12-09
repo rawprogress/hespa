@@ -179,6 +179,9 @@ async fn event_loop(
             }
         }
 
+        // A newly arrived prompt takes keyboard focus when the user is not typing.
+        state.auto_focus_new_prompt(Instant::now());
+
         // Flicker-free atomic frame paint via DECSET 2026 Synchronized Output.
         let _ = queue!(terminal.backend_mut(), BeginSynchronizedUpdate);
         terminal.draw(|f| ui::draw(f, state))?;

@@ -8,6 +8,7 @@ import React, {
   useState,
 } from "react";
 import {
+  copyToClipboard,
   formatModelOption,
   getAuthToken,
   modelsForEngine,
@@ -118,6 +119,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/handoff", hint: "telegram | discord", desc: "Push summary to messaging bridge" },
   { name: "/save", hint: "[md | json | html]", desc: "Export transcript with secret redaction" },
   { name: "/kanban", hint: "", desc: "Open multi-agent Kanban board" },
+  { name: "/epic", hint: "[spec]", desc: "Plan an epic into Kanban tasks with the active bot" },
   { name: "/playbooks", hint: "", desc: "Open multi-media AI Playbooks" },
   { name: "/hooks", hint: "", desc: "Open event hooks & outbound webhooks" },
   { name: "/memory", hint: "", desc: "Open bi-temporal ACT-R memory" },
@@ -137,7 +139,14 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/pairing", hint: "", desc: "Review Telegram/Discord/Slack DM pairing requests" },
   { name: "/sandbox", hint: "[off | docker | podman]", desc: "Configure active bot container sandbox" },
   { name: "/worktree", hint: "[title]", desc: "Create isolated Git worktree thread" },
+  { name: "/diff", hint: "", desc: "Review the active worktree thread's diff" },
+  { name: "/merge", hint: "[rebase]", desc: "Merge the active worktree thread into its base branch" },
+  { name: "/discard", hint: "", desc: "Discard the active worktree thread's changes and branch" },
   { name: "/rewind", hint: "", desc: "Inspect & restore turn checkpoints" },
+  { name: "/copy", hint: "", desc: "Copy the last assistant reply" },
+  { name: "/room", hint: "[name]", desc: "Open a War-Room (or list them)" },
+  { name: "/hosts", hint: "", desc: "Show remote Hespa hosts" },
+  { name: "/help", hint: "", desc: "Open the command palette" },
   { name: "/fork", hint: "[title]", desc: "Fork active session" },
   { name: "/pin", hint: "", desc: "Pin or unpin active thread in sidebar" },
   { name: "/archive", hint: "", desc: "Archive or restore active thread" },
@@ -1929,6 +1938,104 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           return true;
         }
+        if (cmd === "/diff" || cmd === "/merge" || cmd === "/discard") {
+          const cur = sid && bid ? (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid) : undefined;
+          if (!sid || !cur?.worktree_path) {
+            showToast("The active thread has no Git worktree", false);
+            return true;
+          }
+          const label = cur.title || "this worktree";
+          if (cmd === "/diff") {
+            openDiffReview(sid);
+          } else if (cmd === "/merge") {
+            const rebase = arg.toLowerCase() === "rebase";
+            confirmAction({
+              title: rebase ? "Rebase & Merge Worktree" : "Merge Worktree",
+              description: `${rebase ? "Rebase and merge" : "Merge"} the worktree branch of "${label}" into its base branch and remove the worktree?`,
+              confirmLabel: rebase ? "Rebase & Merge" : "Merge",
+              onConfirm: () => {
+                sendFrame({
+                  type: "worktree_action",
+                  session_id: sid,
+                  action: rebase ? "rebase_merge" : "merge",
+                });
+              },
+            });
+          } else {
+            confirmAction({
+              title: "Discard Worktree",
+              description: `Permanently discard all uncommitted changes and delete the Git worktree for "${label}"?`,
+              confirmLabel: "Discard Worktree",
+              destructive: true,
+              onConfirm: () => {
+                sendFrame({ type: "worktree_action", session_id: sid, action: "discard" });
+              },
+            });
+          }
+          return true;
+        }
+        if (cmd === "/epic") {
+          if (!arg || !bid) {
+            setActiveView("kanban");
+            if (!arg) showToast("Usage: /epic <spec> (or use Plan Epic on the board)", false);
+            return true;
+          }
+          sendFrame({
+            type: "plan_epic",
+            bot_id: bid,
+            coder_bot_id: bid,
+            reviewer_bot_id: null,
+            board: kanbanBoardRef.current || null,
+            spec: arg,
+          });
+          return true;
+        }
+        if (cmd === "/room" || cmd === "/rooms") {
+          const wanted = arg.replace(/^#/, "").toLowerCase();
+          const match = wanted ? rooms.find((r) => r.name.toLowerCase() === wanted) : undefined;
+          if (match) {
+            selectRoom(match.id);
+          } else if (rooms.length === 0) {
+            setCreateRoomOpen(true);
+          } else {
+            if (wanted) showToast(`No War-Room named #${wanted}`, false);
+            setPaletteOpen(true);
+          }
+          return true;
+        }
+        if (cmd === "/hosts" || cmd === "/host") {
+          sendFrame({ type: "list_hosts" }, { silent: true });
+          if (remoteHosts.length === 0) {
+            setAddHostOpen(true);
+          } else {
+            setMobileSidebarOpen(true);
+            showToast(`${remoteHosts.length} remote host(s) under Remote Hosts in the sidebar`, true);
+          }
+          return true;
+        }
+        if (cmd === "/help" || cmd === "/?") {
+          setPaletteOpen(true);
+          return true;
+        }
+        if (cmd === "/copy") {
+          const items = timelineItemsRef.current;
+          let reply: string | null = null;
+          for (let i = items.length - 1; i >= 0; i--) {
+            const it = items[i];
+            if (it.kind === "assistant" && it.text.trim()) {
+              reply = it.text;
+              break;
+            }
+          }
+          if (!reply) {
+            showToast("No reply to copy", false);
+          } else {
+            void copyToClipboard(reply).then((ok) =>
+              showToast(ok ? "Copied last reply" : "Clipboard unavailable", ok)
+            );
+          }
+          return true;
+        }
         if (cmd === "/rewind") { openRewindModal(); return true; }
         if (cmd === "/search") {
           setSearchOpen(true);
@@ -2199,12 +2306,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       deleteSession,
       inboxMode,
       noteRunningSend,
+      openDiffReview,
       openRewindModal,
       openThreadModal,
       pinSession,
       refreshEvolution,
+      remoteHosts.length,
       renameSession,
+      rooms,
       runHistorySearch,
+      selectRoom,
       selfUpdate.applyUpdate,
       selfUpdate.checkForUpdate,
       selfUpdate.setUpdatesOpen,

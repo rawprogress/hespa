@@ -9,6 +9,7 @@ mod composer;
 mod header;
 mod modals_core;
 mod modals_evo;
+mod modals_pager;
 mod modals_playbooks;
 mod modals_prompts;
 mod modals_tasks;
@@ -168,6 +169,7 @@ fn draw_main_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         modals_prompts::draw_prompt_bar(frame, chunks[1], state);
     } else {
         state.last_permission_action_hits.borrow_mut().clear();
+        state.last_prompt_bar_area.set(Rect::default());
     }
     if dock_height > 0 {
         composer::draw_goal_loop_dock(frame, chunks[2], state);

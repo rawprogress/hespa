@@ -725,6 +725,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Modal::PlanReview(draft) => {
             draw_plan_modal(frame, area, state, draft);
         }
+        Modal::OutputPager(pager) => {
+            super::modals_pager::draw_output_pager(frame, area, state, pager);
+        }
         Modal::Kanban { .. } | Modal::Hooks { .. } => {
             draw_v04_modal(frame, area, state);
         }
@@ -1136,10 +1139,13 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("Ctrl+O / Ctrl+E", "All tools / thinking", t),
         help_row("Ctrl+Y / Ctrl+V", "Copy reply / paste media", t),
         help_row("Ctrl+M / Ctrl+\\", "Mouse / sidebar", t),
-        help_row("y / a / n", "Allow / always / deny", t),
-        help_row("o / Enter", "Answer Q · review plan", t),
+        help_row("Tab, then y / a / n", "Prompt: allow / always / deny", t),
+        help_row("Tab, then o / Enter", "Answer Q · review plan", t),
+        help_row("o / Enter (chat)", "Full tool output pager", t),
         help_row("Shift/Opt+Enter", "Newline (or Ctrl+J, \\+Enter)", t),
         help_row("Tab / Esc", "Focus / interrupt", t),
+        help_row("Ctrl+C", "Clear · interrupt · 2× exit", t),
+        help_row("Ctrl+D / Ctrl+Q", "Exit (Ctrl+D: empty input)", t),
         help_row("Click", "Top nav · pills · cards", t),
     ];
 

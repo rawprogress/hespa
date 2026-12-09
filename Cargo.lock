@@ -955,6 +955,7 @@ version = "0.4.3"
 dependencies = [
  "anyhow",
  "async-trait",
+ "chrono",
  "clap",
  "directories",
  "futures-util",

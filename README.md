@@ -346,19 +346,32 @@ hespa bot sandbox coder docker --image hespa-sandbox:latest --network-none
 hespa bot delete coder
 
 # Sessions (discover UUIDs, open worktree threads, fork, interrupt)
+# Every <session> argument accepts a full UUID, a unique id prefix (hex, at least 4
+# characters, hyphens optional), an exact title, `bot/title`, or a bot name / bot UUID
+# for that bot's Main session. Ambiguous references fail with a short candidate list.
 hespa session list coder --json
 hespa session create coder "Refactor auth" --worktree
-hespa session fork <session-id> "Explore alternative"
-hespa session interrupt <session-id>
+hespa session fork 1a2b3c "Explore alternative"
+hespa session interrupt "coder/Refactor auth"
+
+# Worktree review & merge, checkpoints, live tail, copy (TUI /diff /merge /discard /pr /rewind /copy)
+hespa diff "Refactor auth" --stat                       # file-by-file diff against the base branch
+hespa merge "Refactor auth" --rebase                    # asks first; --yes for scripts (refuses without a terminal)
+hespa discard 1a2b3c --yes                              # delete the worktree and branch without merging
+hespa pr "Refactor auth" --title "Refactor auth" --body "…"   # opens a GitHub PR (gh on the daemon host), prints the URL
+hespa rewind coder                                      # list checkpoints, newest first
+hespa rewind coder --to 2 --yes                         # restore files to checkpoint #2 (or an id prefix)
+hespa follow coder --history 50                         # tail replies, tools and prompts live until Ctrl+C (--json: one event per line)
+hespa copy coder                                        # copy the last reply (pbcopy / wl-copy / xclip / xsel); --print to stdout
 
 # Messaging (text + canonicalized attachments + inline @-refs + interactive/auto permission handling)
 hespa send coder "Review @diff and run cargo test"
 hespa send coder "Check this layout bug" --image screenshot.png --attach report.pdf --auto-approve
-hespa send coder "Continue refactor" --session <session-id>
+hespa send coder "Continue refactor" --session "Refactor auth"
 # Answer a pending question, plan review or permission prompt (or answer inline in `hespa send`)
-hespa answer <session-id> 2 "1,3"                       # questions: option numbers, labels or free text, in order
-hespa answer <session-id> --decision approve-auto       # plans: approve-auto | approve-manual | keep-planning --reason "…"
-hespa answer <session-id> --decision always             # permissions: allow | always | deny --reason "…"
+hespa answer <session> 2 "1,3"                       # questions: option numbers, labels or free text, in order
+hespa answer <session> --decision approve-auto       # plans: approve-auto | approve-manual | keep-planning --reason "…"
+hespa answer <session> --decision always             # permissions: allow | always | deny --reason "…"
 hespa search "FTS5" --json
 
 # Coding Autopilot: Epic DAG Planner & Multi-Agent Kanban Board
@@ -385,19 +398,19 @@ hespa playbook consult rust "How should we structure SQLite WAL checkpoints?"
 hespa playbook contribute rust "Avoid holding std::sync::Mutex across await" "Use tokio::sync::Mutex or drop guards before awaiting." --tag async --stack rust
 
 # Ralph-Loop Goals & Recurring Session Loops
-hespa goal set <session-id> "All workspace tests pass" --verify "cargo test --workspace" --gate "cargo clippy --workspace -- -D warnings" --max-turns 12
-hespa goal status <session-id>
-hespa goal gate-add <session-id> "cargo test --workspace"
-hespa goal pause <session-id>
-hespa goal resume <session-id>
-hespa goal clear <session-id>
+hespa goal set <session> "All workspace tests pass" --verify "cargo test --workspace" --gate "cargo clippy --workspace -- -D warnings" --max-turns 12
+hespa goal status <session>
+hespa goal gate-add <session> "cargo test --workspace"
+hespa goal pause <session>
+hespa goal resume <session>
+hespa goal clear <session>
 
-hespa loop set <session-id> "Check CI build status" --every 300 --times 10
-hespa loop set <session-id> "Watch deploy logs" --forever
-hespa loop status <session-id>
-hespa loop pause <session-id>
-hespa loop resume <session-id>
-hespa loop stop <session-id>
+hespa loop set <session> "Check CI build status" --every 300 --times 10
+hespa loop set <session> "Watch deploy logs" --forever
+hespa loop status <session>
+hespa loop pause <session>
+hespa loop resume <session>
+hespa loop stop <session>
 
 # Event-Hooks & Outbound Webhooks
 hespa hook list
@@ -409,11 +422,11 @@ hespa hook test <hook-id>
 hespa hook delete <hook-id>
 
 # Power Session Operations (Export, Side-Questions, Channel Handoff)
-hespa export <session-id> --format md --out session.md
-hespa export <session-id> --format html --out session.html
-hespa btw <session-id> "Which file defines Store?"
-hespa handoff <session-id> telegram
-hespa handoff <session-id> discord --chat-id 1234567890
+hespa export <session> --format md --out session.md
+hespa export <session> --format html --out session.html
+hespa btw <session> "Which file defines Store?"
+hespa handoff <session> telegram
+hespa handoff <session> discord --chat-id 1234567890
 
 # Bi-Temporal ACT-R Cognitive Memory
 hespa memory list --json
@@ -501,8 +514,10 @@ Hespa uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts, 
 | `Ctrl+K` | Open structured Main Menu / Command Palette (`/menu`) |
 | `Ctrl+P` | Open Inbox digests & `USER.md` proposals (`/inbox`) |
 | `Shift+Enter` / `Option+Enter` / `Ctrl+J` / `\` + `Enter` | Insert newline in composer (`Enter` sends). `Shift+Enter` needs a terminal with the kitty keyboard protocol (Ghostty, kitty, WezTerm, iTerm2, Alacritty, foot); the other chords work everywhere (`Option+Enter` needs Option-as-Meta on macOS) |
-| `y` / `a` / `n` | Permission prompt: **Allow once** / **Always allow** (only when Claude suggests a rule, shown on the bar, e.g. `Bash(npm test:*)`) / **Reject** (supports rejection reason) |
-| `o` / `Enter` | Open a pending **question** (`AskUserQuestion`: pick options or type your own answer) or **plan review** (`ExitPlanMode`: approve & auto-accept edits / approve & review manually / keep planning with feedback) |
+| `Tab` / `↓` / click | Focus the prompt bar above the composer (`Tab` from the composer, `↓` from the bottom of the chat). Prompt shortcuts act **only** while the bar has focus, so typing "yes, but…" in the composer never answers a prompt. `←` / `→` + `Enter` run the highlighted button, `Esc` returns to the composer. A newly arrived prompt takes focus by itself only when the composer is empty and nothing was typed or pasted into the composer in the last 2 s (answering a prompt does not count, so chained prompts take focus one after another); otherwise it shows "Tab to focus". Focus never carries over from one prompt to the next |
+| `y` / `a` / `n` | Focused permission prompt: **Allow once** / **Always allow** (only when Claude suggests a rule, shown on the bar, e.g. `Bash(npm test:*)`) / **Reject** (supports rejection reason) |
+| `o` / `Enter` | Focused prompt bar: open a pending **question** (`AskUserQuestion`: pick options or type your own answer) or **plan review** (`ExitPlanMode`: approve & auto-accept edits / approve & review manually / keep planning with feedback) |
+| `[` / `]`, `o` / `Enter` (chat pane), `/output` | Select the previous / next tool card and open the selected (or latest) one in the **full-output pager**. Truncated cards, diffs and thoughts end in a clickable `… +N more lines` row. Pager: `j`/`k` scroll, `Space`/`b` page, `g`/`G` top / end, `/` search, `n`/`N` next / previous match, `c` copy all, `Esc` close |
 | `Ctrl+N` | Create a new bot |
 | `Ctrl+B` | Open a new sub-thread (use `/worktree` for an isolated Git worktree) |
 | `Ctrl+F` | Full-text history search (SQLite FTS5) |
@@ -512,9 +527,10 @@ Hespa uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts, 
 | `Ctrl+\` | Toggle collapsible Sidebar Workspace Dock |
 | `Ctrl+Y` | Copy latest assistant reply to clipboard |
 | `F1` | Keybindings & slash-command help |
-| `Ctrl+Q` / `Ctrl+C` | Quit |
+| `Ctrl+C` | Like Claude Code: clears a non-empty composer (`↑` brings the text back), interrupts a running turn when the composer is empty, otherwise shows "Press Ctrl+C again to exit"; a second `Ctrl+C` within 1.5 s exits |
+| `Ctrl+D` / `Ctrl+Q` | Quit (`Ctrl+D` only on an empty composer; with text it deletes the character under the cursor) |
 
-Useful slash commands inside the composer include `/goal`, `/loop`, `/kanban`, `/playbooks`, `/hooks`, `/btw`, `/bg`, `/handoff`, `/save`, `/model`, `/effort`, `/mode`, `/theme`, `/worktree`, `/rewind`, `/memory`, `/remember` (`<note>` or `<subject> | <predicate> | <object>`), `/room`, `/audit`, `/quota`, `/tasks`, `/image`, `/hosts`, `/inbox`, `/jobs`, `/knowledge`, `/library`, and any native CLI slash commands reported on session init. `/rewind` first saves the current state, including uncommitted and untracked files, as `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can always be undone with `git restore --source=<ref> --worktree -- .`.
+Useful slash commands inside the composer include `/goal`, `/loop`, `/kanban`, `/playbooks`, `/hooks`, `/btw`, `/bg`, `/handoff`, `/save`, `/model`, `/effort`, `/mode`, `/theme`, `/worktree`, `/rewind`, `/memory`, `/remember` (`<note>` or `<subject> | <predicate> | <object>`), `/room`, `/audit`, `/quota`, `/tasks`, `/image`, `/output`, `/hosts`, `/inbox`, `/jobs`, `/knowledge`, `/library`, and any native CLI slash commands reported on session init. `/rewind` first saves the current state, including uncommitted and untracked files, as `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can always be undone with `git restore --source=<ref> --worktree -- .`.
 
 ---
 
