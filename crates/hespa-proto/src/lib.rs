@@ -8,6 +8,7 @@
 //! `@`-context completions, Deliverable Mode artifacts, and event-hooks /
 //! outbound webhooks.
 
+pub mod acp;
 pub mod evolution;
 pub mod goals;
 pub mod hooks;
@@ -17,6 +18,7 @@ pub mod prompts;
 pub mod session_ops;
 pub mod update;
 
+pub use acp::{AcpAgentConfig, AcpPresetInfo, acp_config_from_command_line, split_command_line};
 pub use evolution::{
     CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,
     EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus,
@@ -361,7 +363,7 @@ pub struct HespaConfig {
 }
 
 /// `[engine]` section of `config.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineSettings {
     /// Extra daemon environment variable names passed to engine CLIs, their sandbox
     /// container runtime and host shell commands (quality gates, job pre-checks,
@@ -372,6 +374,21 @@ pub struct EngineSettings {
     /// Codex CLI settings (`[engine.codex]`).
     #[serde(default, skip_serializing_if = "CodexEngineSettings::is_default")]
     pub codex: CodexEngineSettings,
+    /// Run the `gemini` and `antigravity` engines over the Agent Client Protocol when the
+    /// installed CLI supports it (warm process, interactive approvals, per-session MCP
+    /// config). `false` keeps the per-turn headless adapters.
+    #[serde(default = "default_true")]
+    pub native_acp: bool,
+}
+
+impl Default for EngineSettings {
+    fn default() -> Self {
+        Self {
+            env_passthrough: Vec::new(),
+            codex: CodexEngineSettings::default(),
+            native_acp: true,
+        }
+    }
 }
 
 /// `[engine.codex]` section of `config.toml`.
@@ -491,6 +508,8 @@ pub enum EngineKind {
     Codex,
     Gemini,
     Antigravity,
+    /// Any Agent Client Protocol agent, launched from the bot's [`AcpAgentConfig`].
+    Acp,
 }
 
 impl EngineKind {
@@ -500,6 +519,7 @@ impl EngineKind {
             Self::Codex => "codex",
             Self::Gemini => "gemini",
             Self::Antigravity => "antigravity",
+            Self::Acp => "acp",
         }
     }
 
@@ -509,6 +529,7 @@ impl EngineKind {
             Self::Codex => "Codex CLI",
             Self::Gemini => "Gemini CLI",
             Self::Antigravity => "Antigravity CLI",
+            Self::Acp => "ACP agent",
         }
     }
 
@@ -524,6 +545,7 @@ impl EngineKind {
             "codex" | "codex_cli" => Self::Codex,
             "gemini" | "gemini_cli" => Self::Gemini,
             "antigravity" | "antigravity_cli" | "agy" => Self::Antigravity,
+            "acp" | "acp_agent" => Self::Acp,
             _ => Self::ClaudeCode,
         }
     }
@@ -804,6 +826,9 @@ pub struct Bot {
     pub persona: String,
     pub permissions: PermissionMode,
     pub created_at: DateTime<Utc>,
+    /// ACP agent launch settings (only used by `EngineKind::Acp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpAgentConfig>,
 }
 
 /// Specification to create a new bot.
@@ -823,6 +848,9 @@ pub struct CreateBotSpec {
     pub auth_mode: AuthMode,
     #[serde(default)]
     pub permissions: PermissionMode,
+    /// ACP agent launch settings (required for `EngineKind::Acp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpAgentConfig>,
 }
 
 /// Fields editable on an existing bot.
@@ -842,6 +870,9 @@ pub struct UpdateBotSpec {
     pub effort: Option<ReasoningEffort>,
     pub permissions: Option<PermissionMode>,
     pub auth_mode: Option<AuthMode>,
+    /// Replaces the ACP agent launch settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<AcpAgentConfig>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2068,6 +2099,9 @@ pub struct EngineAvailability {
     pub logged_in: bool,
     #[serde(default)]
     pub models: Vec<EngineModelInfo>,
+    /// Built-in ACP agent presets (only on the `EngineKind::Acp` entry).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acp_presets: Vec<AcpPresetInfo>,
 }
 
 // ============================================================================
