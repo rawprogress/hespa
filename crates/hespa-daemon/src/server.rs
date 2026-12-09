@@ -4,7 +4,7 @@
 //! with a mandatory `Hello` handshake, bounded per-client queues, and
 //! replay-on-subscribe semantics, plus authenticated `/mcp` and `/hooks/{job_id}` endpoints.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +33,51 @@ use crate::manager::{DaemonBroadcast, SessionManager, health_json};
 use crate::update::UpdateCommand;
 
 const CLIENT_QUEUE_CAPACITY: usize = 256;
+
+/// Persisted event seqs remembered per subscription to skip duplicates after a resync.
+const RECENT_DELIVERED_SEQS: usize = 64;
+
+/// Persisted events already delivered to one connection for one subscribed session.
+/// Lets the broadcast forwarder resync from the store after it lagged, without
+/// dropping events or sending the ones the client already has.
+#[derive(Debug, Default)]
+struct DeliveredSeqs {
+    /// Every persisted event up to this seq was delivered (or is history the client
+    /// already loaded through its own replay).
+    base: i64,
+    /// Individually delivered seqs above `base` (bounded; may arrive out of order).
+    recent: VecDeque<i64>,
+}
+
+impl DeliveredSeqs {
+    fn new(base: i64) -> Self {
+        Self {
+            base,
+            recent: VecDeque::new(),
+        }
+    }
+
+    fn delivered(&self, seq: i64) -> bool {
+        seq <= self.base || self.recent.contains(&seq)
+    }
+
+    fn record(&mut self, seq: i64) {
+        if self.recent.len() == RECENT_DELIVERED_SEQS
+            && let Some(oldest) = self.recent.pop_front()
+        {
+            self.base = self.base.max(oldest);
+        }
+        self.recent.push_back(seq);
+    }
+
+    fn advance_base(&mut self, seq: i64) {
+        self.base = self.base.max(seq);
+        let base = self.base;
+        self.recent.retain(|s| *s > base);
+    }
+}
+
+type Subscriptions = Arc<RwLock<HashMap<Uuid, DeliveredSeqs>>>;
 
 static NEXT_PROXY_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -478,7 +523,7 @@ async fn ws_handler(
 async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<ServerFrame>(CLIENT_QUEUE_CAPACITY);
-    let subscriptions: Arc<RwLock<HashSet<Uuid>>> = Arc::new(RwLock::new(HashSet::new()));
+    let subscriptions: Subscriptions = Arc::new(RwLock::new(HashMap::new()));
     let remote_proxies: RemoteProxies = Arc::new(RwLock::new(HashMap::new()));
 
     // Writer task: serializes queued ServerFrames onto the WebSocket.
@@ -578,6 +623,7 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
                             // Start broadcast forwarding only after HelloAck is queued so
                             // no live notification can ever race ahead of the handshake.
                             forwarder = Some(spawn_broadcast_forwarder(
+                                Arc::clone(&manager),
                                 manager.subscribe(),
                                 out_tx.clone(),
                                 Arc::clone(&subscriptions),
@@ -617,24 +663,81 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
     let _ = writer.await;
 }
 
+/// After the broadcast receiver lagged, sends every persisted event of each subscribed
+/// session that the client has not received yet, straight from the store. Returns
+/// `false` once the client is gone.
+async fn resync_subscriptions(
+    manager: &SessionManager,
+    out: &mpsc::Sender<ServerFrame>,
+    subs: &Subscriptions,
+) -> bool {
+    let cursors: Vec<(Uuid, i64)> = subs
+        .read()
+        .await
+        .iter()
+        .map(|(sid, seqs)| (*sid, seqs.base))
+        .collect();
+    for (session_id, base) in cursors {
+        let events = match manager.replay(session_id, base).await {
+            Ok((events, _)) => events,
+            Err(err) => {
+                warn!(%session_id, error = %err, "failed resyncing lagged subscription");
+                continue;
+            }
+        };
+        let Some(last_seq) = events.iter().map(|e| e.seq).max() else {
+            continue;
+        };
+        let missing: Vec<_> = {
+            let guard = subs.read().await;
+            let Some(seqs) = guard.get(&session_id) else {
+                continue;
+            };
+            events
+                .into_iter()
+                .filter(|e| !seqs.delivered(e.seq))
+                .collect()
+        };
+        for event in missing {
+            if out.send(ServerFrame::Event { event }).await.is_err() {
+                return false;
+            }
+        }
+        // The backlog still queued in the receiver repeats some of these: skip them.
+        if let Some(seqs) = subs.write().await.get_mut(&session_id) {
+            seqs.advance_base(last_seq);
+        }
+    }
+    true
+}
+
 fn spawn_broadcast_forwarder(
+    manager: Arc<SessionManager>,
     mut bcast_rx: tokio::sync::broadcast::Receiver<DaemonBroadcast>,
     out_bcast: mpsc::Sender<ServerFrame>,
-    subs_bcast: Arc<RwLock<HashSet<Uuid>>>,
+    subs_bcast: Subscriptions,
     wants_update_status: bool,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             match bcast_rx.recv().await {
                 Ok(DaemonBroadcast::Event(event)) => {
-                    let is_sub = subs_bcast.read().await.contains(&event.session_id);
-                    if is_sub {
-                        // Drop ephemeral deltas if the client is slow rather than blocking the daemon.
-                        if event.seq == 0 {
+                    // Drop ephemeral deltas if the client is slow rather than blocking the daemon.
+                    if event.seq == 0 {
+                        if subs_bcast.read().await.contains_key(&event.session_id) {
                             let _ = out_bcast.try_send(ServerFrame::Event { event });
-                        } else if out_bcast.send(ServerFrame::Event { event }).await.is_err() {
-                            break;
                         }
+                        continue;
+                    }
+                    let fresh = match subs_bcast.write().await.get_mut(&event.session_id) {
+                        Some(seqs) if !seqs.delivered(event.seq) => {
+                            seqs.record(event.seq);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if fresh && out_bcast.send(ServerFrame::Event { event }).await.is_err() {
+                        break;
                     }
                 }
                 Ok(DaemonBroadcast::SessionUpdated(session)) => {
@@ -944,7 +1047,14 @@ fn spawn_broadcast_forwarder(
                     DaemonBroadcast::TurnDispatched { .. } | DaemonBroadcast::DeliveryFailed { .. },
                 ) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    warn!(skipped, "slow client lagged broadcast channel");
+                    // Persisted events must never be lost: refill them from the store.
+                    warn!(
+                        skipped,
+                        "slow client lagged broadcast channel; resyncing from store"
+                    );
+                    if !resync_subscriptions(&manager, &out_bcast, &subs_bcast).await {
+                        break;
+                    }
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
@@ -955,7 +1065,7 @@ fn spawn_broadcast_forwarder(
 async fn dispatch_frame(
     frame: ClientFrame,
     manager: &Arc<SessionManager>,
-    subscriptions: &Arc<RwLock<HashSet<Uuid>>>,
+    subscriptions: &Subscriptions,
     remote_proxies: &RemoteProxies,
     out_tx: &mpsc::Sender<ServerFrame>,
 ) {
@@ -1023,9 +1133,17 @@ async fn dispatch_frame(
             session_id,
             after_seq,
         } => {
-            subscriptions.write().await.insert(session_id);
+            subscriptions
+                .write()
+                .await
+                .insert(session_id, DeliveredSeqs::new(after_seq));
             match manager.replay(session_id, after_seq).await {
                 Ok((events, pending_permissions)) => {
+                    if let Some(last_seq) = events.iter().map(|e| e.seq).max()
+                        && let Some(seqs) = subscriptions.write().await.get_mut(&session_id)
+                    {
+                        seqs.advance_base(last_seq);
+                    }
                     let _ = out_tx
                         .send(ServerFrame::Replay {
                             session_id,
@@ -3441,5 +3559,72 @@ mod tests {
 
         let _ = ws.close(None).await;
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn lagged_forwarder_resyncs_persisted_events_from_the_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "lagger".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
+                persona: "Test".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let already_seen = store.get_session(main.id).unwrap().last_seq;
+
+        // A slow client: more events than the broadcast buffer holds arrive before the
+        // forwarder reads any of them, so its receiver lags.
+        let bcast_rx = mgr.subscribe();
+        let total: i64 = 1_200;
+        for i in 0..total {
+            mgr.record_event_quiet(
+                main.id,
+                bot.id,
+                EventPayload::SystemNotice {
+                    message: format!("notice {i}"),
+                },
+            )
+            .unwrap();
+        }
+
+        let subs: Subscriptions = Arc::new(RwLock::new(HashMap::from([(
+            main.id,
+            DeliveredSeqs::new(already_seen),
+        )])));
+        let (out_tx, mut out_rx) = mpsc::channel(CLIENT_QUEUE_CAPACITY);
+        let forwarder = spawn_broadcast_forwarder(Arc::clone(&mgr), bcast_rx, out_tx, subs, false);
+
+        let mut seqs = Vec::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while seqs.len() < usize::try_from(total).unwrap() {
+                if let Some(ServerFrame::Event { event }) = out_rx.recv().await
+                    && event.session_id == main.id
+                {
+                    seqs.push(event.seq);
+                }
+            }
+        })
+        .await
+        .expect("lagged events were dropped");
+        // Nothing beyond the expected events (no duplicates from the backlog).
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        while let Ok(frame) = out_rx.try_recv() {
+            if let ServerFrame::Event { event } = frame {
+                seqs.push(event.seq);
+            }
+        }
+        forwarder.abort();
+
+        let expected: Vec<i64> = (already_seen + 1..=already_seen + total).collect();
+        assert_eq!(seqs, expected);
     }
 }
