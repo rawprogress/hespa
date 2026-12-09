@@ -450,16 +450,28 @@ pub(crate) fn spawn_stderr_drain(stderr: Option<ChildStderr>) -> Arc<Mutex<Strin
 }
 
 /// Derives the `0o600` sidecar file path used to persist a native engine thread/session ID
-/// (`native-session-<engine_session_id>.txt`) next to the session's `mcp_config_path`.
-pub(crate) fn native_session_sidecar_path(
-    mcp_config_path: Option<&Path>,
+/// (`native-session-<engine_session_id>.txt`) for the session of `config`.
+///
+/// The file lives in `LaunchConfig::state_dir`, so resume works whether or not the
+/// session has an MCP config; without a state dir it falls back to the directory of
+/// `mcp_config_path` (the daemon writes both into `<data_dir>/run`).
+pub(crate) fn native_session_sidecar_path(config: &crate::LaunchConfig) -> Option<PathBuf> {
+    native_session_sidecar_path_for(config, config.engine_session_id)
+}
+
+/// Like [`native_session_sidecar_path`], for another engine session id of the same daemon
+/// (e.g. the parent session of a fork).
+pub(crate) fn native_session_sidecar_path_for(
+    config: &crate::LaunchConfig,
     engine_session_id: Uuid,
 ) -> Option<PathBuf> {
-    let parent = mcp_config_path?.parent()?;
-    if parent.as_os_str().is_empty() {
-        return None;
-    }
-    Some(parent.join(format!("native-session-{engine_session_id}.txt")))
+    let dir = config
+        .state_dir
+        .as_deref()
+        .filter(|d| !d.as_os_str().is_empty())
+        .or_else(|| config.mcp_config_path.as_deref().and_then(Path::parent))
+        .filter(|d| !d.as_os_str().is_empty())?;
+    Some(dir.join(format!("native-session-{engine_session_id}.txt")))
 }
 
 /// Loads a previously persisted native engine thread/session ID from the sidecar file, if present.
@@ -817,13 +829,40 @@ mod tests {
         assert!(gemini_both.contains(&format!("@{}", json_path.display())));
     }
 
+    fn sidecar_test_config(
+        state_dir: Option<&Path>,
+        mcp_config_path: Option<&Path>,
+        sid: Uuid,
+    ) -> crate::LaunchConfig {
+        crate::LaunchConfig {
+            engine: EngineKind::Codex,
+            engine_session_id: sid,
+            resume: false,
+            fork_from_session_id: None,
+            workspace_path: PathBuf::from("/tmp/hespa-sidecar-ws"),
+            model: None,
+            effort: hespa_proto::ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: hespa_proto::PermissionMode::Manual,
+            mcp_config_path: mcp_config_path.map(Path::to_path_buf),
+            append_system_prompt: None,
+            sandbox: hespa_proto::SandboxMode::Off,
+            sandbox_image: None,
+            sandbox_network_none: false,
+            session_name: None,
+            state_dir: state_dir.map(Path::to_path_buf),
+            library_mcp_servers: Vec::new(),
+        }
+    }
+
     #[test]
     fn native_session_sidecar_persists_with_0600_and_reloads() {
         let tmp = tempfile::tempdir().unwrap();
         let mcp_path = tmp.path().join("mcp-test.json");
         let sid = Uuid::new_v4();
 
-        let sidecar = native_session_sidecar_path(Some(&mcp_path), sid).unwrap();
+        let sidecar =
+            native_session_sidecar_path(&sidecar_test_config(None, Some(&mcp_path), sid)).unwrap();
         assert_eq!(
             sidecar,
             tmp.path().join(format!("native-session-{sid}.txt"))
@@ -843,8 +882,37 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
-        // Absent mcp_config_path degrades cleanly to None.
-        assert!(native_session_sidecar_path(None, sid).is_none());
+        // Neither a state dir nor an MCP config: nothing to persist into.
+        assert!(native_session_sidecar_path(&sidecar_test_config(None, None, sid)).is_none());
+    }
+
+    #[test]
+    fn native_session_sidecar_lives_in_state_dir_without_mcp_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("run");
+        let sid = Uuid::new_v4();
+        let parent = Uuid::new_v4();
+
+        // Resume no longer depends on an MCP config existing.
+        let cfg = sidecar_test_config(Some(&state_dir), None, sid);
+        let sidecar = native_session_sidecar_path(&cfg).unwrap();
+        assert_eq!(sidecar, state_dir.join(format!("native-session-{sid}.txt")));
+        persist_native_session_id(Some(&sidecar), "thread_without_mcp");
+        assert_eq!(
+            load_native_session_id(Some(&sidecar)).as_deref(),
+            Some("thread_without_mcp")
+        );
+
+        // The state dir wins over the MCP config directory.
+        let other = tmp.path().join("elsewhere").join("mcp.json");
+        let both = sidecar_test_config(Some(&state_dir), Some(&other), sid);
+        assert_eq!(native_session_sidecar_path(&both).unwrap(), sidecar);
+
+        // Other sessions of the same daemon (fork parents) resolve in the same directory.
+        assert_eq!(
+            native_session_sidecar_path_for(&cfg, parent).unwrap(),
+            state_dir.join(format!("native-session-{parent}.txt"))
+        );
     }
 
     #[test]

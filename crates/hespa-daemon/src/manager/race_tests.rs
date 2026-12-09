@@ -134,6 +134,11 @@ impl EngineHandle for ManualHandle {
             supports_interactive_permissions: true,
         }
     }
+
+    /// Emulates Claude Code: messages sent during a turn join it.
+    fn supports_mid_turn_steer(&self) -> bool {
+        true
+    }
 }
 
 #[async_trait]

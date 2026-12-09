@@ -331,6 +331,8 @@ mod tests {
             sandbox_image: image.map(str::to_owned),
             sandbox_network_none: network_none,
             session_name: None,
+            state_dir: None,
+            library_mcp_servers: Vec::new(),
         }
     }
 

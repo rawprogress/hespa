@@ -2096,6 +2096,20 @@ impl SessionManager {
         Ok(self.store.list_bot_library_ids(bot_id)?)
     }
 
+    /// The bot's assigned library MCP servers handed to engines at spawn. A store error
+    /// only drops the library servers (logged); the engine still starts.
+    fn bot_library_mcp_servers(&self, bot_id: Uuid) -> Vec<(String, Value)> {
+        let items = match self.store.list_bot_library_items(bot_id) {
+            Ok(items) => items,
+            Err(err) => {
+                warn!(%bot_id, error = %err, "failed reading library MCP servers for engine spawn");
+                return Vec::new();
+            }
+        };
+        let meta_map = self.store.list_library_item_meta_rows().unwrap_or_default();
+        crate::library::library_mcp_servers(&items, &meta_map)
+    }
+
     pub fn list_bot_library(&self, bot_id: Uuid) -> Result<Vec<Uuid>, ManagerError> {
         Ok(self.store.list_bot_library_ids(bot_id)?)
     }
@@ -2679,26 +2693,21 @@ impl SessionManager {
         )?;
         let _ = self.tx.send(DaemonBroadcast::Event(user_ev));
 
-        // If steer mode is requested and the session is already running, write
-        // directly to the warm process stdin ONLY for persistent bidirectional
-        // streaming engines (Claude Code). Per-turn subprocess engines (Codex,
-        // Gemini, Antigravity) queue steer messages cleanly so mid-flight turns
-        // and `proc.running` state are never corrupted.
-        if mode == InboxMode::Steer {
-            let supports_mid_turn_steer = self
-                .store
-                .get_bot(session.bot_id)
-                .is_ok_and(|b| b.engine == EngineKind::ClaudeCode);
-            if supports_mid_turn_steer && self.try_steer(session_id, &item).await? {
-                return Ok(());
-            }
+        // If steer mode is requested and the session is already running, hand the
+        // message to the warm process ONLY when its engine can join it to the running
+        // turn (Claude Code stream-json stdin, Codex app-server `turn/steer`). Per-turn
+        // subprocess engines (Codex `exec`, Gemini, Antigravity) queue steer messages
+        // cleanly so mid-flight turns and `proc.running` state are never corrupted.
+        if mode == InboxMode::Steer && self.try_steer(session_id, &item).await? {
+            return Ok(());
         }
 
         self.pump_inbox(session_id).await
     }
 
     /// Steers `item` into the session's running turn. Returns `false` when no turn is
-    /// running (the caller queues it instead).
+    /// running or the engine cannot join messages to a running turn (the caller queues
+    /// it instead).
     ///
     /// The exact inbox row is claimed while the warm-process lock is held, so it is
     /// delivered at most once: either here or by the inbox pump as its own turn, never
@@ -2712,7 +2721,7 @@ impl SessionManager {
         let steer_handle = {
             let mut guard = self.warm.lock().await;
             match guard.get_mut(&session_id) {
-                Some(proc) if proc.running => {
+                Some(proc) if proc.running && proc.handle.supports_mid_turn_steer() => {
                     if !self.store.claim_inbox_item(item.id)? {
                         // Already claimed (and delivered) by the pump: nothing left to do.
                         return Ok(true);
@@ -3470,6 +3479,8 @@ impl SessionManager {
             sandbox_image,
             sandbox_network_none: bot_sandbox.network_none,
             session_name: Some(session.title.trim().to_owned()).filter(|t| !t.is_empty()),
+            state_dir: Some(self.store.runtime_dir()),
+            library_mcp_servers: self.bot_library_mcp_servers(bot.id),
         };
 
         let tool_hooks = self.engine_tool_hooks(bot.engine, bot.id, session_id);
