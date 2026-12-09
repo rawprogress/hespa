@@ -612,9 +612,17 @@ fn row_to_bot_sandbox(row: &rusqlite::Row<'_>) -> rusqlite::Result<BotSandboxCon
     let mode_str: String = row.get(1)?;
     let image: Option<String> = row.get(2)?;
     let network_none_i64: i64 = row.get(3)?;
+    // Fail closed: an unrecognized stored mode must never degrade to `Off`.
+    let mode = SandboxMode::from_str_loose(&mode_str).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            1,
+            rusqlite::types::Type::Text,
+            format!("unknown sandbox_mode `{mode_str}` (refusing to treat as off)").into(),
+        )
+    })?;
     Ok(BotSandboxConfig {
         bot_id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),
-        mode: SandboxMode::from_str_loose(&mode_str).unwrap_or(SandboxMode::Off),
+        mode,
         image: image.filter(|s| !s.trim().is_empty()),
         network_none: network_none_i64 != 0,
     })

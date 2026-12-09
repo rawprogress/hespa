@@ -455,9 +455,8 @@ async fn resolve_kanban_pr_ref(task: &KanbanTask) -> Option<String> {
     if let Some(ref wt_path) = task.worktree_path {
         let wt = Path::new(wt_path);
         if wt.is_dir()
-            && let Ok(out) = Command::new("git")
+            && let Ok(out) = crate::git_cmd::hardened_git(wt)
                 .args(["rev-parse", "--abbrev-ref", "HEAD"])
-                .current_dir(wt)
                 .output()
                 .await
             && out.status.success()

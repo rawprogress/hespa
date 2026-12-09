@@ -18,9 +18,9 @@ use hespa_proto::{
     JobDelivery, JobRun, JobRunOutcome, JobTarget, KanbanTask, KnowledgeDoc, KnowledgeHit,
     LibraryItem, LibraryItemMeta, MemoryFact, MemoryStats, NotificationConfig, PendingPermission,
     PermissionBehavior, PostfachItem, QuotaStats, RecalledFact, RememberFactSpec, RemoteHostState,
-    Room, RoomMessage, SandboxMode, SearchHit, ServerFrame, Session, SessionEvent, SessionGoal,
-    SessionKind, SessionLoop, SessionStatus, TelegramConfig, UpdateBotSpec, UpdateJobSpec,
-    UserCoreProposal, WorktreeActionKind,
+    Room, RoomMessage, SearchHit, ServerFrame, Session, SessionEvent, SessionGoal, SessionKind,
+    SessionLoop, SessionStatus, TelegramConfig, UpdateBotSpec, UpdateJobSpec, UserCoreProposal,
+    WorktreeActionKind,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -2706,15 +2706,9 @@ impl SessionManager {
             self.store.fork_from_engine_session_id(session_id)?
         };
 
-        let bot_sandbox = self
-            .store
-            .get_bot_sandbox(bot.id)
-            .unwrap_or(BotSandboxConfig {
-                bot_id: bot.id,
-                mode: SandboxMode::Off,
-                image: None,
-                network_none: false,
-            });
+        // Fail closed: if the sandbox configuration cannot be read, refuse to spawn
+        // rather than silently falling back to unsandboxed host execution.
+        let bot_sandbox = self.store.get_bot_sandbox(bot.id)?;
         let default_image = self.default_sandbox_image().await;
         let sandbox_image = bot_sandbox.image.or(default_image);
 
@@ -3561,7 +3555,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use hespa_engine::{EngineCapabilities, EngineHealth};
-    use hespa_proto::{AuthMode, PermissionMode, ReasoningEffort, TurnUsage};
+    use hespa_proto::{AuthMode, PermissionMode, ReasoningEffort, SandboxMode, TurnUsage};
 
     use super::*;
 
