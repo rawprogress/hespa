@@ -7,6 +7,7 @@ pub mod composer;
 mod demo;
 mod events;
 pub mod modals;
+pub mod prompts;
 pub mod tasks;
 #[cfg(test)]
 mod tests;
@@ -63,6 +64,11 @@ pub use modals::{
     KnowledgeModalMode, LibraryModalMode, MemoryModalMode, Modal, NavPillHit,
     PermissionRejectDraft, PlaybookModalMode, PlaybookModalTab, RoomsModalMode, SidebarEntry,
     TopNavTab,
+};
+pub use prompts::{
+    PLAN_ACTIONS, PLAN_REJECT_DEFAULT_REASON, PlanAction, PlanDraft, PromptBarAction,
+    PromptModalHit, QuestionDraft, always_allow_label, decision_banner, plan_behavior,
+    plan_summary, prompt_kind,
 };
 pub use tasks::{
     FinishedTask, RunningTask, SessionTasks, TASK_TYPE_AGENT, TASK_TYPE_BASH, TaskOutcome,
@@ -213,6 +219,8 @@ pub struct AppState {
     pub pending_attachments: Vec<Attachment>,
     pub inbox_mode: InboxMode,
     pub permission_reject: Option<PermissionRejectDraft>,
+    /// Question answers kept when the question modal is dismissed with Esc (reopen resumes).
+    pub stashed_question: Option<QuestionDraft>,
     pub mouse_capture_enabled: bool,
     /// Recently copied fenced code block `(session_id, block_idx, tick)` for inline `[copied ✓]` feedback.
     pub copied_code_block: Option<(Uuid, usize, u64)>,
@@ -329,8 +337,13 @@ pub struct AppState {
     pub last_chat_area: Cell<Rect>,
     pub last_chat_jump_pill_rect: Cell<Rect>,
     pub last_chat_hit_rows: RefCell<Vec<Option<ChatRowTarget>>>,
-    /// Clickable rects for Permission bar `[y] Allow once`, `[a] Allow session`, `[n] Reject`.
-    pub last_permission_action_rects: Cell<[Rect; 3]>,
+    /// Clickable prompt bar actions (`[y] Allow once`, `[a] Always: …`, `[n] Reject`,
+    /// `[o] Answer` / `[o] Review plan`).
+    pub last_permission_action_hits: RefCell<Vec<(Rect, PromptBarAction)>>,
+    /// Clickable rows / tabs / buttons inside the question modal and plan review card.
+    pub last_prompt_modal_hits: RefCell<Vec<(Rect, PromptModalHit)>>,
+    /// Maximum plan scroll offset in `Modal::PlanReview`.
+    pub last_plan_max_scroll: Cell<u16>,
     /// Bounds of the currently rendered floating dialog (or `/btw` overlay) for outside-scrim click dismiss.
     pub last_floating_modal_rect: Cell<Rect>,
     pub last_kanban_filter_hits: RefCell<Vec<(Rect, Option<KanbanStatus>)>>,
@@ -413,6 +426,7 @@ impl AppState {
             pending_attachments: Vec::new(),
             inbox_mode: InboxMode::Queue,
             permission_reject: None,
+            stashed_question: None,
             mouse_capture_enabled: true,
             copied_code_block: None,
             goals_by_session: HashMap::new(),
@@ -502,7 +516,9 @@ impl AppState {
             last_chat_area: Cell::new(Rect::default()),
             last_chat_jump_pill_rect: Cell::new(Rect::default()),
             last_chat_hit_rows: RefCell::new(Vec::new()),
-            last_permission_action_rects: Cell::new([Rect::default(); 3]),
+            last_permission_action_hits: RefCell::new(Vec::new()),
+            last_prompt_modal_hits: RefCell::new(Vec::new()),
+            last_plan_max_scroll: Cell::new(0),
             last_floating_modal_rect: Cell::new(Rect::default()),
             last_kanban_filter_hits: RefCell::new(Vec::new()),
             last_kanban_card_hits: RefCell::new(Vec::new()),

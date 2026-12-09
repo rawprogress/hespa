@@ -391,6 +391,63 @@ impl AppState {
                 tool_name: "Write".to_owned(),
                 description: Some("Cargo.toml".to_owned()),
                 input: json!({"file_path": "Cargo.toml"}),
+                suggestions: vec![json!({
+                    "type": "setMode",
+                    "mode": "acceptEdits",
+                    "destination": "session"
+                })],
+                created_at: now,
+            }, PendingPermission {
+                request_id: "demo_perm_2".to_owned(),
+                session_id: main1,
+                tool_use_id: Some("toolu_demo_3".to_owned()),
+                tool_name: "Bash".to_owned(),
+                description: Some("npm test -- --watch=false".to_owned()),
+                input: json!({"command": "npm test -- --watch=false"}),
+                suggestions: vec![json!({
+                    "type": "addRules",
+                    "rules": [{"toolName": "Bash", "ruleContent": "npm test:*"}],
+                    "behavior": "allow",
+                    "destination": "localSettings"
+                })],
+                created_at: now,
+            }, PendingPermission {
+                request_id: "demo_question_1".to_owned(),
+                session_id: main1,
+                tool_use_id: Some("toolu_demo_4".to_owned()),
+                tool_name: "AskUserQuestion".to_owned(),
+                description: None,
+                input: json!({"questions": [
+                    {
+                        "question": "Which database should the cache layer use?",
+                        "header": "Database",
+                        "multiSelect": false,
+                        "options": [
+                            {"label": "SQLite", "description": "Embedded, zero setup, single file on disk"},
+                            {"label": "Redis", "description": "Shared across processes, needs a running server"},
+                            {"label": "In-memory", "description": "Fastest, lost on restart"}
+                        ]
+                    },
+                    {
+                        "question": "Which checks should run before every commit?",
+                        "header": "Checks",
+                        "multiSelect": true,
+                        "options": [
+                            {"label": "cargo fmt", "description": "Formatting"},
+                            {"label": "cargo clippy", "description": "Lints with -D warnings"},
+                            {"label": "cargo test", "description": "Unit and integration tests"}
+                        ]
+                    }
+                ]}),
+                suggestions: Vec::new(),
+                created_at: now,
+            }, PendingPermission {
+                request_id: "demo_plan_1".to_owned(),
+                session_id: main1,
+                tool_use_id: Some("toolu_demo_5".to_owned()),
+                tool_name: "ExitPlanMode".to_owned(),
+                description: None,
+                input: json!({"plan": "# Add a response cache\n\n1. Add a `cache` module with a TTL map keyed by request hash.\n2. Wrap `fetch_page` so hits skip the network.\n3. Expose `cache.ttl_secs` in `config.toml` (default 300).\n4. Cover hit, miss and expiry with unit tests.\n\n**Out of scope:** persistence across restarts."}),
                 suggestions: Vec::new(),
                 created_at: now,
             }],

@@ -1,4 +1,4 @@
-//! Permission bar, attachment pills, clickable composer status strip, composer box,
+//! Attachment pills, clickable composer status strip, composer box,
 //! live grouped `/` slash-command popup with scroll counter, and quiet footer.
 
 use chrono::Utc;
@@ -244,101 +244,6 @@ pub(super) fn draw_context_ref_popup(
     }
 
     frame.render_widget(List::new(items).block(block), popup);
-}
-
-pub(super) fn draw_permission_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
-    let t = &state.theme;
-    let Some(perm) = state.active_pending_permission() else {
-        return;
-    };
-    let desc = perm.description.as_deref().unwrap_or("(no description)");
-    let block = Block::default()
-        .title(Span::styled(
-            format!(" Permission · {} ", perm.tool_name),
-            Style::default()
-                .fg(t.bg)
-                .bg(t.warning)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(t.warning))
-        .style(Style::default().bg(t.surface_elevated));
-
-    let action_y = area.y.saturating_add(2);
-    let inner_x = area.x.saturating_add(1);
-
-    let action_line = if let Some(draft) = &state.permission_reject
-        && draft.request_id == perm.request_id
-    {
-        state.last_permission_action_rects.set([Rect::default(); 3]);
-        Line::from(vec![
-            Span::styled(
-                " Reject reason: ",
-                Style::default().fg(t.danger).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!("{}▏", draft.reason), Style::default().fg(t.text)),
-            Span::styled(
-                "   Enter send · Esc cancel",
-                Style::default().fg(t.text_muted),
-            ),
-        ])
-    } else {
-        // Compute exact clickable hit rects for `[y] Allow once`, `[a] Allow session`, `[n] Reject`.
-        let y_x = inner_x.saturating_add(1);
-        let y_w = UnicodeWidthStr::width("[y] Allow once") as u16;
-        let a_x = y_x.saturating_add(y_w).saturating_add(3);
-        let a_w = UnicodeWidthStr::width("[a] Allow session") as u16;
-        let n_x = a_x.saturating_add(a_w).saturating_add(3);
-        let n_w = UnicodeWidthStr::width("[n] Reject") as u16;
-        state.last_permission_action_rects.set([
-            Rect {
-                x: y_x,
-                y: action_y,
-                width: y_w,
-                height: 1,
-            },
-            Rect {
-                x: a_x,
-                y: action_y,
-                width: a_w,
-                height: 1,
-            },
-            Rect {
-                x: n_x,
-                y: action_y,
-                width: n_w,
-                height: 1,
-            },
-        ]);
-        Line::from(vec![
-            Span::styled(
-                " [y]",
-                Style::default().fg(t.success).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" Allow once   ", Style::default().fg(t.text_muted)),
-            Span::styled(
-                "[a]",
-                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" Allow session   ", Style::default().fg(t.text_muted)),
-            Span::styled(
-                "[n]",
-                Style::default().fg(t.danger).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" Reject", Style::default().fg(t.text_muted)),
-        ])
-    };
-
-    let text = vec![
-        Line::from(Span::styled(
-            format!(" {desc}"),
-            Style::default().fg(t.text),
-        )),
-        action_line,
-    ];
-
-    frame.render_widget(Paragraph::new(text).block(block), area);
 }
 
 pub(super) fn draw_attachment_pills(frame: &mut Frame<'_>, area: Rect, state: &AppState) {

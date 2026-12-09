@@ -295,6 +295,7 @@ impl AppState {
                 self.stream_buffer.remove(&session_id);
                 self.thinking_buffer.remove(&session_id);
                 self.pending_permissions.remove(&session_id);
+                self.reconcile_prompt_ui(None);
                 self.goals_by_session.remove(&session_id);
                 self.loops_by_session.remove(&session_id);
                 self.checkpoints_by_session.remove(&session_id);
@@ -1046,6 +1047,7 @@ impl AppState {
         entry.sort_by_key(|e| e.seq);
         self.pending_permissions
             .insert(session_id, pending_permissions);
+        self.reconcile_prompt_ui(None);
     }
 
     fn apply_session_event(&mut self, event: SessionEvent) {
@@ -1105,11 +1107,17 @@ impl AppState {
                         created_at: event.ts,
                     });
             }
-            EventPayload::PermissionDecision { request_id, .. }
-            | EventPayload::PermissionCancelled { request_id, .. } => {
+            EventPayload::PermissionDecision { request_id, .. } => {
                 if let Some(list) = self.pending_permissions.get_mut(&sid) {
                     list.retain(|p| &p.request_id != request_id);
                 }
+                self.reconcile_prompt_ui(None);
+            }
+            EventPayload::PermissionCancelled { request_id, reason } => {
+                if let Some(list) = self.pending_permissions.get_mut(&sid) {
+                    list.retain(|p| &p.request_id != request_id);
+                }
+                self.reconcile_prompt_ui(Some(reason));
             }
             EventPayload::TurnComplete { .. } => {
                 self.stream_buffer.remove(&sid);

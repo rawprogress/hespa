@@ -10,6 +10,7 @@ mod header;
 mod modals_core;
 mod modals_evo;
 mod modals_playbooks;
+mod modals_prompts;
 mod modals_tasks;
 mod modals_update;
 mod modals_v03;
@@ -164,9 +165,9 @@ fn draw_main_pane(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
 
     chat::draw_chat(frame, chunks[0], state);
     if has_perm {
-        composer::draw_permission_bar(frame, chunks[1], state);
+        modals_prompts::draw_prompt_bar(frame, chunks[1], state);
     } else {
-        state.last_permission_action_rects.set([Rect::default(); 3]);
+        state.last_permission_action_hits.borrow_mut().clear();
     }
     if dock_height > 0 {
         composer::draw_goal_loop_dock(frame, chunks[2], state);

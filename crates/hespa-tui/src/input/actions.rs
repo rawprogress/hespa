@@ -1,6 +1,7 @@
 //! High-level TUI actions: modal openers, slash command dispatch, bot mutations,
 //! permission decisions, clipboard helpers, and demo-mode simulations.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
@@ -18,9 +19,9 @@ use crate::app::{
     AppState, BtwOverlay, ClipboardPayload, CommandAction, EmptyChatAction, Focus, HooksModalMode,
     HostsModalMode, JobsModalMode, KanbanModalMode, KnowledgeModalMode, LibraryModalMode,
     MemoryModalMode, Modal, ParsedGoalCommand, ParsedLoopCommand, RoomsModalMode, SidebarEntry,
-    SlashCommand, TopNavTab, next_permission_mode, parse_effort_arg, parse_goal_command,
-    parse_handoff_command, parse_loop_command, parse_permission_mode_arg, parse_remember_arg,
-    parse_save_command, read_system_clipboard,
+    SlashCommand, TopNavTab, decision_banner, next_permission_mode, parse_effort_arg,
+    parse_goal_command, parse_handoff_command, parse_loop_command, parse_permission_mode_arg,
+    parse_remember_arg, parse_save_command, read_system_clipboard,
 };
 
 pub(super) fn open_menu(state: &mut AppState) {
@@ -693,18 +694,14 @@ pub(super) async fn send_permission_decision(
         .as_ref()
         .and_then(|(h, _, sid)| (*sid == session_id).then(|| h.clone()));
 
+    state.status_banner = Some(decision_banner(
+        state.pending_prompt(session_id, &request_id),
+        &behavior,
+    ));
     if state.demo_mode {
         if let Some(list) = state.pending_permissions.get_mut(&session_id) {
             list.retain(|p| p.request_id != request_id);
         }
-        state.status_banner = Some(match &behavior {
-            PermissionBehavior::AllowOnce => "Permission allowed once".to_owned(),
-            PermissionBehavior::AllowAlways => "Permission allowed for session".to_owned(),
-            PermissionBehavior::Reject {
-                reason: Some(reason),
-            } => format!("Rejected: {reason}"),
-            PermissionBehavior::Reject { reason: None } => "Permission rejected".to_owned(),
-        });
     } else if let Some(tx) = client_tx {
         if let Some(host_name) = remote_host {
             let _ = tx
@@ -724,6 +721,52 @@ pub(super) async fn send_permission_decision(
                 })
                 .await;
         }
+    }
+}
+
+/// Sends the answers of an `AskUserQuestion` prompt (`AnswerQuestion`, or
+/// `RemoteAnswerQuestion` for a remote-host session). Demo mode answers locally.
+pub(super) async fn send_question_answers(
+    state: &mut AppState,
+    session_id: Uuid,
+    request_id: String,
+    answers: BTreeMap<String, String>,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let remote_host = state
+        .active_remote
+        .as_ref()
+        .and_then(|(h, _, sid)| (*sid == session_id).then(|| h.clone()));
+    state.status_banner = Some(match answers.len() {
+        1 => "Answer sent".to_owned(),
+        n => format!("{n} answers sent"),
+    });
+    if state
+        .stashed_question
+        .as_ref()
+        .is_some_and(|d| d.request_id == request_id)
+    {
+        state.stashed_question = None;
+    }
+    if state.demo_mode {
+        if let Some(list) = state.pending_permissions.get_mut(&session_id) {
+            list.retain(|p| p.request_id != request_id);
+        }
+    } else if let Some(tx) = client_tx {
+        let frame = match remote_host {
+            Some(host_name) => ClientFrame::RemoteAnswerQuestion {
+                host_name,
+                session_id,
+                request_id,
+                answers,
+            },
+            None => ClientFrame::AnswerQuestion {
+                session_id,
+                request_id,
+                answers,
+            },
+        };
+        let _ = tx.send(frame).await;
     }
 }
 
