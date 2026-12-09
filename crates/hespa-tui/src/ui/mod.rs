@@ -11,6 +11,7 @@ mod modals_core;
 mod modals_evo;
 mod modals_playbooks;
 mod modals_tasks;
+mod modals_update;
 mod modals_v03;
 mod modals_v04;
 mod sidebar;
@@ -70,31 +71,39 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
         area
     };
 
+    let notice_h = u16::from(state.visible_version_notice().is_some() && main_col.height >= 16);
     let right_stack = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(2), // Calm 2-row architectural header + hairline
-            Constraint::Min(8),    // Main workspace canvas (Chat OR Full-Canvas View)
-            Constraint::Length(1), // Quiet contextual footer
+            Constraint::Length(2),        // Calm 2-row architectural header + hairline
+            Constraint::Length(notice_h), // One-line TUI ↔ daemon version-mismatch notice
+            Constraint::Min(8),           // Main workspace canvas (Chat OR Full-Canvas View)
+            Constraint::Length(1),        // Quiet contextual footer
         ])
         .split(main_col);
 
     header::draw_header(frame, right_stack[0], state, show_sidebar);
+    if notice_h > 0 {
+        modals_update::draw_version_notice(frame, right_stack[1], state);
+    } else {
+        state.last_version_notice_rect.set(Rect::default());
+        state.last_version_notice_dismiss_rect.set(Rect::default());
+    }
 
     if state.modal.is_full_canvas() {
-        modals_core::draw_full_canvas_view(frame, right_stack[1], state);
+        modals_core::draw_full_canvas_view(frame, right_stack[2], state);
     } else {
-        draw_main_pane(frame, right_stack[1], state);
+        draw_main_pane(frame, right_stack[2], state);
     }
 
     // Crisp 150ms diagonal luminance reveal sweep when switching workspace views.
     if let Some(sweep) = &state.motion.view_sweep
         && state.motion.animations_enabled
     {
-        apply_diagonal_sweep(frame.buffer_mut(), right_stack[1], theme, sweep.progress());
+        apply_diagonal_sweep(frame.buffer_mut(), right_stack[2], theme, sweep.progress());
     }
 
-    composer::draw_footer(frame, right_stack[2], state);
+    composer::draw_footer(frame, right_stack[3], state);
 
     // True floating dialogs render over a smooth 55%-dimmed backdrop scrim.
     if state.modal != Modal::None && !state.modal.is_full_canvas() {

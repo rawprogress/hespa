@@ -234,6 +234,13 @@ default_lang = "en"
 # supports_vision = true
 # max_frames_per_chapter = 8
 # max_frame_width = 1280
+
+# Self-updates (see "Updates" below)
+[update]
+auto = true      # download and apply signed releases automatically when idle
+check = true     # set to false to never contact GitHub for updates
+# repo = "owner/hespa"   # pull releases from a fork instead
+# api_base_url = "https://mirror.example.com/api"   # GitHub-compatible mirror (env: HESPA_UPDATE_API_URL)
 ```
 
 ### Repository Manifest (`.hespa.toml`)
@@ -387,7 +394,29 @@ hespa backup ./hespa-snapshot.tar.gz
 hespa restore ./hespa-snapshot.tar.gz
 hespa config --json
 hespa doctor --json
+hespa update              # check, show release notes, confirm, install
+hespa update --check      # only check (add --json for machine-readable status)
+hespa update --rollback   # restore the previous binary (hespa.prev) and restart the daemon
 ```
+
+---
+
+## Updates
+
+Hespa keeps itself current the way most desktop developer tools do: **automatic updates are on by default** and can be turned off at any time.
+
+- **How it works:** the daemon checks GitHub Releases 2–10 minutes after start and then every 12 hours. A newer stable release is downloaded, its `SHA256SUMS.txt` must carry a valid **minisign signature** from the Hespa release key embedded in the binary, and the archive must match its SHA-256. Only the `hespa` binary is extracted and must report the expected version before it is staged.
+- **Applied only when idle:** the swap waits until no session is running a turn, no permission prompt is pending, and no job, loop, War-Room turn, or Kanban dispatch is in flight. Before swapping, `hespa.db` and `memory.db` are backed up to `<data_dir>/backups/pre-update-v<version>/`. The daemon then restarts itself in place (same pid; works for `hespa daemon start`, `launchd`, and `systemd`), and sessions resume on their next message.
+- **What's new:** after an update the TUI, Web PWA, and a desktop notification show the release notes once.
+- **Rollback:** the previous binary is kept as `hespa.prev` next to `hespa`. If a new version fails to come up three times in a row, Hespa restores the previous binary automatically and never auto-installs that version again. Roll back by hand with `hespa update --rollback`.
+- **Opting out:**
+  - `[update] auto = false` (or the toggle in the TUI / Web PWA): keep checking and notify, but only install when you run `hespa update`.
+  - `HESPA_DISABLE_AUTOUPDATE=1`: same as `auto = false`, for one environment.
+  - `[update] check = false` or `HESPA_DISABLE_UPDATE_CHECK=1`: never contact the network for updates. Environment variables always win over `config.toml`.
+- **What is sent:** one unauthenticated `GET https://api.github.com/repos/<owner>/<repo>/releases/latest` (with `If-None-Match`) and, for an update, downloads of the release assets. The only identifying header is `User-Agent: hespa-updater/<version>`. No telemetry, user, machine, or usage data is sent.
+- **Mirrors & air-gapped setups:** set `[update] api_base_url` (or `HESPA_UPDATE_API_URL`, which wins) to any server answering `GET <base>/repos/<owner>/<repo>/releases/latest` with a GitHub-style release JSON (`tag_name`, `body`, `html_url`, `draft`, `prerelease`, `assets[].name/.browser_download_url/.size`). Assets are fetched from their `browser_download_url`s and must still carry the official signature. URLs must be `https://`; plain `http://` is accepted only for loopback hosts.
+- **Package managers and source builds never self-replace:** `cargo install` and Homebrew installs, and binaries in directories the daemon cannot write, only report new versions together with the command to run (`cargo install --git … --force hespa-cli`, `brew upgrade hespa`, or the installer one-liner). Binaries running from a cargo `target/` directory never check at all.
+- **Version mismatch:** after an update, a TUI or Web PWA that is still running the older version shows a notice to restart it.
 
 ---
 

@@ -1062,7 +1062,11 @@ export type ClientFrame =
   | { type: "delete_evolution_campaign"; campaign_id: string }
   | { type: "discard_evolution_variant"; variant_id: string }
   | { type: "get_auto_confirm" }
-  | { type: "set_auto_confirm"; memory: boolean; evolution: boolean };
+  | { type: "set_auto_confirm"; memory: boolean; evolution: boolean }
+  | { type: "check_for_update" }
+  | { type: "apply_update" }
+  | { type: "set_auto_update"; enabled: boolean }
+  | { type: "ack_update_notes" };
 
 export type ServerFrame =
   | { type: "bot_sandboxes"; sandboxes: BotSandboxConfig[] }
@@ -1092,4 +1096,46 @@ export type ServerFrame =
   | { type: "evolution_variant_updated"; variant: EvolutionVariant }
   | { type: "evolution_summary_updated"; summary: EvolutionSummary }
   | { type: "auto_confirm_settings"; memory: boolean; evolution: boolean }
-  | { type: "session_deleted"; bot_id: string; session_id: string };
+  | { type: "session_deleted"; bot_id: string; session_id: string }
+  | { type: "update_status"; status: UpdateStatus };
+
+// ---------------------------------------------------------------------------
+// Self-update
+// ---------------------------------------------------------------------------
+
+export type UpdatePhase =
+  | "disabled"
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "waiting_for_idle"
+  | "applying"
+  | "error";
+
+export type InstallMethod = "standalone" | "cargo" | "homebrew" | "dev" | "read_only";
+
+export interface JustUpdated {
+  from_version: string;
+  to_version: string;
+  release_notes?: string | null;
+  release_url?: string | null;
+}
+
+export interface UpdateStatus {
+  current_version: string;
+  latest_version?: string | null;
+  phase: UpdatePhase;
+  install_method: InstallMethod;
+  auto_update: boolean;
+  can_self_update: boolean;
+  manual_command?: string | null;
+  /** Markdown release notes of `latest_version`. */
+  release_notes?: string | null;
+  release_url?: string | null;
+  last_checked_at?: string | null;
+  error?: string | null;
+  just_updated?: JustUpdated | null;
+}

@@ -23,6 +23,7 @@ impl AppState {
     /// Populates realistic offline demo data to showcase all v0.3 TUI capabilities.
     pub(super) fn populate_demo(&mut self) {
         self.claude_version = Some("2.1.336".to_owned());
+        self.update_status = Some(Self::demo_update_status());
         self.host_name = "macbook-pro".to_owned();
         self.active_model = Some("claude-opus-5-5".to_owned());
         self.engines = vec![

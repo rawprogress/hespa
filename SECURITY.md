@@ -121,11 +121,20 @@ Every engine subprocess spawned by `hespa-engine` undergoes strict environment h
 
 ### 13. Zero Telemetry, Zero Credential Extraction & Database Isolation
 
-- **Zero telemetry:** Hespa sends no usage analytics, crash reports, remote catalogs, or background update checks.
+- **Zero telemetry:** Hespa sends no usage analytics, crash reports, or remote catalogs. Its only self-initiated network call is the documented, opt-out update check (section 14), which carries no user, machine, or usage data.
 - **Zero keychain or token extraction:** Hespa never reads `~/.claude` auth files, never queries OS keychains, and never proxies or spoofs OAuth tokens.
 - **No global config bleed:** Claude Code is launched with `--setting-sources project,local` so personal global `~/.claude` settings, plugins, and MCP servers do not leak unexpectedly into isolated bot workspaces.
 - **Approval-gated shared memory (`shared/USER.md`):** Bots can read `shared/USER.md` via native `@` import, but cannot write to it directly. Changes must be submitted via `user_core_propose`. With `auto_confirm_memory = true` (the default) proposals from trusted turns are appended right away and recorded in the Inbox; set `auto_confirm_memory = false` to require explicit operator approval (`hespa inbox approve <id>` or TUI/Web Inbox). Untrusted turns can never propose changes.
 - **Single-owner SQLite stores:** Both `hespa.db` and `memory.db` run in `WAL` mode with `PRAGMA synchronous = FULL`, guarded by an exclusive OS file lock (`daemon.lock`), with WAL-checkpointed pre-migration backups and a live audit trail.
+
+### 14. Signed Self-Updates & Release Supply Chain
+
+- **Signed releases:** every release's `SHA256SUMS.txt` is signed with a dedicated minisign (Ed25519) key in CI (`SHA256SUMS.txt.minisig`). The public key is embedded in the `hespa` binary; the secret key exists only as a GitHub Actions secret, and the release job fails instead of publishing unsigned artifacts.
+- **Verify before install:** the updater refuses any release whose signature is missing or invalid, checks the archive's SHA-256 against the signed manifest, enforces size limits and timeouts, extracts only the top-level `hespa` entry in-process (no shell, no other archive members), and runs `hespa --version` on the staged binary before it may replace anything. Only strictly newer, non-draft, non-prerelease versions are considered, so a compromised API response cannot downgrade the binary.
+- **Minimal network surface:** one unauthenticated `GET` to the GitHub Releases API (with `If-None-Match`) and asset downloads; the only identifying header is `User-Agent: hespa-updater/<version>`. Opt out with `[update] check = false` or `HESPA_DISABLE_UPDATE_CHECK=1`; keep checks but disable automatic installation with `[update] auto = false` or `HESPA_DISABLE_AUTOUPDATE=1`.
+- **Safe apply & rollback:** updates are applied only while idle, after a `VACUUM INTO` backup to `<data_dir>/backups/pre-update-v<version>/`, via an atomic rename next to the binary that keeps `hespa.prev`. A boot guard restores `hespa.prev` after three failed starts and blocks that version from being auto-installed again; `hespa update --rollback` does the same on demand.
+- **No self-replacement of managed installs:** `cargo install`, Homebrew, read-only directories, and source builds never overwrite themselves; they only report the command to run.
+- **Installer:** `install.sh` verifies SHA-256 checksums and, when a `minisign` binary is on `PATH`, the release signature as well.
 
 ---
 

@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { UpdateFooter } from "@/components/UpdateUI";
 import { shortEngine } from "@/lib/format";
 import {
   THEME_MODES,
@@ -871,6 +872,7 @@ export function SidebarContent() {
           )}
         </button>
       </nav>
+      <UpdateFooter />
     </div>
   );
 }

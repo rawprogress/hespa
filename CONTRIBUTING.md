@@ -27,7 +27,7 @@ Thank you for your interest in contributing to Hespa. Hespa is deliberately lean
 4. **Single-owner SQLite & single-artifact versioning.**
    Only the daemon opens `hespa.db` and `memory.db`. Any wire-protocol change must preserve compatibility with `MIN_PROTOCOL_VERSION` or bump `PROTOCOL_VERSION` intentionally.
 5. **No silent magic.**
-   No telemetry, no phone-home update checks, no silent model/provider fallbacks, no unsolicited LLM memory injection, and no hidden auxiliary LLM calls.
+   No telemetry, no hidden network calls (the only self-initiated one is the documented, opt-out, signed-release update check in `hespa-daemon::update`), no silent model/provider fallbacks, no unsolicited LLM memory injection, and no hidden auxiliary LLM calls.
 6. **General-purpose open-source design.**
    Never hardcode personal paths, personal projects, machine-specific hardware/RAM guards, local start scripts, specific local model names, or single-domain assumptions. Optional external tools (`yt-dlp`, `ffmpeg`, `whisper-cli`, `gh`, `tailscale`, etc.) must be auto-detected gracefully at runtime, and optional local LLM integrations must use generic OpenAI-compatible configuration.
 7. **Full TUI ↔ Web PWA ↔ CLI feature parity.**

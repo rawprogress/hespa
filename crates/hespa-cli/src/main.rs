@@ -13,6 +13,7 @@ mod config;
 mod daemon_ctl;
 mod ops;
 mod service;
+mod update_cmd;
 
 use std::io::IsTerminal;
 use std::net::SocketAddr;
@@ -358,6 +359,24 @@ enum Commands {
 
     /// Check all engine CLIs (Claude Code, Codex, Gemini, Antigravity), auth status, Tailscale, and daemon health.
     Doctor,
+
+    /// Check for, install, or roll back a Hespa release (signed GitHub Releases).
+    ///
+    /// With a running daemon the update is applied once no turn is running and the
+    /// daemon restarts itself; otherwise the binary is replaced in place.
+    Update {
+        /// Only check and print the latest release; never install.
+        #[arg(long, conflicts_with = "rollback")]
+        check: bool,
+
+        /// Restore the previous binary (`hespa.prev`) and restart the daemon.
+        #[arg(long)]
+        rollback: bool,
+
+        /// Do not ask for confirmation.
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -377,7 +396,9 @@ enum ServiceAction {
 
 fn is_readonly_command(cli: &Cli) -> bool {
     match &cli.command {
-        Some(Commands::Doctor | Commands::Config | Commands::Backup { .. }) => true,
+        Some(
+            Commands::Doctor | Commands::Config | Commands::Backup { .. } | Commands::Update { .. },
+        ) => true,
         Some(Commands::Tui { demo, .. }) => *demo,
         None => cli.demo,
         _ => false,
@@ -502,7 +523,15 @@ async fn main() -> Result<()> {
             let pin = pin_claude.or_else(|| cfg.pin_claude_version.clone());
             match action.unwrap_or(DaemonAction::Run) {
                 DaemonAction::Run => {
-                    daemon_ctl::run_daemon(bind_addr, &data_dir, &cfg, &claude_bin, pin).await
+                    daemon_ctl::run_daemon(
+                        bind_addr,
+                        &data_dir,
+                        &config_path,
+                        &cfg,
+                        &claude_bin,
+                        pin,
+                    )
+                    .await
                 }
                 DaemonAction::Start => {
                     let pid = daemon_ctl::start_background_daemon(
@@ -677,12 +706,59 @@ async fn main() -> Result<()> {
         Some(Commands::Doctor) => {
             daemon_ctl::run_doctor(&data_dir, &config_path, &cfg, &claude_bin, json_output).await
         }
+        Some(Commands::Update {
+            check,
+            rollback,
+            yes,
+        }) => {
+            update_cmd::run_update_command(
+                &ws_url,
+                &data_dir,
+                &config_path,
+                &cfg,
+                update_cmd::UpdateArgs {
+                    check_only: check,
+                    rollback,
+                    yes,
+                    json: json_output,
+                },
+            )
+            .await
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_update_flags() -> Result<()> {
+        let cli = Cli::try_parse_from(["hespa", "update", "--check"])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Update {
+                check: true,
+                rollback: false,
+                yes: false
+            })
+        ));
+        let cli = Cli::try_parse_from(["hespa", "--json", "update", "--rollback", "-y"])?;
+        assert!(cli.json);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Update {
+                check: false,
+                rollback: true,
+                yes: true
+            })
+        ));
+        assert!(Cli::try_parse_from(["hespa", "update", "--check", "--rollback"]).is_err());
+        assert!(is_readonly_command(&Cli::try_parse_from([
+            "hespa", "update"
+        ])?));
+        Ok(())
+    }
 
     #[test]
     fn parses_daemon_start_with_bind_and_pin() -> Result<()> {

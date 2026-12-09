@@ -25,6 +25,7 @@ pub mod playbooks;
 pub mod scheduler;
 pub mod server;
 pub mod session_ops;
+pub mod update;
 pub mod worktree;
 
 #[cfg(test)]
@@ -75,6 +76,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 client_name: "test".to_owned(),
                 client_version: "0.1.0".to_owned(),
+                features: Vec::new(),
             },
         )
         .await;
@@ -206,6 +208,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 client_name: "test-v2".to_owned(),
                 client_version: "0.2.0".to_owned(),
+                features: Vec::new(),
             },
         )
         .await;
@@ -440,6 +443,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 client_name: "test-v3".to_owned(),
                 client_version: "0.2.0".to_owned(),
+                features: Vec::new(),
             },
         )
         .await;
@@ -670,6 +674,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 client_name: "test-v4".to_owned(),
                 client_version: "0.3.0".to_owned(),
+                features: Vec::new(),
             },
         )
         .await;
@@ -1256,6 +1261,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 client_name: "test-v5".to_owned(),
                 client_version: "0.4.0".to_owned(),
+                features: Vec::new(),
             },
         )
         .await;
@@ -1582,7 +1588,11 @@ mod tests {
     ) -> ServerFrame {
         while let Some(Ok(msg)) = ws.next().await {
             if let Message::Text(txt) = msg {
-                return serde_json::from_str(txt.as_str()).unwrap();
+                let frame: ServerFrame = serde_json::from_str(txt.as_str()).unwrap();
+                // Skip the unsolicited self-update status that follows `hello_ack`.
+                if !matches!(frame, ServerFrame::UpdateStatus { .. }) {
+                    return frame;
+                }
             }
         }
         panic!("websocket closed unexpectedly");
@@ -1622,6 +1632,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 client_name: "test-v04".to_owned(),
                 client_version: "0.4.0".to_owned(),
+                features: Vec::new(),
             },
         )
         .await;

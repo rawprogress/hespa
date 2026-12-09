@@ -3,6 +3,7 @@ name = "hespa-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [[bin]]
@@ -20,6 +21,7 @@ hespa-web.workspace = true
 hespa-daemon.workspace = true
 hespa-tui.workspace = true
 anyhow.workspace = true
+async-trait.workspace = true
 clap.workspace = true
 directories.workspace = true
 futures-util.workspace = true

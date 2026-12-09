@@ -2751,6 +2751,7 @@ fn spawn_ws_supervisor(
                         protocol_version: PROTOCOL_VERSION,
                         client_name: "hespa-slack".to_owned(),
                         client_version: env!("CARGO_PKG_VERSION").to_owned(),
+                        features: Vec::new(),
                     };
                     if let Ok(txt) = serde_json::to_string(&hello)
                         && ws.send(Message::Text(txt.into())).await.is_err()

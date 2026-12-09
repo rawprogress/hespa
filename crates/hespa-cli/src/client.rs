@@ -69,11 +69,12 @@ pub async fn connect_and_hello(url: &str) -> Result<WsStream> {
             protocol_version: PROTOCOL_VERSION,
             client_name: "hespa-cli".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            features: vec![hespa_proto::FEATURE_UPDATE_STATUS.to_owned()],
         },
     )
     .await?;
 
-    match recv_frame(&mut ws).await? {
+    match recv_any_frame(&mut ws).await? {
         ServerFrame::HelloAck { .. } => Ok(ws),
         ServerFrame::Error { code, message } => bail!("handshake rejected ({code}): {message}"),
         other => bail!("unexpected handshake frame: {other:?}"),
@@ -87,8 +88,19 @@ pub async fn send_frame(ws: &mut WsStream, frame: &ClientFrame) -> Result<()> {
     Ok(())
 }
 
-/// Receives and deserializes the next [`ServerFrame`] from the WebSocket.
+/// Receives and deserializes the next [`ServerFrame`] from the WebSocket,
+/// skipping unsolicited `update_status` pushes (see [`recv_any_frame`]).
 pub async fn recv_frame(ws: &mut WsStream) -> Result<ServerFrame> {
+    loop {
+        match recv_any_frame(ws).await? {
+            ServerFrame::UpdateStatus { .. } => {}
+            frame => return Ok(frame),
+        }
+    }
+}
+
+/// Receives and deserializes the next [`ServerFrame`], including status pushes.
+pub async fn recv_any_frame(ws: &mut WsStream) -> Result<ServerFrame> {
     while let Some(msg) = ws.next().await {
         match msg? {
             Message::Text(txt) => return Ok(serde_json::from_str(txt.as_str())?),

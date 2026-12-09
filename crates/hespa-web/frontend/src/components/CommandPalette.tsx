@@ -6,6 +6,7 @@ import {
   BookOpen,
   Bot as BotIcon,
   Brain,
+  CircleArrowUp,
   Clock,
   Dna,
   GitBranch,
@@ -67,6 +68,7 @@ export function CommandPalette() {
     activeSessionId,
     sendChatInput,
     updateActiveBot,
+    setUpdatesOpen,
   } = useHespa();
 
   const { setTasksDialogOpen } = useBackgroundTasks();
@@ -224,6 +226,14 @@ export function CommandPalette() {
               >
                 <Plus className="h-4 w-4 text-muted-foreground" />
                 New Bot
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => setUpdatesOpen(true))}
+                keywords={["update", "upgrade", "version", "release", "what's new"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <CircleArrowUp className="h-4 w-4 text-muted-foreground" />
+                Updates
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setOnboardingOpen(true))}

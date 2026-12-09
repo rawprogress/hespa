@@ -757,7 +757,7 @@ pub(super) fn copy_code_block_by_idx(idx: usize, state: &mut AppState) {
 
 /// Copies `text` to the system clipboard using native tools (`pbcopy`, `wl-copy`, `xclip`)
 /// with an OSC 52 terminal escape fallback (also emitted over SSH so remote terminals sync).
-fn copy_to_clipboard(text: &str) {
+pub(super) fn copy_to_clipboard(text: &str) {
     let copied = if cfg!(target_os = "macos") {
         pipe_to_command("pbcopy", &[], text)
     } else {
@@ -882,6 +882,9 @@ pub(super) async fn execute_command_action(
             state.modal = Modal::None;
             state.motion.animations_enabled = true;
             state.start_intro();
+        }
+        CommandAction::OpenUpdates => {
+            super::modals_update::open_updates(state, client_tx).await;
         }
         CommandAction::ShowShortcuts => {
             state.modal = Modal::Help;
@@ -1845,6 +1848,9 @@ pub(super) async fn execute_slash_command(
             state.modal = Modal::None;
             state.motion.animations_enabled = true;
             state.start_intro();
+        }
+        SlashCommand::Update(arg) => {
+            super::modals_update::run_update_slash(&arg, state, client_tx).await;
         }
         SlashCommand::Menu => {
             open_menu(state);

@@ -265,6 +265,7 @@ pub enum CommandAction {
     ToggleSidebar,
     ToggleTheme,
     ReplayIntro,
+    OpenUpdates,
     ShowShortcuts,
     Quit,
 }
@@ -524,6 +525,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Replay Intro Animation",
         shortcut: "/intro",
         keywords: "intro splash animation boot logo hespa motion",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
+        action: CommandAction::OpenUpdates,
+        label: "Updates",
+        shortcut: "/update",
+        keywords: "update upgrade version release notes changelog whats new automatic self-update",
     },
     PaletteCommand {
         category: MenuCategory::System,
@@ -895,6 +903,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         takes_arg: true,
     },
     SlashCommandDef {
+        name: "/update",
+        tooltip: "Updates & release notes (check | now)",
+        takes_arg: false,
+    },
+    SlashCommandDef {
         name: "/menu",
         tooltip: "Main menu",
         takes_arg: false,
@@ -1030,6 +1043,7 @@ pub enum SlashCommand {
     CopyCode,
     Theme(String),
     Intro,
+    Update(String),
     Menu,
     Clear,
     Help,
@@ -1102,6 +1116,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         }
         "/theme" => Some(SlashCommand::Theme(arg)),
         "/intro" => Some(SlashCommand::Intro),
+        "/update" | "/updates" | "/upgrade" => Some(SlashCommand::Update(arg)),
         "/menu" => Some(SlashCommand::Menu),
         "/clear" => Some(SlashCommand::Clear),
         "/help" => Some(SlashCommand::Help),

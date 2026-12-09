@@ -14,6 +14,7 @@ pub mod hooks;
 pub mod kanban;
 pub mod playbooks;
 pub mod session_ops;
+pub mod update;
 
 pub use evolution::{
     CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,
@@ -38,6 +39,7 @@ pub use playbooks::{
 pub use session_ops::{
     ContextRefSuggestion, DeliverableFile, DeliverableKind, ExportFormat, HandoffTarget,
 };
+pub use update::{AppliedUpdate, InstallMethod, UpdateConfig, UpdatePhase, UpdateStatus};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -49,6 +51,9 @@ use crate::kanban::deserialize_double_option;
 
 /// Current wire protocol version spoken by this binary.
 pub const PROTOCOL_VERSION: u32 = 5;
+
+/// Client capability: understands unsolicited `update_status` server frames.
+pub const FEATURE_UPDATE_STATUS: &str = "update_status";
 
 /// Minimum wire protocol version accepted by the daemon.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
@@ -334,6 +339,9 @@ pub struct HespaConfig {
     pub playbooks: PlaybookConfig,
     #[serde(default)]
     pub tui: TuiUserConfig,
+    /// Self-update behavior (`[update]`): automatic updates are on by default.
+    #[serde(default)]
+    pub update: UpdateConfig,
 }
 
 fn default_theme_name() -> String {
@@ -387,6 +395,7 @@ impl Default for HespaConfig {
             auto_confirm_evolution: true,
             playbooks: PlaybookConfig::default(),
             tui: TuiUserConfig::default(),
+            update: UpdateConfig::default(),
         }
     }
 }
@@ -1755,6 +1764,10 @@ pub enum ClientFrame {
         protocol_version: u32,
         client_name: String,
         client_version: String,
+        /// Optional capabilities the client understands (e.g. [`FEATURE_UPDATE_STATUS`]).
+        /// The daemon only sends frames gated on a feature to clients advertising it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     Ping,
     ListBots,
@@ -2350,6 +2363,17 @@ pub enum ClientFrame {
         memory: bool,
         evolution: bool,
     },
+    // Self-Update
+    /// Check GitHub Releases for a newer version now (replies with `update_status`).
+    CheckForUpdate,
+    /// Apply the latest release now: download if needed, wait until idle, restart.
+    ApplyUpdate,
+    /// Enable or disable automatic updates (persisted as `[update] auto` in config.toml).
+    SetAutoUpdate {
+        enabled: bool,
+    },
+    /// Dismiss the "what's new" notice (clears `just_updated`).
+    AckUpdateNotes,
 }
 
 const fn default_playbook_search_limit() -> u32 {
@@ -2714,6 +2738,10 @@ pub enum ServerFrame {
     AutoConfirmSettings {
         memory: bool,
         evolution: bool,
+    },
+    /// Self-update state; sent right after `hello_ack` and broadcast on every change.
+    UpdateStatus {
+        status: UpdateStatus,
     },
     Error {
         code: String,

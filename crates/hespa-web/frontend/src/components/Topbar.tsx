@@ -2,6 +2,7 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   BarChart3,
   Box,
+  CircleArrowUp,
   FileDiff,
   GitBranch,
   GitFork,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { UpdateIndicator } from "@/components/UpdateUI";
 import { useHespa } from "@/lib/store";
 import type { ActiveView } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -67,6 +69,7 @@ export function Topbar() {
     openThreadModal,
     openDiffReview,
     confirmAction,
+    setUpdatesOpen,
   } = useHespa();
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
@@ -362,6 +365,8 @@ export function Topbar() {
           </button>
         )}
 
+        <UpdateIndicator />
+
         <span
           title="WebSocket connection status"
           className="inline-flex items-center gap-1.5 rounded-full border border-border bg-secondary/50 px-2 py-1 font-mono text-[11px] text-muted-foreground sm:px-2.5"
@@ -483,6 +488,13 @@ export function Topbar() {
                     {quotaParts.join(" · ")}
                   </span>
                 )}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => setUpdatesOpen(true)}
+                className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+              >
+                <CircleArrowUp className="h-3.5 w-3.5 text-muted-foreground" />
+                Updates
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
