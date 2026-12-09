@@ -503,6 +503,9 @@ pub enum PermissionMode {
     AcceptEdits,
     Plan,
     DontAsk,
+    /// Claude Code's classifier-based `auto` mode. Engines without an equivalent treat it
+    /// like `Manual` (every risky action still asks).
+    Auto,
 }
 
 impl PermissionMode {
@@ -513,6 +516,7 @@ impl PermissionMode {
             Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
             Self::DontAsk => "dontAsk",
+            Self::Auto => "auto",
         }
     }
 }
@@ -1138,6 +1142,106 @@ pub enum EventPayload {
         #[serde(default)]
         post_tokens: Option<u64>,
     },
+    /// The engine's current task checklist (Claude Code `TodoWrite` / `TaskCreate` /
+    /// `TaskUpdate`, Codex `todo_list`). Always the complete list, replacing the previous one.
+    TaskListUpdated {
+        #[serde(default)]
+        items: Vec<TaskListItem>,
+    },
+    /// An image returned inside a tool result (a screenshot from an MCP tool, `Read` of a
+    /// PNG, …). Engines emit it with `data_base64`; the daemon stores the bytes under its
+    /// data directory, registers them as a deliverable and strips `data_base64` before the
+    /// event is persisted or broadcast.
+    ToolImage {
+        tool_use_id: String,
+        media_type: String,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+        #[serde(default)]
+        size_bytes: u64,
+        /// Stored image, served on `GET /deliverables/{id}`.
+        #[serde(default)]
+        file: Option<DeliverableFile>,
+        /// Raw engine payload; never persisted or sent to clients.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_base64: Option<String>,
+    },
+}
+
+/// Status of one [`TaskListItem`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskListStatus {
+    #[default]
+    Pending,
+    InProgress,
+    Completed,
+}
+
+impl TaskListStatus {
+    /// Parses engine spellings (`in_progress`, `inProgress`, `in-progress`, `done`, …).
+    pub fn parse_lenient(raw: &str) -> Option<Self> {
+        let norm: String = raw
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        match norm.as_str() {
+            "pending" | "todo" | "open" | "notstarted" => Some(Self::Pending),
+            "inprogress" | "active" | "running" | "started" => Some(Self::InProgress),
+            "completed" | "complete" | "done" | "finished" => Some(Self::Completed),
+            _ => None,
+        }
+    }
+}
+
+/// One entry of an engine task checklist.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskListItem {
+    pub content: String,
+    #[serde(default)]
+    pub status: TaskListStatus,
+    /// Present-continuous label shown while the item is in progress ("Running tests").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_form: Option<String>,
+}
+
+impl TaskListItem {
+    /// Plain-text checkbox: `[x]` completed, `[~]` in progress, `[ ]` pending.
+    pub const fn marker(&self) -> &'static str {
+        match self.status {
+            TaskListStatus::Completed => "[x]",
+            TaskListStatus::InProgress => "[~]",
+            TaskListStatus::Pending => "[ ]",
+        }
+    }
+
+    /// Display text: the `active_form` while in progress, otherwise `content`.
+    pub fn label(&self) -> &str {
+        match (&self.status, self.active_form.as_deref()) {
+            (TaskListStatus::InProgress, Some(active)) if !active.trim().is_empty() => active,
+            _ => &self.content,
+        }
+    }
+}
+
+/// `"<completed>/<total>"` progress label for a task checklist.
+pub fn task_list_progress(items: &[TaskListItem]) -> String {
+    let done = items
+        .iter()
+        .filter(|i| i.status == TaskListStatus::Completed)
+        .count();
+    format!("{done}/{}", items.len())
+}
+
+/// `"name WxH"` (or just `name`) label for a stored tool image.
+pub fn tool_image_label(filename: &str, width: Option<u32>, height: Option<u32>) -> String {
+    match (width, height) {
+        (Some(w), Some(h)) => format!("{filename} {w}x{h}"),
+        _ => filename.to_owned(),
+    }
 }
 
 /// A running engine background task as reported in `BackgroundTasksChanged`.
@@ -1194,6 +1298,20 @@ impl EventPayload {
             Self::GoalStatusChanged { detail, .. } | Self::LoopTick { detail, .. } => {
                 (!detail.is_empty()).then(|| detail.clone())
             }
+            Self::TaskListUpdated { items } => {
+                if items.is_empty() {
+                    None
+                } else {
+                    Some(
+                        items
+                            .iter()
+                            .map(|i| i.content.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                }
+            }
+            Self::ToolImage { file, .. } => file.as_ref().map(|f| f.filename.clone()),
             Self::Deliverables { files } => {
                 if files.is_empty() {
                     None

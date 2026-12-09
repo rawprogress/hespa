@@ -1848,6 +1848,11 @@ impl BridgeState {
                             EventPayload::Deliverables { files } => {
                                 self.send_deliverables(chat_id, files).await;
                             }
+                            EventPayload::ToolImage {
+                                file: Some(file), ..
+                            } => {
+                                self.send_deliverables(chat_id, vec![file]).await;
+                            }
                             EventPayload::Error { message } => {
                                 if !message.trim().is_empty() {
                                     self.reply(chat_id, format!("Error: {message}")).await;
@@ -2201,6 +2206,12 @@ impl BridgeState {
             }
             EventPayload::Deliverables { files } => {
                 self.send_deliverables(chat_id, files).await;
+            }
+            // Main-thread tool images (screenshots, generated charts) go out as photos.
+            EventPayload::ToolImage {
+                file: Some(file), ..
+            } => {
+                self.send_deliverables(chat_id, vec![file]).await;
             }
             _ => {}
         }
@@ -4830,6 +4841,38 @@ mod tests {
             tg_out_rx.try_recv().ok(),
             Some(TgOutbound::SendDeliverables { chat_id: 42, files })
                 if files.len() == 1 && files[0].kind == DeliverableKind::Image
+        ));
+
+        // Main-thread tool-result images go out like image deliverables.
+        let image_ev: SessionEvent = serde_json::from_value(json!({
+            "seq": 10,
+            "session_id": main_session_id,
+            "ts": "2026-12-06T00:01:01Z",
+            "payload": {
+                "kind": "tool_image",
+                "tool_use_id": "toolu_shot",
+                "media_type": "image/png",
+                "width": 4,
+                "height": 3,
+                "size_bytes": 73,
+                "file": {
+                    "id": "img1",
+                    "path": "/tmp/tool-images/img1.png",
+                    "filename": "image-img1.png",
+                    "kind": "image",
+                    "mime_type": "image/png",
+                    "size_bytes": 73
+                }
+            }
+        }))
+        .expect("ToolImage event should deserialize");
+        state
+            .handle_server_frame(ServerFrame::Event { event: image_ev })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendDeliverables { chat_id: 42, files })
+                if files.len() == 1 && files[0].id == "img1"
         ));
 
         let goal_ev: SessionEvent = serde_json::from_value(json!({

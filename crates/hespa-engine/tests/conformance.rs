@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use hespa_engine::claude::parser::parse_stream_line;
+use hespa_engine::claude::stream::StreamParser;
 use hespa_engine::claude::{
     ClaudeEngineFactory, MAX_APPEND_SYSTEM_PROMPT_BYTES, TERMINAL_MCP_TOOLS,
     build_user_message_frame, default_append_system_prompt, model_matches,
@@ -26,7 +27,7 @@ use hespa_engine::sandbox::{
 use hespa_engine::{EngineCapabilities, EngineError, EngineFactory, LaunchConfig};
 use hespa_proto::{
     Attachment, AuthMode, BackgroundTaskInfo, EngineKind, EventPayload, PermissionBehavior,
-    PermissionMode, ReasoningEffort, SandboxMode, TaskUsage,
+    PermissionMode, ReasoningEffort, SandboxMode, TaskListStatus, TaskUsage,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -47,6 +48,7 @@ fn sample_launch_config(sid: Uuid, resume: bool) -> LaunchConfig {
         sandbox: SandboxMode::Off,
         sandbox_image: None,
         sandbox_network_none: false,
+        session_name: None,
     }
 }
 
@@ -329,6 +331,7 @@ fn claude_build_args_invariants_for_new_and_resumed_sessions() {
         sandbox: SandboxMode::Off,
         sandbox_image: None,
         sandbox_network_none: false,
+        session_name: None,
     };
     let min_args = ClaudeEngineFactory::build_args(&minimal);
     assert!(!min_args.iter().any(|a| a == "--model"));
@@ -744,6 +747,7 @@ fn codex_jsonl_fixture_parsing_and_arg_construction() {
         sandbox: SandboxMode::Off,
         sandbox_image: None,
         sandbox_network_none: false,
+        session_name: None,
     };
     let atts = vec![Attachment::Image {
         path: "/tmp/ui.png".to_owned(),
@@ -836,6 +840,7 @@ fn gemini_jsonl_fixture_parsing_and_arg_construction() {
         sandbox: SandboxMode::Off,
         sandbox_image: None,
         sandbox_network_none: false,
+        session_name: None,
     };
     let args = GeminiEngineFactory::build_args(&cfg, Some("gem_sess_99"));
     assert_eq!(&args[0..3], &["-p", "--output-format", "stream-json"]);
@@ -939,6 +944,7 @@ esac
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         })
         .await
         .unwrap();
@@ -1005,6 +1011,7 @@ esac
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         })
         .await
         .unwrap();
@@ -1069,6 +1076,7 @@ esac
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         })
         .await
         .unwrap();
@@ -1225,7 +1233,10 @@ const SELF_STARTED_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_self_st
 fn parse_fixture(jsonl: &str) -> Vec<EventPayload> {
     jsonl
         .lines()
-        .flat_map(|line| match parse_stream_line(line) {
+        .scan(StreamParser::new(), |stream, line| {
+            Some((stream.parse_line(line), line))
+        })
+        .flat_map(|(parsed, line)| match parsed {
             Ok(events) => events,
             Err(err) => panic!("malformed fixture line ({err}): {line}"),
         })
@@ -1773,4 +1784,257 @@ fn parser_maps_task_events_with_partial_fields_and_ignores_nested_stream_deltas(
         parse_stream_line(empty_parent).unwrap().as_slice(),
         [EventPayload::AssistantText { .. }]
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code 2.1.340: tool-result images, checklist tools, compaction, and
+// fixture coverage of every event kind the Claude stream parser can emit.
+// ---------------------------------------------------------------------------
+
+const IMAGE_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_image_tool_result.jsonl");
+const TASK_TOOLS_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_task_tools.jsonl");
+const COMPACTION_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_control_compact.jsonl");
+const CLAUDE_2_1_336_FIXTURE: &str = include_str!("fixtures/claude_2_1_336_turn.jsonl");
+
+/// Every recorded Claude Code fixture, replayed through the production stream parser.
+const ALL_CLAUDE_FIXTURES: &[(&str, &str)] = &[
+    ("claude_2_1_336_turn", CLAUDE_2_1_336_FIXTURE),
+    ("claude_2_1_340_subagent_background", BG_SUBAGENT_FIXTURE),
+    ("claude_2_1_340_foreground_subagent", FG_SUBAGENT_FIXTURE),
+    ("claude_2_1_340_self_started_turn", SELF_STARTED_FIXTURE),
+    ("claude_2_1_340_image_tool_result", IMAGE_FIXTURE),
+    ("claude_2_1_340_task_tools", TASK_TOOLS_FIXTURE),
+    ("claude_2_1_340_control_compact", COMPACTION_FIXTURE),
+];
+
+/// Event kinds the Claude parser may emit that no recorded fixture covers yet, with
+/// the reason. Extend this list (or, better, record a fixture) when adding a kind.
+const UNCOVERED_KIND_ALLOWLIST: &[(&str, &str)] = &[
+    (
+        "system_notice",
+        "Hespa-side warnings (MCP server down, failed checklist update)",
+    ),
+    (
+        "thinking_delta",
+        "Claude Code 2.1.340 streams thinking redacted (signature only) by default",
+    ),
+    ("ask_user_question", "interactive card; recorded separately"),
+    ("exit_plan_mode", "interactive card; recorded separately"),
+    ("hook_callback", "hook control request; recorded separately"),
+];
+
+/// Non-test Rust sources of the Claude stream pipeline.
+const CLAUDE_PARSER_SOURCES: &[&str] = &[
+    include_str!("../src/claude/parser.rs"),
+    include_str!("../src/claude/task_list.rs"),
+    include_str!("../src/claude/stream.rs"),
+];
+
+fn snake_case(name: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in name.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// `EventPayload` kinds named in the non-test part of the Claude parser sources.
+fn claude_parser_event_kinds() -> std::collections::BTreeSet<String> {
+    let mut kinds = std::collections::BTreeSet::new();
+    for src in CLAUDE_PARSER_SOURCES {
+        let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+        for (idx, _) in code.match_indices("EventPayload::") {
+            let name: String = code[idx + "EventPayload::".len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
+            if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                kinds.insert(snake_case(&name));
+            }
+        }
+    }
+    kinds
+}
+
+fn event_kind(event: &EventPayload) -> String {
+    serde_json::to_value(event)
+        .ok()
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+#[test]
+fn every_claude_parser_event_kind_is_covered_by_a_recorded_fixture() {
+    let mut covered = std::collections::BTreeSet::new();
+    for (_, fixture) in ALL_CLAUDE_FIXTURES {
+        for event in parse_fixture(fixture) {
+            if let EventPayload::SubagentActivity { event: inner, .. } = &event {
+                covered.insert(event_kind(inner));
+            }
+            covered.insert(event_kind(&event));
+        }
+    }
+    let emitted = claude_parser_event_kinds();
+    assert!(
+        emitted.len() > 10,
+        "source scan found too few kinds: {emitted:?}"
+    );
+    let missing: Vec<&String> = emitted
+        .iter()
+        .filter(|kind| !covered.contains(kind.as_str()))
+        .filter(|kind| !UNCOVERED_KIND_ALLOWLIST.iter().any(|(k, _)| k == kind))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "Claude parser event kinds without a recorded fixture: {missing:?}. Record a \
+         sanitized fixture under tests/fixtures/ or extend UNCOVERED_KIND_ALLOWLIST."
+    );
+}
+
+#[test]
+fn claude_2_1_340_image_fixture_emits_tool_image_after_its_result() {
+    let events = parse_fixture(IMAGE_FIXTURE);
+    let read_id = events
+        .iter()
+        .find_map(|e| match e {
+            EventPayload::ToolCall {
+                tool_use_id,
+                tool_name,
+                ..
+            } if tool_name == "Read" => Some(tool_use_id.clone()),
+            _ => None,
+        })
+        .expect("Read tool call");
+    let result_pos = events
+        .iter()
+        .position(|e| matches!(e, EventPayload::ToolResult { tool_use_id, .. } if *tool_use_id == read_id))
+        .expect("Read tool result");
+    let image_pos = events
+        .iter()
+        .position(|e| matches!(e, EventPayload::ToolImage { .. }))
+        .expect("ToolImage");
+    assert_eq!(image_pos, result_pos + 1);
+    let EventPayload::ToolImage {
+        tool_use_id,
+        media_type,
+        data_base64,
+        file,
+        ..
+    } = &events[image_pos]
+    else {
+        unreachable!();
+    };
+    assert_eq!(tool_use_id, &read_id);
+    assert_eq!(media_type, "image/png");
+    assert!(file.is_none());
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_deref().unwrap_or_default())
+        .expect("valid base64");
+    assert!(bytes.starts_with(b"\x89PNG"));
+    // The raw payload never leaves the daemon: it is not serialized once cleared.
+    let mut stripped = events[image_pos].clone();
+    if let EventPayload::ToolImage { data_base64, .. } = &mut stripped {
+        *data_base64 = None;
+    }
+    let json = serde_json::to_string(&stripped).unwrap();
+    assert!(!json.contains("data_base64"));
+}
+
+#[test]
+fn claude_2_1_340_task_tools_fixture_folds_into_one_checklist() {
+    let events = parse_fixture(TASK_TOOLS_FIXTURE);
+    // The checklist tools are no longer surfaced as raw tool calls or results.
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        EventPayload::ToolCall { tool_name, .. } if tool_name.starts_with("Task") && tool_name != "TaskStop"
+    )));
+    let lists: Vec<Vec<(String, TaskListStatus)>> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::TaskListUpdated { items } => Some(
+                items
+                    .iter()
+                    .map(|i| (i.content.clone(), i.status))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lists.len(), 5, "{lists:?}");
+    assert_eq!(
+        lists[0],
+        vec![("Alpha".to_owned(), TaskListStatus::Pending)]
+    );
+    assert_eq!(
+        lists[2],
+        vec![
+            ("Alpha".to_owned(), TaskListStatus::InProgress),
+            ("Beta".to_owned(), TaskListStatus::Pending),
+        ]
+    );
+    assert_eq!(
+        lists[4],
+        vec![
+            ("Alpha".to_owned(), TaskListStatus::Completed),
+            ("Beta".to_owned(), TaskListStatus::Completed),
+        ]
+    );
+    // `activeForm` from TaskCreate is kept for the in-progress label.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        EventPayload::TaskListUpdated { items }
+            if items.first().and_then(|i| i.active_form.as_deref()) == Some("Running Alpha")
+    )));
+}
+
+#[test]
+fn todo_write_tool_maps_to_task_list_updated() {
+    // `TodoWrite` is not offered by Claude Code 2.1.340 in `-p` mode; its input shape
+    // (`todos: [{content, status, activeForm}]`) matches earlier recorded transcripts.
+    let lines = [
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_todo_1","name":"TodoWrite","input":{"todos":[{"content":"Read the parser","status":"completed","activeForm":"Reading the parser"},{"content":"Add tests","status":"in_progress","activeForm":"Adding tests"}]}}]},"parent_tool_use_id":null,"session_id":"s"}"#,
+        r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_todo_1","type":"tool_result","content":"Todos have been modified successfully."}]},"parent_tool_use_id":null,"session_id":"s"}"#,
+    ];
+    let events = parse_fixture(&lines.join("\n"));
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(matches!(
+        &events[0],
+        EventPayload::TaskListUpdated { items }
+            if items.len() == 2
+                && items[1].status == TaskListStatus::InProgress
+                && items[1].active_form.as_deref() == Some("Adding tests")
+    ));
+}
+
+#[test]
+fn claude_2_1_340_compaction_fixture_emits_one_context_compacted_marker() {
+    let events = parse_fixture(COMPACTION_FIXTURE);
+    // `/compact` yields exactly one compaction marker with the engine's token counts.
+    let compactions: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, EventPayload::ContextCompacted { .. }))
+        .collect();
+    assert_eq!(compactions.len(), 1, "{compactions:?}");
+    assert!(matches!(
+        compactions[0],
+        EventPayload::ContextCompacted {
+            trigger,
+            pre_tokens: Some(_),
+            post_tokens: Some(_),
+        } if trigger == "manual"
+    ));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        EventPayload::TurnComplete {
+            is_error: false,
+            ..
+        }
+    )));
 }

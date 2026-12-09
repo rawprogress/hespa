@@ -330,6 +330,7 @@ mod tests {
             sandbox: mode,
             sandbox_image: image.map(str::to_owned),
             sandbox_network_none: network_none,
+            session_name: None,
         }
     }
 

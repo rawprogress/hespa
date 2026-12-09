@@ -7,10 +7,12 @@ import {
   Check,
   CheckCircle2,
   ChevronRight,
+  Circle,
   Copy,
   Download,
   GitBranch,
   Kanban,
+  ListChecks,
   Loader2,
   Repeat,
   ShieldAlert,
@@ -54,7 +56,9 @@ import type {
   EngineAvailability,
   PendingPermission,
   SubagentStep,
+  TaskListItem,
   TaskTimelineItem,
+  ToolImageRef,
   ToolTimelineItem,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -121,6 +125,11 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
           )}
         />
       </button>
+      {item.images?.length ? (
+        <div className="border-t border-border px-3 py-2">
+          <ToolImageStrip images={item.images} />
+        </div>
+      ) : null}
 
       {open && (
         <div className="space-y-3 border-t border-border p-3">
@@ -358,6 +367,11 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
         )}
         <span className="sr-only">Subagent status: {statusLabel}</span>
       </button>
+      {item.images?.length ? (
+        <div className="border-t border-border px-3 py-2">
+          <ToolImageStrip images={item.images} />
+        </div>
+      ) : null}
 
       {open && (
         <div className="space-y-3 border-t border-border p-3">
@@ -478,6 +492,82 @@ const TaskRow = React.memo(function TaskRow({ item }: { item: TaskTimelineItem }
       {duration && (
         <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums">{duration}</span>
       )}
+    </div>
+  );
+});
+
+/** Inline thumbnails for images returned by a tool; click opens the lightbox. */
+const ToolImageStrip = React.memo(function ToolImageStrip({ images }: { images: ToolImageRef[] }) {
+  const { setLightbox } = useHespa();
+  return (
+    <div className="flex flex-wrap gap-2">
+      {images.map(({ file, width, height }) => {
+        const url = `/deliverables/${encodeURIComponent(file.id)}`;
+        const dims = width && height ? `${width}×${height}` : formatBytes(file.size_bytes);
+        return (
+          <button
+            key={file.id}
+            type="button"
+            onClick={() => setLightbox({ src: url, filename: file.filename })}
+            className="group overflow-hidden rounded-md border border-border bg-muted/40 text-left cursor-pointer hover:border-ring/50"
+            aria-label={`Open image ${file.filename}`}
+          >
+            <img
+              src={url}
+              alt={file.filename}
+              loading="lazy"
+              className="h-24 max-w-[16rem] object-contain"
+            />
+            <span className="block px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground group-hover:text-foreground">
+              {dims}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+});
+
+/** Engine checklist (TodoWrite / TaskCreate / Codex plan) that updates in place per turn. */
+const TaskListCard = React.memo(function TaskListCard({ items }: { items: TaskListItem[] }) {
+  const done = items.filter((i) => i.status === "completed").length;
+  return (
+    <div className="rounded-lg border border-border bg-card/70 px-3 py-2 text-xs">
+      <div className="mb-1.5 flex items-center gap-2">
+        <ListChecks className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="font-medium text-foreground">Tasks</span>
+        <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+          {done}/{items.length}
+        </span>
+      </div>
+      <ul className="space-y-1">
+        {items.map((item, idx) => {
+          const label =
+            item.status === "in_progress" && item.active_form ? item.active_form : item.content;
+          return (
+            <li key={idx} className="flex items-start gap-2">
+              {item.status === "completed" ? (
+                <CheckCircle2 className="mt-px h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden />
+              ) : item.status === "in_progress" ? (
+                <Loader2 className="mt-px h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" aria-hidden />
+              ) : (
+                <Circle className="mt-px h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              )}
+              <span
+                className={cn(
+                  "min-w-0 break-words",
+                  item.status === "completed" && "text-muted-foreground line-through",
+                  item.status === "in_progress" && "font-medium text-foreground",
+                  item.status === "pending" && "text-foreground/90"
+                )}
+              >
+                {label}
+              </span>
+              <span className="sr-only">({item.status.replace("_", " ")})</span>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 });
@@ -1157,6 +1247,12 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
                 }
                 if (item.kind === "deliverables") {
                   return <DeliverablesStrip key={item.id} files={item.files} />;
+                }
+                if (item.kind === "task_list") {
+                  return <TaskListCard key={item.id} items={item.items} />;
+                }
+                if (item.kind === "tool_images") {
+                  return <ToolImageStrip key={item.id} images={item.images} />;
                 }
                 if (item.kind === "notice") {
                   return (

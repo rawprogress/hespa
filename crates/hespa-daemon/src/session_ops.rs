@@ -584,6 +584,28 @@ fn render_markdown(bot: &Bot, session: &Session, events: &[SessionEvent]) -> Str
                     .join(", ");
                 out.push_str(&format!("> **Deliverables**: {list}\n\n"));
             }
+            EventPayload::TaskListUpdated { items } if !items.is_empty() => {
+                out.push_str(&format!(
+                    "> **Tasks {} ({ts})**\n",
+                    hespa_proto::task_list_progress(items)
+                ));
+                for item in items {
+                    out.push_str(&format!("> - {} {}\n", item.marker(), item.content));
+                }
+                out.push('\n');
+            }
+            EventPayload::ToolImage {
+                file: Some(file),
+                width,
+                height,
+                ..
+            } => {
+                out.push_str(&format!(
+                    "> **Image ({ts})**: [{}](/deliverables/{})\n\n",
+                    hespa_proto::tool_image_label(&file.filename, *width, *height),
+                    file.id
+                ));
+            }
             _ => {}
         }
     }
@@ -690,6 +712,29 @@ fn render_html(bot: &Bot, session: &Session, events: &[SessionEvent]) -> String 
                         *pre_tokens,
                         *post_tokens
                     ))
+                ));
+            }
+            EventPayload::TaskListUpdated { items } if !items.is_empty() => {
+                let lines = items
+                    .iter()
+                    .map(|i| format!("{} {}", i.marker(), i.content))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                body.push_str(&format!(
+                    "<article class=\"msg notice\"><header>Tasks {} · {ts}</header><pre>{}</pre></article>\n",
+                    hespa_proto::task_list_progress(items),
+                    escape_html(&lines)
+                ));
+            }
+            EventPayload::ToolImage {
+                file: Some(file),
+                width,
+                height,
+                ..
+            } => {
+                body.push_str(&format!(
+                    "<article class=\"msg notice\"><header>Image · {ts}</header><pre>{}</pre></article>\n",
+                    escape_html(&hespa_proto::tool_image_label(&file.filename, *width, *height))
                 ));
             }
             _ => {}

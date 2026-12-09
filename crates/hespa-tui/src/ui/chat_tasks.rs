@@ -3,7 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hespa_proto::{EventPayload, SessionEvent, TaskUsage};
+use hespa_proto::{
+    DeliverableFile, EventPayload, SessionEvent, TaskListItem, TaskListStatus, TaskUsage,
+};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use uuid::Uuid;
@@ -507,6 +509,16 @@ fn push_step_line(
     budget: usize,
     hit: Option<ChatRowTarget>,
 ) {
+    if let EventPayload::ToolImage {
+        file: Some(file),
+        width,
+        height,
+        ..
+    } = step
+    {
+        push_tool_image_line(entries, t, guide, file, *width, *height);
+        return;
+    }
     let guide_span = Span::styled(guide, Style::default().fg(t.border));
     let line = match step {
         EventPayload::ToolCall {
@@ -706,4 +718,109 @@ pub(super) fn has_running_agent(state: &AppState, session_id: Uuid) -> bool {
         .running
         .iter()
         .any(RunningTask::is_agent)
+}
+
+/// Places one checklist per turn: at the first `TaskListUpdated` after a user message,
+/// showing the last non-empty list of that turn (a list cleared on completion keeps
+/// showing its final state).
+#[derive(Debug, Default)]
+pub(super) struct TaskListPlacement<'a> {
+    at: HashMap<usize, &'a [TaskListItem]>,
+}
+
+impl<'a> TaskListPlacement<'a> {
+    pub(super) fn build(events: &'a [SessionEvent]) -> Self {
+        let mut at = HashMap::new();
+        let mut anchor: Option<usize> = None;
+        for (idx, ev) in events.iter().enumerate() {
+            match &ev.payload {
+                EventPayload::UserMessage { .. } => anchor = None,
+                EventPayload::TaskListUpdated { items } => {
+                    let first = *anchor.get_or_insert(idx);
+                    if !items.is_empty() {
+                        at.insert(first, items.as_slice());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self { at }
+    }
+
+    pub(super) fn items_at(&self, ev_idx: usize) -> Option<&'a [TaskListItem]> {
+        self.at.get(&ev_idx).copied()
+    }
+}
+
+/// Compact checklist: `Tasks 1/3` header and one `✓ / ▸ / ○` row per item.
+pub(super) fn push_task_list(entries: &mut Entries, t: &Theme, items: &[TaskListItem]) {
+    entries.push((
+        Line::from(vec![
+            Span::styled("  ☰ ", Style::default().fg(t.accent_secondary)),
+            Span::styled(
+                "Tasks",
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" · {}", hespa_proto::task_list_progress(items)),
+                Style::default().fg(t.text_muted),
+            ),
+        ]),
+        None,
+    ));
+    for item in items {
+        let (icon, icon_style, text_style) = match item.status {
+            TaskListStatus::Completed => (
+                "✓",
+                Style::default().fg(t.success),
+                Style::default()
+                    .fg(t.text_muted)
+                    .add_modifier(Modifier::CROSSED_OUT),
+            ),
+            TaskListStatus::InProgress => (
+                "▸",
+                Style::default().fg(t.accent_secondary),
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            TaskListStatus::Pending => (
+                "○",
+                Style::default().fg(t.text_muted),
+                Style::default().fg(t.text),
+            ),
+        };
+        entries.push((
+            Line::from(vec![
+                Span::styled("    ", Style::default()),
+                Span::styled(format!("{icon} "), icon_style),
+                Span::styled(item.label().to_owned(), text_style),
+            ]),
+            None,
+        ));
+    }
+    entries.push((Line::from(""), None));
+}
+
+/// `[image: name WxH]  open` row; clicking opens the stored image in the system viewer.
+pub(super) fn push_tool_image_line(
+    entries: &mut Entries,
+    t: &Theme,
+    guide: &'static str,
+    file: &DeliverableFile,
+    width: Option<u32>,
+    height: Option<u32>,
+) {
+    entries.push((
+        Line::from(vec![
+            Span::styled(guide, Style::default().fg(t.border)),
+            Span::styled(
+                format!(
+                    "[image: {}]",
+                    hespa_proto::tool_image_label(&file.filename, width, height)
+                ),
+                Style::default().fg(t.accent_secondary),
+            ),
+            Span::styled("  open", Style::default().fg(t.text_muted)),
+        ]),
+        Some(ChatRowTarget::Deliverable(file.path.clone())),
+    ));
 }

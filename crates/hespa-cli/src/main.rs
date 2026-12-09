@@ -343,7 +343,7 @@ enum Commands {
         action: ops::PairingAction,
     },
 
-    /// Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, and `playbooks/` to a directory or `.tar.gz`.
+    /// Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, `playbooks/`, and `tool-images/` to a directory or `.tar.gz`.
     ///
     /// Databases are captured with SQLite `VACUUM INTO`: by the running daemon when there
     /// is one, otherwise directly while holding the data-directory lock.

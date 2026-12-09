@@ -857,6 +857,7 @@ export function Composer({
                     <option value="plan">mode: plan</option>
                     <option value="manual">mode: manual</option>
                     <option value="dontAsk">mode: dontAsk</option>
+                    <option value="auto">mode: auto</option>
                   </select>
                 </>
               )}

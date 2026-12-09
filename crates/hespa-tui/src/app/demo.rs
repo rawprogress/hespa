@@ -3,16 +3,17 @@
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hespa_proto::{
     AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig, ChannelKind, ChannelPairingCode,
-    Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind,
-    EngineModelInfo, EpistemicState, EventPayload, EvolutionArtifactKind, EvolutionCampaign,
-    EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus, EvolutionVariant,
-    EvolutionVariantStatus, FrictionEpisode, FrictionKind, HookAction, HookConfig, HookEvent,
-    HostNode, Job, JobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget,
-    KanbanComment, KanbanStatus, KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, LibraryItem,
-    LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, PendingPermission,
-    PermissionMode, PostfachItem, ProposalStatus, QuotaPolicy, QuotaStats, RateLimitStatus,
-    ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session, SessionEvent,
-    SessionKind, SessionStatus, TaskUsage, TurnUsage, UserCoreProposal,
+    Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD, DeliverableFile, DeliverableKind,
+    EngineAvailability, EngineKind, EngineModelInfo, EpistemicState, EventPayload,
+    EvolutionArtifactKind, EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate,
+    EvolutionCandidateStatus, EvolutionVariant, EvolutionVariantStatus, FrictionEpisode,
+    FrictionKind, HookAction, HookConfig, HookEvent, HostNode, Job, JobAction, JobDelivery,
+    JobKind, JobRun, JobRunOutcome, JobTarget, KanbanComment, KanbanStatus, KanbanTask,
+    KanbanWorkspaceMode, KnowledgeDoc, LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact,
+    MemoryStats, ParetoStatus, PendingPermission, PermissionMode, PostfachItem, ProposalStatus,
+    QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort, RemoteHostState, Room, RoomMessage,
+    SandboxMode, Session, SessionEvent, SessionKind, SessionStatus, TaskListItem, TaskListStatus,
+    TaskUsage, TurnUsage, UserCoreProposal,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -1521,6 +1522,32 @@ impl AppState {
                 attachments: Vec::new(),
             },
         );
+        let checklist = |states: [TaskListStatus; 3]| EventPayload::TaskListUpdated {
+            items: [
+                (
+                    "Audit WebSocket auth checks",
+                    "Auditing WebSocket auth checks",
+                ),
+                ("Run the e2e suite", "Running the e2e suite"),
+                ("Draft hardening notes", "Drafting hardening notes"),
+            ]
+            .into_iter()
+            .zip(states)
+            .map(|((content, active), status)| TaskListItem {
+                content: content.to_owned(),
+                status,
+                active_form: Some(active.to_owned()),
+            })
+            .collect(),
+        };
+        push(
+            1,
+            checklist([
+                TaskListStatus::InProgress,
+                TaskListStatus::Pending,
+                TaskListStatus::Pending,
+            ]),
+        );
         // Foreground Explore subagent with nested steps.
         push(
             2,
@@ -1812,6 +1839,42 @@ impl AppState {
                     tool_uses: None,
                     duration_ms: Some(14_000),
                 },
+            },
+        );
+        push(
+            22,
+            checklist([
+                TaskListStatus::Completed,
+                TaskListStatus::Completed,
+                TaskListStatus::InProgress,
+            ]),
+        );
+        push(
+            23,
+            tool_call(
+                "toolu_demo_screenshot",
+                "mcp__browser__screenshot",
+                json!({ "url": "http://127.0.0.1:7420/" }),
+            ),
+        );
+        push(24, tool_result("toolu_demo_screenshot", ""));
+        push(
+            24,
+            EventPayload::ToolImage {
+                tool_use_id: "toolu_demo_screenshot".to_owned(),
+                media_type: "image/png".to_owned(),
+                width: Some(1280),
+                height: Some(800),
+                size_bytes: 184_320,
+                file: Some(DeliverableFile {
+                    id: "demo-image".to_owned(),
+                    path: "/tmp/hespa-demo/image-1a2b3c4d.png".to_owned(),
+                    filename: "image-1a2b3c4d.png".to_owned(),
+                    kind: DeliverableKind::Image,
+                    mime_type: "image/png".to_owned(),
+                    size_bytes: 184_320,
+                }),
+                data_base64: None,
             },
         );
         self.events_by_session.insert(sid, events);

@@ -320,6 +320,7 @@ fi
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         };
         let res = router.spawn(claude_cfg).await;
         assert!(matches!(
@@ -342,6 +343,7 @@ fi
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         };
         let (codex_handle, _rx) = router.spawn(codex_cfg).await.unwrap();
         assert!(!codex_handle.capabilities().supports_interactive_permissions);
@@ -361,6 +363,7 @@ fi
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         };
         let (gemini_handle, _rx) = router.spawn(gemini_cfg).await.unwrap();
         assert!(
@@ -384,6 +387,7 @@ fi
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         };
         let (agy_handle, _rx) = router.spawn(agy_cfg).await.unwrap();
         assert!(agy_handle.capabilities().supports_streaming);

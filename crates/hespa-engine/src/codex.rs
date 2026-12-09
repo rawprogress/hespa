@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use async_trait::async_trait;
 use hespa_proto::{
     Attachment, AuthMode, EngineKind, EngineModelInfo, EventPayload, PermissionBehavior,
-    PermissionMode, ReasoningEffort, SandboxMode, TurnUsage,
+    PermissionMode, ReasoningEffort, SandboxMode, TaskListItem, TaskListStatus, TurnUsage,
 };
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -377,6 +377,7 @@ pub fn parse_codex_jsonl_line(line: &str) -> (Option<String>, Vec<EventPayload>)
             (thread_id, vec![init])
         }
         "item.started" => (None, parse_codex_item_started(&val)),
+        "item.updated" => (None, parse_codex_item_updated(&val)),
         "item.completed" => (None, parse_codex_item_completed(&val)),
         "item.agentMessage.delta" | "agent_message.delta" | "response.output_text.delta" => {
             let text = str_field(&val, "delta").or_else(|| str_field(&val, "text"));
@@ -492,17 +493,55 @@ fn parse_codex_item_started(val: &Value) -> Vec<EventPayload> {
                 input,
             }]
         }
-        "todo_list" => {
-            let tool_use_id = str_field(item, "id").unwrap_or_default();
-            let items = item.get("items").cloned().unwrap_or_else(|| json!([]));
-            vec![EventPayload::ToolCall {
-                tool_use_id,
-                tool_name: "todo_list".to_owned(),
-                input: json!({ "items": items }),
-            }]
-        }
+        "todo_list" => codex_task_list(item).into_iter().collect(),
         _ => Vec::new(),
     }
+}
+
+/// `item.updated` is only meaningful for the plan checklist today.
+fn parse_codex_item_updated(val: &Value) -> Vec<EventPayload> {
+    let Some(item) = val.get("item") else {
+        return Vec::new();
+    };
+    match item.get("type").and_then(Value::as_str) {
+        Some("todo_list") => codex_task_list(item).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Maps a Codex `todo_list` item (`items: [{text, completed}]`) to `TaskListUpdated`.
+fn codex_task_list(item: &Value) -> Option<EventPayload> {
+    let entries = item.get("items").and_then(Value::as_array)?;
+    let items = entries
+        .iter()
+        .filter_map(|entry| {
+            let content = str_field(entry, "text")
+                .or_else(|| str_field(entry, "step"))
+                .or_else(|| str_field(entry, "content"))
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())?;
+            let status = str_field(entry, "status")
+                .as_deref()
+                .and_then(TaskListStatus::parse_lenient)
+                .unwrap_or_else(|| {
+                    if entry
+                        .get("completed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        TaskListStatus::Completed
+                    } else {
+                        TaskListStatus::Pending
+                    }
+                });
+            Some(TaskListItem {
+                content,
+                status,
+                active_form: None,
+            })
+        })
+        .collect();
+    Some(EventPayload::TaskListUpdated { items })
 }
 
 fn parse_codex_item_completed(val: &Value) -> Vec<EventPayload> {
@@ -596,18 +635,7 @@ fn parse_codex_item_completed(val: &Value) -> Vec<EventPayload> {
                 is_error,
             }]
         }
-        "todo_list" => {
-            let tool_use_id = str_field(item, "id").unwrap_or_default();
-            let status = item.get("status").and_then(Value::as_str).unwrap_or("");
-            let is_error =
-                status.eq_ignore_ascii_case("failed") || status.eq_ignore_ascii_case("error");
-            let content = format_todo_items(item).unwrap_or_default();
-            vec![EventPayload::ToolResult {
-                tool_use_id,
-                content,
-                is_error,
-            }]
-        }
+        "todo_list" => codex_task_list(item).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -630,27 +658,6 @@ fn format_file_changes(item: &Value) -> Option<String> {
         let kind = str_field(item, "kind").unwrap_or_else(|| "update".to_owned());
         format!("{kind}: {p}")
     })
-}
-
-fn format_todo_items(item: &Value) -> Option<String> {
-    let items = item.get("items").and_then(Value::as_array)?;
-    let lines: Vec<String> = items
-        .iter()
-        .filter_map(|entry| {
-            let text = entry.get("text").and_then(Value::as_str)?;
-            let done = entry
-                .get("completed")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let mark = if done { "x" } else { " " };
-            Some(format!("[{mark}] {text}"))
-        })
-        .collect();
-    if lines.is_empty() {
-        None
-    } else {
-        Some(lines.join("\n"))
-    }
 }
 
 fn parse_codex_turn_completed(val: &Value) -> Vec<EventPayload> {
@@ -875,6 +882,7 @@ mod tests {
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         }
     }
 
@@ -1146,18 +1154,40 @@ mod tests {
         );
         assert!(matches!(
             td_start.as_slice(),
-            [EventPayload::ToolCall { tool_use_id, tool_name, .. }]
-                if tool_use_id == "td_1" && tool_name == "todo_list"
+            [EventPayload::TaskListUpdated { items }]
+                if items.len() == 1 && items[0].content == "Add tests"
+                    && items[0].status == TaskListStatus::Pending
+        ));
+
+        let (_, td_update) = parse_codex_jsonl_line(
+            r#"{"type":"item.updated","item":{"id":"td_1","type":"todo_list","items":[{"text":"Add tests","status":"in_progress"},{"text":"Ship","completed":false}]}}"#,
+        );
+        assert!(matches!(
+            td_update.as_slice(),
+            [EventPayload::TaskListUpdated { items }]
+                if items[0].status == TaskListStatus::InProgress && items.len() == 2
         ));
 
         let (_, td_done) = parse_codex_jsonl_line(
             r#"{"type":"item.completed","item":{"id":"td_1","type":"todo_list","items":[{"text":"Add tests","completed":true},{"text":"Ship","completed":false}],"status":"completed"}}"#,
         );
-        assert!(matches!(
-            td_done.as_slice(),
-            [EventPayload::ToolResult { tool_use_id, content, is_error: false }]
-                if tool_use_id == "td_1" && content == "[x] Add tests\n[ ] Ship"
-        ));
+        assert_eq!(
+            td_done,
+            vec![EventPayload::TaskListUpdated {
+                items: vec![
+                    TaskListItem {
+                        content: "Add tests".to_owned(),
+                        status: TaskListStatus::Completed,
+                        active_form: None,
+                    },
+                    TaskListItem {
+                        content: "Ship".to_owned(),
+                        status: TaskListStatus::Pending,
+                        active_form: None,
+                    },
+                ],
+            }]
+        );
 
         let (_, text_delta) =
             parse_codex_jsonl_line(r#"{"type":"item.agentMessage.delta","delta":"Hello "}"#);

@@ -413,6 +413,7 @@ pub(crate) fn parse_permission_mode_arg(raw: &str) -> Option<PermissionMode> {
         "plan" => Some(PermissionMode::Plan),
         "manual" => Some(PermissionMode::Manual),
         "dontask" | "dont_ask" | "dont-ask" => Some(PermissionMode::DontAsk),
+        "auto" => Some(PermissionMode::Auto),
         _ => None,
     }
 }

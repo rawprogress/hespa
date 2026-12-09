@@ -81,9 +81,12 @@ import {
   affectsTaskState,
   applySubagentActivity,
   applyTaskFinished,
+  applyTaskList,
   applyTaskStarted,
   applyToolCall,
+  applyToolImage,
   foldTaskState,
+  latestToolImage,
   reduceTaskState,
   type SessionTasksState,
 } from "./tasks";
@@ -103,6 +106,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/btw", hint: "<question>", desc: "Ask side question without interrupting turn" },
   { name: "/bg", hint: "<prompt>", desc: "Launch background sub-thread" },
   { name: "/tasks", hint: "", desc: "Show running subagents & background tasks" },
+  { name: "/image", hint: "", desc: "Open the latest tool result image" },
   { name: "/search", hint: "[query]", desc: "Full-text search across session transcripts" },
   { name: "/handoff", hint: "telegram | discord", desc: "Push summary to messaging bridge" },
   { name: "/save", hint: "[md | json | html]", desc: "Export transcript with secret redaction" },
@@ -560,6 +564,10 @@ function inspectEventEffects(ev: SessionEvent): EventEffects {
       return { mutatesTimeline: true };
     case "deliverables":
       return { mutatesTimeline: Boolean(p.files?.length) };
+    case "task_list_updated":
+      return { mutatesTimeline: true };
+    case "tool_image":
+      return { mutatesTimeline: Boolean(p.file) };
     default:
       return { mutatesTimeline: false };
   }
@@ -670,6 +678,10 @@ function appendEventToTimeline(prev: TimelineItem[], ev: SessionEvent): Timeline
         pre_tokens: p.pre_tokens ?? null,
         post_tokens: p.post_tokens ?? null,
       });
+    case "task_list_updated":
+      return applyTaskList(prev, ev, p);
+    case "tool_image":
+      return applyToolImage(prev, ev, p);
     default:
       return prev;
   }
@@ -772,6 +784,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [activeRemote, setActiveRemote] = useState<ActiveRemote | null>(null);
 
   const [timelineItems, setTimelineItems] = useState<TimelineItem[]>([]);
+  const timelineItemsRef = useRef<TimelineItem[]>([]);
+  timelineItemsRef.current = timelineItems;
   const [liveText, setLiveText] = useState("");
   const [liveThinking, setLiveThinking] = useState("");
   const [isStreaming, setIsStreaming] = useState(false);
@@ -1814,6 +1828,18 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         if (cmd === "/knowledge" || cmd === "/docs") { setActiveView("knowledge"); return true; }
         if (cmd === "/audit") { setActiveView("audit"); return true; }
         if (cmd === "/quota") { setActiveView("quota"); return true; }
+        if (cmd === "/image") {
+          const latest = latestToolImage(timelineItemsRef.current);
+          if (latest) {
+            setLightbox({
+              src: `/deliverables/${encodeURIComponent(latest.file.id)}`,
+              filename: latest.file.filename,
+            });
+          } else {
+            showToast("No tool images in this thread", false);
+          }
+          return true;
+        }
         if (cmd === "/inbox" || cmd === "/pairing") {
           setInboxOpen(true);
           sendFrame({ type: "list_pairing_codes" }, { silent: true });
@@ -1956,6 +1982,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             plan: "plan",
             manual: "manual",
             dontask: "dontAsk",
+            auto: "auto",
           };
           const mode = map[arg.toLowerCase()];
           if (mode) {

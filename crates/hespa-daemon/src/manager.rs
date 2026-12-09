@@ -1218,6 +1218,7 @@ impl SessionManager {
     ) -> Result<(Uuid, Uuid), ManagerError> {
         let _ = self.interrupt(session_id).await;
         let (bot_id, deleted_id) = self.store.delete_session(session_id)?;
+        crate::tool_images::remove_session_tool_images(self.store.data_dir(), deleted_id);
         let _ = self.tx.send(DaemonBroadcast::SessionDeleted {
             bot_id,
             session_id: deleted_id,
@@ -3278,6 +3279,7 @@ impl SessionManager {
             sandbox: bot_sandbox.mode,
             sandbox_image,
             sandbox_network_none: bot_sandbox.network_none,
+            session_name: Some(session.title.trim().to_owned()).filter(|t| !t.is_empty()),
         };
 
         let tool_hooks = self.engine_tool_hooks(bot.engine, bot.id, session_id);
@@ -3343,6 +3345,7 @@ impl SessionManager {
                         },
                     );
                 }
+                let payload = mgr.materialize_tool_image(session_id, payload).await;
                 mgr.handle_engine_event(session_id, bot_id, payload).await;
             }
             // Close tasks this process can no longer finish, before any early return below.
@@ -3423,6 +3426,74 @@ impl SessionManager {
         });
 
         Ok(handle)
+    }
+
+    /// Stores the raw image of a `ToolImage` event (top level or inside a subagent step)
+    /// and registers it as a deliverable. The base64 payload never leaves this function:
+    /// a stored image comes back with `file` set, a rejected one as a `SystemNotice`.
+    async fn materialize_tool_image(
+        &self,
+        session_id: Uuid,
+        payload: EventPayload,
+    ) -> EventPayload {
+        match payload {
+            EventPayload::SubagentActivity {
+                parent_tool_use_id,
+                event,
+            } if matches!(*event, EventPayload::ToolImage { .. }) => {
+                let inner = Box::pin(self.materialize_tool_image(session_id, *event)).await;
+                EventPayload::SubagentActivity {
+                    parent_tool_use_id,
+                    event: Box::new(inner),
+                }
+            }
+            EventPayload::ToolImage {
+                tool_use_id,
+                media_type,
+                data_base64: Some(data),
+                ..
+            } => {
+                let data_dir = self.store.data_dir().to_path_buf();
+                let stored = tokio::task::spawn_blocking(move || {
+                    crate::tool_images::store_tool_image(&data_dir, session_id, &data)
+                })
+                .await
+                .unwrap_or_else(|err| Err(format!("image task failed ({err})")));
+                let registered = stored.and_then(|img| {
+                    self.store
+                        .register_deliverable(
+                            Some(session_id),
+                            &img.path.to_string_lossy(),
+                            &img.filename,
+                            hespa_proto::DeliverableKind::Image,
+                            img.mime_type,
+                            img.size_bytes,
+                        )
+                        .map(|file| (img, file))
+                        .map_err(|err| format!("cannot register image ({err})"))
+                });
+                match registered {
+                    Ok((img, file)) => EventPayload::ToolImage {
+                        tool_use_id,
+                        media_type: img.mime_type.to_owned(),
+                        width: img.width,
+                        height: img.height,
+                        size_bytes: img.size_bytes,
+                        file: Some(file),
+                        data_base64: None,
+                    },
+                    Err(reason) => {
+                        warn!(%session_id, %tool_use_id, %media_type, %reason, "dropping tool result image");
+                        EventPayload::SystemNotice {
+                            message: format!(
+                                "Tool result image ({media_type}) was not stored: {reason}."
+                            ),
+                        }
+                    }
+                }
+            }
+            other => other,
+        }
     }
 
     /// Revokes one engine process's Harness-MCP token and deletes its config file.
@@ -4426,6 +4497,8 @@ fn opens_engine_turn(payload: &EventPayload) -> bool {
             | EventPayload::AssistantThinking { .. }
             | EventPayload::ToolCall { .. }
             | EventPayload::ToolResult { .. }
+            | EventPayload::ToolImage { .. }
+            | EventPayload::TaskListUpdated { .. }
             | EventPayload::PermissionRequest { .. }
     )
 }
@@ -6158,6 +6231,53 @@ mod tests {
                 .map(|p| p.background_tasks),
             Some(0)
         );
+    }
+
+    #[tokio::test]
+    async fn tool_result_images_are_stored_registered_and_never_persisted_as_base64() {
+        let (tmp, store, mgr, mut bcast, main) = replay_manager(include_str!(
+            "../../hespa-engine/tests/fixtures/claude_2_1_340_image_tool_result.jsonl"
+        ))
+        .await;
+        mgr.send_message(main.id, Uuid::new_v4(), "look".to_owned(), InboxMode::Queue)
+            .await
+            .unwrap();
+        let (_, events) = collect_until_turns_done(&mut bcast, main.id, 1).await;
+        let (file, data, dims) = events
+            .iter()
+            .find_map(|e| match &e.payload {
+                EventPayload::ToolImage {
+                    file,
+                    data_base64,
+                    width,
+                    height,
+                    ..
+                } => Some((file.clone(), data_base64.clone(), (*width, *height))),
+                _ => None,
+            })
+            .expect("ToolImage broadcast");
+        assert!(data.is_none());
+        assert_eq!(dims, (Some(4), Some(3)));
+        let file = file.expect("stored image");
+        assert_eq!(file.kind, hespa_proto::DeliverableKind::Image);
+        assert_eq!(file.mime_type, "image/png");
+        assert!(std::fs::read(&file.path).unwrap().starts_with(b"\x89PNG"));
+        let images_root = std::fs::canonicalize(tmp.path())
+            .unwrap()
+            .join(crate::tool_images::TOOL_IMAGES_DIR);
+        assert!(Path::new(&file.path).starts_with(&images_root));
+        assert_eq!(mgr.get_deliverable(&file.id).unwrap().path, file.path);
+
+        // Persisted history keeps the reference but never the base64 payload.
+        let persisted = store.replay_events(main.id, 0).unwrap();
+        assert!(
+            persisted
+                .iter()
+                .any(|e| matches!(e.payload, EventPayload::ToolImage { file: Some(_), .. }))
+        );
+        let json = serde_json::to_string(&persisted).unwrap();
+        assert!(!json.contains("iVBORw0KGgo"));
+        assert!(!json.contains("data_base64"));
     }
 
     /// Lines of the self-started fixture up to and including the first `result`: the turn

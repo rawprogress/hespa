@@ -1,6 +1,6 @@
 //! Deterministic replay engine backed by recorded `claude` JSONL transcripts.
 //!
-//! Runs through the exact same `claude::parser::parse_stream_line` parser as
+//! Runs through the exact same `claude::stream::StreamParser` as
 //! production so daemon, inbox, SQLite, and TUI tests exercise real wire shapes
 //! with zero API calls.
 
@@ -12,7 +12,8 @@ use serde_json::Value;
 use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
-use crate::claude::parser::{merge_slash_commands, parse_initialize_commands, parse_stream_line};
+use crate::claude::parser::{merge_slash_commands, parse_initialize_commands};
+use crate::claude::stream::StreamParser;
 use crate::{
     EngineCapabilities, EngineError, EngineFactory, EngineHandle, EngineHealth, LaunchConfig,
 };
@@ -77,12 +78,13 @@ impl EngineHandle for ReplayHandle {
         let transcript = Arc::clone(&self.transcript_jsonl);
         tokio::spawn(async move {
             let mut init_commands = Vec::new();
+            let mut stream = StreamParser::new();
             for line in transcript.lines() {
                 let cmds = parse_initialize_commands(line);
                 if !cmds.is_empty() {
                     init_commands = cmds;
                 }
-                if let Ok(events) = parse_stream_line(line) {
+                if let Ok(events) = stream.parse_line(line) {
                     for mut ev in events {
                         if let EventPayload::SessionInit {
                             ref mut slash_commands,

@@ -497,14 +497,46 @@ fn parse_user(val: &Value) -> Vec<EventPayload> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let content = extract_tool_result_content(block.get("content"));
+            let images = extract_tool_result_images(&tool_use_id, block.get("content"));
             out.push(EventPayload::ToolResult {
                 tool_use_id,
                 content,
                 is_error,
             });
+            out.extend(images);
         }
     }
     out
+}
+
+/// Image blocks inside a tool result (`{"type":"image","source":{"type":"base64",…}}`),
+/// e.g. a `Read` of a PNG or an MCP screenshot. The daemon stores the bytes.
+fn extract_tool_result_images(tool_use_id: &str, content: Option<&Value>) -> Vec<EventPayload> {
+    let Some(items) = content.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("image"))
+        .filter_map(|item| {
+            let source = item.get("source")?;
+            if source.get("type").and_then(Value::as_str) != Some("base64") {
+                return None;
+            }
+            let data = str_field(source, "data").filter(|d| !d.is_empty())?;
+            let media_type = str_field(source, "media_type")
+                .unwrap_or_else(|| "application/octet-stream".to_owned());
+            Some(EventPayload::ToolImage {
+                tool_use_id: tool_use_id.to_owned(),
+                media_type,
+                width: None,
+                height: None,
+                size_bytes: 0,
+                file: None,
+                data_base64: Some(data),
+            })
+        })
+        .collect()
 }
 
 fn parse_control_request(val: &Value) -> Vec<EventPayload> {

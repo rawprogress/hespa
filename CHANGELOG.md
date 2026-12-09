@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added
+- **Tool-result images**: images inside tool results (MCP screenshots, `Read` of a PNG, also inside subagents) are no longer dropped. The daemon checks the format (PNG, JPEG, GIF, WebP; no SVG) and size (10 MiB), stores them under `<data_dir>/tool-images/<session_id>/` (deleted with the session, included in `hespa backup` / `hespa restore`), registers them as deliverables and emits a new `tool_image` event with the deliverable and pixel size; the base64 payload is never persisted or broadcast. Shown as inline thumbnails on the tool or agent card in the Web PWA, as `[image: name WxH] open` rows in the TUI (click or `/image` opens the system viewer; `/image` opens the lightbox in the Web PWA), as `[image]` lines in `hespa send`, as links in Markdown/HTML exports, as ACP `resource_link` content, and sent as photos/files in Telegram, Discord and Slack replies.
+- **Unified task list**: Claude Code `TodoWrite`, `TaskCreate` and `TaskUpdate` calls and Codex `todo_list` items (`item.started` / `item.updated` / `item.completed`) become one `task_list_updated` event with the complete list (`content`, `status` = `pending` / `in_progress` / `completed`, optional `active_form`). The raw tool calls are no longer shown. Rendered as one checklist per turn that updates in place (TUI, Web PWA), `[tasks n/m]` lines in `hespa send`, exports, and the ACP `plan` update.
+- Permission mode `auto` (Claude Code's classifier-based mode) in the bot editor, `/mode auto` (TUI, Web PWA, chat channels) and `--permissions auto` (CLI). Codex, Gemini and Antigravity treat it like `manual`.
+- Claude Code sessions are started with `--name <thread title>`, so they are recognizable in `claude --resume`.
+- A system notice is shown once per session when the running Claude Code version differs from the pinned version, or, without a pin, is not one of the tested versions (2.1.336, 2.1.340).
+- Recorded and sanitized Claude Code 2.1.340 fixtures for a tool-result image and `TaskCreate`/`TaskUpdate`, plus a conformance test that fails when the Claude stream parser can emit an event kind that no recorded fixture covers (with a small, documented allowlist).
 - Wire protocol: new `report_outbound_dead_letter` client frame.
 - Wire protocol: `backup_databases` client frame and `databases_backed_up` server frame for consistent online database snapshots taken by the daemon.
 - `hespa restore --stop-daemon` stops the running daemon before restoring and starts it again afterwards with the same binary, bind address and Claude pin (read from the running process; otherwise a start hint is printed).
@@ -22,6 +28,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 
 ### Fixed
+- The Claude model check no longer matches by substring: family aliases (`opus`, `sonnet`, `haiku`, `fable`) match only their family, full ids must match exactly (ignoring the `claude-` prefix, snapshot dates and provider decorations such as `[1m]`, `@date` or `-v1:0`), so `opus-5` no longer passes for `opus-5-5`.
 - `hespa backup` no longer copies live SQLite files: with a running daemon the daemon writes `VACUUM INTO` snapshots of `hespa.db` and `memory.db`, otherwise the CLI takes the data-directory lock and runs `VACUUM INTO` itself. Backup errors are reported instead of being ignored.
 - `hespa restore` refuses to run while the daemon owns the data directory, verifies every database in the backup before replacing anything, and deletes the target's stale `-wal`/`-shm` files so old WAL frames are never replayed onto restored data. The pre-restore undo point is kept.
 - Every `hespa.db` and `memory.db` migration step runs in its own transaction and rolls back on error. Before upgrading an existing database, a pre-migration backup is written to `<data_dir>/backups/pre-migrate-v<n>-<timestamp>/` (`pre-migrate-memory-v<n>-…` for `memory.db`); if that backup fails, nothing is migrated: the daemon refuses to start for `hespa.db`, and memory stays disabled (with a logged error) for `memory.db`.

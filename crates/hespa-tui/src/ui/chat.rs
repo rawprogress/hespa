@@ -12,8 +12,8 @@ use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarStat
 use similar::{ChangeTag, TextDiff};
 
 use super::chat_tasks::{
-    TaskIndex, has_running_agent, push_agent_card, push_orphan_step, push_task_finished_line,
-    push_task_started_line,
+    TaskIndex, TaskListPlacement, has_running_agent, push_agent_card, push_orphan_step,
+    push_task_finished_line, push_task_list, push_task_started_line, push_tool_image_line,
 };
 use super::widgets::fill_surface;
 use super::{SPINNER_FRAMES, attachment_label, summarize_tool_input};
@@ -107,6 +107,7 @@ fn build_history_entries(
         }
         let mut paired_tool_ids: HashSet<&str> = HashSet::new();
         let task_index = TaskIndex::build(state, sid, events, wrap_width);
+        let task_lists = TaskListPlacement::build(events);
         let mut saw_recent_thinking = false;
         let mut in_activity_block = false;
         let engine_tag = state
@@ -604,6 +605,22 @@ fn build_history_entries(
                     }
                     if !files.is_empty() {
                         entries.push((Line::from(""), None));
+                    }
+                }
+                EventPayload::TaskListUpdated { .. } => {
+                    // One checklist per turn, at its first update, showing the latest state.
+                    if let Some(items) = task_lists.items_at(ev_idx) {
+                        push_task_list(&mut entries, t, items);
+                    }
+                }
+                EventPayload::ToolImage {
+                    file,
+                    width,
+                    height,
+                    ..
+                } => {
+                    if let Some(file) = file {
+                        push_tool_image_line(&mut entries, t, "  ", file, *width, *height);
                     }
                 }
                 EventPayload::TextDelta { .. }
