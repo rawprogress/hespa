@@ -55,6 +55,7 @@ Each spawned session connects back to the Hespa daemon's loopback MCP server (`P
 
 - **Per-job Bearer authentication (`POST /hooks/{job_id}`):** Every webhook job generates a random `webhook_secret`. Requests must present `Authorization: Bearer <webhook_secret>`.
 - **Fail-closed GitHub webhook (`POST /hooks/github`):** Requires a non-empty `HESPA_GITHUB_WEBHOOK_SECRET` and valid `X-Hub-Signature-256` HMAC-SHA256 verification. When the secret is unset, `/hooks/github` fails closed (`503`/`401`). All dispatched GitHub turns are marked untrusted.
+- **GitHub trigger trust:** Only people with write access can start autonomous work. Issues and PR comments must come from an `OWNER`, `MEMBER` or `COLLABORATOR` (`author_association`), or a trusted person must apply the trigger label to someone else's issue. Self-applied labels (e.g. from issue templates) do not count. CI failure events from fork branches are ignored, and each `X-GitHub-Delivery` id is processed only once, so signed replays and redeliveries never re-run a turn.
 - **Untrusted payload tagging:** Inbound webhook bodies are wrapped and explicitly tagged as untrusted external input before delivery to a session.
 - **Network exposure:** Bind the daemon to `127.0.0.1` for local use or to your private Tailscale interface for multi-host access. Never expose `/ws`, `/`, `/deliverables/*`, or `/hooks/*` directly to the public internet without an authenticating TLS reverse proxy.
 
