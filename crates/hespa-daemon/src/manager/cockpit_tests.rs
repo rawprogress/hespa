@@ -548,7 +548,17 @@ async fn permission_prompt_is_pushed_listed_running_and_answered_from_needs_you(
         _ => None,
     })
     .await;
-    let log = std::fs::read_to_string(dir.join("responses.log")).unwrap();
+    // The daemon answers the prompt (and pushes the empty queue) as soon as the
+    // response is handed to the engine's stdin; the fake engine logs it asynchronously.
+    let log_path = dir.join("responses.log");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let log = loop {
+        let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        if log.contains("\"behavior\":\"allow\"") || tokio::time::Instant::now() >= deadline {
+            break log;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
     assert!(log.contains("\"behavior\":\"allow\""), "{log}");
 
     // The legacy client never received a `needs_you_updated` push.
