@@ -557,3 +557,44 @@ async fn steered_message_fails_when_the_engine_exits_before_the_turn_ends() {
     h.factory.exit(0).await;
     wait_for_inbox(&h.store, steer, "failed").await;
 }
+
+#[tokio::test]
+async fn failed_spawn_for_one_item_does_not_block_the_rest_of_the_queue() {
+    let h = harness().await;
+    let sid = h.session.id;
+    let release = h.factory.hold_next_spawn().await;
+    h.factory.fail_next_spawns(1).await;
+
+    let doomed = Uuid::new_v4();
+    let mgr = Arc::clone(&h.mgr);
+    let first = tokio::spawn(async move {
+        mgr.send_message(sid, doomed, "first".to_owned(), InboxMode::Queue)
+            .await
+    });
+    let f = h.factory.clone();
+    wait_until("the first spawn is blocked", || {
+        let f = f.clone();
+        async move { f.state.lock().await.hold_spawn.is_none() }
+    })
+    .await;
+
+    // Queued behind the item whose spawn is about to fail.
+    let queued = Uuid::new_v4();
+    h.mgr
+        .send_message(sid, queued, "second".to_owned(), InboxMode::Queue)
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    assert!(first.await.unwrap().is_err());
+
+    let sends = wait_for_sends(&h.factory, 1).await;
+    assert_eq!(sends[0].delivery_id, queued);
+    assert_eq!(sends[0].text, "second");
+    assert_eq!(h.store.inbox_status(doomed).as_deref(), Some("failed"));
+    let events = h.store.replay_events(sid, 0).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.payload, EventPayload::Error { message } if message.contains("simulated spawn failure")))
+    );
+}

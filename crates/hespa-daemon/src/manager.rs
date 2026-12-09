@@ -2847,6 +2847,8 @@ impl SessionManager {
                 }
                 self.active_turn_text.lock().await.remove(&session_id);
                 let _ = self.store.complete_inbox(item.id, false);
+                // Only this item failed: keep draining the rest of the session's queue.
+                let _ = self.pump_tx.send(session_id);
                 let session = self.store.get_session(session_id)?;
                 let ev = self.store.append_event(
                     session_id,
@@ -2925,6 +2927,8 @@ impl SessionManager {
             }
             self.active_turn_text.lock().await.remove(&session_id);
             let _ = self.store.complete_inbox(item.id, false);
+            // Only this item failed: keep draining the rest of the session's queue.
+            let _ = self.pump_tx.send(session_id);
             {
                 let mut guard = self.warm.lock().await;
                 if let Some(proc) = guard.get_mut(&session_id) {
