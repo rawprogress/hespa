@@ -1,6 +1,7 @@
 //! Single-owner hardened SQLite store with WAL, FULLFSYNC, FTS5, and exclusive
 //! data-directory locking via stdlib `File::try_lock`.
 
+mod attendance;
 mod audit;
 mod bots;
 mod evolution;

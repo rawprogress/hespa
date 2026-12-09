@@ -2728,12 +2728,7 @@ impl SessionManager {
             return Ok(false);
         };
         // A person steering into a running turn can answer its questions from now on.
-        if self
-            .attended_deliveries
-            .lock()
-            .await
-            .remove(&item.delivery_id)
-        {
+        if self.is_attended_delivery(item).await {
             self.unattended_turns.lock().await.remove(&session_id);
         }
         if let Err(err) = handle
@@ -2947,9 +2942,21 @@ impl SessionManager {
         .await
     }
 
-    /// Records whether the turn starting from `delivery_id` has a person who can answer.
-    async fn mark_turn_attendance(&self, session_id: Uuid, delivery_id: Uuid) {
-        let attended = self.attended_deliveries.lock().await.remove(&delivery_id);
+    /// Whether inbox row `item` was sent by a connected client: the in-memory mark covers
+    /// rows claimed before the durable flag is written, the durable flag rows queued
+    /// before a daemon restart.
+    async fn is_attended_delivery(&self, item: &crate::db::InboxItem) -> bool {
+        let in_memory = self
+            .attended_deliveries
+            .lock()
+            .await
+            .remove(&item.delivery_id);
+        in_memory || self.store.is_inbox_attended(item.id).unwrap_or(false)
+    }
+
+    /// Records whether the turn starting from inbox row `item` has a person who can answer.
+    async fn mark_turn_attendance(&self, session_id: Uuid, item: &crate::db::InboxItem) {
+        let attended = self.is_attended_delivery(item).await;
         let mut unattended = self.unattended_turns.lock().await;
         if attended {
             unattended.remove(&session_id);
@@ -3107,8 +3114,7 @@ impl SessionManager {
         let Some(item) = self.store.claim_next_inbox(session_id)? else {
             return Ok(());
         };
-        self.mark_turn_attendance(session_id, item.delivery_id)
-            .await;
+        self.mark_turn_attendance(session_id, &item).await;
 
         // Bind War-Room reply capture if this inbox item originated from a War-Room.
         let is_room_turn =

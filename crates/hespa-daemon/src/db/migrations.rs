@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 15;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 16;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -654,6 +654,18 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             sql.push_str("ALTER TABLE sessions ADD COLUMN context_window_tokens INTEGER;\n");
         }
         apply_step(conn, 15, &sql)?;
+    }
+
+    if user_version < 16 {
+        // Durable "attended" flag: a message queued by a connected client keeps its
+        // person-in-the-loop status across daemon restarts (questions wait for an answer
+        // instead of being auto-answered as in unattended runs).
+        let inbox_cols = table_columns(conn, "inbox")?;
+        let mut sql = String::new();
+        if !inbox_cols.contains("attended") {
+            sql.push_str("ALTER TABLE inbox ADD COLUMN attended INTEGER NOT NULL DEFAULT 0;\n");
+        }
+        apply_step(conn, 16, &sql)?;
     }
 
     Ok(())

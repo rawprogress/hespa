@@ -149,8 +149,16 @@ impl SessionManager {
         let result = self
             .send_message_with_attachments(session_id, delivery_id, expanded, mode, attachments)
             .await;
-        if result.is_err() {
-            self.attended_deliveries.lock().await.remove(&delivery_id);
+        match &result {
+            // Durable for turns that only start after a daemon restart.
+            Ok(()) => {
+                if let Err(err) = self.store.mark_inbox_attended(delivery_id) {
+                    warn!(%delivery_id, error = %err, "failed persisting attended inbox flag");
+                }
+            }
+            Err(_) => {
+                self.attended_deliveries.lock().await.remove(&delivery_id);
+            }
         }
         result
     }
