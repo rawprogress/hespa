@@ -694,10 +694,11 @@ impl EngineHandle for GeminiHandle {
             (self.binary.clone(), cmd)
         };
 
-        let child = cmd.spawn().map_err(|source| EngineError::Spawn {
-            binary: spawned_binary,
-            source,
-        })?;
+        let child =
+            crate::util::spawn_with_busy_retry(&mut cmd).map_err(|source| EngineError::Spawn {
+                binary: spawned_binary,
+                source,
+            })?;
 
         // Build prompt body (referencing attached local paths + inline UTF-8 file previews).
         let mut prompt = build_prompt_with_attachments(text, attachments, true, true).await;

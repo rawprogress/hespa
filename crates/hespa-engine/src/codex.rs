@@ -792,10 +792,11 @@ impl EngineHandle for CodexHandle {
             (self.binary.clone(), cmd)
         };
 
-        let child = cmd.spawn().map_err(|source| EngineError::Spawn {
-            binary: spawned_binary,
-            source,
-        })?;
+        let child =
+            crate::util::spawn_with_busy_retry(&mut cmd).map_err(|source| EngineError::Spawn {
+                binary: spawned_binary,
+                source,
+            })?;
 
         let mut prompt = build_prompt_with_attachments(text, attachments, false, false).await;
         if !self.context_prepended.swap(true, Ordering::AcqRel) {

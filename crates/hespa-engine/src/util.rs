@@ -372,6 +372,32 @@ pub(crate) fn configure_auth_env(
 }
 
 /// Spawns a background drain task for `stderr` so the child never blocks on a full pipe.
+/// Spawns `cmd`, retrying briefly when the executable is busy (`ETXTBSY`).
+///
+/// On Linux, `execve` fails with `ETXTBSY` while any process still holds the binary open for
+/// writing. That happens when the engine CLI is being updated in place, and when another thread
+/// forked while the file was still open for writing (an inherited descriptor lives until that
+/// child execs). The condition clears within milliseconds, so a few short retries are enough.
+/// The short blocking sleeps only happen on that rare error path.
+pub(crate) fn spawn_with_busy_retry(
+    cmd: &mut tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    const ATTEMPTS: u64 = 6;
+    let mut attempt = 0;
+    loop {
+        match cmd.spawn() {
+            Err(err)
+                if err.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && attempt + 1 < ATTEMPTS =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
+            }
+            other => return other,
+        }
+    }
+}
+
 pub(crate) fn spawn_stderr_drain(stderr: Option<ChildStderr>) -> Arc<Mutex<String>> {
     let stderr_buf = Arc::new(Mutex::new(String::new()));
     if let Some(err_pipe) = stderr {
