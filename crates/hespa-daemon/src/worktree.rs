@@ -30,10 +30,15 @@ pub async fn is_git_repo(dir: &Path) -> bool {
 
 /// Creates an isolated Git worktree at `<repo_dir>/.hespa-worktrees/<slug>-<short_id>`
 /// checked out on a fresh branch `hespa/<slug>-<short_id>`.
+///
+/// `.hespa.toml` `worktree_setup` runs through `exec` (the bot's sandbox when it has one)
+/// and is refused on the host when the worktree is created for an `untrusted` session.
 pub async fn create_thread_worktree(
     repo_dir: &Path,
     thread_id: Uuid,
     title: &str,
+    exec: &crate::shell_exec::ShellExec,
+    untrusted: bool,
 ) -> Result<PathBuf, String> {
     if !is_git_repo(repo_dir).await {
         return Err(format!(
@@ -65,7 +70,9 @@ pub async fn create_thread_worktree(
 
     let manifest = crate::manifest::RepoManifest::load(repo_dir);
     if (!manifest.worktree_symlinks.is_empty() || !manifest.worktree_setup.is_empty())
-        && let Err(err) = manifest.bootstrap_worktree(repo_dir, &worktree_path).await
+        && let Err(err) = manifest
+            .bootstrap_worktree(repo_dir, &worktree_path, exec, untrusted)
+            .await
     {
         let _ = remove_worktree(repo_dir, &worktree_path).await;
         let _ = run_git(repo_dir, &["branch", "-D", &branch]).await;
@@ -1058,9 +1065,15 @@ mod tests {
         std::fs::create_dir_all(&non_repo).unwrap();
         assert!(!is_git_repo(&non_repo).await);
         assert!(
-            create_thread_worktree(&non_repo, Uuid::new_v4(), "Feature X")
-                .await
-                .is_err()
+            create_thread_worktree(
+                &non_repo,
+                Uuid::new_v4(),
+                "Feature X",
+                &crate::shell_exec::ShellExec::host(),
+                false
+            )
+            .await
+            .is_err()
         );
 
         let repo = tmp.path().join("repo");
@@ -1069,9 +1082,15 @@ mod tests {
         assert!(is_git_repo(&repo).await);
 
         let tid = Uuid::new_v4();
-        let wt = create_thread_worktree(&repo, tid, "Fix Parser Edge Cases!")
-            .await
-            .unwrap();
+        let wt = create_thread_worktree(
+            &repo,
+            tid,
+            "Fix Parser Edge Cases!",
+            &crate::shell_exec::ShellExec::host(),
+            false,
+        )
+        .await
+        .unwrap();
         assert!(wt.is_dir());
         assert!(wt.starts_with(repo.join(".hespa-worktrees")));
         assert!(
@@ -1107,9 +1126,15 @@ mod tests {
         init_temp_git_repo(&repo).await;
 
         // 1. Worktree full_diff + merge_worktree
-        let wt1 = create_thread_worktree(&repo, Uuid::new_v4(), "Feature Merge")
-            .await
-            .unwrap();
+        let wt1 = create_thread_worktree(
+            &repo,
+            Uuid::new_v4(),
+            "Feature Merge",
+            &crate::shell_exec::ShellExec::host(),
+            false,
+        )
+        .await
+        .unwrap();
         std::fs::write(wt1.join("README.md"), "# Hespa Repo\nMerged feature!\n").unwrap();
         std::fs::write(wt1.join("feature.txt"), "brand new file\n").unwrap();
 
@@ -1130,9 +1155,15 @@ mod tests {
         );
 
         // 2. Worktree discard
-        let wt2 = create_thread_worktree(&repo, Uuid::new_v4(), "Throwaway")
-            .await
-            .unwrap();
+        let wt2 = create_thread_worktree(
+            &repo,
+            Uuid::new_v4(),
+            "Throwaway",
+            &crate::shell_exec::ShellExec::host(),
+            false,
+        )
+        .await
+        .unwrap();
         std::fs::write(wt2.join("README.md"), "abandoned\n").unwrap();
         let discard_msg = discard_worktree(&repo, &wt2).await.unwrap();
         assert!(discard_msg.contains("Discarded worktree"));
@@ -1215,9 +1246,15 @@ worktree_setup = ["echo bootstrapped > .bootstrap-marker"]
         )
         .unwrap();
 
-        let wt = create_thread_worktree(&repo, Uuid::new_v4(), "Structured Diff")
-            .await
-            .unwrap();
+        let wt = create_thread_worktree(
+            &repo,
+            Uuid::new_v4(),
+            "Structured Diff",
+            &crate::shell_exec::ShellExec::host(),
+            false,
+        )
+        .await
+        .unwrap();
         assert!(wt.join(".env.local").exists());
         assert_eq!(
             std::fs::read_to_string(wt.join(".bootstrap-marker"))
@@ -1297,9 +1334,15 @@ new file mode 100644
         std::fs::write(repo.join(".env"), "SECRET_KEY=supersecret\n").unwrap();
         std::fs::write(repo.join(".hespa.toml"), "worktree_symlinks = [\".env\"]\n").unwrap();
 
-        let wt = create_thread_worktree(&repo, Uuid::new_v4(), "Committed Feature")
-            .await
-            .unwrap();
+        let wt = create_thread_worktree(
+            &repo,
+            Uuid::new_v4(),
+            "Committed Feature",
+            &crate::shell_exec::ShellExec::host(),
+            false,
+        )
+        .await
+        .unwrap();
 
         // `.hespa-worktrees/` must be added to `.git/info/exclude`.
         let exclude = std::fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
@@ -1328,7 +1371,14 @@ new file mode 100644
         // Failed bootstrap must clean up worktree & branch cleanly!
         std::fs::write(repo.join(".hespa.toml"), "worktree_setup = [\"exit 42\"]\n").unwrap();
         let fail_id = Uuid::new_v4();
-        let fail_res = create_thread_worktree(&repo, fail_id, "Failing Bootstrap").await;
+        let fail_res = create_thread_worktree(
+            &repo,
+            fail_id,
+            "Failing Bootstrap",
+            &crate::shell_exec::ShellExec::host(),
+            false,
+        )
+        .await;
         assert!(fail_res.is_err());
         let short_id = fail_id.simple().to_string();
         let leaked_wt = repo

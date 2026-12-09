@@ -8,6 +8,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod env;
 pub mod gemini;
 pub mod pin;
 pub mod replay;

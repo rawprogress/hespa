@@ -799,15 +799,14 @@ async fn execute_tool(
                 .get("worktree")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            // A thread opened from tainted context inherits the taint: otherwise an
+            // injected payload could launder itself into a fully trusted turn. The taint is
+            // applied at creation so `.hespa.toml` `worktree_setup` is already refused.
+            let parent_untrusted = manager.is_session_untrusted(ctx.session_id).await;
             let thread = manager
-                .create_thread_with_worktree(ctx.bot_id, title, use_worktree)
+                .create_thread_with_worktree(ctx.bot_id, title, use_worktree, parent_untrusted)
                 .await
                 .map_err(|e| e.to_string())?;
-            // A thread opened from tainted context inherits the taint: otherwise an
-            // injected payload could launder itself into a fully trusted turn.
-            if manager.is_session_untrusted(ctx.session_id).await {
-                manager.mark_session_untrusted(thread.id).await;
-            }
             let prompt = format!(
                 "[Thread `{title}` opened from Main]\n\n{task}\n\nWhen finished, call the `thread_done` MCP tool with a concise summary."
             );
@@ -1110,21 +1109,24 @@ async fn execute_tool(
                 .unwrap_or(true);
 
             let job = manager
-                .create_job(&CreateJobSpec {
-                    bot_id: ctx.bot_id,
-                    name: name.to_owned(),
-                    kind,
-                    spec: spec.to_owned(),
-                    prompt,
-                    target,
-                    active_hours,
-                    idle_only,
-                    pre_check_cmd,
-                    quota_policy,
-                    action,
-                    delivery,
-                    use_local_tz,
-                })
+                .create_job_from_agent(
+                    &CreateJobSpec {
+                        bot_id: ctx.bot_id,
+                        name: name.to_owned(),
+                        kind,
+                        spec: spec.to_owned(),
+                        prompt,
+                        target,
+                        active_hours,
+                        idle_only,
+                        pre_check_cmd,
+                        quota_policy,
+                        action,
+                        delivery,
+                        use_local_tz,
+                    },
+                    ctx.session_id,
+                )
                 .map_err(|e| e.to_string())?;
 
             let next_desc = job
@@ -1639,6 +1641,7 @@ async fn execute_tool(
                     parent_ids,
                     goal_mode,
                     quality_gate_cmd,
+                    quality_gate_from_agent: true,
                 })
                 .map_err(|e| e.to_string())?;
             Ok(format!(
@@ -3381,6 +3384,7 @@ mod tests {
             Vec::new(),
             vec![gate_cmd],
             5,
+            false,
         )
         .unwrap();
 
@@ -3632,6 +3636,7 @@ mod tests {
                 parent_ids: Vec::new(),
                 goal_mode: false,
                 quality_gate_cmd: None,
+                quality_gate_from_agent: false,
             })
             .unwrap();
 
@@ -4189,6 +4194,7 @@ mod tests {
                 parent_ids: Vec::new(),
                 goal_mode: false,
                 quality_gate_cmd: None,
+                quality_gate_from_agent: false,
             })
             .unwrap();
 
@@ -4466,6 +4472,7 @@ mod tests {
                 parent_ids: Vec::new(),
                 goal_mode: false,
                 quality_gate_cmd: None,
+                quality_gate_from_agent: false,
             })
             .unwrap();
         let coder = Uuid::new_v4();
@@ -4528,6 +4535,7 @@ mod tests {
                 parent_ids: Vec::new(),
                 goal_mode: true,
                 quality_gate_cmd: Some("true".to_owned()),
+                quality_gate_from_agent: false,
             })
             .unwrap();
         mgr.set_kanban_runtime_state(
@@ -4548,6 +4556,7 @@ mod tests {
             Vec::new(),
             vec!["true".to_owned()],
             5,
+            false,
         )
         .unwrap();
 

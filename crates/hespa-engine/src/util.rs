@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hespa_proto::{Attachment, AuthMode, EventPayload, TurnUsage};
+use hespa_proto::{Attachment, AuthMode, EngineKind, EventPayload, TurnUsage};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, Command};
@@ -12,6 +12,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use crate::EngineError;
+use crate::env::EnvProfile;
 
 /// Maximum bytes retained from a subprocess stderr stream to avoid unbounded growth.
 const MAX_STDERR_BYTES: usize = 8_192;
@@ -293,11 +294,12 @@ fn is_executable_file(path: &Path) -> bool {
 /// Reads `<binary> --version`, returning a clean error with stderr or exit status on failure.
 pub(crate) async fn read_binary_version(
     binary: &str,
-    disable_autoupdater: bool,
+    engine: EngineKind,
 ) -> Result<String, EngineError> {
     let mut cmd = Command::new(binary);
     cmd.arg("--version");
-    if disable_autoupdater {
+    crate::env::apply_filtered_env(&mut cmd, EnvProfile::Engine(engine));
+    if engine == EngineKind::ClaudeCode {
         cmd.env("DISABLE_AUTOUPDATER", "1");
     }
     let output = cmd.output().await.map_err(|source| EngineError::Spawn {

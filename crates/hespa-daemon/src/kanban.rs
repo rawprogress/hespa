@@ -147,6 +147,7 @@ async fn launch_kanban_task(
 ) -> Result<KanbanTask, ManagerError> {
     let bot = mgr.get_bot(bot_id)?;
     let thread_title = format!("kanban: {}", task.title);
+    let is_untrusted = task_is_untrusted(mgr, task).await;
 
     // Resolve session + workspace according to KanbanWorkspaceMode.
     let mut created_worktree: Option<(PathBuf, PathBuf)> = None;
@@ -155,10 +156,16 @@ async fn launch_kanban_task(
         KanbanWorkspaceMode::Worktree => {
             let repo_dir = PathBuf::from(&bot.workspace_path);
             let thread_id = Uuid::new_v4();
-            let wt_path =
-                crate::worktree::create_thread_worktree(&repo_dir, thread_id, &task.title)
-                    .await
-                    .map_err(ManagerError::Worktree)?;
+            let exec = mgr.shell_exec_for_bot(bot_id).await?;
+            let wt_path = crate::worktree::create_thread_worktree(
+                &repo_dir,
+                thread_id,
+                &task.title,
+                &exec,
+                is_untrusted,
+            )
+            .await
+            .map_err(ManagerError::Worktree)?;
             created_worktree = Some((repo_dir, wt_path.clone()));
             let wt_str = wt_path.to_string_lossy().into_owned();
             match mgr.create_thread_with_id_and_worktree(
@@ -231,8 +238,12 @@ async fn launch_kanban_task(
             .filter(|s| !s.is_empty())
             .map(|cmd| vec![cmd.to_owned()])
             .unwrap_or_default();
+        // Unknown provenance counts as agent-authored (fail closed).
+        let mut gates_from_agent = mgr.store.kanban_gate_from_agent(task.id).unwrap_or(true);
         if gates.is_empty() && task.goal_mode {
             gates = manifest.default_gates.clone();
+            // `.hespa.toml` lives in the agent-writable workspace.
+            gates_from_agent = true;
         }
         if task.goal_mode || !gates.is_empty() {
             // Persist goal without double-dispatching, then dispatch the full Kanban prompt.
@@ -243,6 +254,7 @@ async fn launch_kanban_task(
                 Vec::new(),
                 gates,
                 DEFAULT_GOAL_MAX_TURNS,
+                gates_from_agent,
             ) {
                 Ok(goal) => {
                     mgr.broadcast(DaemonBroadcast::GoalUpdated(session.id, Some(goal)));
@@ -257,7 +269,6 @@ async fn launch_kanban_task(
         }
     }
 
-    let is_untrusted = task_is_untrusted(mgr, task).await;
     let dispatch_res = if is_untrusted {
         mgr.dispatch_untrusted_internal_turn(session.id, prompt)
             .await

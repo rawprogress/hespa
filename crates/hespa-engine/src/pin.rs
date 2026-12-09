@@ -9,7 +9,9 @@ use serde_json::Value;
 use tokio::process::Command;
 
 use crate::EngineError;
+use crate::env::EnvProfile;
 use crate::util::read_binary_version;
+use hespa_proto::EngineKind;
 
 /// Recommended Claude Code CLI version verified against Hespa's golden fixtures.
 const RECOMMENDED_PINNED_VERSION: &str = "2.1.336";
@@ -58,7 +60,7 @@ pub async fn verify_claude_compatibility(
     let mut warnings = Vec::new();
 
     // 1. Check `--version`
-    let detected_version = read_binary_version(binary, true).await?;
+    let detected_version = read_binary_version(binary, EngineKind::ClaudeCode).await?;
 
     let pinned_clean = pinned
         .map(str::trim)
@@ -78,8 +80,10 @@ pub async fn verify_claude_compatibility(
     };
 
     // 2. Inspect `--help` for required untouched-CLI flags
-    let help_out = Command::new(binary)
-        .arg("--help")
+    let mut help_cmd = Command::new(binary);
+    help_cmd.arg("--help");
+    crate::env::apply_filtered_env(&mut help_cmd, EnvProfile::Engine(EngineKind::ClaudeCode));
+    let help_out = help_cmd
         .env("DISABLE_AUTOUPDATER", "1")
         .output()
         .await
@@ -112,8 +116,10 @@ pub async fn verify_claude_compatibility(
     };
 
     // 3. Check `claude auth status --json` without touching keychains or tokens
-    let auth_out = Command::new(binary)
-        .args(["auth", "status", "--json"])
+    let mut auth_cmd = Command::new(binary);
+    auth_cmd.args(["auth", "status", "--json"]);
+    crate::env::apply_filtered_env(&mut auth_cmd, EnvProfile::Engine(EngineKind::ClaudeCode));
+    let auth_out = auth_cmd
         .env("DISABLE_AUTOUPDATER", "1")
         .output()
         .await

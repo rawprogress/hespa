@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use hespa_proto::{
-    Attachment, AuthMode, EngineModelInfo, EventPayload, PermissionBehavior, PermissionMode,
-    SandboxMode, TurnUsage,
+    Attachment, AuthMode, EngineKind, EngineModelInfo, EventPayload, PermissionBehavior,
+    PermissionMode, SandboxMode, TurnUsage,
 };
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
@@ -21,6 +21,7 @@ use tokio::sync::{Mutex, mpsc, watch};
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use crate::env::EnvProfile;
 use crate::sandbox;
 use crate::util::{
     CancelSlot, build_prompt_with_attachments, collect_auth_env, compute_loopback_no_proxy,
@@ -86,6 +87,7 @@ impl GeminiEngineFactory {
 
     /// Applies strict environment hygiene to the child `Command` according to `AuthMode`.
     fn configure_env(cmd: &mut Command, auth_mode: &AuthMode) -> Result<(), EngineError> {
+        crate::env::apply_filtered_env(cmd, EnvProfile::Engine(EngineKind::Gemini));
         configure_loopback_no_proxy(cmd);
         configure_auth_env(
             cmd,
@@ -114,7 +116,7 @@ impl GeminiEngineFactory {
     }
 
     async fn read_version(&self) -> Result<String, EngineError> {
-        read_binary_version(&self.binary, false).await
+        read_binary_version(&self.binary, EngineKind::Gemini).await
     }
 }
 

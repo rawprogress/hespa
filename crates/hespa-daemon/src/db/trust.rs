@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{DbError, Store};
@@ -59,5 +59,48 @@ impl Store {
             }
         }
         Ok(ids)
+    }
+
+    /// Whether `task_id`'s `quality_gate_cmd` was authored by an agent (MCP `kanban_create`
+    /// or the agent-writable `.hespa.toml`) rather than the operator.
+    pub fn kanban_gate_from_agent(&self, task_id: Uuid) -> Result<bool, DbError> {
+        let conn = self.lock_conn();
+        let flag: Option<i64> = conn
+            .query_row(
+                "SELECT quality_gate_from_agent FROM kanban_tasks WHERE id = ?1",
+                params![task_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        flag.map(|f| f != 0)
+            .ok_or(DbError::KanbanTaskNotFound(task_id))
+    }
+
+    /// Records whether the quality gates of `session_id`'s goal were authored by an agent.
+    pub fn set_goal_gates_from_agent(
+        &self,
+        session_id: Uuid,
+        from_agent: bool,
+    ) -> Result<(), DbError> {
+        let conn = self.lock_conn();
+        conn.execute(
+            "UPDATE session_goals SET gates_from_agent = ?1 WHERE session_id = ?2",
+            params![i64::from(from_agent), session_id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the quality gates of `session_id`'s goal were authored by an agent.
+    /// A missing goal reports `false` (there are no gates to run).
+    pub fn goal_gates_from_agent(&self, session_id: Uuid) -> Result<bool, DbError> {
+        let conn = self.lock_conn();
+        let flag: Option<i64> = conn
+            .query_row(
+                "SELECT gates_from_agent FROM session_goals WHERE session_id = ?1",
+                params![session_id.to_string()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(flag.is_some_and(|f| f != 0))
     }
 }

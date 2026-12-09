@@ -24,6 +24,8 @@ pub struct CreateKanbanSpec {
     pub parent_ids: Vec<Uuid>,
     pub goal_mode: bool,
     pub quality_gate_cmd: Option<String>,
+    /// `quality_gate_cmd` was authored by an agent (MCP or `.hespa.toml`), not the operator.
+    pub quality_gate_from_agent: bool,
 }
 
 /// Patch spec for updating an existing Kanban task.
@@ -169,8 +171,8 @@ impl Store {
                 id, board, title, body, status, assignee_bot_id, reviewer_bot_id,
                 workspace_mode_json, worktree_path, session_id, pr_url, goal_mode,
                 quality_gate_cmd, artifacts_json, retries, max_retries, last_error,
-                created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, 'todo', ?5, ?6, ?7, NULL, NULL, NULL, ?8, ?9, '[]', 0, ?10, NULL, ?11, ?11)",
+                created_at, updated_at, quality_gate_from_agent
+             ) VALUES (?1, ?2, ?3, ?4, 'todo', ?5, ?6, ?7, NULL, NULL, NULL, ?8, ?9, '[]', 0, ?10, NULL, ?11, ?11, ?12)",
             params![
                 task_id.to_string(),
                 board,
@@ -183,6 +185,7 @@ impl Store {
                 quality_gate_cmd,
                 i64::from(DEFAULT_KANBAN_MAX_RETRIES),
                 ts,
+                i64::from(spec.quality_gate_from_agent && quality_gate_cmd.is_some()),
             ],
         )?;
 

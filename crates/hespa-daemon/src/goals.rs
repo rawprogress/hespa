@@ -2,7 +2,8 @@
 //!
 //! When a session has an `Active` [`SessionGoal`], every turn completion runs
 //! each configured shell quality gate (`sh -c <cmd>` inside the session cwd or
-//! worktree, 60s timeout). Failed gates auto-enqueue a diagnostic continuation
+//! worktree, 60s timeout; inside the bot's container when it is sandboxed, see
+//! [`crate::shell_exec`]). Failed gates auto-enqueue a diagnostic continuation
 //! turn (up to `max_turns`). Completion requires all gates passing AND either a
 //! trailing `GOAL_COMPLETE` marker or the `goal_complete` MCP tool.
 
@@ -10,10 +11,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hespa_proto::SessionGoal;
-use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::hooks::sha256_hex;
+use crate::shell_exec::ShellExec;
 
 const QUALITY_GATE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_GATE_OUTPUT_CHARS: usize = 2500;
@@ -25,10 +26,30 @@ pub struct GateRunOutcome {
     pub summary: String,
     pub failure_detail: Option<String>,
     pub duration_ms: u64,
+    /// The gates were not run at all (untrusted session or unusable sandbox).
+    pub refused: bool,
 }
 
-/// Runs every shell command in `gates` sequentially inside `workspace` with a 60s timeout.
-pub async fn run_quality_gates(workspace: &Path, gates: &[String]) -> GateRunOutcome {
+impl GateRunOutcome {
+    /// Outcome for gates that were refused before running (`reason` explains why).
+    pub fn refused(reason: String) -> Self {
+        Self {
+            all_passed: false,
+            summary: "quality gates refused".to_owned(),
+            failure_detail: Some(reason),
+            duration_ms: 0,
+            refused: true,
+        }
+    }
+}
+
+/// Runs every shell command in `gates` sequentially inside `workspace` with a 60s timeout,
+/// on the host or in the bot's sandbox container depending on `exec`.
+pub async fn run_quality_gates(
+    exec: &ShellExec,
+    workspace: &Path,
+    gates: &[String],
+) -> GateRunOutcome {
     let started = Instant::now();
     if gates.is_empty() {
         return GateRunOutcome {
@@ -36,6 +57,7 @@ pub async fn run_quality_gates(workspace: &Path, gates: &[String]) -> GateRunOut
             summary: "no quality gates configured".to_owned(),
             failure_detail: None,
             duration_ms: 0,
+            refused: false,
         };
     }
 
@@ -47,11 +69,13 @@ pub async fn run_quality_gates(workspace: &Path, gates: &[String]) -> GateRunOut
         if cmd_str.is_empty() {
             continue;
         }
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(cmd_str).kill_on_drop(true);
-        if workspace.is_dir() {
-            cmd.current_dir(workspace);
-        }
+        let mut cmd = match exec.command(workspace, cmd_str, &[]) {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                failed_sections.push(format!("Gate `{cmd_str}` FAILED to launch: {err}"));
+                continue;
+            }
+        };
 
         match timeout(QUALITY_GATE_TIMEOUT, cmd.output()).await {
             Ok(Ok(out)) if out.status.success() => {
@@ -105,6 +129,7 @@ pub async fn run_quality_gates(workspace: &Path, gates: &[String]) -> GateRunOut
             summary: format!("{passed}/{total} gates passed"),
             failure_detail: None,
             duration_ms,
+            refused: false,
         }
     } else {
         GateRunOutcome {
@@ -115,6 +140,7 @@ pub async fn run_quality_gates(workspace: &Path, gates: &[String]) -> GateRunOut
             ),
             failure_detail: Some(failed_sections.join("\n\n")),
             duration_ms,
+            refused: false,
         }
     }
 }
@@ -256,12 +282,19 @@ mod tests {
     async fn quality_gates_pass_and_report_failures_cleanly() {
         let tmp = tempfile::tempdir().unwrap();
 
-        let ok = run_quality_gates(tmp.path(), &["true".to_owned(), "echo ok".to_owned()]).await;
+        let host = ShellExec::host();
+        let ok = run_quality_gates(
+            &host,
+            tmp.path(),
+            &["true".to_owned(), "echo ok".to_owned()],
+        )
+        .await;
         assert!(ok.all_passed);
         assert_eq!(ok.summary, "2/2 gates passed");
         assert!(ok.failure_detail.is_none());
 
         let fail = run_quality_gates(
+            &host,
             tmp.path(),
             &[
                 "true".to_owned(),
@@ -278,6 +311,47 @@ mod tests {
                 .contains("lint failed")
         );
         assert!(ok.duration_ms < 5_000);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sandboxed_quality_gates_run_through_container_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Fake runtime prints its argv and exits 1 so the argv lands in the failure detail.
+        let runtime = crate::shell_exec::tests::fake_runtime(tmp.path(), 1);
+        let exec = ShellExec::from_sandbox(hespa_engine::sandbox::SandboxSpec {
+            mode: hespa_proto::SandboxMode::Podman,
+            image: Some("ghcr.io/example/dev:1".to_owned()),
+            network_none: false,
+        })
+        .with_runtime(&runtime);
+        let out = run_quality_gates(&exec, tmp.path(), &["cargo test".to_owned()]).await;
+        assert!(!out.all_passed);
+        assert!(!out.refused);
+        let detail = out.failure_detail.unwrap_or_default();
+        let ws = tmp.path().to_string_lossy().into_owned();
+        for needle in [
+            "--cap-drop\nALL".to_owned(),
+            "--security-opt\nno-new-privileges".to_owned(),
+            format!("-v\n{ws}:{ws}\n-w\n{ws}"),
+            "ghcr.io/example/dev:1\nsh\n-c\ncargo test".to_owned(),
+        ] {
+            assert!(detail.contains(&needle), "missing {needle:?} in {detail}");
+        }
+
+        let missing = ShellExec::from_sandbox(hespa_engine::sandbox::SandboxSpec {
+            mode: hespa_proto::SandboxMode::Docker,
+            image: None,
+            network_none: true,
+        })
+        .with_runtime("definitely-missing-hespa-container-runtime-xyz");
+        let out = run_quality_gates(&missing, tmp.path(), &["true".to_owned()]).await;
+        assert!(!out.all_passed, "missing runtime must fail closed");
+        assert!(
+            out.failure_detail
+                .unwrap_or_default()
+                .contains("fail-closed")
+        );
     }
 
     #[test]

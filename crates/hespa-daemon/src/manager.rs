@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use hespa_engine::sandbox::SandboxSpec;
 use hespa_engine::{EngineError, EngineFactory, EngineHandle, LaunchConfig};
 use hespa_memory::{MemoryError, MemoryStore, RecallQuery, RememberOutcome};
 use hespa_proto::{
@@ -33,6 +34,7 @@ use crate::engine_tasks::{EngineTaskTracker, TaskSnapshot, empty_snapshot_payloa
 use crate::mcp::{McpRegistry, write_session_mcp_config};
 use crate::mesh::MeshClient;
 use crate::notify::Notifier;
+use crate::shell_exec::{CommandOrigin, ShellExec};
 
 /// Default idle timeout before a warm engine process is shut down (can be resumed).
 const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -72,6 +74,8 @@ pub enum ManagerError {
     Handoff(String),
     #[error("evolution error: {0}")]
     Evolution(String),
+    #[error("{0}")]
+    CommandRefused(String),
 }
 
 impl From<MemoryError> for ManagerError {
@@ -914,22 +918,33 @@ impl SessionManager {
     }
 
     /// Creates a new thread session, optionally backed by an isolated Git worktree.
+    ///
+    /// `untrusted` taints the new thread before anything runs for it (e.g. a thread opened
+    /// from a tainted session), so `.hespa.toml` `worktree_setup` is refused on the host.
     pub async fn create_thread_with_worktree(
         &self,
         bot_id: Uuid,
         title: &str,
         use_worktree: bool,
+        untrusted: bool,
     ) -> Result<Session, ManagerError> {
         if !use_worktree {
-            return self.create_thread(bot_id, title);
+            let thread = self.create_thread(bot_id, title)?;
+            if untrusted {
+                self.mark_session_untrusted(thread.id).await;
+            }
+            return Ok(thread);
         }
 
         let bot = self.store.get_bot(bot_id)?;
+        let exec = self.shell_exec_for_bot(bot_id).await?;
         let thread_id = Uuid::new_v4();
         let wt_path = crate::worktree::create_thread_worktree(
             Path::new(&bot.workspace_path),
             thread_id,
             title,
+            &exec,
+            untrusted,
         )
         .await
         .map_err(ManagerError::Worktree)?;
@@ -948,6 +963,9 @@ impl SessionManager {
                 return Err(err.into());
             }
         };
+        if untrusted {
+            self.mark_session_untrusted(thread.id).await;
+        }
         let _ = self
             .tx
             .send(DaemonBroadcast::SessionUpdated(thread.clone()));
@@ -1071,6 +1089,18 @@ impl SessionManager {
 
     pub fn create_job(&self, spec: &CreateJobSpec) -> Result<Job, ManagerError> {
         let job = self.store.create_job(spec)?;
+        let _ = self.tx.send(DaemonBroadcast::JobUpdated(job.clone()));
+        Ok(job)
+    }
+
+    /// Creates a job from an agent's MCP call, recording `session_id` as the author of its
+    /// `pre_check_cmd` so the command is refused on the host once that session is tainted.
+    pub fn create_job_from_agent(
+        &self,
+        spec: &CreateJobSpec,
+        session_id: Uuid,
+    ) -> Result<Job, ManagerError> {
+        let job = self.store.create_job_with_origin(spec, Some(session_id))?;
         let _ = self.tx.send(DaemonBroadcast::JobUpdated(job.clone()));
         Ok(job)
     }
@@ -1263,6 +1293,57 @@ impl SessionManager {
         })
     }
 
+    /// Where daemon-side shell commands for `bot_id` run: inside the bot's container
+    /// sandbox (same image and network policy as its engine) or on the host.
+    ///
+    /// Fails closed when the bot's sandbox configuration cannot be read.
+    pub async fn shell_exec_for_bot(&self, bot_id: Uuid) -> Result<ShellExec, ManagerError> {
+        let bot_sandbox = self.store.get_bot_sandbox(bot_id)?;
+        let default_image = self.default_sandbox_image().await;
+        Ok(ShellExec::from_sandbox(SandboxSpec {
+            mode: bot_sandbox.mode,
+            image: bot_sandbox.image.or(default_image),
+            network_none: bot_sandbox.network_none,
+        }))
+    }
+
+    /// Runs `job`'s `pre_check_cmd` in the bot workspace (sandboxed when the bot is).
+    ///
+    /// A pre-check written by an agent (MCP `schedule_create`) is refused on the host once
+    /// the authoring session carries the untrusted taint.
+    pub async fn run_job_pre_check(
+        &self,
+        job: &Job,
+        cmd: &str,
+    ) -> crate::scheduler::PreCheckOutcome {
+        use crate::scheduler::PreCheckOutcome;
+        let exec = match self.shell_exec_for_bot(job.bot_id).await {
+            Ok(exec) => exec,
+            Err(err) => {
+                return PreCheckOutcome::Refused(format!(
+                    "pre_check_cmd not run: bot sandbox configuration unavailable ({err})"
+                ));
+            }
+        };
+        let (origin, tainted) = match self.store.job_pre_check_origin(job.id) {
+            Ok(Some(session_id)) => (
+                CommandOrigin::Agent,
+                self.is_session_untrusted(session_id).await,
+            ),
+            Ok(None) => (CommandOrigin::Operator, false),
+            // Unknown provenance: treat as agent-authored and tainted (fail closed).
+            Err(_) => (CommandOrigin::Agent, true),
+        };
+        if let Err(reason) = exec.authorize(origin, tainted, &format!("pre_check_cmd `{cmd}`")) {
+            return PreCheckOutcome::Refused(reason);
+        }
+        let workspace = self
+            .get_bot(job.bot_id)
+            .map(|b| PathBuf::from(b.workspace_path))
+            .unwrap_or_else(|_| PathBuf::from("."));
+        crate::scheduler::run_pre_check(&exec, &workspace, cmd).await
+    }
+
     /// Manually triggers any configured Job / Routine immediately (`trigger = "manual"`).
     ///
     /// Manual `RunJobNow` intentionally bypasses scheduled guards (`active_hours`, `idle_only`,
@@ -1278,13 +1359,13 @@ impl SessionManager {
         let pre_check_context = if matches!(job.action, JobAction::BotPrompt)
             && let Some(ref cmd) = job.pre_check_cmd
         {
-            let workspace = self
-                .get_bot(job.bot_id)
-                .map(|b| PathBuf::from(b.workspace_path))
-                .unwrap_or_else(|_| PathBuf::from("."));
-            match crate::scheduler::run_pre_check(&workspace, cmd).await {
+            match self.run_job_pre_check(&job, cmd).await {
                 crate::scheduler::PreCheckOutcome::Trigger(output) => Some(output),
                 crate::scheduler::PreCheckOutcome::Skip => None,
+                crate::scheduler::PreCheckOutcome::Refused(reason) => {
+                    self.record_audit(Some(job.bot_id), None, "pre_check_refused", &reason);
+                    return Err(ManagerError::CommandRefused(reason));
+                }
             }
         } else {
             None
@@ -4285,6 +4366,7 @@ mod tests {
                     parent_ids: Vec::new(),
                     goal_mode: false,
                     quality_gate_cmd: None,
+                    quality_gate_from_agent: false,
                 })
                 .unwrap();
             store
@@ -5113,6 +5195,7 @@ mod tests {
                 parent_ids: Vec::new(),
                 goal_mode: false,
                 quality_gate_cmd: None,
+                quality_gate_from_agent: false,
             })
             .unwrap();
         mgr.set_kanban_runtime_state(

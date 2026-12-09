@@ -500,6 +500,16 @@ mod tests {
     }
 
     #[test]
+    fn engine_env_passthrough_parses_from_config_toml() -> Result<()> {
+        let cfg: HespaConfig =
+            toml::from_str("[engine]\nenv_passthrough = [\"GH_TOKEN\", \"KUBECONFIG\"]\n")?;
+        assert_eq!(cfg.engine.env_passthrough, vec!["GH_TOKEN", "KUBECONFIG"]);
+        let empty: HespaConfig = toml::from_str("")?;
+        assert!(empty.engine.env_passthrough.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn resolve_bots_dir_honors_custom_override() -> Result<()> {
         let cfg = HespaConfig {
             bots_dir: Some("/tmp/custom-hespa-bots".to_owned()),

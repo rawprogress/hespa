@@ -1572,6 +1572,7 @@ fn migrate_v5_to_v6_creates_backup_and_supports_v6_tables() {
             parent_ids: Vec::new(),
             goal_mode: false,
             quality_gate_cmd: None,
+            quality_gate_from_agent: false,
         })
         .unwrap();
     let child = store
@@ -1585,6 +1586,7 @@ fn migrate_v5_to_v6_creates_backup_and_supports_v6_tables() {
             parent_ids: vec![parent.id],
             goal_mode: true,
             quality_gate_cmd: Some("cargo test".to_owned()),
+            quality_gate_from_agent: false,
         })
         .unwrap();
     assert_eq!(store.count_open_kanban_tasks().unwrap(), 2);
@@ -1678,6 +1680,7 @@ fn kanban_branch_lookup_requires_exact_worktree_leaf_and_supports_pr_url() {
             parent_ids: Vec::new(),
             goal_mode: false,
             quality_gate_cmd: None,
+            quality_gate_from_agent: false,
         })
         .unwrap();
     store
@@ -1819,6 +1822,7 @@ fn v9_schema_online_backup_sandbox_auth_pairing_scratch_contracts_and_curation()
             parent_ids: Vec::new(),
             goal_mode: false,
             quality_gate_cmd: None,
+            quality_gate_from_agent: false,
         })
         .unwrap();
     assert!(
@@ -2148,6 +2152,7 @@ fn recover_interrupted_on_boot_fails_running_inbox_and_blocks_orphaned_kanban() 
             parent_ids: Vec::new(),
             goal_mode: false,
             quality_gate_cmd: None,
+            quality_gate_from_agent: false,
         })
         .unwrap();
     store
@@ -2173,6 +2178,7 @@ fn recover_interrupted_on_boot_fails_running_inbox_and_blocks_orphaned_kanban() 
             parent_ids: Vec::new(),
             goal_mode: false,
             quality_gate_cmd: None,
+            quality_gate_from_agent: false,
         })
         .unwrap();
     store

@@ -350,6 +350,20 @@ pub struct HespaConfig {
     /// Self-update behavior (`[update]`): automatic updates are on by default.
     #[serde(default)]
     pub update: UpdateConfig,
+    /// Engine subprocess settings (`[engine]`).
+    #[serde(default)]
+    pub engine: EngineSettings,
+}
+
+/// `[engine]` section of `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineSettings {
+    /// Extra daemon environment variable names passed to engine CLIs, their sandbox
+    /// container runtime and host shell commands (quality gates, job pre-checks,
+    /// `worktree_setup`) on top of Hespa's built-in allowlist. `HESPA_*` names are
+    /// never passed through.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_passthrough: Vec<String>,
 }
 
 fn default_theme_name() -> String {
@@ -418,6 +432,7 @@ impl Default for HespaConfig {
             playbooks: PlaybookConfig::default(),
             tui: TuiUserConfig::default(),
             update: UpdateConfig::default(),
+            engine: EngineSettings::default(),
         }
     }
 }

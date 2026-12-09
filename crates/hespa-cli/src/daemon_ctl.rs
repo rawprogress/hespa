@@ -151,6 +151,10 @@ pub async fn run_daemon(
         error!(error = %err, exe = %exe.display(), "failed to exec rolled-back binary");
     }
 
+    // Engine CLIs, sandbox runtimes and host shell commands inherit only allowlisted
+    // daemon environment variables plus `[engine] env_passthrough`.
+    hespa_engine::env::set_env_passthrough(cfg.engine.env_passthrough.clone());
+
     let multi_factory = Arc::new(
         MultiEngineFactory::from_binaries(claude_bin, pin_claude, &cfg.codex_bin, &cfg.gemini_bin)
             .with_agy_bin(cfg.agy_bin.clone()),

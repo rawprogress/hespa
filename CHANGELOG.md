@@ -27,6 +27,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - Per-session MCP config files and `auth.token` are created `0o600` before any content is written and atomically renamed into place; `<data_dir>/run/` and `<data_dir>` are restricted to the owner (`0o700`).
 - The `ntfy` topic URL is redacted in logs and `hespa config`; outbound webhook errors no longer include the webhook URL.
 - CLI: `hespa library install <URL>` and `hespa hook add-webhook --url` shared an argument id with the global `--url` (daemon WebSocket URL), so the skill/webhook URL replaced the daemon address (both commands failed, and the daemon token could be offered to that URL). The install argument now has its own id, and the webhook flag is renamed to `--webhook-url`.
+- Quality gates, job `pre_check_cmd`s, `.hespa.toml` `worktree_setup` and Evolution `eval_cmd`s of a sandboxed bot run in a one-shot container with the bot's sandbox image, hardening flags, workspace mount and network policy instead of on the host; a missing container runtime fails closed.
+- Commands written by an agent (MCP `schedule_create` `pre_check_cmd`, MCP `kanban_create` `quality_gate_cmd`, `.hespa.toml` `default_gates` / `worktree_setup`) no longer run on the host for untrusted-tainted sessions; the goal is paused and its Kanban task blocked with an explicit reason. Operator-set commands keep working. Existing gates of untrusted tasks and tainted sessions are treated as agent-written (schema v14).
+- Engine CLIs, the `docker`/`podman` CLI and daemon-run shell commands inherit only an allowlist of environment variables, so `HESPA_AUTH_TOKEN`, the GitHub webhook secret and chat-bridge tokens never reach agents. New `[engine] env_passthrough` config option for extra variables.
 
 ## [0.4.1] - 2026-12-09
 

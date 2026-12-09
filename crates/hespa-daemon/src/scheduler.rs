@@ -4,8 +4,10 @@
 //! Safety guarantees:
 //! - `next_run_at` is persisted BEFORE dispatching a turn so a daemon crash
 //!   mid-turn never double-fires the same occurrence.
-//! - Zero-token `pre_check_cmd` runs locally via `sh -c` with a 15s timeout;
-//!   exit 0 + empty stdout skips waking any LLM (0 tokens burned).
+//! - Zero-token `pre_check_cmd` runs via `sh -c` with a 15s timeout (inside the
+//!   bot's container when it is sandboxed); exit 0 + empty stdout skips waking any
+//!   LLM (0 tokens burned). Agent-authored pre-checks never run on the host for a
+//!   tainted session.
 //! - Quota guardrail skips `QuotaPolicy::SkipWhenHigh` jobs once subscription
 //!   rate-limit utilization crosses `quota_throttle_pct`.
 //! - Respects optional `active_hours` windows (including overnight wrap-around
@@ -21,13 +23,13 @@ use chrono::{DateTime, Local, Timelike, Utc};
 use croner::Cron;
 use hespa_proto::{Job, JobKind, JobRunOutcome, JobTarget, QuotaPolicy};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::manager::SessionManager;
+use crate::shell_exec::ShellExec;
 
 const SCHEDULER_TICK_SECS: u64 = 15;
 const PRE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -42,6 +44,8 @@ pub enum PreCheckOutcome {
     Skip,
     /// Non-zero exit or non-empty stdout — wake bot with bounded diagnostic output.
     Trigger(String),
+    /// The command was not run (untrusted origin or unusable sandbox) — skip the job.
+    Refused(String),
 }
 
 /// Normalizes a rate-limit utilization reading to percentage `0.0..=100.0`.
@@ -58,13 +62,13 @@ pub fn utilization_to_pct(raw: f64) -> f64 {
     }
 }
 
-/// Executes a job's `pre_check_cmd` via `sh -c` inside `workspace` with a 15s timeout.
-pub async fn run_pre_check(workspace: &Path, cmd: &str) -> PreCheckOutcome {
-    let mut command = Command::new("sh");
-    command.arg("-c").arg(cmd).kill_on_drop(true);
-    if workspace.is_dir() {
-        command.current_dir(workspace);
-    }
+/// Executes a job's `pre_check_cmd` via `sh -c` inside `workspace` with a 15s timeout,
+/// on the host or in the bot's sandbox container depending on `exec`.
+pub async fn run_pre_check(exec: &ShellExec, workspace: &Path, cmd: &str) -> PreCheckOutcome {
+    let mut command = match exec.command(workspace, cmd, &[]) {
+        Ok(command) => command,
+        Err(err) => return PreCheckOutcome::Refused(format!("pre_check_cmd not run: {err}")),
+    };
 
     let output = match timeout(PRE_CHECK_TIMEOUT, command.output()).await {
         Ok(Ok(out)) => out,
@@ -378,11 +382,7 @@ pub async fn tick_due_jobs(mgr: &Arc<SessionManager>, now: DateTime<Utc>) {
 
         // Zero-token pre-check: run local shell command before waking any LLM.
         let pre_check_output = if let Some(ref cmd) = job.pre_check_cmd {
-            let workspace = mgr
-                .get_bot(job.bot_id)
-                .map(|b| PathBuf::from(b.workspace_path))
-                .unwrap_or_else(|_| PathBuf::from("."));
-            match run_pre_check(&workspace, cmd).await {
+            match mgr.run_job_pre_check(&job, cmd).await {
                 PreCheckOutcome::Skip => {
                     debug!(
                         job_id = %job.id,
@@ -405,6 +405,18 @@ pub async fn tick_due_jobs(mgr: &Arc<SessionManager>, now: DateTime<Utc>) {
                     continue;
                 }
                 PreCheckOutcome::Trigger(output) => Some(output),
+                PreCheckOutcome::Refused(reason) => {
+                    warn!(job_id = %job.id, name = %job.name, %reason, "pre_check_cmd refused; skipping job");
+                    mgr.record_audit(Some(job.bot_id), None, "pre_check_refused", &reason);
+                    let _ = mgr.record_skipped_job_run(
+                        &job,
+                        "schedule",
+                        JobRunOutcome::SkippedPreCheck,
+                        &reason,
+                    );
+                    let _ = mgr.mark_job_ran(job.id, now, next_run);
+                    continue;
+                }
             }
         } else {
             None
@@ -500,11 +512,7 @@ pub async fn dispatch_file_watch_change(
     }
 
     let pre_check_output = if let Some(ref cmd) = job.pre_check_cmd {
-        let workspace = mgr
-            .get_bot(job.bot_id)
-            .map(|b| PathBuf::from(b.workspace_path))
-            .unwrap_or_else(|_| PathBuf::from("."));
-        match run_pre_check(&workspace, cmd).await {
+        match mgr.run_job_pre_check(job, cmd).await {
             PreCheckOutcome::Skip => {
                 debug!(
                     job_id = %job.id,
@@ -526,6 +534,17 @@ pub async fn dispatch_file_watch_change(
                 return false;
             }
             PreCheckOutcome::Trigger(output) => Some(output),
+            PreCheckOutcome::Refused(reason) => {
+                warn!(job_id = %job.id, name = %job.name, %reason, "file_watch pre_check_cmd refused");
+                mgr.record_audit(Some(job.bot_id), None, "pre_check_refused", &reason);
+                let _ = mgr.record_skipped_job_run(
+                    job,
+                    "file_watch",
+                    JobRunOutcome::SkippedPreCheck,
+                    &reason,
+                );
+                return false;
+            }
         }
     } else {
         None
@@ -924,7 +943,7 @@ mod tests {
         let _ = noisy_job;
 
         // 3. Non-zero exit code with empty stdout still triggers!
-        let fail_outcome = run_pre_check(&ws, "exit 2").await;
+        let fail_outcome = run_pre_check(&ShellExec::host(), &ws, "exit 2").await;
         assert!(matches!(fail_outcome, PreCheckOutcome::Trigger(s) if s.contains("exit_code: 2")));
     }
 

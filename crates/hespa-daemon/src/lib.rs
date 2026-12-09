@@ -27,6 +27,7 @@ pub mod playbooks;
 pub mod scheduler;
 pub mod server;
 pub mod session_ops;
+pub mod shell_exec;
 pub mod update;
 pub mod worktree;
 
@@ -1705,6 +1706,7 @@ mod tests {
                 parent_ids: Vec::new(),
                 goal_mode: false,
                 quality_gate_cmd: None,
+                quality_gate_from_agent: false,
             })
             .unwrap();
 

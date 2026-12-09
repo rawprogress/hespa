@@ -238,6 +238,8 @@ async fn handle_issue_event(
         parent_ids: Vec::new(),
         goal_mode: true,
         quality_gate_cmd: manifest.default_gates.first().cloned(),
+        // `.hespa.toml` lives in the agent-writable workspace.
+        quality_gate_from_agent: true,
     };
 
     match manager.create_kanban_task(&spec) {
