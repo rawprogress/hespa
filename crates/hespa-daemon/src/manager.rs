@@ -232,6 +232,8 @@ pub struct SessionManager {
     update_tx: std::sync::OnceLock<mpsc::Sender<crate::update::UpdateCommand>>,
     /// `config.toml` the daemon was started with; approved DM pairings are persisted here.
     config_path: std::sync::OnceLock<std::path::PathBuf>,
+    /// Inbox items are only dispatched once startup (config + listener bind) completed.
+    startup_complete: AtomicBool,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -244,11 +246,34 @@ impl std::fmt::Debug for SessionManager {
 }
 
 impl SessionManager {
+    /// Creates a manager that dispatches inbox items immediately (embedders and tests).
     pub fn new(
         store: Arc<Store>,
         engine_factory: Arc<dyn EngineFactory>,
         claude_version: Option<String>,
         host_name: String,
+    ) -> Arc<Self> {
+        Self::build(store, engine_factory, claude_version, host_name, true)
+    }
+
+    /// Creates a manager that keeps queued inbox items (including those persisted before
+    /// a restart) waiting until [`Self::complete_startup`] is called, so no engine is
+    /// spawned before the daemon's config is applied and its MCP listener is bound.
+    pub fn new_awaiting_startup(
+        store: Arc<Store>,
+        engine_factory: Arc<dyn EngineFactory>,
+        claude_version: Option<String>,
+        host_name: String,
+    ) -> Arc<Self> {
+        Self::build(store, engine_factory, claude_version, host_name, false)
+    }
+
+    fn build(
+        store: Arc<Store>,
+        engine_factory: Arc<dyn EngineFactory>,
+        claude_version: Option<String>,
+        host_name: String,
+        startup_complete: bool,
     ) -> Arc<Self> {
         let initial_engines = claude_version
             .as_ref()
@@ -351,6 +376,7 @@ impl SessionManager {
             }),
             update_tx: std::sync::OnceLock::new(),
             config_path: std::sync::OnceLock::new(),
+            startup_complete: AtomicBool::new(startup_complete),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned
@@ -411,10 +437,20 @@ impl SessionManager {
         crate::loops::spawn_loop_ticker(Arc::downgrade(&mgr));
         crate::kanban::spawn_kanban_dispatcher(Arc::downgrade(&mgr));
 
-        // Drain any queued 'pending' inbox rows immediately on boot.
-        mgr.drain_pending_inboxes();
+        // Drain any queued 'pending' inbox rows on boot (deferred until startup completes).
+        if startup_complete {
+            mgr.drain_pending_inboxes();
+        }
 
         mgr
+    }
+
+    /// Marks startup as complete (config applied, listener bound) and drains every inbox
+    /// item that was queued meanwhile. Idempotent.
+    pub fn complete_startup(&self) {
+        if !self.startup_complete.swap(true, Ordering::SeqCst) {
+            self.drain_pending_inboxes();
+        }
     }
 
     /// Triggers inbox pumping for every session with persisted `'pending'` inbox entries.
@@ -2697,6 +2733,10 @@ impl SessionManager {
     /// Pumps the next pending inbox entry if no turn is currently active,
     /// serialized per session so concurrent callers never double-spawn a warm process.
     async fn pump_inbox(self: &Arc<Self>, session_id: Uuid) -> Result<(), ManagerError> {
+        // Items stay durably pending; `complete_startup` drains them.
+        if !self.startup_complete.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         {
             let mut state = self.pump_state.lock().await;
             if let Some(recheck) = state.get_mut(&session_id) {

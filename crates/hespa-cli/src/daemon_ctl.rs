@@ -175,7 +175,10 @@ pub async fn run_daemon(
     let pid_path = pid_file_path(data_dir);
     let _ = fs::write(&pid_path, std::process::id().to_string());
 
-    let manager = SessionManager::new(store, multi_factory, claude_version, host_name());
+    // Queued inbox items wait until config is applied and the listener (and thus the
+    // loopback MCP endpoint) is bound: `serve_with_web` completes startup.
+    let manager =
+        SessionManager::new_awaiting_startup(store, multi_factory, claude_version, host_name());
     manager.set_config_path(config_path.to_path_buf());
     manager.set_engines(engines).await;
     manager.set_quota_throttle_pct(cfg.quota_throttle_pct).await;

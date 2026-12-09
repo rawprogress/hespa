@@ -598,3 +598,56 @@ async fn failed_spawn_for_one_item_does_not_block_the_rest_of_the_queue() {
             .any(|e| matches!(&e.payload, EventPayload::Error { message } if message.contains("simulated spawn failure")))
     );
 }
+
+#[tokio::test]
+async fn inbox_waits_for_startup_to_complete_before_spawning_engines() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+
+    // A message persisted by a previous daemon run, still pending.
+    let session = {
+        let factory = ManualFactory::default();
+        let mgr = SessionManager::new_awaiting_startup(
+            Arc::clone(&store),
+            Arc::new(factory),
+            None,
+            "test-host".to_owned(),
+        );
+        mgr.create_bot(&bot_spec(&tmp)).unwrap().1
+    };
+    let persisted = Uuid::new_v4();
+    store
+        .enqueue_inbox(session.id, persisted, "from before", InboxMode::Queue, &[])
+        .unwrap();
+
+    let factory = ManualFactory::default();
+    let mgr = SessionManager::new_awaiting_startup(
+        Arc::clone(&store),
+        Arc::new(factory.clone()),
+        None,
+        "test-host".to_owned(),
+    );
+    let fresh = Uuid::new_v4();
+    mgr.send_message(session.id, fresh, "early".to_owned(), InboxMode::Queue)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        factory.launches().await.is_empty(),
+        "no engine may start before startup completes"
+    );
+    assert_eq!(store.inbox_status(persisted).as_deref(), Some("pending"));
+    assert_eq!(store.inbox_status(fresh).as_deref(), Some("pending"));
+
+    mgr.set_mcp_url("http://127.0.0.1:7420/mcp".to_owned())
+        .await;
+    mgr.complete_startup();
+    let sends = wait_for_sends(&factory, 1).await;
+    assert_eq!(sends[0].delivery_id, persisted);
+    let launches = factory.launches().await;
+    assert_eq!(launches.len(), 1);
+    assert!(
+        launches[0].mcp_config_path.is_some(),
+        "the first spawn must already see the bound MCP endpoint"
+    );
+}

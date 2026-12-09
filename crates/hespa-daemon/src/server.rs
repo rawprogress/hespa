@@ -85,6 +85,7 @@ pub async fn serve(addr: SocketAddr, manager: Arc<SessionManager>) -> Result<(),
     let listener = TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     manager.set_mcp_url(loopback_mcp_url(bound)).await;
+    manager.complete_startup();
     info!(%bound, "hespa daemon listening");
     let app = build_router(manager);
     axum::serve(
@@ -103,6 +104,7 @@ pub async fn serve_with_web(
     let listener = TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     manager.set_mcp_url(loopback_mcp_url(bound)).await;
+    manager.complete_startup();
     info!(%bound, "hespa daemon + web ui listening");
     let app = build_router_with_web(manager, web_router);
     axum::serve(
