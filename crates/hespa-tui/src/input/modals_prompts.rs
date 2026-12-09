@@ -9,8 +9,8 @@ use tokio::sync::mpsc;
 use super::actions::{send_permission_decision, send_question_answers};
 use super::rect_contains;
 use crate::app::{
-    AppState, Modal, PermissionRejectDraft, PlanAction, PromptBarAction, PromptModalHit,
-    always_allow_label, plan_behavior, prompt_kind,
+    AppState, Focus, Modal, PermissionRejectDraft, PlanAction, PromptBarAction, PromptModalHit,
+    always_allow_label, plan_behavior, prompt_bar_actions, prompt_kind,
 };
 
 /// Maps a plain key on the prompt bar to an action valid for the active prompt's kind.
@@ -31,6 +31,54 @@ pub(super) fn bar_action_for_key(state: &AppState, code: KeyCode) -> Option<Prom
         PromptKind::Plan => true,
     };
     valid.then_some(action)
+}
+
+/// Keys while the prompt bar has focus (`Focus::Prompt`): ←/→ pick a button, Enter or
+/// Space runs it, the letter shortcuts run theirs, ↑ goes back to the chat and ↓ / Esc
+/// back to the composer. Other keys are swallowed with a hint so nothing typed here can
+/// end up in the draft or answer something else.
+pub(super) async fn handle_prompt_bar_key(
+    key: KeyEvent,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(perm) = state.active_pending_permission() else {
+        state.focus = Focus::Composer;
+        return;
+    };
+    let actions = prompt_bar_actions(perm);
+    let last = actions.len().saturating_sub(1);
+    state.prompt_bar_selected = state.prompt_bar_selected.min(last);
+    let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
+    match key.code {
+        KeyCode::Left => {
+            state.prompt_bar_selected = state.prompt_bar_selected.saturating_sub(1);
+        }
+        KeyCode::Right => {
+            state.prompt_bar_selected = (state.prompt_bar_selected + 1).min(last);
+        }
+        KeyCode::Home => state.prompt_bar_selected = 0,
+        KeyCode::End => state.prompt_bar_selected = last,
+        KeyCode::Enter | KeyCode::Char(' ') if plain => {
+            if let Some(action) = actions.get(state.prompt_bar_selected).copied() {
+                run_bar_action(action, state, client_tx).await;
+            }
+        }
+        KeyCode::Esc | KeyCode::Down => state.focus = Focus::Composer,
+        KeyCode::Up => state.focus = Focus::Chat,
+        KeyCode::Char(_) if plain => {
+            if let Some(action) = bar_action_for_key(state, key.code) {
+                if let Some(idx) = actions.iter().position(|a| *a == action) {
+                    state.prompt_bar_selected = idx;
+                }
+                run_bar_action(action, state, client_tx).await;
+            } else {
+                state.status_banner =
+                    Some("Prompt focused · Esc back to the composer to type".to_owned());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Runs a prompt bar action (key or click) against the active session's pending prompt.

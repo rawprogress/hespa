@@ -504,7 +504,7 @@ pub(super) fn draw_composer_status_strip(frame: &mut Frame<'_>, area: Rect, stat
 
 pub(super) fn draw_composer(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let t = &state.theme;
-    let focused = state.focus == Focus::Composer;
+    let focused = state.effective_focus() == Focus::Composer;
     fill_surface(frame, area, t.bg);
 
     if area.width < 8 || area.height < 3 {

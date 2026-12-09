@@ -40,6 +40,28 @@ pub enum PromptBarAction {
     Open,
 }
 
+/// Actions on the prompt bar for `perm`, in display order (←/→ walk this list while
+/// the bar has focus; the renderer draws one button per entry).
+pub fn prompt_bar_actions(perm: &PendingPermission) -> Vec<PromptBarAction> {
+    match prompt_kind(perm) {
+        PromptKind::Permission => {
+            let mut out = vec![PromptBarAction::AllowOnce];
+            if always_allow_label(perm).is_some() {
+                out.push(PromptBarAction::AllowAlways);
+            }
+            out.push(PromptBarAction::Reject);
+            out
+        }
+        PromptKind::Question => vec![PromptBarAction::Open, PromptBarAction::Reject],
+        PromptKind::Plan => vec![
+            PromptBarAction::Open,
+            PromptBarAction::AllowAlways,
+            PromptBarAction::AllowOnce,
+            PromptBarAction::Reject,
+        ],
+    }
+}
+
 /// The three plan review actions, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanAction {

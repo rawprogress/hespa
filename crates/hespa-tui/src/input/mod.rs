@@ -14,7 +14,7 @@ mod tests;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use hespa_proto::{ClientFrame, PermissionBehavior};
-use modals_prompts::{bar_action_for_key, handle_prompt_modal_click, run_bar_action};
+use modals_prompts::{handle_prompt_bar_key, handle_prompt_modal_click, run_bar_action};
 use tokio::sync::mpsc;
 
 use actions::{
@@ -590,6 +590,11 @@ pub async fn handle_mouse(
                     .map(|(_, a)| *a);
                 if let Some(action) = hit {
                     run_bar_action(action, state, client_tx).await;
+                    return;
+                }
+                // A click elsewhere on the bar gives it keyboard focus.
+                if rect_contains(state.last_prompt_bar_area.get(), mouse.column, mouse.row) {
+                    state.focus_prompt();
                     return;
                 }
             }
@@ -1482,16 +1487,11 @@ pub async fn handle_key(
         return false;
     }
 
-    // Direct single-key prompt responses when chat/composer is focused and the composer is
-    // empty (never steal sidebar keys like `a` for archive!): `y` / `a` / `n` for
-    // permissions, `o` / Enter to answer a question or review a plan, `n` to decline or
-    // keep planning, `a` / `y` to approve a plan.
-    if key.modifiers.is_empty()
-        && state.focus != Focus::Sidebar
-        && state.composer.is_empty()
-        && let Some(action) = bar_action_for_key(state, key.code)
-    {
-        run_bar_action(action, state, client_tx).await;
+    // Single-key prompt responses (`y` / `a` / `n` / `o`, ←/→ + Enter) act only while the
+    // prompt bar itself has keyboard focus (Tab or ↓ from the chat reaches it). Typing in
+    // the composer ("yes, but…") can never answer a prompt by accident.
+    if state.focus == Focus::Prompt && !matches!(key.code, KeyCode::Tab | KeyCode::BackTab) {
+        handle_prompt_bar_key(key, state, client_tx).await;
         return false;
     }
 
@@ -1515,10 +1515,14 @@ pub async fn handle_key(
     let sidebar_shown = state.sidebar_visible && state.last_sidebar_area.get().width > 0;
     match key.code {
         KeyCode::Tab => {
+            // Composer → prompt bar (when a prompt is pending) → sidebar / chat.
+            if state.focus == Focus::Composer && state.focus_prompt() {
+                return false;
+            }
             state.focus = match state.focus {
                 Focus::Sidebar => Focus::Chat,
                 Focus::Chat => Focus::Composer,
-                Focus::Composer => {
+                Focus::Composer | Focus::Prompt => {
                     if sidebar_shown {
                         sync_sidebar_cursor_to_active(state);
                         Focus::Sidebar
@@ -1543,6 +1547,7 @@ pub async fn handle_key(
                         }
                     }
                     Focus::Composer => Focus::Chat,
+                    Focus::Prompt => Focus::Composer,
                 };
             }
         }
@@ -1563,7 +1568,7 @@ pub async fn handle_key(
         _ => match state.focus {
             Focus::Sidebar => handle_sidebar_key(key, state, client_tx).await,
             Focus::Chat => handle_chat_key(key, state),
-            Focus::Composer => {
+            Focus::Composer | Focus::Prompt => {
                 handle_composer_key(key, state, client_tx).await;
             }
         },
@@ -1890,6 +1895,9 @@ fn handle_chat_key(key: KeyEvent, state: &mut AppState) {
         KeyCode::Up | KeyCode::Char('k') => {
             state.scroll_up(3);
         }
+        // ↓ past the bottom of the transcript moves focus onto a pending prompt bar,
+        // which sits right below the chat.
+        KeyCode::Down if state.scroll_offset == 0 && state.focus_prompt() => {}
         KeyCode::Down | KeyCode::Char('j') => {
             state.scroll_down(3);
         }

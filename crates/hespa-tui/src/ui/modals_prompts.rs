@@ -13,8 +13,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{centered_rect, modal_block, truncate};
 use crate::app::{
-    AppState, PLAN_ACTIONS, PlanDraft, PromptBarAction, PromptModalHit, QuestionDraft,
-    always_allow_label, plan_summary, prompt_kind,
+    AppState, Focus, PLAN_ACTIONS, PlanDraft, PromptBarAction, PromptModalHit, QuestionDraft,
+    always_allow_label, plan_summary, prompt_bar_actions, prompt_kind,
 };
 use crate::markdown::{render_markdown_with_width, wrap_lines};
 use crate::theme::Theme;
@@ -32,12 +32,27 @@ struct BarButton {
 /// Prompt bar above the composer: what is pending plus one-key / clickable actions.
 pub(super) fn draw_prompt_bar(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     state.last_permission_action_hits.borrow_mut().clear();
+    state.last_prompt_bar_area.set(Rect::default());
     let t = &state.theme;
     let Some(perm) = state.active_pending_permission() else {
         return;
     };
+    state.last_prompt_bar_area.set(area);
     let kind = prompt_kind(perm);
+    let focused = state.effective_focus() == Focus::Prompt;
     let (title, title_color, summary) = bar_heading(perm, kind, t);
+    // Focused: accent border + key hints; unfocused: neutral border and a "Tab to focus"
+    // hint, so it is always visible whether y / a / n would act.
+    let (border_style, hint) = if focused {
+        (
+            Style::default()
+                .fg(title_color)
+                .add_modifier(Modifier::BOLD),
+            " ←→ select · Enter run · Esc back ",
+        )
+    } else {
+        (Style::default().fg(t.border), " Tab to focus ")
+    };
     let block = Block::default()
         .title(Span::styled(
             title,
@@ -46,9 +61,20 @@ pub(super) fn draw_prompt_bar(frame: &mut Frame<'_>, area: Rect, state: &AppStat
                 .bg(title_color)
                 .add_modifier(Modifier::BOLD),
         ))
+        .title_top(
+            Line::from(Span::styled(
+                hint,
+                Style::default().fg(if focused { t.text } else { t.text_muted }),
+            ))
+            .right_aligned(),
+        )
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(title_color))
+        .border_type(if focused {
+            BorderType::Thick
+        } else {
+            BorderType::Rounded
+        })
+        .border_style(border_style)
         .style(Style::default().bg(t.surface_elevated));
 
     let action_line = if let Some(draft) = &state.permission_reject
@@ -106,11 +132,24 @@ pub(super) fn draw_prompt_bar(frame: &mut Frame<'_>, area: Rect, state: &AppStat
                 ));
             }
             x = x.saturating_add(w);
-            spans.push(Span::styled(
-                key,
-                Style::default().fg(b.color).add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled(label, Style::default().fg(t.text_muted)));
+            if focused
+                && i == state
+                    .prompt_bar_selected
+                    .min(buttons.len().saturating_sub(1))
+            {
+                let selected = Style::default()
+                    .fg(t.bg)
+                    .bg(b.color)
+                    .add_modifier(Modifier::BOLD);
+                spans.push(Span::styled(key, selected));
+                spans.push(Span::styled(label, selected));
+            } else {
+                spans.push(Span::styled(
+                    key,
+                    Style::default().fg(b.color).add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(label, Style::default().fg(t.text_muted)));
+            }
         }
         *state.last_permission_action_hits.borrow_mut() = hits;
         Line::from(spans)
@@ -165,47 +204,50 @@ fn bar_heading(perm: &PendingPermission, kind: PromptKind, t: &Theme) -> (String
 }
 
 fn bar_buttons(perm: &PendingPermission, kind: PromptKind, t: &Theme) -> Vec<BarButton> {
-    let button = |key, label: &str, color, action| BarButton {
-        key,
-        label: label.to_owned(),
-        color,
-        action,
-    };
-    match kind {
-        PromptKind::Permission => {
-            let mut out = vec![button(
-                "y",
-                "Allow once",
-                t.success,
-                PromptBarAction::AllowOnce,
-            )];
-            if let Some(label) = always_allow_label(perm) {
-                out.push(button(
+    prompt_bar_actions(perm)
+        .into_iter()
+        .map(|action| {
+            let (key, label, color) = match (kind, action) {
+                (PromptKind::Permission, PromptBarAction::AllowOnce) => {
+                    ("y", "Allow once".to_owned(), t.success)
+                }
+                (PromptKind::Permission, PromptBarAction::AllowAlways) => (
                     "a",
-                    &format!("Always: {}", truncate(&label, ALWAYS_LABEL_MAX)),
+                    format!(
+                        "Always: {}",
+                        truncate(
+                            &always_allow_label(perm).unwrap_or_default(),
+                            ALWAYS_LABEL_MAX
+                        )
+                    ),
                     t.accent,
-                    PromptBarAction::AllowAlways,
-                ));
+                ),
+                (PromptKind::Permission, _) => ("n", "Reject".to_owned(), t.danger),
+                (PromptKind::Question, PromptBarAction::Open) => {
+                    ("o", "Answer".to_owned(), t.accent_secondary)
+                }
+                (PromptKind::Question, _) => ("n", "Decline".to_owned(), t.danger),
+                (PromptKind::Plan, PromptBarAction::Open) => {
+                    ("o", "Review".to_owned(), t.accent_secondary)
+                }
+                (PromptKind::Plan, PromptBarAction::AllowAlways) => {
+                    ("a", "Approve, auto-accept".to_owned(), t.success)
+                }
+                (PromptKind::Plan, PromptBarAction::AllowOnce) => {
+                    ("y", "Approve, manual".to_owned(), t.accent)
+                }
+                (PromptKind::Plan, PromptBarAction::Reject) => {
+                    ("n", "Keep planning…".to_owned(), t.danger)
+                }
+            };
+            BarButton {
+                key,
+                label,
+                color,
+                action,
             }
-            out.push(button("n", "Reject", t.danger, PromptBarAction::Reject));
-            out
-        }
-        PromptKind::Question => vec![
-            button("o", "Answer", t.accent_secondary, PromptBarAction::Open),
-            button("n", "Decline", t.danger, PromptBarAction::Reject),
-        ],
-        PromptKind::Plan => vec![
-            button("o", "Review", t.accent_secondary, PromptBarAction::Open),
-            button(
-                "a",
-                "Approve, auto-accept",
-                t.success,
-                PromptBarAction::AllowAlways,
-            ),
-            button("y", "Approve, manual", t.accent, PromptBarAction::AllowOnce),
-            button("n", "Keep planning…", t.danger, PromptBarAction::Reject),
-        ],
-    }
+        })
+        .collect()
 }
 
 fn row_style(active: bool, t: &Theme) -> Style {

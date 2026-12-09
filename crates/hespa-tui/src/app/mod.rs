@@ -69,7 +69,7 @@ pub use modals::{
 pub use prompts::{
     PLAN_ACTIONS, PLAN_REJECT_DEFAULT_REASON, PlanAction, PlanDraft, PromptBarAction,
     PromptModalHit, QuestionDraft, always_allow_label, decision_banner, plan_behavior,
-    plan_summary, prompt_kind,
+    plan_summary, prompt_bar_actions, prompt_kind,
 };
 pub use tasks::{
     FinishedTask, RunningTask, SessionTasks, TASK_TYPE_AGENT, TASK_TYPE_BASH, TaskOutcome,
@@ -320,6 +320,9 @@ pub struct AppState {
     pub exit_armed_until: Option<std::time::Instant>,
     /// Highlighted button on the prompt bar while it has keyboard focus.
     pub prompt_bar_selected: usize,
+    /// Request id of the prompt that received `Focus::Prompt`: focus never carries over
+    /// to a different (newly arrived) prompt.
+    pub focused_prompt_id: Option<String>,
     /// Tool card last clicked or toggled: the target of `o` / Enter in the chat pane and of
     /// `/output` (opens the full-output pager).
     pub selected_tool_id: Option<String>,
@@ -352,6 +355,8 @@ pub struct AppState {
     /// Clickable prompt bar actions (`[y] Allow once`, `[a] Always: …`, `[n] Reject`,
     /// `[o] Answer` / `[o] Review plan`).
     pub last_permission_action_hits: RefCell<Vec<(Rect, PromptBarAction)>>,
+    /// Prompt bar area of the last frame (click focuses the bar).
+    pub last_prompt_bar_area: Cell<Rect>,
     /// Clickable rows / tabs / buttons inside the question modal and plan review card.
     pub last_prompt_modal_hits: RefCell<Vec<(Rect, PromptModalHit)>>,
     /// Maximum plan scroll offset in `Modal::PlanReview`.
@@ -512,6 +517,7 @@ impl AppState {
             status_banner: None,
             exit_armed_until: None,
             prompt_bar_selected: 0,
+            focused_prompt_id: None,
             selected_tool_id: None,
             initial_bots_loaded: demo_mode,
             last_terminal_size: Cell::new((0, 0)),
@@ -533,6 +539,7 @@ impl AppState {
             last_chat_jump_pill_rect: Cell::new(Rect::default()),
             last_chat_hit_rows: RefCell::new(Vec::new()),
             last_permission_action_hits: RefCell::new(Vec::new()),
+            last_prompt_bar_area: Cell::new(Rect::default()),
             last_prompt_modal_hits: RefCell::new(Vec::new()),
             last_plan_max_scroll: Cell::new(0),
             last_floating_modal_rect: Cell::new(Rect::default()),
@@ -604,7 +611,10 @@ impl AppState {
                 hespa_proto::SessionStatus::Running | hespa_proto::SessionStatus::WaitingPermission
             )
         }) || self.stream_buffer.get(&sid).is_some_and(|s| !s.is_empty())
-            || self.thinking_buffer.get(&sid).is_some_and(|s| !s.is_empty())
+            || self
+                .thinking_buffer
+                .get(&sid)
+                .is_some_and(|s| !s.is_empty())
     }
 
     /// Window after a Ctrl+C in which a second Ctrl+C exits.
@@ -621,13 +631,31 @@ impl AppState {
     }
 
     /// Keyboard focus as rendered: `Focus::Prompt` falls back to the composer once the
-    /// prompt it pointed at is gone (answered here or elsewhere, or session switched).
+    /// prompt it was given to is gone (answered here or elsewhere, session switched, or
+    /// replaced by a newer prompt), so a fresh prompt never inherits focus.
     pub fn effective_focus(&self) -> Focus {
-        if self.focus == Focus::Prompt && self.active_pending_permission().is_none() {
+        if self.focus == Focus::Prompt
+            && self.active_pending_permission().map(|p| &p.request_id)
+                != self.focused_prompt_id.as_ref()
+        {
             Focus::Composer
         } else {
             self.focus
         }
+    }
+
+    /// Moves keyboard focus onto the active prompt bar (no-op without a pending prompt).
+    pub fn focus_prompt(&mut self) -> bool {
+        let Some(id) = self
+            .active_pending_permission()
+            .map(|p| p.request_id.clone())
+        else {
+            return false;
+        };
+        self.focused_prompt_id = Some(id);
+        self.prompt_bar_selected = 0;
+        self.focus = Focus::Prompt;
+        true
     }
 
     /// Normalizes a stale `Focus::Prompt` (see [`Self::effective_focus`]).
