@@ -19,11 +19,13 @@ import {
   Layers,
   Moon,
   Plus,
+  QrCode,
   Repeat,
   RotateCcw,
   Search,
   Server,
   Settings2,
+  Smartphone,
   Sparkles,
   Sun,
   Target,
@@ -69,6 +71,7 @@ export function CommandPalette() {
     sendChatInput,
     updateActiveBot,
     setUpdatesOpen,
+    remote,
   } = useHespa();
 
   const { setTasksDialogOpen } = useBackgroundTasks();
@@ -226,6 +229,22 @@ export function CommandPalette() {
               >
                 <Plus className="h-4 w-4 text-muted-foreground" />
                 New Bot
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => remote.openPairing())}
+                keywords={["pair", "phone", "mobile", "qr", "device", "login"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <QrCode className="h-4 w-4 text-muted-foreground" />
+                Pair a Phone
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => remote.setDevicesOpen(true))}
+                keywords={["devices", "sessions", "sign out", "notifications", "push", "quiet hours"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Smartphone className="h-4 w-4 text-muted-foreground" />
+                Devices &amp; Notifications
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setUpdatesOpen(true))}

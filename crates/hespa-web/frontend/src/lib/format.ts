@@ -250,16 +250,23 @@ export function handleMarkdownCopyClick(e: { target: EventTarget | null }): void
   });
 }
 
+/**
+ * Daemon auth token for HTTP requests, if one is still in the URL.
+ *
+ * The daemon exchanges `?token=` for an HttpOnly `hespa_session` cookie and redirects to a
+ * token-free URL, so the page normally never sees the token and requests authenticate with
+ * the cookie. The token is never persisted in browser storage; a copy left by older versions
+ * is removed.
+ */
 export function getAuthToken(): string | null {
   try {
-    const params = new URLSearchParams(window.location.search);
-    const fromUrl = params.get("token")?.trim();
-    if (fromUrl) {
-      window.sessionStorage.setItem("hespa-auth-token", fromUrl);
-      return fromUrl;
-    }
-    const stored = window.sessionStorage.getItem("hespa-auth-token")?.trim();
-    return stored || null;
+    window.sessionStorage.removeItem("hespa-auth-token");
+  } catch {
+    // storage unavailable
+  }
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get("token")?.trim();
+    return fromUrl || null;
   } catch {
     return null;
   }

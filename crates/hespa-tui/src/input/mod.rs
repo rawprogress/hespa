@@ -2,6 +2,7 @@
 
 mod actions;
 mod modals_core;
+mod modals_devices;
 mod modals_evo;
 mod modals_pager;
 mod modals_playbooks;
@@ -386,6 +387,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::Tasks { .. }
         | Modal::Help
         | Modal::Updates { .. }
+        | Modal::Devices { .. }
         | Modal::WhatsNew { .. } => {}
     }
 }
@@ -445,6 +447,31 @@ pub async fn handle_mouse(
                         *selected = idx;
                     }
                     modals_update::run_update_action(action, state, client_tx).await;
+                }
+                return;
+            }
+            // 0a'. Clickable action and device rows inside the floating Devices dialog.
+            if matches!(state.modal, Modal::Devices { .. }) {
+                let action = state
+                    .last_devices_action_hits
+                    .borrow()
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, mouse.column, mouse.row))
+                    .map(|(_, a)| *a);
+                if let Some(action) = action {
+                    modals_devices::run_devices_action(action, state, client_tx).await;
+                    return;
+                }
+                let row = state
+                    .last_devices_row_hits
+                    .borrow()
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, mouse.column, mouse.row))
+                    .map(|(_, idx)| *idx);
+                if let Some(idx) = row
+                    && let Modal::Devices { selected } = &mut state.modal
+                {
+                    *selected = idx;
                 }
                 return;
             }

@@ -25,6 +25,7 @@ import {
   uuidv4,
 } from "@/lib/format";
 import { HESPA_SLASH_COMMANDS, useHespa, type BuiltinSlashCommand } from "@/lib/store";
+import { useCoarsePointer } from "@/lib/utils";
 import type {
   Attachment,
   PendingAttachment,
@@ -348,6 +349,8 @@ export function Composer({
     setContextRefItems([]);
   };
 
+  const touchInput = useCoarsePointer();
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (showAtRefPopup) {
       if (e.key === "ArrowDown") {
@@ -416,7 +419,8 @@ export function Composer({
       }
     }
 
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+    // On touch keyboards Enter inserts a newline; the Send button sends.
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !touchInput) {
       e.preventDefault();
       handleSend();
     } else if (e.key === "Escape" && isRunning) {
@@ -477,7 +481,7 @@ export function Composer({
   const activeEngineBadge = activeBot ? botEngineTag(activeBot) : shortEngine("claude_code");
 
   return (
-    <div className="safe-bottom shrink-0 bg-background px-3 pb-3 pt-1 sm:px-6">
+    <div className="shrink-0 bg-background pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-1 sm:px-6">
       <div className="relative mx-auto w-full max-w-[780px] space-y-2">
         {/* Live Goal & Loop Dock */}
         {(showGoal || showLoop) && activeSessionId && (
@@ -768,6 +772,8 @@ export function Composer({
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={placeholder}
+            enterKeyHint={touchInput ? "enter" : "send"}
+            autoCapitalize="sentences"
             className="block max-h-[132px] min-h-[28px] w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
           />
 

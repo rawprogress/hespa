@@ -1183,7 +1183,11 @@ export type ClientFrame =
   | { type: "check_for_update" }
   | { type: "apply_update" }
   | { type: "set_auto_update"; enabled: boolean }
-  | { type: "ack_update_notes" };
+  | { type: "ack_update_notes" }
+  | { type: "create_pairing"; ttl_secs?: number | null }
+  | { type: "list_web_sessions" }
+  | { type: "revoke_web_session"; id: string }
+  | { type: "send_test_notification" };
 
 export type ServerFrame =
   | { type: "bot_sandboxes"; sandboxes: BotSandboxConfig[] }
@@ -1218,7 +1222,10 @@ export type ServerFrame =
   | { type: "evolution_summary_updated"; summary: EvolutionSummary }
   | { type: "auto_confirm_settings"; memory: boolean; evolution: boolean }
   | { type: "session_deleted"; bot_id: string; session_id: string }
-  | { type: "update_status"; status: UpdateStatus };
+  | { type: "update_status"; status: UpdateStatus }
+  | { type: "pairing_created"; pairing: PairingInfo }
+  | { type: "web_sessions"; sessions: WebSessionInfo[]; notify?: RemoteNotifyStatus }
+  | { type: "test_notification_sent"; channels: string[] };
 
 // ---------------------------------------------------------------------------
 // Self-update
@@ -1259,4 +1266,53 @@ export interface UpdateStatus {
   last_checked_at?: string | null;
   error?: string | null;
   just_updated?: JustUpdated | null;
+}
+
+// ---------------------------------------------------------------------------
+// Remote access (Web PWA devices, pairing, phone notifications)
+// ---------------------------------------------------------------------------
+
+export type WebSessionOrigin = "token" | "pairing";
+
+/** One signed-in browser (`hespa_proto::WebSessionInfo`); never carries the secret. */
+export interface WebSessionInfo {
+  id: string;
+  label: string;
+  origin?: WebSessionOrigin;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  push_subscriptions?: number;
+}
+
+export type ReachableUrlSource = "configured" | "tailscale" | "lan" | "bind" | "loopback";
+
+/** One-time pairing code with its URL and QR modules (`hespa_proto::PairingInfo`). */
+export interface PairingInfo {
+  code: string;
+  url: string;
+  base_url: string;
+  source?: ReachableUrlSource;
+  expires_at: string;
+  /** QR modules, one string per row, `'1'` = dark; no quiet zone. */
+  qr?: string[];
+  warnings?: string[];
+}
+
+/** Phone notification state (`hespa_proto::RemoteNotifyStatus`). */
+export interface RemoteNotifyStatus {
+  web_push?: boolean;
+  push_subscriptions?: number;
+  ntfy?: boolean;
+  quiet_hours?: string | null;
+  quiet_now?: boolean;
+  base_url?: string | null;
+}
+
+/** `GET /auth/status`. */
+export interface AuthStatus {
+  auth_required: boolean;
+  authenticated: boolean;
+  method: "session" | "token" | "loopback" | null;
+  session: { id: string; label: string; expires_at: string } | null;
 }

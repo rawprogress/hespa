@@ -719,6 +719,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Modal::WhatsNew { scroll } => {
             draw_whats_new_modal(frame, area, state, *scroll);
         }
+        Modal::Devices { selected } => {
+            super::modals_devices::draw_devices_modal(frame, area, state, *selected);
+        }
         Modal::Question(draft) => {
             draw_question_modal(frame, area, state, draft);
         }

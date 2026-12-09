@@ -3099,3 +3099,45 @@ fn renders_permission_always_label_question_modal_and_plan_review_card() {
     assert!(fb_out.contains("Keep planning: tell the engine what to change"));
     assert!(fb_out.contains("drop step 3"));
 }
+
+#[test]
+fn renders_devices_modal_with_scannable_demo_qr_and_device_list() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.open_devices_modal();
+    let rendered = render_to_string(124, 44, &state);
+    for needle in [
+        "Devices & notifications",
+        "Signed-in devices (2)",
+        "iPhone · Safari",
+        "Mac · Firefox",
+        "QR pairing",
+        "Web Push",
+        "22:00-07:00",
+        "Pair a device",
+        "Esc close",
+    ] {
+        assert!(rendered.contains(needle), "missing `{needle}`");
+    }
+    assert!(
+        !rendered.contains('▀'),
+        "no QR before a pairing code exists"
+    );
+    assert_eq!(state.last_devices_row_hits.borrow().len(), 2);
+    assert_eq!(state.last_devices_action_hits.borrow().len(), 5);
+    assert_clean_macos_ui(&rendered);
+
+    state.apply_demo_devices_action(crate::app::DevicesAction::Pair);
+    let paired = render_to_string(124, 50, &state);
+    assert!(paired.contains("DEMO-2345"));
+    assert!(paired.contains("Scan with your phone"));
+    assert!(paired.contains("Tailscale"));
+    assert!(
+        paired.contains('▀') || paired.contains('▄'),
+        "QR code half blocks"
+    );
+
+    // Too small for the QR: code and URL only, with a hint.
+    let small = render_to_string(80, 26, &state);
+    assert!(small.contains("DEMO-2345"));
+    assert!(small.contains("Enlarge the terminal"));
+}

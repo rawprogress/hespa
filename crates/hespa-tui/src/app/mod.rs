@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod commands;
 pub mod composer;
 mod demo;
+pub mod devices;
 mod events;
 pub(crate) use events::steer_outcome_toast;
 pub mod modals;
@@ -59,6 +60,9 @@ pub use commands::{
 pub use composer::{
     COMPOSER_MAX_VISIBLE_LINES, ComposerLayout, ComposerVisualLine, char_index_for_visual_col,
     layout_composer,
+};
+pub use devices::{
+    DEVICES_POLL_INTERVAL, DevicesAction, relative_ago, remaining_mmss, session_origin_label,
 };
 pub use modals::{
     BtwOverlay, ChatRowTarget, EmptyChatAction, EvolutionTab, Focus, HooksModalMode, HostBrowseRow,
@@ -295,6 +299,19 @@ pub struct AppState {
     /// `VersionMismatch::key()` of the mismatch notice the user dismissed.
     pub dismissed_version_notice: Option<String>,
 
+    // Remote access: signed-in Web PWA devices, QR pairing, phone notification status
+    pub web_sessions: Vec<hespa_proto::WebSessionInfo>,
+    pub remote_notify: Option<hespa_proto::RemoteNotifyStatus>,
+    /// Pairing code shown in `Modal::Devices` until a new device signs in or it expires.
+    pub pairing: Option<hespa_proto::PairingInfo>,
+    /// Device ids known when `pairing` was created (a new id means "paired").
+    pub pairing_known_sessions: HashSet<String>,
+    /// Sign-out target armed by a first `d` (device id) or `A` (`"all"`) press in
+    /// `Modal::Devices`; pressing the same key again for the same target confirms.
+    pub devices_revoke_armed: Option<String>,
+    /// Last device-list refresh while the Devices dialog shows a pairing code.
+    pub devices_last_poll: Option<std::time::Instant>,
+
     pub composer: String,
     pub composer_cursor: usize,
     pub composer_scroll: usize,
@@ -350,6 +367,10 @@ pub struct AppState {
     pub last_update_action_hits: RefCell<Vec<(Rect, UpdateAction)>>,
     /// Maximum release-notes scroll offset in `Modal::Updates` / `Modal::WhatsNew`.
     pub last_update_notes_max_scroll: Cell<u16>,
+    /// Clickable action rows inside `Modal::Devices`.
+    pub last_devices_action_hits: RefCell<Vec<(Rect, DevicesAction)>>,
+    /// Clickable device rows inside `Modal::Devices` (row rect, device index).
+    pub last_devices_row_hits: RefCell<Vec<(Rect, usize)>>,
     pub last_nav_pills: RefCell<Vec<NavPillHit>>,
     pub last_sidebar_area: Cell<Rect>,
     pub last_sidebar_agents_area: Cell<Rect>,
@@ -505,6 +526,12 @@ impl AppState {
             whats_new_pending: false,
             whats_new_seen: None,
             dismissed_version_notice: None,
+            web_sessions: Vec::new(),
+            remote_notify: None,
+            pairing: None,
+            pairing_known_sessions: HashSet::new(),
+            devices_revoke_armed: None,
+            devices_last_poll: None,
             composer: String::new(),
             composer_cursor: 0,
             composer_scroll: 0,
@@ -540,6 +567,8 @@ impl AppState {
             last_version_notice_dismiss_rect: Cell::new(Rect::default()),
             last_update_action_hits: RefCell::new(Vec::new()),
             last_update_notes_max_scroll: Cell::new(0),
+            last_devices_action_hits: RefCell::new(Vec::new()),
+            last_devices_row_hits: RefCell::new(Vec::new()),
             last_nav_pills: RefCell::new(Vec::new()),
             last_sidebar_area: Cell::new(Rect::default()),
             last_sidebar_agents_area: Cell::new(Rect::default()),

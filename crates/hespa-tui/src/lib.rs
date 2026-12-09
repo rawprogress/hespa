@@ -9,6 +9,7 @@ pub mod app;
 pub mod fx;
 pub mod input;
 pub mod markdown;
+pub mod qr;
 pub mod theme;
 pub mod ui;
 pub mod ws;
@@ -203,6 +204,11 @@ async fn event_loop(
                 if spinner_accum_ms >= 90 {
                     state.tick = state.tick.wrapping_add(1);
                     spinner_accum_ms %= 90;
+                }
+                if state.devices_poll_due(Instant::now())
+                    && let Some(tx) = client_tx
+                {
+                    let _ = tx.send(ClientFrame::ListWebSessions).await;
                 }
             }
             maybe_ev = term_events.next() => {

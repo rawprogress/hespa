@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { X } from "lucide-react";
 import { BackgroundTasksDialog } from "@/components/BackgroundTasks";
+import { AuthGate } from "@/components/AuthGate";
 import { CommandPalette } from "@/components/CommandPalette";
 import { Composer } from "@/components/Composer";
+import { DevicesDialog } from "@/components/DevicesDialog";
 import { DiffReviewDialog } from "@/components/DiffReviewDialog";
 import { EvolutionModal } from "@/components/EvolutionModal";
 import { InboxSheet } from "@/components/InboxSheet";
@@ -65,7 +67,7 @@ function WorkspaceShell() {
         <Topbar />
 
         {/* Toast Stack: persistent reload notice + transient toast */}
-        <div className="pointer-events-none fixed right-4 top-14 z-50 flex w-max max-w-[min(420px,calc(100vw-32px))] flex-col items-end gap-2 [&>*]:pointer-events-auto">
+        <div className="pointer-events-none fixed right-[max(1rem,env(safe-area-inset-right))] top-[calc(3.5rem+env(safe-area-inset-top))] z-50 flex w-max max-w-[min(420px,calc(100vw-32px))] flex-col items-end gap-2 [&>*]:pointer-events-auto">
           <UpdateReloadNotice />
           {toast && (
             <div
@@ -128,6 +130,7 @@ function WorkspaceShell() {
       <DiffReviewDialog />
       <EvolutionModal />
       <OnboardingWizard />
+      <DevicesDialog />
       <WorkspaceModals />
       <UpdatesDialog />
       <WhatsNewDialog />
@@ -137,8 +140,10 @@ function WorkspaceShell() {
 
 export default function App() {
   return (
-    <HespaProvider>
-      <WorkspaceShell />
-    </HespaProvider>
+    <AuthGate>
+      <HespaProvider>
+        <WorkspaceShell />
+      </HespaProvider>
+    </AuthGate>
   );
 }

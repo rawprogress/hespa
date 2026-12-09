@@ -275,6 +275,8 @@ pub enum CommandAction {
     ToggleTheme,
     ReplayIntro,
     OpenUpdates,
+    PairDevice,
+    OpenDevices,
     ShowShortcuts,
     Quit,
 }
@@ -406,6 +408,20 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Remote Tailscale Hosts",
         shortcut: "/hosts",
         keywords: "tailscale mesh peers federation remote bots stream",
+    },
+    PaletteCommand {
+        category: MenuCategory::Network,
+        action: CommandAction::PairDevice,
+        label: "Pair a phone",
+        shortcut: "/pair",
+        keywords: "pair phone mobile qr code device login pwa tailscale",
+    },
+    PaletteCommand {
+        category: MenuCategory::Network,
+        action: CommandAction::OpenDevices,
+        label: "Devices & notifications",
+        shortcut: "/devices",
+        keywords: "devices sessions sign out revoke web push ntfy notifications quiet hours phone",
     },
     // Automation (Right Column)
     PaletteCommand {
@@ -819,6 +835,16 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         takes_arg: false,
     },
     SlashCommandDef {
+        name: "/pair",
+        tooltip: "Pair a phone with the Web PWA (QR code)",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/devices",
+        tooltip: "Signed-in devices & phone notifications",
+        takes_arg: false,
+    },
+    SlashCommandDef {
         name: "/sandbox",
         tooltip: "Container sandbox (off|docker|podman)",
         takes_arg: true,
@@ -1072,6 +1098,8 @@ pub enum SlashCommand {
     Theme(String),
     Intro,
     Update(String),
+    PairDevice,
+    Devices,
     Menu,
     Clear,
     Help,
@@ -1123,7 +1151,9 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/merge" => Some(SlashCommand::Merge),
         "/discard" => Some(SlashCommand::Discard),
         "/inbox" => Some(SlashCommand::Inbox),
-        "/pairing" | "/pair" => Some(SlashCommand::Pairing),
+        "/pairing" => Some(SlashCommand::Pairing),
+        "/pair" => Some(SlashCommand::PairDevice),
+        "/devices" | "/phone" => Some(SlashCommand::Devices),
         "/sandbox" => Some(SlashCommand::Sandbox(arg)),
         "/jobs" | "/routines" | "/routine" => Some(SlashCommand::Jobs),
         "/knowledge" => Some(SlashCommand::Knowledge(arg)),

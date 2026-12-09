@@ -34,7 +34,8 @@ use crate::db::{DbError, Store};
 use crate::engine_tasks::{EngineTaskTracker, TaskSnapshot, empty_snapshot_payload};
 use crate::mcp::{McpRegistry, write_session_mcp_config};
 use crate::mesh::MeshClient;
-use crate::notify::Notifier;
+use crate::notify::{Notification, Notifier};
+use crate::remote::RemoteAccess;
 use crate::shell_exec::{CommandOrigin, ShellExec};
 
 /// Default idle timeout before a warm engine process is shut down (can be resumed).
@@ -290,6 +291,8 @@ pub struct SessionManager {
     engines: Arc<RwLock<Vec<EngineAvailability>>>,
     mesh: MeshClient,
     notifier: Notifier,
+    /// Web PWA device sessions, pairing codes, Web Push and notification actions.
+    remote: Arc<RemoteAccess>,
     pub(crate) http_client: reqwest::Client,
     pub(crate) channel_configs: Arc<RwLock<(Option<TelegramConfig>, Option<DiscordConfig>)>>,
     pub(crate) playbooks_config: Arc<RwLock<hespa_proto::PlaybookConfig>>,
@@ -382,6 +385,7 @@ impl SessionManager {
             .unwrap_or_else(|_| reqwest::Client::new());
 
         let (auth_token, auth_token_env_override) = load_or_generate_auth_token(store.data_dir());
+        let remote = Arc::new(RemoteAccess::open(store.data_dir()));
 
         // Untrusted taint is durable: reload it so a restart never "launders" a session or
         // Kanban task that already ingested external content.
@@ -433,7 +437,8 @@ impl SessionManager {
             last_rate_limit_pct: Arc::new(RwLock::new(None)),
             engines: Arc::new(RwLock::new(initial_engines)),
             mesh: MeshClient::new(),
-            notifier: Notifier::new(default_notify),
+            notifier: Notifier::new(default_notify).with_remote(Arc::clone(&remote)),
+            remote,
             http_client,
             channel_configs: Arc::new(RwLock::new((None, None))),
             playbooks_config: Arc::new(RwLock::new(hespa_proto::PlaybookConfig::default())),
@@ -886,6 +891,75 @@ impl SessionManager {
 
     pub fn notify(&self, title: &str, body: &str) {
         self.notifier.notify(title, body);
+    }
+
+    /// Sends a categorized notification (desktop, ntfy, Web Push) in the background.
+    pub fn notify_event(&self, notification: Notification) {
+        self.notifier.send(notification);
+    }
+
+    /// Current `[notifications]` settings.
+    pub async fn notification_config(&self) -> NotificationConfig {
+        self.notifier.config().await
+    }
+
+    /// Remote access state (Web PWA sessions, pairing, Web Push, action tokens).
+    pub fn remote(&self) -> &Arc<RemoteAccess> {
+        &self.remote
+    }
+
+    /// Applies `[remote]` settings (public URL, session lifetime).
+    pub fn set_remote_config(&self, config: hespa_proto::RemoteConfig) {
+        self.remote.set_config(config);
+    }
+
+    /// Pushes "turn finished" when a successful turn ran at least
+    /// `[notifications] long_turn_secs`.
+    async fn notify_long_turn(
+        &self,
+        session_id: Uuid,
+        bot_id: Uuid,
+        duration_ms: u64,
+        result_text: Option<&str>,
+    ) {
+        let threshold_secs = self.notifier.config().await.long_turn_secs;
+        if threshold_secs == 0 || duration_ms < threshold_secs.saturating_mul(1000) {
+            return;
+        }
+        let bot_name = self
+            .store
+            .get_bot(bot_id)
+            .map(|b| b.name)
+            .unwrap_or_else(|_| "bot".to_owned());
+        let secs = duration_ms / 1000;
+        let took = if secs >= 3600 {
+            format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+        } else {
+            format!("{}m {}s", secs / 60, secs % 60)
+        };
+        let summary = result_text
+            .and_then(|t| t.lines().map(str::trim).find(|l| !l.is_empty()))
+            .unwrap_or("The turn finished.");
+        self.notifier.send(
+            Notification::new(
+                hespa_proto::NotifyKind::TurnFinished,
+                format!("Hespa Turn Finished ({bot_name})"),
+                format!("Finished after {took}. {summary}"),
+            )
+            .session(session_id),
+        );
+    }
+
+    /// Sends a test notification through every configured channel and returns the
+    /// channels it reached.
+    pub async fn send_test_notification(&self) -> Vec<String> {
+        self.remote.reachable(false).await;
+        let n = Notification::new(
+            hespa_proto::NotifyKind::Inbox,
+            "Hespa test notification",
+            format!("Notifications from {} reach this device.", self.host_name),
+        );
+        self.notifier.deliver_event(&n).await
     }
 
     /// Durably taints a session that is about to ingest external content. The taint is
@@ -2049,12 +2123,33 @@ impl SessionManager {
         title: &str,
         summary: &str,
     ) -> Result<PostfachItem, ManagerError> {
+        self.add_postfach_as(
+            bot_id,
+            session_id,
+            title,
+            summary,
+            hespa_proto::NotifyKind::Inbox,
+        )
+    }
+
+    /// Like [`Self::add_postfach`], notifying with `kind` (e.g. failures).
+    pub(crate) fn add_postfach_as(
+        &self,
+        bot_id: Uuid,
+        session_id: Option<Uuid>,
+        title: &str,
+        summary: &str,
+        kind: hespa_proto::NotifyKind,
+    ) -> Result<PostfachItem, ManagerError> {
         let item = self
             .store
             .add_postfach(bot_id, session_id, title, summary)?;
         let _ = self.tx.send(DaemonBroadcast::PostfachAdded(item.clone()));
-        self.notifier
-            .notify(&format!("Hespa Inbox: {title}"), summary);
+        let mut notification = Notification::new(kind, format!("Hespa Inbox: {title}"), summary);
+        if let Some(sid) = session_id {
+            notification = notification.session(sid);
+        }
+        self.notifier.send(notification);
         Ok(item)
     }
 
@@ -4059,23 +4154,35 @@ impl SessionManager {
                 .get_bot(bot_id)
                 .map(|b| b.name)
                 .unwrap_or_else(|_| "bot".to_owned());
-            let body = match PromptKind::of(tool_name, input) {
+            let (kind, title, body) = match PromptKind::of(tool_name, input) {
                 PromptKind::Question => {
                     let first = prompts::parse_questions(input)
                         .into_iter()
                         .next()
                         .map(|q| q.question)
                         .unwrap_or_default();
-                    format!("Question: {first}")
+                    (
+                        hespa_proto::NotifyKind::Question,
+                        format!("Hespa Question ({bot_name})"),
+                        format!("Question: {first}"),
+                    )
                 }
-                PromptKind::Plan => "A plan is ready for review.".to_owned(),
-                PromptKind::Permission => description
-                    .as_deref()
-                    .map(|d| format!("{tool_name}: {d}"))
-                    .unwrap_or_else(|| format!("Tool `{tool_name}` requires approval.")),
+                PromptKind::Plan => (
+                    hespa_proto::NotifyKind::Plan,
+                    format!("Hespa Plan Review ({bot_name})"),
+                    "A plan is ready for review.".to_owned(),
+                ),
+                PromptKind::Permission => (
+                    hespa_proto::NotifyKind::Permission,
+                    format!("Hespa Permission ({bot_name})"),
+                    description
+                        .as_deref()
+                        .map(|d| format!("{tool_name}: {d}"))
+                        .unwrap_or_else(|| format!("Tool `{tool_name}` requires approval.")),
+                ),
             };
             self.notifier
-                .notify(&format!("Hespa Permission ({bot_name})"), &body);
+                .send(Notification::new(kind, title, body).prompt(session_id, request_id));
             self.record_audit(
                 Some(bot_id),
                 Some(session_id),
@@ -4089,6 +4196,10 @@ impl SessionManager {
         let turn_result_text = match &payload {
             EventPayload::TurnComplete { result_text, .. } => result_text.clone(),
             _ => None,
+        };
+        let turn_duration_ms = match &payload {
+            EventPayload::TurnComplete { usage, .. } => usage.duration_ms,
+            _ => 0,
         };
 
         let event = if payload.is_durable() {
@@ -4161,8 +4272,22 @@ impl SessionManager {
                     .as_deref()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or("An engine turn finished with an error.");
-                self.notifier
-                    .notify(&format!("Hespa Turn Error ({bot_name})"), body);
+                self.notifier.send(
+                    Notification::new(
+                        hespa_proto::NotifyKind::Failure,
+                        format!("Hespa Turn Error ({bot_name})"),
+                        body,
+                    )
+                    .session(session_id),
+                );
+            } else {
+                self.notify_long_turn(
+                    session_id,
+                    bot_id,
+                    turn_duration_ms,
+                    turn_result_text.as_deref(),
+                )
+                .await;
             }
 
             let finished_inbox_ids: Vec<i64> = {

@@ -25,6 +25,7 @@ pub(crate) mod net_guard;
 pub mod notify;
 pub mod openai_api;
 pub mod playbooks;
+pub mod remote;
 pub mod scheduler;
 pub mod server;
 pub mod session_ops;

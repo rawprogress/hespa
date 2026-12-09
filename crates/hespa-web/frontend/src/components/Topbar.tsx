@@ -3,6 +3,7 @@ import {
   BarChart3,
   Box,
   CircleArrowUp,
+  Smartphone,
   FileDiff,
   GitBranch,
   GitFork,
@@ -71,6 +72,7 @@ export function Topbar() {
     openDiffReview,
     confirmAction,
     setUpdatesOpen,
+    remote,
   } = useHespa();
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
@@ -140,7 +142,7 @@ export function Topbar() {
   };
 
   return (
-    <header className="safe-top flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 px-2.5 backdrop-blur-xs sm:px-3">
+    <header className="safe-top flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/95 pl-[max(0.625rem,env(safe-area-inset-left))] pr-[max(0.625rem,env(safe-area-inset-right))] backdrop-blur-xs sm:px-3">
       {/* Left: Hamburger + Breadcrumb */}
       <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
         <Button
@@ -513,6 +515,13 @@ export function Topbar() {
                     {quotaParts.join(" · ")}
                   </span>
                 )}
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => remote.setDevicesOpen(true)}
+                className="flex min-h-9 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+              >
+                <Smartphone className="h-3.5 w-3.5 text-muted-foreground" />
+                Devices &amp; Notifications
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 onSelect={() => setUpdatesOpen(true)}

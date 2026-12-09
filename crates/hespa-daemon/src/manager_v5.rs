@@ -2615,7 +2615,13 @@ impl SessionManager {
                 DbError::InvalidInput("no bot available to file the Inbox entry".to_owned())
             })?,
         };
-        self.add_postfach(bot.id, None, &title, &summary)
+        self.add_postfach_as(
+            bot.id,
+            None,
+            &title,
+            &summary,
+            hespa_proto::NotifyKind::Failure,
+        )
     }
 
     /// Computes live `LibraryItemMeta` (with up-to-date `eligible` & `missing_requirements`)
