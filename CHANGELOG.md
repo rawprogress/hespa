@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-09
+
 ### Added
 - **Automatic self-updates (on by default, opt-out)**: the daemon checks GitHub Releases 2–10 minutes after start and every 12 hours, verifies the minisign signature of `SHA256SUMS.txt` and the archive SHA-256, stages only the `hespa` binary, and applies it once no turn, permission prompt, job, loop, or Kanban dispatch is running, after a `pre-update-v<version>` database backup. The daemon re-execs in place; `hespa.prev` is kept and restored automatically if the new version fails to start three times.
 - `hespa update` (`--check`, `--rollback`, `--yes`, `--json`), an update line in `hespa doctor`, the `[update]` config section (`auto`, `check`, `repo`, `api_base_url` for mirrors), and the `HESPA_DISABLE_AUTOUPDATE` / `HESPA_DISABLE_UPDATE_CHECK` / `HESPA_UPDATE_API_URL` environment variables.
