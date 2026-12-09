@@ -193,7 +193,7 @@ pub(super) fn draw_output_pager(
             spans.push(Span::styled(label, Style::default().fg(t.warning)));
         }
         spans.push(Span::styled(
-            "  j/k scroll · Space/b page · g/G top/end · / search · n/N next/prev · c copy · Esc close",
+            "  j/k · Space/b page · g/G · / search · n/N · c copy · Esc close",
             Style::default().fg(t.text_muted),
         ));
         Line::from(spans)
