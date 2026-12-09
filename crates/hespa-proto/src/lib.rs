@@ -335,6 +335,14 @@ pub struct HespaConfig {
     /// GEPA Pareto auto-rollback still retires any active skill that regresses.
     #[serde(default = "default_true")]
     pub auto_confirm_evolution: bool,
+    /// Let MCP `history_search` with `all_bots: true` read other bots' chat history
+    /// (default `false`: a bot only ever searches its own history). Tainted sessions
+    /// are always restricted to their own bot.
+    #[serde(default)]
+    pub allow_cross_bot_history: bool,
+    /// Outbound fetch behavior for library and Playbook sources (`[network]`).
+    #[serde(default)]
+    pub network: NetworkConfig,
     #[serde(default)]
     pub playbooks: PlaybookConfig,
     #[serde(default)]
@@ -372,6 +380,18 @@ const fn default_quota_throttle() -> f64 {
     80.0
 }
 
+/// Outbound fetch settings (`[network]` in `config.toml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkConfig {
+    /// Route `hespa library install` and Playbook URL fetches through the system
+    /// HTTP(S) proxy (`HTTPS_PROXY` / `ALL_PROXY`). Default `false`: fetches connect
+    /// directly and are pinned to the validated, public DNS answer. When `true`, the
+    /// proxy resolves host names itself, so DNS pinning cannot apply; the URL host
+    /// and every redirect hop are still validated.
+    #[serde(default)]
+    pub fetch_via_proxy: bool,
+}
+
 impl Default for HespaConfig {
     fn default() -> Self {
         Self {
@@ -393,6 +413,8 @@ impl Default for HespaConfig {
             sandbox_image: None,
             auto_confirm_memory: true,
             auto_confirm_evolution: true,
+            allow_cross_bot_history: false,
+            network: NetworkConfig::default(),
             playbooks: PlaybookConfig::default(),
             tui: TuiUserConfig::default(),
             update: UpdateConfig::default(),

@@ -94,6 +94,80 @@ pub fn scan_deliverables(assistant_text: &str, workspace: &Path) -> Vec<ScannedD
     results
 }
 
+/// Opens a registered deliverable for reading and re-validates it at use time.
+///
+/// Deliverables are registered with their canonical path, which was verified to lie
+/// inside the bot's workspace. Between registration and use, a bot could replace the
+/// file (or a parent directory) with a symlink to a file outside the workspace. This
+/// therefore requires that:
+///
+/// - the path still canonicalizes to exactly the registered path (no symlink in any
+///   component, so it is still inside the original root),
+/// - the final component is opened with `O_NOFOLLOW` (and `O_NONBLOCK`, so a FIFO
+///   cannot stall the reader) and is a regular file, and
+/// - the opened file is the same inode the registered path resolves to *after* the
+///   open, closing the check-then-use race.
+pub fn open_registered_deliverable(registered: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+
+    let changed = || {
+        Error::new(
+            ErrorKind::PermissionDenied,
+            "deliverable path changed since registration (symlink or replaced file)",
+        )
+    };
+    if !registered.is_absolute() || std::fs::canonicalize(registered)? != registered {
+        return Err(changed());
+    }
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(registered)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "deliverable is not a regular file",
+        ));
+    }
+
+    let current = std::fs::symlink_metadata(registered)?;
+    if std::fs::canonicalize(registered)? != registered || !same_file(&opened, &current) {
+        return Err(changed());
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
+    a.is_file() && b.is_file() && a.len() == b.len()
+}
+
+/// Reads a registered deliverable after [`open_registered_deliverable`] re-validation.
+pub async fn read_registered_deliverable(path: &str) -> std::io::Result<Vec<u8>> {
+    let registered = std::path::PathBuf::from(path);
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut file = open_registered_deliverable(&registered)?;
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)?;
+        Ok(buf)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
 /// Excludes internal harness instruction files, standard repository metadata,
 /// and hidden tool directories so mentioning `CLAUDE.md` or `AGENTS.md` in
 /// assistant prose never creates noisy Deliverable attachment chips.
@@ -344,5 +418,58 @@ mod tests {
         let found = scan_deliverables(reply, ws);
         let names: Vec<&str> = found.iter().map(|d| d.filename.as_str()).collect();
         assert_eq!(names, vec!["summary-report.md"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn registered_deliverable_is_revalidated_at_use_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let ws = root.join("ws");
+        let outside = root.join("outside");
+        fs::create_dir_all(ws.join("out")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("id_secret"), b"top-secret").unwrap();
+
+        let report = ws.join("out").join("report.pdf");
+        fs::write(&report, b"%PDF ok").unwrap();
+        let scanned = scan_deliverables("Wrote out/report.pdf", &ws);
+        assert_eq!(scanned.len(), 1);
+        let registered = scanned[0].path.to_string_lossy().into_owned();
+        assert_eq!(
+            read_registered_deliverable(&registered).await.unwrap(),
+            b"%PDF ok"
+        );
+
+        // 1. Final component swapped for a symlink to a file outside the workspace.
+        fs::remove_file(&report).unwrap();
+        std::os::unix::fs::symlink(outside.join("id_secret"), &report).unwrap();
+        let err = read_registered_deliverable(&registered).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // 2. Parent directory swapped for a symlink to a directory outside the workspace.
+        fs::remove_file(&report).unwrap();
+        fs::remove_dir(ws.join("out")).unwrap();
+        fs::write(outside.join("report.pdf"), b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("out")).unwrap();
+        let err = read_registered_deliverable(&registered).await.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        // 3. A FIFO in place of the file is refused without blocking.
+        fs::remove_file(ws.join("out")).unwrap();
+        fs::create_dir_all(ws.join("out")).unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .arg(&report)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(read_registered_deliverable(&registered).await.is_err());
+
+        // 4. Non-canonical registrations are refused outright.
+        assert!(
+            read_registered_deliverable(&format!("{}/../ws/out/report.pdf", ws.display()))
+                .await
+                .is_err()
+        );
     }
 }

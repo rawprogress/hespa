@@ -339,8 +339,12 @@ async fn deliverable_handler(
         return (StatusCode::FORBIDDEN, HeaderMap::new(), Vec::<u8>::new()).into_response();
     }
 
-    let bytes = match tokio::fs::read(&file.path).await {
+    let bytes = match crate::deliverables::read_registered_deliverable(&file.path).await {
         Ok(b) => b,
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            warn!(deliverable = %file.id, "refusing deliverable whose path changed since registration");
+            return (StatusCode::FORBIDDEN, HeaderMap::new(), Vec::<u8>::new()).into_response();
+        }
         Err(_) => {
             return (StatusCode::NOT_FOUND, HeaderMap::new(), Vec::<u8>::new()).into_response();
         }
@@ -2958,6 +2962,7 @@ mod tests {
         std::fs::create_dir_all(&ws).unwrap();
         let report_path = ws.join("report.txt");
         std::fs::write(&report_path, b"deliverable-body").unwrap();
+        let report_path = std::fs::canonicalize(&report_path).unwrap();
         let deliv = store
             .register_deliverable(
                 None,

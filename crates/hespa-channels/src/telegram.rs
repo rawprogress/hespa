@@ -3722,19 +3722,20 @@ fn spawn_telegram_sender(
                                 .await;
                             continue;
                         }
-                        let bytes = match tokio::fs::read(&file.path).await {
-                            Ok(b) => b,
-                            Err(err) => {
-                                let _ = api
-                                    .send_message(
-                                        chat_id,
-                                        &format_deliverable_fallback(&file, &err.to_string()),
-                                        None,
-                                    )
-                                    .await;
-                                continue;
-                            }
-                        };
+                        let bytes =
+                            match crate::common::read_registered_deliverable(&file.path).await {
+                                Ok(b) => b,
+                                Err(err) => {
+                                    let _ = api
+                                        .send_message(
+                                            chat_id,
+                                            &format_deliverable_fallback(&file, &err.to_string()),
+                                            None,
+                                        )
+                                        .await;
+                                    continue;
+                                }
+                            };
                         let actual_size = bytes.len() as u64;
                         if let Err(reason) =
                             check_upload_size(actual_size, TELEGRAM_MAX_UPLOAD_BYTES)

@@ -263,7 +263,7 @@ fn core_tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "FTS5 search query" },
-                    "all_bots": { "type": "boolean", "description": "Search across all bots instead of only this bot (default false)" },
+                    "all_bots": { "type": "boolean", "description": "Search across all bots instead of only this bot (default false; only honored when the operator set `allow_cross_bot_history = true`)" },
                     "limit": { "type": "integer", "description": "Maximum hits to return (default 10, max 50)" }
                 },
                 "required": ["query"]
@@ -353,7 +353,7 @@ fn core_tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "all_bots": { "type": "boolean", "description": "List jobs across all bots instead of only this bot (default false)" }
+                    "all_bots": { "type": "boolean", "description": "List jobs across all bots instead of only this bot (default false; only honored when the operator set `allow_cross_bot_history = true`)" }
                 }
             }
         },
@@ -678,7 +678,7 @@ fn v04_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "all_bots": { "type": "boolean", "description": "Include candidates and episodes across all bots (default false)" }
+                    "all_bots": { "type": "boolean", "description": "Include candidates and episodes across all bots (default false; only honored when the operator set `allow_cross_bot_history = true`)" }
                 }
             }
         }),
@@ -746,6 +746,34 @@ const UNTRUSTED_ALLOWED_TOOLS: &[&str] = &[
 
 fn untrusted_tool_allowed(tool_name: &str) -> bool {
     UNTRUSTED_ALLOWED_TOOLS.contains(&tool_name)
+}
+
+const CROSS_BOT_DISABLED_NOTE: &str = "Note: cross-bot access is disabled (`allow_cross_bot_history = false`); showing only this bot.\n";
+
+/// Resolves the bot scope for read tools that accept `all_bots`.
+///
+/// Cross-bot reads (`history_search`, `schedule_list`, `evolution_status`) are an
+/// operator opt-in (`allow_cross_bot_history = true`) and never available to tainted
+/// sessions. Returns the scope (`None` = all bots) and a note to prepend when an
+/// `all_bots` request was narrowed to the calling bot.
+fn cross_bot_scope(
+    manager: &SessionManager,
+    ctx: &McpSessionContext,
+    args: &Value,
+    untrusted: bool,
+) -> (Option<Uuid>, &'static str) {
+    let all_bots = args
+        .get("all_bots")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !all_bots {
+        return (Some(ctx.bot_id), "");
+    }
+    if !untrusted && manager.allow_cross_bot_history() {
+        (None, "")
+    } else {
+        (Some(ctx.bot_id), CROSS_BOT_DISABLED_NOTE)
+    }
 }
 
 async fn execute_tool(
@@ -887,27 +915,18 @@ async fn execute_tool(
         }
         "history_search" => {
             let query = req_str(args, "query")?;
-            let all_bots = args
-                .get("all_bots")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let limit = args
                 .get("limit")
                 .and_then(Value::as_u64)
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(10)
                 .min(50);
-            // Tainted sessions may only search their own bot's history.
-            let scope = if all_bots && !untrusted {
-                None
-            } else {
-                Some(ctx.bot_id)
-            };
+            let (scope, scope_note) = cross_bot_scope(manager, ctx, args, untrusted);
             let hits = manager
                 .search_history(query, scope, limit)
                 .map_err(|e| e.to_string())?;
             if hits.is_empty() {
-                return Ok("No matching history events found.".to_owned());
+                return Ok(format!("{scope_note}No matching history events found."));
             }
             let formatted = hits
                 .into_iter()
@@ -924,7 +943,7 @@ async fn execute_tool(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            Ok(formatted)
+            Ok(format!("{scope_note}{formatted}"))
         }
         "bot_list" => {
             let bots = manager.list_bots().map_err(|e| e.to_string())?;
@@ -1120,14 +1139,10 @@ async fn execute_tool(
             ))
         }
         "schedule_list" => {
-            let all_bots = args
-                .get("all_bots")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let scope = if all_bots { None } else { Some(ctx.bot_id) };
+            let (scope, scope_note) = cross_bot_scope(manager, ctx, args, untrusted);
             let jobs = manager.list_jobs(scope).map_err(|e| e.to_string())?;
             if jobs.is_empty() {
-                return Ok("No scheduled jobs configured.".to_owned());
+                return Ok(format!("{scope_note}No scheduled jobs configured."));
             }
             let lines = jobs
                 .into_iter()
@@ -1149,7 +1164,7 @@ async fn execute_tool(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            Ok(lines)
+            Ok(format!("{scope_note}{lines}"))
         }
         "schedule_delete" => {
             let job_id_str = req_str(args, "job_id")?;
@@ -2022,12 +2037,8 @@ async fn execute_tool(
             ))
         }
         "evolution_status" => {
-            let all_bots = args
-                .get("all_bots")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let (scope_bot, scope_note) = cross_bot_scope(manager, ctx, args, untrusted);
             let snap = manager.evolution_snapshot().map_err(|e| e.to_string())?;
-            let scope_bot = if all_bots { None } else { Some(ctx.bot_id) };
 
             let episodes: Vec<_> = snap
                 .episodes
@@ -2043,7 +2054,7 @@ async fn execute_tool(
                 .collect();
 
             let mut out = format!(
-                "Evolution Summary: open_episodes={}, pending_candidates={}, active_skills={}, retired_skills={}, campaigns={}, passed_variants={}, frontier_variants={}\n",
+                "{scope_note}Evolution Summary: open_episodes={}, pending_candidates={}, active_skills={}, retired_skills={}, campaigns={}, passed_variants={}, frontier_variants={}\n",
                 snap.summary.open_episodes,
                 snap.summary.pending_candidates,
                 snap.summary.active_skills,
@@ -2311,14 +2322,15 @@ const MCP_BACKUP_REFUSED: &str =
     "backup jobs can only be created by the operator (CLI, TUI or Web PWA), not via MCP";
 
 /// Writes a temporary `--mcp-config` JSON file pointing Claude Code at the
-/// daemon's loopback `/mcp` endpoint with the session's Bearer token.
+/// daemon's loopback `/mcp` endpoint with the session's Bearer token. The file is
+/// created owner-only (`0o600`) atomically inside an owner-only (`0o700`) directory.
 pub fn write_session_mcp_config(
     runtime_dir: &std::path::Path,
     session_id: Uuid,
     mcp_url: &str,
     bearer_token: &str,
 ) -> std::io::Result<std::path::PathBuf> {
-    std::fs::create_dir_all(runtime_dir)?;
+    hespa_engine::secure_file::create_private_dir_all(runtime_dir)?;
     let path = runtime_dir.join(format!("mcp-{session_id}.json"));
     let cfg = json!({
         "mcpServers": {
@@ -2332,12 +2344,8 @@ pub fn write_session_mcp_config(
         }
     });
     let serialized = serde_json::to_string_pretty(&cfg).map_err(std::io::Error::other)?;
-    std::fs::write(&path, serialized)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
+    // Created 0o600 before the token is written, then renamed into place.
+    hespa_engine::secure_file::write_private_file_atomic(&path, serialized.as_bytes())?;
     Ok(path)
 }
 
@@ -4548,5 +4556,136 @@ mod tests {
         let (after, _) = mgr.get_kanban_task_detail(task.id).unwrap();
         assert_eq!(after.status, KanbanStatus::Blocked);
         assert!(after.last_error.unwrap_or_default().contains("acme/app"));
+    }
+
+    #[tokio::test]
+    async fn cross_bot_reads_are_operator_opt_in_and_never_for_tainted_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        let mk = |name: &str| CreateBotSpec {
+            name: name.to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: tmp.path().join(name).to_string_lossy().into_owned(),
+            persona: "Test".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::Manual,
+        };
+        let (alpha, alpha_main) = mgr.create_bot(&mk("alpha")).unwrap();
+        let (beta, beta_main) = mgr.create_bot(&mk("beta")).unwrap();
+        for (bot, session, text) in [
+            (&alpha, &alpha_main, "zebrafish alpha own note"),
+            (&beta, &beta_main, "zebrafish beta private note"),
+        ] {
+            store
+                .append_event(
+                    session.id,
+                    bot.id,
+                    EventPayload::UserMessage {
+                        delivery_id: Uuid::new_v4(),
+                        text: text.to_owned(),
+                        attachments: Vec::new(),
+                    },
+                )
+                .unwrap();
+        }
+
+        let ctx = McpSessionContext {
+            bot_id: alpha.id,
+            session_id: alpha_main.id,
+        };
+        let args = json!({ "query": "zebrafish", "all_bots": true });
+        let all = json!({ "all_bots": true });
+        let beta_ctx = McpSessionContext {
+            bot_id: beta.id,
+            session_id: beta_main.id,
+        };
+        execute_tool(
+            &mgr,
+            &beta_ctx,
+            "schedule_create",
+            &json!({ "name": "beta-secret-job", "kind": "every", "spec": "3600", "prompt": "x" }),
+        )
+        .await
+        .unwrap();
+
+        // Default: all_bots is ignored, only alpha's own history is returned.
+        assert!(!mgr.allow_cross_bot_history());
+        let out = execute_tool(&mgr, &ctx, "history_search", &args)
+            .await
+            .unwrap();
+        assert!(out.contains("alpha own note"), "{out}");
+        assert!(!out.contains("beta private note"), "{out}");
+        assert!(out.contains("cross-bot access is disabled"), "{out}");
+        let jobs = execute_tool(&mgr, &ctx, "schedule_list", &all)
+            .await
+            .unwrap();
+        assert!(!jobs.contains("beta-secret-job"), "{jobs}");
+        assert!(jobs.contains("cross-bot access is disabled"), "{jobs}");
+        let evo = execute_tool(&mgr, &ctx, "evolution_status", &all)
+            .await
+            .unwrap();
+        assert!(evo.contains("cross-bot access is disabled"), "{evo}");
+
+        // Operator opt-in: trusted sessions may search across bots.
+        mgr.set_allow_cross_bot_history(true);
+        let out = execute_tool(&mgr, &ctx, "history_search", &args)
+            .await
+            .unwrap();
+        assert!(out.contains("beta private note"), "{out}");
+        let jobs = execute_tool(&mgr, &ctx, "schedule_list", &all)
+            .await
+            .unwrap();
+        assert!(jobs.contains("beta-secret-job"), "{jobs}");
+        let evo = execute_tool(&mgr, &ctx, "evolution_status", &all)
+            .await
+            .unwrap();
+        assert!(!evo.contains("cross-bot access is disabled"), "{evo}");
+
+        // Tainted sessions stay restricted to their own bot even with the opt-in.
+        mgr.mark_session_untrusted(alpha_main.id).await;
+        let out = execute_tool(&mgr, &ctx, "history_search", &args)
+            .await
+            .unwrap();
+        assert!(out.contains("alpha own note"), "{out}");
+        assert!(!out.contains("beta private note"), "{out}");
+        let jobs = execute_tool(&mgr, &ctx, "schedule_list", &all)
+            .await
+            .unwrap();
+        assert!(!jobs.contains("beta-secret-job"), "{jobs}");
+        let evo = execute_tool(&mgr, &ctx, "evolution_status", &all)
+            .await
+            .unwrap();
+        assert!(evo.contains("cross-bot access is disabled"), "{evo}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_mcp_config_is_owner_only_from_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let run = tmp.path().join("run");
+        let session_id = Uuid::new_v4();
+        // A stale world-readable file must be replaced, not written into.
+        std::fs::create_dir_all(&run).unwrap();
+        let stale = run.join(format!("mcp-{session_id}.json"));
+        std::fs::write(&stale, "{}").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let path =
+            write_session_mcp_config(&run, session_id, "http://127.0.0.1:1/mcp", "hsp_secret")
+                .unwrap();
+        let file_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let dir_mode = std::fs::metadata(&run).unwrap().permissions().mode() & 0o777;
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("Bearer hsp_secret")
+        );
     }
 }

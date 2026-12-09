@@ -17,6 +17,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - `hespa restore` refuses to run while the daemon owns the data directory, verifies every database in the backup before replacing anything, and deletes the target's stale `-wal`/`-shm` files so old WAL frames are never replayed onto restored data. The pre-restore undo point is kept.
 - Every `hespa.db` and `memory.db` migration step runs in its own transaction and rolls back on error. Before upgrading an existing database, a pre-migration backup is written to `<data_dir>/backups/pre-migrate-v<n>-<timestamp>/` (`pre-migrate-memory-v<n>-…` for `memory.db`); if that backup fails, nothing is migrated: the daemon refuses to start for `hespa.db`, and memory stays disabled (with a logged error) for `memory.db`.
 
+### Security
+- Mesh: outbound peer connections use only the token configured for that peer (`hespa host auth`); the daemon's own `HESPA_AUTH_TOKEN` is never sent to peers. Without a per-peer token no `Authorization` header is sent and a warning is logged once per host.
+- Library and Playbook fetches resolve each host once, require every address to be public (now also CGNAT `100.64.0.0/10` and IPv4-in-IPv6 forms), pin the connection to the validated addresses, bypass proxies and re-validate every redirect hop. Git skill installs pin libcurl via `http.curloptResolve` (requires git >= 2.37), refuse redirects and ignore symlinked `SKILL.md` files.
+- `hespa library install` pins must be complete: the full 64-hex SHA-256 for raw `SKILL.md` URLs, or the full 40-hex commit id for Git repositories. Abbreviated pins are rejected.
+- Deliverables are re-validated at use time (Web/HTTP serving and Telegram/Discord/Slack uploads): a path swapped for a symlink after registration is refused, and FIFOs/non-regular files are rejected without blocking.
+- MCP `history_search`, `schedule_list` and `evolution_status` with `all_bots: true` only return other bots' data when the new `allow_cross_bot_history = true` config flag is set (default `false`), and never for tainted sessions.
+- New `[network] fetch_via_proxy` opt-in (default `false`) routes library and Playbook fetches through the system HTTP(S) proxy; DNS pinning does not apply then, but hosts and redirect hops are still validated.
+- Per-session MCP config files and `auth.token` are created `0o600` before any content is written and atomically renamed into place; `<data_dir>/run/` and `<data_dir>` are restricted to the owner (`0o700`).
+- The `ntfy` topic URL is redacted in logs and `hespa config`; outbound webhook errors no longer include the webhook URL.
+- CLI: `hespa library install <URL>` and `hespa hook add-webhook --url` shared an argument id with the global `--url` (daemon WebSocket URL), so the skill/webhook URL replaced the daemon address (both commands failed, and the daemon token could be offered to that URL). The install argument now has its own id, and the webhook flag is renamed to `--webhook-url`.
+
 ## [0.4.1] - 2026-12-09
 
 ### Added

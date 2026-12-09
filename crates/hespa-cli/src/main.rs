@@ -1064,7 +1064,7 @@ mod tests {
             "slack-notify",
             "--events",
             "goal_achieved,kanban_done",
-            "--url",
+            "--webhook-url",
             "https://example.test/hook",
             "--secret-env",
             "HESPA_HOOK_SECRET",
@@ -1075,13 +1075,16 @@ mod tests {
             webhook.command,
             Some(Commands::Hook {
                 action: HookActionCmd::AddWebhook {
+                    ref url,
                     secret_env: Some(_),
                     timeout: 20,
                     ..
                 },
                 ..
-            })
+            }) if url == "https://example.test/hook"
         ));
+        // The webhook URL must not leak into the global daemon `--url` option.
+        assert!(webhook.url.is_none());
 
         let toggle =
             Cli::try_parse_from(["hespa", "hook", "toggle", "hook-1", "--enabled", "false"])?;
@@ -1760,6 +1763,8 @@ mod tests {
                 }
             }) if url == "https://example.com/SKILL.md" && sha == "deadbeef"
         ));
+        // The skill URL must not leak into the global daemon `--url` option.
+        assert!(lib_install.url.is_none());
 
         let lib_curate = Cli::try_parse_from([
             "hespa",

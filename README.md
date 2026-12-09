@@ -87,7 +87,7 @@ Every spawned session receives an ephemeral `0o600` MCP configuration pointing a
 | `playbook_list` / `playbook_search` / `playbook_read` / `playbook_contribute` | Query curated domain Playbooks and contribute craft lessons during coding turns |
 | `bot_message` / `remote_bot_message` | Send an async message to another local bot or a bot on a remote Tailscale host (rate-limited) |
 | `memory_remember` / `memory_recall` / `memory_invalidate` / `memory_history` | Record, recall, invalidate, and inspect bi-temporal ACT-R semantic facts (blocked during untrusted turns). Single-valued predicates supersede the previous object; multi-valued ones (`likes`, `knows`, `uses`, `member_of`, …, or an explicit `cardinality: "many"`) accumulate |
-| `history_search` / `knowledge_search` | Query persisted session history (SQLite FTS5) or shared `shared/KNOWLEDGE/` Markdown notes |
+| `history_search` / `knowledge_search` | Query the bot's own persisted session history (SQLite FTS5; cross-bot only with `allow_cross_bot_history = true`) or shared `shared/KNOWLEDGE/` Markdown notes |
 | `schedule_create` / `schedule_list` / `schedule_delete` | Manage cron, interval, one-shot, heartbeat, webhook, and `file_watch` jobs |
 | `job_scratch_read` / `job_scratch_write` | Read or update a recurring job's persistent 64 KiB private scratchpad (write blocked on untrusted turns) |
 | `skill_propose` | Propose a reusable `SKILL.md` into the Library; auto-activated by default (`auto_confirm_evolution`), otherwise held `archived` for operator approval in the Inbox |
@@ -213,6 +213,7 @@ desktop = true
 # sandbox_image = "hespa-sandbox:latest"
 # auto_confirm_memory = true       # trusted memory_remember / USER.md proposals apply directly (false = Inbox approval)
 # auto_confirm_evolution = true    # trusted skill_propose / Layer-A evolution candidates activate directly
+# allow_cross_bot_history = false  # true lets MCP history_search / schedule_list / evolution_status use all_bots (never tainted sessions)
 
 # Optional Slack Socket Mode bridge (Block Kit permission buttons + thread replies)
 # [slack]
@@ -222,6 +223,10 @@ desktop = true
 # allowed_user_ids = ["U0123456789"]  # who may act in allowed shared channels
 # default_bot = "coder"
 # push_postfach = true
+
+# Optional: route library/Playbook URL fetches through the system HTTPS proxy (disables DNS pinning)
+# [network]
+# fetch_via_proxy = false
 
 # Optional Native Multi-Media AI Playbooks
 [playbooks]
@@ -337,7 +342,7 @@ hespa loop stop <session-id>
 # Event-Hooks & Outbound Webhooks
 hespa hook list
 hespa hook add-shell guard --events tool_pre --cmd "./scripts/tool-guard.sh" --timeout 10
-hespa hook add-webhook notify --events goal_achieved,kanban_done --url https://hooks.example.com/hespa --secret-env HESPA_WEBHOOK_SECRET
+hespa hook add-webhook notify --events goal_achieved,kanban_done --webhook-url https://hooks.example.com/hespa --secret-env HESPA_WEBHOOK_SECRET
 hespa hook toggle <hook-id> --enabled false
 hespa hook test <hook-id>
 hespa hook delete <hook-id>
@@ -377,12 +382,12 @@ hespa job toggle <job-id> --enabled false
 hespa job scratch <job-id> --set "Last audited commit: abc123"
 hespa knowledge list
 hespa library list
-hespa library install https://example.com/SKILL.md --sha <sha256-or-commit>
+hespa library install https://example.com/SKILL.md --sha <full-sha256-or-40-hex-commit>
 hespa library curate <item-id> --pin --unarchive
 hespa host list
 hespa host live
 hespa host add mini ws://mac-mini.tailnet:7420/ws --tailscale-name mac-mini
-hespa host auth mini --token-env MINI_HESPA_TOKEN
+hespa host auth mini --token-env MINI_HESPA_TOKEN   # token of the *peer* daemon; ours is never sent
 hespa host send mini coder "Pull main and run benchmarks"
 
 # Onboarding, Channel DM Pairing, Editor ACP, Backup/Restore, Config & Diagnostics

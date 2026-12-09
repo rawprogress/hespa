@@ -253,8 +253,9 @@ pub enum HookActionCmd {
         #[arg(long)]
         events: String,
 
-        /// Target HTTP(S) endpoint URL.
-        #[arg(long)]
+        /// Target HTTP(S) endpoint URL. Not `--url`: that is the global daemon
+        /// WebSocket URL option and would otherwise capture this value.
+        #[arg(long = "webhook-url", id = "webhook_url", value_name = "URL")]
         url: String,
 
         /// Optional env var holding HMAC-SHA256 signing secret (`X-Hespa-Signature-256`).

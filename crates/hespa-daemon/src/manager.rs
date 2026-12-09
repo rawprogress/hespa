@@ -219,6 +219,7 @@ pub struct SessionManager {
     openai_idempotency: Arc<crate::openai_api::IdempotencyStore>,
     auto_confirm_memory: Arc<AtomicBool>,
     auto_confirm_evolution: Arc<AtomicBool>,
+    allow_cross_bot_history: Arc<AtomicBool>,
     update_status: std::sync::RwLock<UpdateStatus>,
     update_tx: std::sync::OnceLock<mpsc::Sender<crate::update::UpdateCommand>>,
 }
@@ -332,6 +333,7 @@ impl SessionManager {
             openai_idempotency: Arc::new(crate::openai_api::IdempotencyStore::new()),
             auto_confirm_memory: Arc::new(AtomicBool::new(true)),
             auto_confirm_evolution: Arc::new(AtomicBool::new(true)),
+            allow_cross_bot_history: Arc::new(AtomicBool::new(false)),
             update_status: std::sync::RwLock::new(UpdateStatus {
                 current_version: env!("CARGO_PKG_VERSION").to_owned(),
                 phase: UpdatePhase::Disabled,
@@ -494,6 +496,21 @@ impl SessionManager {
     }
 
     /// Updates live auto-confirm settings for trusted turns and broadcasts the change.
+    /// Whether MCP `history_search` may read other bots' history (`allow_cross_bot_history`).
+    pub fn allow_cross_bot_history(&self) -> bool {
+        self.allow_cross_bot_history.load(Ordering::SeqCst)
+    }
+
+    /// Applies `[network] fetch_via_proxy` (default `false`) to library/Playbook fetches.
+    pub fn set_fetch_via_proxy(&self, via_proxy: bool) {
+        crate::net_guard::set_fetch_via_proxy(via_proxy);
+    }
+
+    /// Applies the operator's `allow_cross_bot_history` config flag (default `false`).
+    pub fn set_allow_cross_bot_history(&self, allow: bool) {
+        self.allow_cross_bot_history.store(allow, Ordering::SeqCst);
+    }
+
     pub fn set_auto_confirm(&self, memory: bool, evolution: bool) {
         self.auto_confirm_memory.store(memory, Ordering::SeqCst);
         self.auto_confirm_evolution
@@ -2236,7 +2253,7 @@ impl SessionManager {
                 ManagerError::Mesh(format!("remote host `{host_name}` is not registered"))
             })?;
         let auth_env = self.store.get_host_auth_env(host.id).ok().flatten();
-        let auth_token = crate::mesh::resolve_peer_auth_token(auth_env.as_deref());
+        let auth_token = crate::mesh::resolve_peer_auth_token(&host.name, auth_env.as_deref());
         Ok((host.ws_url.clone(), auth_token))
     }
 
@@ -3669,24 +3686,11 @@ fn load_or_generate_auth_token(data_dir: &Path) -> (String, bool) {
     );
     let generated = crate::hooks::sha256_hex(entropy.as_bytes());
     let _ = std::fs::create_dir_all(data_dir);
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&token_path)
-        {
-            let _ = file.write_all(generated.as_bytes());
-            let _ = file.write_all(b"\n");
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = std::fs::write(&token_path, format!("{generated}\n"));
+    if let Err(err) = hespa_engine::secure_file::write_private_file_atomic(
+        &token_path,
+        format!("{generated}\n").as_bytes(),
+    ) {
+        warn!(error = %err, "failed persisting daemon auth token");
     }
     (generated, false)
 }

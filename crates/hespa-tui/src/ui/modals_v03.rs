@@ -2211,7 +2211,7 @@ fn draw_library_modal(
                 modal_field("Pinned SHA", pinned_sha, *field == 1, t),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "  Supports https:// SKILL.md URLs or git repos; optional SHA pins supply chain.",
+                    "  Supports https:// SKILL.md URLs or git repos; optional pin = full SHA-256 / commit id.",
                     Style::default().fg(t.text_muted),
                 )),
             ];

@@ -3066,19 +3066,20 @@ fn spawn_slack_sender(
                                 .await;
                             continue;
                         }
-                        let bytes = match tokio::fs::read(&file.path).await {
-                            Ok(b) => b,
-                            Err(err) => {
-                                let _ = api
-                                    .post_message(
-                                        &channel_id,
-                                        thread_ts.as_deref(),
-                                        &format_deliverable_fallback(&file, &err.to_string()),
-                                    )
-                                    .await;
-                                continue;
-                            }
-                        };
+                        let bytes =
+                            match crate::common::read_registered_deliverable(&file.path).await {
+                                Ok(b) => b,
+                                Err(err) => {
+                                    let _ = api
+                                        .post_message(
+                                            &channel_id,
+                                            thread_ts.as_deref(),
+                                            &format_deliverable_fallback(&file, &err.to_string()),
+                                        )
+                                        .await;
+                                    continue;
+                                }
+                            };
                         if let Err(err) = api
                             .upload_file_bytes(
                                 &channel_id,

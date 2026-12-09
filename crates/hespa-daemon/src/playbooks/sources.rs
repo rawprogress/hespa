@@ -12,7 +12,6 @@
 //! - Live Hespa sessions (`session:<uuid>` distilled straight from `hespa.db`)
 
 use std::fs;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -26,11 +25,9 @@ use crate::db::Store;
 use crate::playbooks::store::{binary_in_path, slugify, truncate_chars};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const MEDIA_CMD_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_TEXT_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_MEDIA_RESPONSE_BYTES: usize = 50 * 1024 * 1024;
-const MAX_HTTP_REDIRECTS: usize = 5;
 const MAX_TEXT_CHARS: usize = 180_000;
 const MAX_CODEBASE_FILES: usize = 40;
 const MAX_CODEBASE_BYTES: usize = 160 * 1024;
@@ -258,187 +255,46 @@ fn safe_slice(s: &str, start: usize, end: usize) -> &str {
     &s[s_idx..e_idx]
 }
 
-/// Returns `true` if `ip` belongs to a loopback, private, link-local, metadata,
-/// unspecified, broadcast, multicast, or IPv4-mapped blocked range.
-pub(crate) fn is_blocked_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || v4.octets()[0] == 0
-        }
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_blocked_ip(IpAddr::V4(mapped));
-            }
-            let first = v6.segments()[0];
-            let is_unique_local = (first & 0xfe00) == 0xfc00; // fc00::/7
-            let is_link_local = (first & 0xffc0) == 0xfe80; // fe80::/10
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || is_unique_local
-                || is_link_local
-        }
-    }
-}
+#[cfg(test)]
+use crate::net_guard::is_blocked_ip;
 
 /// Validates that `raw_url` is an external `http`/`https` URL whose host does not
-/// point to loopback, private RFC1918, link-local/cloud-metadata, or ULA addresses.
+/// point to loopback, private RFC1918, link-local/cloud-metadata, CGNAT, or ULA
+/// addresses (every resolved address is checked).
 pub(crate) async fn validate_external_url(raw_url: &str) -> Result<reqwest::Url, String> {
     let parsed =
         reqwest::Url::parse(raw_url).map_err(|e| format!("invalid URL `{raw_url}`: {e}"))?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        other => {
-            return Err(format!(
-                "refusing unsupported URL scheme `{other}` for `{raw_url}`"
-            ));
-        }
-    }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| format!("URL `{raw_url}` has no host"))?;
-    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-    let lower = host_unbracketed.to_ascii_lowercase();
-    if lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower == "metadata.google.internal"
-        || lower == "metadata"
-    {
-        return Err(format!(
-            "refusing to fetch local or metadata host `{host_unbracketed}`"
-        ));
-    }
-
-    if let Ok(ip) = host_unbracketed.parse::<IpAddr>() {
-        if is_blocked_ip(ip) {
-            return Err(format!("refusing to fetch private/blocked IP `{ip}`"));
-        }
-        return Ok(parsed);
-    }
-
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    let addrs = timeout(
-        DNS_LOOKUP_TIMEOUT,
-        tokio::net::lookup_host((host_unbracketed, port)),
-    )
-    .await
-    .map_err(|_| format!("DNS lookup timed out for `{host_unbracketed}`"))?
-    .map_err(|e| format!("DNS lookup failed for `{host_unbracketed}`: {e}"))?;
-
-    let mut saw_any = false;
-    for addr in addrs {
-        saw_any = true;
-        if is_blocked_ip(addr.ip()) {
-            return Err(format!(
-                "refusing to fetch `{host_unbracketed}`: resolved to blocked IP `{}`",
-                addr.ip()
-            ));
-        }
-    }
-    if !saw_any {
-        return Err(format!(
-            "DNS lookup returned no addresses for `{host_unbracketed}`"
-        ));
+    if crate::net_guard::fetch_via_proxy() {
+        crate::net_guard::validate_proxied_target(&parsed, &["http", "https"]).await?;
+    } else {
+        crate::net_guard::resolve_public_addrs(&parsed, &["http", "https"]).await?;
     }
     Ok(parsed)
 }
 
-/// Fetches an external URL while validating the initial target and every HTTP redirect hop
-/// against the SSRF guard.
+/// Fetches an external URL with DNS pinning, validating the initial target and every
+/// HTTP redirect hop against the SSRF guard.
 async fn fetch_external_url(
     raw_url: &str,
-    fallback_client: &reqwest::Client,
+    _fallback_client: &reqwest::Client,
     req_timeout: Duration,
     user_agent: Option<&str>,
 ) -> Result<reqwest::Response, String> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap_or_else(|_| fallback_client.clone());
-
-    let mut current = validate_external_url(raw_url).await?;
-    for _ in 0..=MAX_HTTP_REDIRECTS {
-        let mut req = client.get(current.as_str());
-        if let Some(ua) = user_agent {
-            req = req.header("User-Agent", ua);
-        }
-        let resp = timeout(req_timeout, req.send())
-            .await
-            .map_err(|_| format!("HTTP request timed out for {current}"))?
-            .map_err(|e| format!("failed fetching {current}: {e}"))?;
-
-        if resp.status().is_redirection() {
-            let Some(location) = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok())
-            else {
-                return Err(format!(
-                    "HTTP {} redirect missing Location header for {current}",
-                    resp.status()
-                ));
-            };
-            let next_url = current
-                .join(location)
-                .map_err(|e| format!("invalid redirect URL `{location}`: {e}"))?;
-            current = validate_external_url(next_url.as_str()).await?;
-            continue;
-        }
-
-        return Ok(resp);
-    }
-
-    Err(format!("too many HTTP redirects while fetching {raw_url}"))
+    let opts =
+        crate::net_guard::GuardOptions::new(&["http", "https"], req_timeout).user_agent(user_agent);
+    let (resp, _final_url) = crate::net_guard::guarded_get(raw_url, opts).await?;
+    Ok(resp)
 }
 
 /// Streams a `reqwest::Response` body into memory with a strict byte cap and timeout
 /// to guard against OOM / slowloris responses.
 async fn read_response_bytes_bounded(
-    mut resp: reqwest::Response,
+    resp: reqwest::Response,
     max_bytes: usize,
     req_timeout: Duration,
     label: &str,
 ) -> Result<Vec<u8>, String> {
-    if let Some(len) = resp.content_length()
-        && len > max_bytes as u64
-    {
-        return Err(format!(
-            "{label} exceeds maximum allowed size ({len} bytes > {max_bytes} bytes)"
-        ));
-    }
-
-    let initial_cap = resp
-        .content_length()
-        .map(|l| (l as usize).min(max_bytes).min(1024 * 1024))
-        .unwrap_or(0);
-    let mut buf = Vec::with_capacity(initial_cap);
-
-    timeout(req_timeout, async {
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("failed reading {label}: {e}"))?
-        {
-            if buf.len().saturating_add(chunk.len()) > max_bytes {
-                return Err(format!(
-                    "{label} exceeds maximum allowed size ({max_bytes} bytes)"
-                ));
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        Ok::<(), String>(())
-    })
-    .await
-    .map_err(|_| format!("timed out reading {label}"))??;
-
-    Ok(buf)
+    crate::net_guard::read_bounded(resp, max_bytes, req_timeout, label).await
 }
 
 async fn read_response_text_bounded(
@@ -2352,7 +2208,7 @@ mod tests {
 
     #[tokio::test]
     async fn ssrf_guard_blocks_private_loopback_metadata_and_allows_public_ips() {
-        use std::net::{Ipv4Addr, Ipv6Addr};
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
         // Blocked IPv4 ranges
         for ip in [
