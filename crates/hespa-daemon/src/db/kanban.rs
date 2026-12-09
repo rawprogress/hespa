@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
 use hespa_proto::{
-    DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, KanbanComment, KanbanStatus, KanbanTask,
-    KanbanWorkspaceMode,
+    DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, KanbanBoardSettings, KanbanComment,
+    KanbanShipState, KanbanStatus, KanbanTask, KanbanWorkspaceMode,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -51,7 +51,7 @@ impl Store {
                 "SELECT id, board, title, body, status, assignee_bot_id, reviewer_bot_id,
                         workspace_mode_json, worktree_path, session_id, pr_url, goal_mode,
                         quality_gate_cmd, artifacts_json, retries, max_retries, last_error,
-                        created_at, updated_at
+                        created_at, updated_at, ship_json
                  FROM kanban_tasks
                  WHERE board = ?1
                  ORDER BY updated_at DESC, created_at DESC",
@@ -69,7 +69,7 @@ impl Store {
                 "SELECT id, board, title, body, status, assignee_bot_id, reviewer_bot_id,
                         workspace_mode_json, worktree_path, session_id, pr_url, goal_mode,
                         quality_gate_cmd, artifacts_json, retries, max_retries, last_error,
-                        created_at, updated_at
+                        created_at, updated_at, ship_json
                  FROM kanban_tasks
                  ORDER BY updated_at DESC, created_at DESC",
             )?;
@@ -326,6 +326,69 @@ impl Store {
         get_kanban_task_inner(&conn, task_id)
     }
 
+    /// Persists the ship pipeline state of a task without touching its status.
+    pub fn set_kanban_ship_state(
+        &self,
+        task_id: Uuid,
+        ship: &KanbanShipState,
+    ) -> Result<KanbanTask, DbError> {
+        let ship_json = serde_json::to_string(ship)?;
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn();
+        let affected = conn.execute(
+            "UPDATE kanban_tasks SET ship_json = ?1, updated_at = ?2 WHERE id = ?3",
+            params![ship_json, now, task_id.to_string()],
+        )?;
+        if affected == 0 {
+            return Err(DbError::KanbanTaskNotFound(task_id));
+        }
+        get_kanban_task_inner(&conn, task_id)
+    }
+
+    /// Per-board (per-epic) ship overrides; an unknown board yields empty overrides.
+    pub fn get_kanban_board_settings(&self, board: &str) -> Result<KanbanBoardSettings, DbError> {
+        let name = normalize_board_name(board);
+        let conn = self.lock_conn();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT settings_json FROM kanban_board_settings WHERE board = ?1",
+                params![name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let mut settings = raw
+            .as_deref()
+            .and_then(|r| serde_json::from_str::<KanbanBoardSettings>(r).ok())
+            .unwrap_or_default();
+        settings.board = name;
+        Ok(settings)
+    }
+
+    pub fn set_kanban_board_settings(
+        &self,
+        settings: &KanbanBoardSettings,
+    ) -> Result<KanbanBoardSettings, DbError> {
+        let mut clean = settings.clone();
+        clean.board = normalize_board_name(&settings.board);
+        if let Some(labels) = clean.labels.as_mut() {
+            labels.retain(|l| !l.trim().is_empty());
+            for l in labels.iter_mut() {
+                *l = l.trim().to_owned();
+            }
+        }
+        let json = serde_json::to_string(&clean)?;
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn();
+        conn.execute(
+            "INSERT INTO kanban_board_settings (board, settings_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(board) DO UPDATE SET settings_json = excluded.settings_json,
+                                              updated_at = excluded.updated_at",
+            params![clean.board, json, now],
+        )?;
+        Ok(clean)
+    }
+
     pub fn find_kanban_task_by_branch(&self, branch: &str) -> Result<Option<KanbanTask>, DbError> {
         let trimmed = branch.trim();
         if trimmed.is_empty() {
@@ -533,6 +596,15 @@ impl Store {
     }
 }
 
+fn normalize_board_name(board: &str) -> String {
+    let trimmed = board.trim();
+    if trimmed.is_empty() {
+        DEFAULT_KANBAN_BOARD.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 fn load_all_kanban_links(conn: &Connection) -> Result<HashMap<Uuid, Vec<Uuid>>, DbError> {
     let mut map: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     let mut stmt =
@@ -555,7 +627,7 @@ fn get_kanban_task_inner(conn: &Connection, task_id: Uuid) -> Result<KanbanTask,
             "SELECT id, board, title, body, status, assignee_bot_id, reviewer_bot_id,
                     workspace_mode_json, worktree_path, session_id, pr_url, goal_mode,
                     quality_gate_cmd, artifacts_json, retries, max_retries, last_error,
-                    created_at, updated_at
+                    created_at, updated_at, ship_json
              FROM kanban_tasks WHERE id = ?1",
             params![task_id.to_string()],
             row_to_kanban_task,
@@ -596,6 +668,7 @@ pub(super) fn row_to_kanban_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ka
     let last_error: Option<String> = row.get(16)?;
     let created_str: String = row.get(17)?;
     let updated_str: String = row.get(18)?;
+    let ship_json: Option<String> = row.get(19)?;
 
     Ok(KanbanTask {
         id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),
@@ -617,6 +690,10 @@ pub(super) fn row_to_kanban_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ka
         retries: u32::try_from(retries_i64.max(0)).unwrap_or(0),
         max_retries: u32::try_from(max_retries_i64.max(0)).unwrap_or(DEFAULT_KANBAN_MAX_RETRIES),
         last_error,
+        ship: ship_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<KanbanShipState>(raw).ok())
+            .unwrap_or_default(),
         created_at: parse_rfc3339_or_now(&created_str),
         updated_at: parse_rfc3339_or_now(&updated_str),
     })

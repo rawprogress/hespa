@@ -31,6 +31,7 @@ pub mod scheduler;
 pub mod server;
 pub mod session_ops;
 pub mod shell_exec;
+pub mod ship;
 pub mod tool_images;
 pub mod update;
 pub mod worktree;

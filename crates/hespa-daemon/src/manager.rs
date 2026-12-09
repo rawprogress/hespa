@@ -352,6 +352,8 @@ pub struct SessionManager {
     cockpit: cockpit::CockpitState,
     /// Restart resume, rate-limit parking, turn watchdog and worktree resources.
     pub(crate) autopilot: crate::autopilot::AutopilotState,
+    /// Ship pipeline worker state (`crate::ship`).
+    pub(crate) ship_runtime: Arc<crate::ship::ShipRuntime>,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -502,6 +504,7 @@ impl SessionManager {
             startup_complete: AtomicBool::new(startup_complete),
             cockpit: cockpit::CockpitState::default(),
             autopilot: crate::autopilot::AutopilotState::default(),
+            ship_runtime: Arc::new(crate::ship::ShipRuntime::default()),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned
@@ -573,6 +576,7 @@ impl SessionManager {
         crate::kanban::spawn_kanban_dispatcher(Arc::downgrade(&mgr));
         // Rate-limit park resumes and the turn watchdog (15s).
         crate::autopilot::spawn_autopilot_worker(Arc::downgrade(&mgr));
+        crate::ship::spawn_ship_worker(Arc::downgrade(&mgr));
 
         // Drain any queued 'pending' inbox rows on boot (deferred until startup completes).
         if startup_complete {
@@ -1983,6 +1987,35 @@ impl SessionManager {
                     None,
                     "job_fired",
                     &format!("routine `{}` (backup): {summary}", job.name),
+                );
+                Ok(finished)
+            }
+            JobAction::EpicReport { board } => {
+                let run = self.start_job_run(job, trigger, None)?;
+                let started = Instant::now();
+                let (outcome, summary) = match self.epic_report(board.as_deref()) {
+                    Ok(report) if report.items.is_empty() => (
+                        JobRunOutcome::NothingToDo,
+                        "No Kanban tasks to report on.".to_owned(),
+                    ),
+                    Ok(report) => (JobRunOutcome::Succeeded, report.markdown),
+                    Err(err) => (JobRunOutcome::Failed, err.to_string()),
+                };
+                let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let finished = self.finish_job_run(run.id, outcome, None, &summary, duration_ms)?;
+                self.deliver_job_run_output(
+                    job.bot_id,
+                    None,
+                    &job.name,
+                    job.delivery,
+                    outcome,
+                    &summary,
+                );
+                self.record_audit(
+                    Some(job.bot_id),
+                    None,
+                    "job_fired",
+                    &format!("routine `{}` (epic_report)", job.name),
                 );
                 Ok(finished)
             }

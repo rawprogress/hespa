@@ -10,6 +10,9 @@
 //! - `reviewer_bot`: optional default cross-engine reviewer bot name (e.g. `"codex"`).
 //! - `preview_cmd`: optional dev preview command started in the background for every new
 //!   worktree, with the worktree's port block (`$HESPA_PORT`, `$PORT`).
+//! - `ship`, `ship_draft`, `ship_labels`, `ship_base`, `auto_merge`, `merge_method`,
+//!   `max_review_rounds`, `max_ci_fix_rounds`: overnight-autopilot ship pipeline
+//!   (see [`crate::ship`]); every key can be overridden per board/epic.
 
 use std::path::Path;
 use std::time::Duration;
@@ -60,6 +63,31 @@ pub struct RepoManifest {
     /// Staged quality gates (`[[gates]] cmd, timeout_secs, stage = "turn" | "final"`).
     #[serde(default)]
     pub gates: Vec<QualityGate>,
+    /// Ship pipeline: `"pr"` pushes approved worktree branches and opens pull requests,
+    /// `"none"` (default) marks approved tasks `Done` locally.
+    #[serde(default)]
+    pub ship: Option<hespa_proto::KanbanShipMode>,
+    /// Open shipped pull requests as drafts (default `false`).
+    #[serde(default)]
+    pub ship_draft: Option<bool>,
+    /// Labels added to shipped pull requests.
+    #[serde(default)]
+    pub ship_labels: Vec<String>,
+    /// Base branch for shipped pull requests (default: the remote's default branch).
+    #[serde(default)]
+    pub ship_base: Option<String>,
+    /// Merge queue: merge green pull requests serially in DAG order (default `false`).
+    #[serde(default)]
+    pub auto_merge: Option<bool>,
+    /// `squash` (default), `merge` or `rebase`.
+    #[serde(default)]
+    pub merge_method: Option<String>,
+    /// `changes` review verdicts fed back to the coder before escalating (default 3, 0 = never).
+    #[serde(default)]
+    pub max_review_rounds: Option<u32>,
+    /// CI-fix turns per task before escalating (default 3, 0 = never).
+    #[serde(default)]
+    pub max_ci_fix_rounds: Option<u32>,
 }
 
 impl RepoManifest {

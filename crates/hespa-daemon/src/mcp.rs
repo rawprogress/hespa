@@ -557,6 +557,20 @@ fn workflow_tool_definitions() -> Value {
             }
         },
         {
+            "name": "kanban_review_verdict",
+            "description": "Reviewer only: record your verdict on a Kanban task in Review. `approve` ships it (pull request + CI when the repo uses `ship = \"pr\"`) or marks it Done; `changes` sends your findings back to the coder's worktree session, which fixes them, re-runs the quality gates and returns for re-review.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": { "type": "string", "description": "UUID of the Kanban task" },
+                    "verdict": { "type": "string", "enum": ["approve", "changes"], "description": "approve = ready to ship; changes = findings must be fixed" },
+                    "findings": { "type": "array", "items": { "type": "string" }, "description": "Concrete findings with file/line references (required for `changes`)" },
+                    "summary": { "type": "string", "description": "Optional short summary of the review" }
+                },
+                "required": ["task_id", "verdict"]
+            }
+        },
+        {
             "name": "goal_status",
             "description": "Inspect the current session's active Goal, turn budget, subgoals, and quality gates.",
             "inputSchema": {
@@ -739,6 +753,7 @@ const UNTRUSTED_ALLOWED_TOOLS: &[&str] = &[
     "kanban_comment",
     "kanban_block",
     "kanban_request_review",
+    "kanban_review_verdict",
     "goal_status",
     "goal_complete",
     "playbook_list",
@@ -1699,6 +1714,33 @@ async fn execute_tool(
                 );
             }
             check_kanban_complete_allowed(&existing, ctx.bot_id, ctx.session_id)?;
+            if manager.kanban_ship_settings(&existing).mode == hespa_proto::KanbanShipMode::Pr
+                || existing.ship.is_shipped()
+            {
+                // `ship = "pr"`: completing means approving; the ship pipeline takes over.
+                let author = manager
+                    .get_bot(ctx.bot_id)
+                    .map(|b| b.name)
+                    .unwrap_or_else(|_| "bot".to_owned());
+                if let Some(summary) = args
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = manager.add_kanban_comment(task_id, &author, summary);
+                }
+                let updated = manager
+                    .approve_kanban_task(task_id, false)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(format!(
+                    "Approved Kanban task `{}` ({}); status is now {}.",
+                    updated.title,
+                    updated.id,
+                    updated.status.as_str()
+                ));
+            }
             manager.verify_kanban_done_contract(task_id).await?;
             let mut artifacts = existing.artifacts;
             if let Some(arr) = args.get("artifacts").and_then(Value::as_array) {
@@ -1781,6 +1823,17 @@ async fn execute_tool(
             let task_id = Uuid::parse_str(task_id_str)
                 .map_err(|_| format!("invalid UUID for `task_id`: `{task_id_str}`"))?;
             let summary = req_str(args, "summary")?;
+            let (existing, _) = manager
+                .get_kanban_task_detail(task_id)
+                .map_err(|e| e.to_string())?;
+            let owns_task = existing.assignee_bot_id == Some(ctx.bot_id)
+                || existing.session_id == Some(ctx.session_id);
+            if !owns_task {
+                return Err(
+                    "Forbidden: only the assigned bot can request review for this Kanban task."
+                        .to_owned(),
+                );
+            }
             let author = manager
                 .get_bot(ctx.bot_id)
                 .map(|b| b.name)
@@ -1799,9 +1852,61 @@ async fn execute_tool(
                     },
                 )
                 .map_err(|e| e.to_string())?;
+            if let Some(sid) = updated.session_id
+                && updated.reviewer_bot_id.is_some()
+            {
+                manager.maybe_spawn_cross_engine_review(sid);
+            }
             Ok(format!(
                 "Moved Kanban task `{}` ({}) to Review.",
                 updated.title, updated.id
+            ))
+        }
+        "kanban_review_verdict" => {
+            let task_id_str = req_str(args, "task_id")?;
+            let task_id = Uuid::parse_str(task_id_str)
+                .map_err(|_| format!("invalid UUID for `task_id`: `{task_id_str}`"))?;
+            let verdict_str = req_str(args, "verdict")?;
+            let verdict =
+                hespa_proto::KanbanReviewVerdict::parse_str(verdict_str).ok_or_else(|| {
+                    format!("invalid `verdict` `{verdict_str}`; expected `approve` or `changes`")
+                })?;
+            let (existing, _) = manager
+                .get_kanban_task_detail(task_id)
+                .map_err(|e| e.to_string())?;
+            check_kanban_verdict_allowed(&existing, ctx.bot_id, ctx.session_id)?;
+            let findings: Vec<String> = args
+                .get("findings")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let summary = args.get("summary").and_then(Value::as_str);
+            let author = manager
+                .get_bot(ctx.bot_id)
+                .map(|b| b.name)
+                .unwrap_or_else(|_| "reviewer".to_owned());
+            let updated = manager
+                .kanban_review_verdict(
+                    task_id,
+                    verdict,
+                    &findings,
+                    summary,
+                    &author,
+                    crate::ship::VerdictActor::Reviewer { untrusted },
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Recorded `{}` on Kanban task `{}` ({}); status is now {}.",
+                verdict.as_str(),
+                updated.title,
+                updated.id,
+                updated.status.as_str()
             ))
         }
         "goal_status" => match manager
@@ -2310,6 +2415,28 @@ fn check_kanban_complete_allowed(
             "This task has quality gates: finish it with `goal_complete`, which runs them before the task is marked Done."
                 .to_owned(),
         );
+    }
+    Ok(())
+}
+
+/// Only the task's reviewer, from a session other than the coder's, may record a verdict,
+/// and only while the task is in review.
+fn check_kanban_verdict_allowed(
+    task: &hespa_proto::KanbanTask,
+    caller_bot: Uuid,
+    caller_session: Uuid,
+) -> Result<(), String> {
+    if task.reviewer_bot_id != Some(caller_bot) || task.session_id == Some(caller_session) {
+        return Err(
+            "Forbidden: only the task's reviewer (from its review session) can record a verdict."
+                .to_owned(),
+        );
+    }
+    if task.status != KanbanStatus::Review {
+        return Err(format!(
+            "A verdict can only be recorded while the task is in review (current status: {}).",
+            task.status.as_str()
+        ));
     }
     Ok(())
 }
