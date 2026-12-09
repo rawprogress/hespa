@@ -162,6 +162,7 @@ pub enum JobActionChoice {
     EvolveLayerB,
     Backup,
     PlaybookQueue,
+    EpicReport,
 }
 
 impl JobActionChoice {
@@ -172,6 +173,7 @@ impl JobActionChoice {
             Self::EvolveLayerB => "Evo-B · Code Archive",
             Self::Backup => "Auto Backup",
             Self::PlaybookQueue => "Playbook Queue",
+            Self::EpicReport => "Epic Report",
         }
     }
 
@@ -182,6 +184,7 @@ impl JobActionChoice {
             JobAction::EvolveLayerB { .. } => 2,
             JobAction::Backup { .. } => 3,
             JobAction::PlaybookQueue { .. } => 4,
+            JobAction::EpicReport { .. } => 5,
         }
     }
 }
@@ -193,6 +196,7 @@ pub const JOB_ACTION_CHOICES: &[JobActionChoice] = &[
     JobActionChoice::EvolveLayerB,
     JobActionChoice::Backup,
     JobActionChoice::PlaybookQueue,
+    JobActionChoice::EpicReport,
 ];
 
 /// Selectable routine delivery policies in cycle order.
@@ -267,6 +271,8 @@ pub enum CommandAction {
     OpenPlaybooks,
     OpenEvolution,
     PlanEpic,
+    EpicReport,
+    BoardSettings,
     OpenHooks,
     OpenQuota,
     OpenHosts,
@@ -516,6 +522,20 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Plan Epic DAG",
         shortcut: "/epic",
         keywords: "epic architect kanban dag decompose parallel worktree tasks",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::EpicReport,
+        label: "Epic Report",
+        shortcut: "/epic report",
+        keywords: "epic report digest morning summary pr ci merge blockers kanban",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::BoardSettings,
+        label: "Board Ship Settings",
+        shortcut: "/epic settings",
+        keywords: "ship pr pull request auto-merge draft labels review rounds ci board settings",
     },
     PaletteCommand {
         category: MenuCategory::Automation,
@@ -977,7 +997,7 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/epic",
-        tooltip: "Decompose epic spec into parallel Kanban DAG",
+        tooltip: "Plan epic DAG · /epic report|settings [board]",
         takes_arg: true,
     },
     SlashCommandDef {
@@ -1085,6 +1105,10 @@ pub enum SlashCommand {
     Playbooks(String),
     Evolution,
     Epic(String),
+    /// `/epic report [board]`: epic digest (`None` = current board filter).
+    EpicReport(Option<String>),
+    /// `/epic settings [board]`: per-board ship settings (`None` = active board).
+    BoardSettings(Option<String>),
     Hooks,
     Bots,
     NewBot,
@@ -1158,7 +1182,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/kanban" => Some(SlashCommand::Kanban),
         "/playbooks" | "/playbook" => Some(SlashCommand::Playbooks(arg)),
         "/evolve" | "/evolution" => Some(SlashCommand::Evolution),
-        "/epic" => Some(SlashCommand::Epic(arg)),
+        "/epic" => Some(parse_epic_arg(arg)),
         "/hooks" | "/hook" => Some(SlashCommand::Hooks),
         "/bots" | "/bot" => Some(SlashCommand::Bots),
         "/new" => Some(SlashCommand::NewBot),
@@ -1211,6 +1235,22 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/clear" => Some(SlashCommand::Clear),
         "/help" => Some(SlashCommand::Help),
         _ => None,
+    }
+}
+
+/// Splits `/epic` into `report [board]`, `settings [board]`, or a plain epic spec.
+fn parse_epic_arg(arg: String) -> SlashCommand {
+    let mut parts = arg.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or_default().to_ascii_lowercase();
+    let rest = parts
+        .next()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(str::to_owned);
+    match first.as_str() {
+        "report" | "digest" => SlashCommand::EpicReport(rest),
+        "settings" | "config" => SlashCommand::BoardSettings(rest),
+        _ => SlashCommand::Epic(arg),
     }
 }
 

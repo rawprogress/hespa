@@ -9,6 +9,10 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::actions::{slugify_folder, unsubscribe_if_leaving};
+use crate::app::kanban_ship::{
+    self, BOARD_SETTINGS_FIELDS, KANBAN_SHIP_CHOICES, KANBAN_STATUS_CYCLE, KANBAN_TRI_BOOL_CHOICES,
+    KanbanShipAction, PLAN_EPIC_FIELDS,
+};
 use crate::app::{AppState, HooksModalMode, KanbanDetailInputMode, KanbanModalMode, Modal};
 
 const KANBAN_FILTER_CYCLE: &[Option<KanbanStatus>] = &[
@@ -17,17 +21,9 @@ const KANBAN_FILTER_CYCLE: &[Option<KanbanStatus>] = &[
     Some(KanbanStatus::Ready),
     Some(KanbanStatus::Running),
     Some(KanbanStatus::Review),
+    Some(KanbanStatus::AwaitingCi),
     Some(KanbanStatus::Blocked),
     Some(KanbanStatus::Done),
-];
-
-const KANBAN_STATUS_CYCLE: &[KanbanStatus] = &[
-    KanbanStatus::Todo,
-    KanbanStatus::Ready,
-    KanbanStatus::Running,
-    KanbanStatus::Review,
-    KanbanStatus::Blocked,
-    KanbanStatus::Done,
 ];
 
 fn next_kanban_status(current: KanbanStatus) -> KanbanStatus {
@@ -274,7 +270,7 @@ async fn handle_kanban_modal_key(
                         mode: KanbanModalMode::Browse,
                     };
                 }
-                KeyCode::Char(d @ '1'..='7') => {
+                KeyCode::Char(d @ '1'..='8') => {
                     let idx = (d as usize) - ('1' as usize);
                     if let Some(&target_filter) = KANBAN_FILTER_CYCLE.get(idx) {
                         state.modal = Modal::Kanban {
@@ -347,9 +343,19 @@ async fn handle_kanban_modal_key(
                             spec: String::new(),
                             coder_idx: default_coder,
                             reviewer_idx: 0,
+                            ship_idx: 0,
+                            auto_merge_idx: 0,
                             field: 0,
                         },
                     };
+                }
+                KeyCode::Char('S') => {
+                    let board = state.active_kanban_target_board();
+                    open_kanban_board_settings(board, state, client_tx).await;
+                }
+                KeyCode::Char('R') => {
+                    let board = state.kanban_board_filter.clone();
+                    open_epic_report(board, state, client_tx).await;
                 }
                 KeyCode::Char('s') => {
                     if let Some((task_id, cur_status, title)) = tasks_snap.get(clamped).cloned() {
@@ -518,6 +524,9 @@ async fn handle_kanban_modal_key(
                                     state.status_banner =
                                         Some("Sent decision & resumed task".to_owned());
                                 }
+                                KanbanDetailInputMode::RequestChanges => {
+                                    request_kanban_changes(task_id, &body, state, client_tx).await;
+                                }
                                 KanbanDetailInputMode::None => {}
                             }
                         }
@@ -654,6 +663,54 @@ async fn handle_kanban_modal_key(
                                 scroll,
                             },
                         };
+                    }
+                    KeyCode::Char('y') => {
+                        run_kanban_ship_action(
+                            task_id,
+                            KanbanShipAction::Approve,
+                            state,
+                            client_tx,
+                        )
+                        .await;
+                    }
+                    KeyCode::Char('n') => {
+                        let reviewable = state
+                            .kanban_tasks
+                            .iter()
+                            .find(|t| t.id == task_id)
+                            .is_some_and(kanban_ship::can_review);
+                        if reviewable {
+                            state.modal = Modal::Kanban {
+                                status_filter,
+                                selected,
+                                mode: KanbanModalMode::Detail {
+                                    task_id,
+                                    comment_input: String::new(),
+                                    input_mode: KanbanDetailInputMode::RequestChanges,
+                                    scroll,
+                                },
+                            };
+                        } else {
+                            state.status_banner =
+                                Some("Request changes is only available in Review".to_owned());
+                        }
+                    }
+                    KeyCode::Char('p') => {
+                        run_kanban_ship_action(task_id, KanbanShipAction::Ship, state, client_tx)
+                            .await;
+                    }
+                    KeyCode::Char('C') => {
+                        run_kanban_ship_action(
+                            task_id,
+                            KanbanShipAction::RecheckCi,
+                            state,
+                            client_tx,
+                        )
+                        .await;
+                    }
+                    KeyCode::Char('m') => {
+                        run_kanban_ship_action(task_id, KanbanShipAction::Merge, state, client_tx)
+                            .await;
                     }
                     KeyCode::Char('s') => {
                         if let Some(task) = state.kanban_tasks.iter().find(|t| t.id == task_id) {
@@ -919,6 +976,7 @@ async fn handle_kanban_modal_key(
                         retries: 0,
                         max_retries: DEFAULT_KANBAN_MAX_RETRIES,
                         last_error: None,
+                        ship: Default::default(),
                         created_at: now,
                         updated_at: now,
                     });
@@ -952,33 +1010,50 @@ async fn handle_kanban_modal_key(
             }
         }
         KanbanModalMode::PlanEpic { .. } => {
+            struct EpicLaunch {
+                spec: String,
+                coder_bot_id: Option<Uuid>,
+                reviewer_bot_id: Option<Uuid>,
+                ship: Option<hespa_proto::KanbanShipMode>,
+                auto_merge: Option<bool>,
+            }
             let bot_choices_len = state.bots.len() + 1;
-            let mut launch: Option<(String, Option<Uuid>, Option<Uuid>)> = None;
+            let ship_len = KANBAN_SHIP_CHOICES.len();
+            let tri_len = KANBAN_TRI_BOOL_CHOICES.len();
+            let mut launch: Option<EpicLaunch> = None;
             if let Modal::Kanban {
                 mode:
                     KanbanModalMode::PlanEpic {
                         spec,
                         coder_idx,
                         reviewer_idx,
+                        ship_idx,
+                        auto_merge_idx,
                         field,
                     },
                 ..
             } = &mut state.modal
             {
                 match key.code {
-                    KeyCode::Tab | KeyCode::Down => *field = (*field + 1) % 3,
-                    KeyCode::BackTab | KeyCode::Up => *field = (*field + 2) % 3,
+                    KeyCode::Tab | KeyCode::Down => *field = (*field + 1) % PLAN_EPIC_FIELDS,
+                    KeyCode::BackTab | KeyCode::Up => {
+                        *field = (*field + PLAN_EPIC_FIELDS - 1) % PLAN_EPIC_FIELDS;
+                    }
                     KeyCode::Left => match *field {
                         1 => *coder_idx = (*coder_idx + bot_choices_len - 1) % bot_choices_len,
                         2 => {
                             *reviewer_idx = (*reviewer_idx + bot_choices_len - 1) % bot_choices_len;
                         }
+                        3 => *ship_idx = (*ship_idx + ship_len - 1) % ship_len,
+                        4 => *auto_merge_idx = (*auto_merge_idx + tri_len - 1) % tri_len,
                         _ => {}
                     },
-                    KeyCode::Right | KeyCode::Char(' ') if matches!(*field, 1 | 2) => {
+                    KeyCode::Right | KeyCode::Char(' ') if matches!(*field, 1..=4) => {
                         match *field {
                             1 => *coder_idx = (*coder_idx + 1) % bot_choices_len,
                             2 => *reviewer_idx = (*reviewer_idx + 1) % bot_choices_len,
+                            3 => *ship_idx = (*ship_idx + 1) % ship_len,
+                            4 => *auto_merge_idx = (*auto_merge_idx + 1) % tri_len,
                             _ => {}
                         }
                     }
@@ -1003,24 +1078,49 @@ async fn handle_kanban_modal_key(
                             } else {
                                 state.bots.get(*reviewer_idx - 1).map(|b| b.id)
                             };
-                            launch = Some((s, coder, reviewer));
+                            launch = Some(EpicLaunch {
+                                spec: s,
+                                coder_bot_id: coder,
+                                reviewer_bot_id: reviewer,
+                                ship: kanban_ship::ship_choice_at(*ship_idx),
+                                auto_merge: kanban_ship::tri_bool_at(*auto_merge_idx),
+                            });
                         }
                     }
                     _ => {}
                 }
             }
-            if let Some((spec, coder_bot_id, reviewer_bot_id)) = launch {
+            if let Some(epic) = launch {
                 if let Some(bot_id) = state.active_bot().map(|b| b.id) {
                     if state.demo_mode {
-                        state.status_banner = Some(format!("Epic DAG planner started: `{spec}`"));
+                        let board = state.active_kanban_target_board();
+                        if epic.ship.is_some() || epic.auto_merge.is_some() {
+                            let entry = state
+                                .kanban_board_settings
+                                .entry(board.clone())
+                                .or_insert_with(|| hespa_proto::KanbanBoardSettings {
+                                    board,
+                                    ..Default::default()
+                                });
+                            if epic.ship.is_some() {
+                                entry.ship = epic.ship;
+                            }
+                            if epic.auto_merge.is_some() {
+                                entry.auto_merge = epic.auto_merge;
+                            }
+                        }
+                        state.status_banner =
+                            Some(format!("Epic DAG planner started: `{}`", epic.spec));
                     } else if let Some(tx) = client_tx {
                         let _ = tx
                             .send(ClientFrame::PlanEpic {
                                 bot_id,
-                                coder_bot_id,
-                                reviewer_bot_id,
+                                coder_bot_id: epic.coder_bot_id,
+                                reviewer_bot_id: epic.reviewer_bot_id,
                                 board: Some(state.active_kanban_target_board()),
-                                spec,
+                                spec: epic.spec,
+                                ship: epic.ship,
+                                auto_merge: epic.auto_merge,
                             })
                             .await;
                         state.status_banner = Some("Epic DAG planner started…".to_owned());
@@ -1030,6 +1130,41 @@ async fn handle_kanban_modal_key(
                     status_filter,
                     selected: 0,
                     mode: KanbanModalMode::Browse,
+                };
+            }
+        }
+        KanbanModalMode::BoardSettings { .. } => {
+            handle_board_settings_key(status_filter, selected, key, state, client_tx).await;
+        }
+        KanbanModalMode::EpicReport { board, scroll } => {
+            let next_scroll = match key.code {
+                KeyCode::Up | KeyCode::Char('k') => Some(scroll.saturating_sub(1)),
+                KeyCode::Down | KeyCode::Char('j') => Some(scroll.saturating_add(1)),
+                KeyCode::PageUp => Some(scroll.saturating_sub(10)),
+                KeyCode::PageDown | KeyCode::Char(' ') => Some(scroll.saturating_add(10)),
+                KeyCode::Home | KeyCode::Char('g') => Some(0),
+                KeyCode::Char('r') => {
+                    open_epic_report(board.clone(), state, client_tx).await;
+                    None
+                }
+                KeyCode::Char('q') | KeyCode::Enter => {
+                    state.modal = Modal::Kanban {
+                        status_filter,
+                        selected,
+                        mode: KanbanModalMode::Browse,
+                    };
+                    None
+                }
+                _ => None,
+            };
+            if let Some(next) = next_scroll {
+                state.modal = Modal::Kanban {
+                    status_filter,
+                    selected,
+                    mode: KanbanModalMode::EpicReport {
+                        board,
+                        scroll: next,
+                    },
                 };
             }
         }
@@ -1162,6 +1297,315 @@ async fn handle_kanban_modal_key(
                 };
             }
         }
+    }
+}
+
+/// Opens the per-board ship settings form (from the cache when known) and fetches the
+/// stored settings from the daemon.
+pub(super) async fn open_kanban_board_settings(
+    board: String,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let settings = state
+        .kanban_board_settings
+        .get(&board)
+        .cloned()
+        .unwrap_or_else(|| hespa_proto::KanbanBoardSettings {
+            board: board.clone(),
+            ..Default::default()
+        });
+    let (status_filter, selected) = match &state.modal {
+        Modal::Kanban {
+            status_filter,
+            selected,
+            ..
+        } => (*status_filter, *selected),
+        _ => (None, 0),
+    };
+    state.modal = Modal::Kanban {
+        status_filter,
+        selected,
+        mode: kanban_ship::board_settings_mode(&settings),
+    };
+    if !state.demo_mode
+        && let Some(tx) = client_tx
+    {
+        let _ = tx.send(ClientFrame::GetKanbanBoardSettings { board }).await;
+    }
+}
+
+/// Opens the read-only epic report view and requests a fresh digest (`None` = all boards).
+pub(super) async fn open_epic_report(
+    board: Option<String>,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let (status_filter, selected) = match &state.modal {
+        Modal::Kanban {
+            status_filter,
+            selected,
+            ..
+        } => (*status_filter, *selected),
+        _ => (None, 0),
+    };
+    if state.demo_mode {
+        state.kanban_epic_report = Some(kanban_ship::local_epic_report(
+            &state.kanban_tasks,
+            board.as_deref(),
+            chrono::Utc::now(),
+        ));
+        state.status_banner = Some("Epic report ready".to_owned());
+    } else if let Some(tx) = client_tx {
+        state.kanban_epic_report = None;
+        let _ = tx
+            .send(ClientFrame::GetEpicReport {
+                board: board.clone(),
+            })
+            .await;
+        state.status_banner = Some("Loading epic report…".to_owned());
+    }
+    state.modal = Modal::Kanban {
+        status_filter,
+        selected,
+        mode: KanbanModalMode::EpicReport { board, scroll: 0 },
+    };
+}
+
+async fn handle_board_settings_key(
+    status_filter: Option<KanbanStatus>,
+    selected: usize,
+    key: KeyEvent,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let ship_len = KANBAN_SHIP_CHOICES.len();
+    let tri_len = KANBAN_TRI_BOOL_CHOICES.len();
+    let mut submit = false;
+    if let Modal::Kanban {
+        mode:
+            KanbanModalMode::BoardSettings {
+                ship_idx,
+                auto_merge_idx,
+                draft_idx,
+                labels,
+                max_review_rounds,
+                max_ci_fix_rounds,
+                field,
+                ..
+            },
+        ..
+    } = &mut state.modal
+    {
+        let cycle = |idx: &mut usize, len: usize, forward: bool| {
+            *idx = if forward {
+                (*idx + 1) % len
+            } else {
+                (*idx + len - 1) % len
+            };
+        };
+        match key.code {
+            KeyCode::Tab | KeyCode::Down => *field = (*field + 1) % BOARD_SETTINGS_FIELDS,
+            KeyCode::BackTab | KeyCode::Up => {
+                *field = (*field + BOARD_SETTINGS_FIELDS - 1) % BOARD_SETTINGS_FIELDS;
+            }
+            KeyCode::Left | KeyCode::Right => {
+                let forward = key.code == KeyCode::Right;
+                match *field {
+                    0 => cycle(ship_idx, ship_len, forward),
+                    1 => cycle(auto_merge_idx, tri_len, forward),
+                    2 => cycle(draft_idx, tri_len, forward),
+                    _ => {}
+                }
+            }
+            KeyCode::Char(' ') if *field <= 2 => match *field {
+                0 => cycle(ship_idx, ship_len, true),
+                1 => cycle(auto_merge_idx, tri_len, true),
+                _ => cycle(draft_idx, tri_len, true),
+            },
+            KeyCode::Backspace => match *field {
+                3 => {
+                    labels.pop();
+                }
+                4 => {
+                    max_review_rounds.pop();
+                }
+                5 => {
+                    max_ci_fix_rounds.pop();
+                }
+                _ => {}
+            },
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => match *field {
+                3 => labels.push(c),
+                4 if c.is_ascii_digit() => max_review_rounds.push(c),
+                5 if c.is_ascii_digit() => max_ci_fix_rounds.push(c),
+                _ => {}
+            },
+            KeyCode::Enter => submit = true,
+            _ => {}
+        }
+    }
+    if !submit {
+        return;
+    }
+    let Modal::Kanban { mode, .. } = &state.modal else {
+        return;
+    };
+    match kanban_ship::board_settings_from_form(mode) {
+        Some(Ok(settings)) => {
+            let board = settings.board.clone();
+            if state.demo_mode {
+                state.kanban_board_settings.insert(board.clone(), settings);
+                state.status_banner = Some(format!("Board `{board}` ship settings saved"));
+            } else if let Some(tx) = client_tx {
+                let _ = tx
+                    .send(ClientFrame::SetKanbanBoardSettings { settings })
+                    .await;
+                state.status_banner = Some(format!("Saving board `{board}` ship settings…"));
+            }
+            state.modal = Modal::Kanban {
+                status_filter,
+                selected,
+                mode: KanbanModalMode::Browse,
+            };
+        }
+        Some(Err(err)) => state.status_banner = Some(err),
+        None => {}
+    }
+}
+
+/// Sends a ship-pipeline action for the task (approve / ship / recheck CI / merge), or applies it
+/// locally in `--demo` mode. Unavailable actions only explain why in the status banner.
+async fn run_kanban_ship_action(
+    task_id: Uuid,
+    action: KanbanShipAction,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(task) = state.kanban_tasks.iter().find(|t| t.id == task_id) else {
+        return;
+    };
+    let title = task.title.clone();
+    let (allowed, why_not) = match action {
+        KanbanShipAction::Approve => (
+            kanban_ship::can_review(task),
+            "Approve is only available in Review",
+        ),
+        KanbanShipAction::Ship => (
+            kanban_ship::can_ship(task),
+            "Ship needs an open task with a worktree that has no PR yet",
+        ),
+        KanbanShipAction::RecheckCi => (
+            kanban_ship::can_recheck_ci(task),
+            "Recheck CI is only available while awaiting CI",
+        ),
+        KanbanShipAction::Merge => (
+            kanban_ship::can_merge(task),
+            "Merge needs a shipped PR that is not queued or merged yet",
+        ),
+    };
+    if !allowed {
+        state.status_banner = Some(why_not.to_owned());
+        return;
+    }
+    if state.demo_mode {
+        let banner = kanban_ship::demo_apply_ship_action(
+            &mut state.kanban_tasks,
+            task_id,
+            action,
+            chrono::Utc::now(),
+        );
+        state.kanban_open_count = state
+            .kanban_tasks
+            .iter()
+            .filter(|t| t.status.is_open())
+            .count();
+        state.status_banner = Some(banner);
+        return;
+    }
+    let Some(tx) = client_tx else {
+        return;
+    };
+    let (frame, banner) = match action {
+        KanbanShipAction::Approve => (
+            ClientFrame::KanbanReviewVerdict {
+                task_id,
+                verdict: hespa_proto::KanbanReviewVerdict::Approve,
+                findings: Vec::new(),
+                summary: None,
+            },
+            format!("Approved `{title}`"),
+        ),
+        KanbanShipAction::Ship => (
+            ClientFrame::ShipKanbanTask { task_id },
+            format!("Shipping `{title}`: pushing branch and opening PR…"),
+        ),
+        KanbanShipAction::RecheckCi => (
+            ClientFrame::RecheckKanbanCi { task_id },
+            format!("Rechecking CI for `{title}`…"),
+        ),
+        KanbanShipAction::Merge => (
+            ClientFrame::MergeKanbanTask { task_id },
+            format!("Queued `{title}` for merge"),
+        ),
+    };
+    let _ = tx.send(frame).await;
+    state.status_banner = Some(banner);
+}
+
+/// Sends a `changes` review verdict whose findings are the draft's non-empty lines.
+async fn request_kanban_changes(
+    task_id: Uuid,
+    draft: &str,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let findings = kanban_ship::findings_from_input(draft);
+    if findings.is_empty() {
+        state.status_banner = Some("No findings entered".to_owned());
+        return;
+    }
+    if state.demo_mode {
+        let now = chrono::Utc::now();
+        let body = findings
+            .iter()
+            .map(|f| format!("- {f}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let banner = state
+            .kanban_tasks
+            .iter_mut()
+            .find(|t| t.id == task_id)
+            .map(|t| kanban_ship::demo_request_changes(t, now));
+        let list = state.kanban_comments.entry(task_id).or_default();
+        let next_id = list.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        list.push(KanbanComment {
+            id: next_id,
+            task_id,
+            author: "reviewer".to_owned(),
+            body: format!("Changes requested:\n{body}"),
+            created_at: now,
+        });
+        state.kanban_open_count = state
+            .kanban_tasks
+            .iter()
+            .filter(|t| t.status.is_open())
+            .count();
+        state.status_banner = banner;
+    } else if let Some(tx) = client_tx {
+        let count = findings.len();
+        let _ = tx
+            .send(ClientFrame::KanbanReviewVerdict {
+                task_id,
+                verdict: hespa_proto::KanbanReviewVerdict::Changes,
+                findings,
+                summary: None,
+            })
+            .await;
+        state.status_banner = Some(format!(
+            "Requested changes ({count} finding{})",
+            if count == 1 { "" } else { "s" }
+        ));
     }
 }
 

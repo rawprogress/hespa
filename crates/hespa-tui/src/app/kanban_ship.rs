@@ -1,0 +1,482 @@
+//! Kanban ship pipeline helpers: pull request / remote CI / merge summaries, the
+//! per-board ship settings form, and an offline epic report used by `--demo` mode.
+
+use std::fmt::Write as _;
+
+use chrono::{DateTime, Utc};
+use hespa_proto::{
+    EpicReport, EpicReportItem, KanbanBoardSettings, KanbanCiState, KanbanMergeState,
+    KanbanShipMode, KanbanStatus, KanbanTask, KanbanWorkspaceMode,
+};
+
+use super::KanbanModalMode;
+
+/// Status choices offered by the Kanban edit form and the `s` status cycle.
+pub const KANBAN_STATUS_CYCLE: &[KanbanStatus] = &[
+    KanbanStatus::Todo,
+    KanbanStatus::Ready,
+    KanbanStatus::Running,
+    KanbanStatus::Review,
+    KanbanStatus::AwaitingCi,
+    KanbanStatus::Blocked,
+    KanbanStatus::Done,
+];
+
+/// Board filter tabs in display order (`None` = all statuses).
+pub const KANBAN_FILTER_TABS: &[(Option<KanbanStatus>, &str)] = &[
+    (None, "All"),
+    (Some(KanbanStatus::Todo), "Todo"),
+    (Some(KanbanStatus::Ready), "Ready"),
+    (Some(KanbanStatus::Running), "Running"),
+    (Some(KanbanStatus::Review), "Review"),
+    (Some(KanbanStatus::AwaitingCi), "CI"),
+    (Some(KanbanStatus::Blocked), "Blocked"),
+    (Some(KanbanStatus::Done), "Done"),
+];
+
+/// Ship mode choices (`None` = inherit from `.hespa.toml` / built-in default).
+pub const KANBAN_SHIP_CHOICES: &[Option<KanbanShipMode>] =
+    &[None, Some(KanbanShipMode::Pr), Some(KanbanShipMode::None)];
+
+/// Tri-state toggle choices (`None` = inherit).
+pub const KANBAN_TRI_BOOL_CHOICES: &[Option<bool>] = &[None, Some(true), Some(false)];
+
+/// Number of editable fields in `KanbanModalMode::BoardSettings`.
+pub const BOARD_SETTINGS_FIELDS: usize = 6;
+
+/// Number of editable fields in `KanbanModalMode::PlanEpic`.
+pub const PLAN_EPIC_FIELDS: usize = 5;
+
+pub const fn ship_choice_label(choice: Option<KanbanShipMode>) -> &'static str {
+    match choice {
+        None => "inherit",
+        Some(KanbanShipMode::Pr) => "pr (push + pull request)",
+        Some(KanbanShipMode::None) => "none (local Done)",
+    }
+}
+
+pub const fn tri_bool_label(choice: Option<bool>) -> &'static str {
+    match choice {
+        None => "inherit",
+        Some(true) => "on",
+        Some(false) => "off",
+    }
+}
+
+pub fn ship_choice_idx(choice: Option<KanbanShipMode>) -> usize {
+    KANBAN_SHIP_CHOICES
+        .iter()
+        .position(|c| *c == choice)
+        .unwrap_or(0)
+}
+
+pub fn tri_bool_idx(choice: Option<bool>) -> usize {
+    KANBAN_TRI_BOOL_CHOICES
+        .iter()
+        .position(|c| *c == choice)
+        .unwrap_or(0)
+}
+
+pub fn ship_choice_at(idx: usize) -> Option<KanbanShipMode> {
+    KANBAN_SHIP_CHOICES.get(idx).copied().flatten()
+}
+
+pub fn tri_bool_at(idx: usize) -> Option<bool> {
+    KANBAN_TRI_BOOL_CHOICES.get(idx).copied().flatten()
+}
+
+pub const fn ci_state_label(ci: KanbanCiState) -> &'static str {
+    match ci {
+        KanbanCiState::Unknown => "unknown",
+        KanbanCiState::Pending => "pending",
+        KanbanCiState::Passing => "passing",
+        KanbanCiState::Failing => "failing",
+    }
+}
+
+pub const fn merge_state_label(merge: KanbanMergeState) -> &'static str {
+    match merge {
+        KanbanMergeState::None => "none",
+        KanbanMergeState::Queued => "queued",
+        KanbanMergeState::AutoArmed => "auto-merge armed",
+        KanbanMergeState::Merged => "merged",
+        KanbanMergeState::Failed => "merge failed",
+    }
+}
+
+/// Joins up to `max` check names, appending `+N` for the rest (`lint, test +2`).
+pub fn summarize_checks(names: &[String], max: usize) -> String {
+    let shown: Vec<&str> = names.iter().take(max.max(1)).map(String::as_str).collect();
+    let mut out = shown.join(", ");
+    let rest = names.len().saturating_sub(shown.len());
+    if rest > 0 {
+        let _ = write!(out, " +{rest}");
+    }
+    out
+}
+
+/// `PR #<n>` when the number is known, else the raw PR URL.
+pub fn pr_label(task: &KanbanTask) -> Option<String> {
+    match (task.ship.pr_number, &task.pr_url) {
+        (Some(n), _) => Some(format!("PR #{n}")),
+        (None, Some(url)) if !url.trim().is_empty() => Some(url.clone()),
+        _ => None,
+    }
+}
+
+/// CI part of the compact ship summary (`CI failing: lint +1`, `CI pending`), if shipped.
+pub fn ci_summary(task: &KanbanTask, max_checks: usize) -> Option<String> {
+    if !task.ship.is_shipped() && task.ship.ci == KanbanCiState::Unknown {
+        return None;
+    }
+    let ci = task.ship.ci;
+    let label = ci_state_label(ci);
+    Some(match ci {
+        KanbanCiState::Failing if !task.ship.failing_checks.is_empty() => format!(
+            "CI {label}: {}",
+            summarize_checks(&task.ship.failing_checks, max_checks)
+        ),
+        KanbanCiState::Pending if !task.ship.pending_checks.is_empty() => format!(
+            "CI {label}: {}",
+            summarize_checks(&task.ship.pending_checks, max_checks)
+        ),
+        _ => format!("CI {label}"),
+    })
+}
+
+/// Compact one-line ship summary for board cards and list rows, or `None` when there is
+/// nothing to show (not shipped and no review / CI-fix rounds yet).
+pub fn ship_summary(task: &KanbanTask, max_checks: usize) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(pr) = pr_label(task) {
+        parts.push(pr);
+    }
+    if let Some(ci) = ci_summary(task, max_checks) {
+        parts.push(ci);
+    }
+    if task.ship.merge != KanbanMergeState::None {
+        parts.push(match task.ship.merge {
+            KanbanMergeState::Queued => "merge queued".to_owned(),
+            other => merge_state_label(other).to_owned(),
+        });
+    }
+    if task.ship.review_rounds > 0 {
+        parts.push(format!("review rounds {}", task.ship.review_rounds));
+    }
+    if task.ship.ci_fix_rounds > 0 {
+        parts.push(format!("CI fixes {}", task.ship.ci_fix_rounds));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The operator can approve or request changes while the task waits in `Review`.
+pub fn can_review(task: &KanbanTask) -> bool {
+    task.status == KanbanStatus::Review
+}
+
+/// The task has a worktree and has not been shipped as a pull request yet.
+pub fn can_ship(task: &KanbanTask) -> bool {
+    let has_worktree = task.worktree_path.is_some()
+        || matches!(task.workspace_mode, KanbanWorkspaceMode::Worktree);
+    has_worktree && !task.ship.is_shipped() && task.status.is_open()
+}
+
+/// The shipped pull request's CI can be polled right away.
+pub fn can_recheck_ci(task: &KanbanTask) -> bool {
+    task.status == KanbanStatus::AwaitingCi
+}
+
+/// The shipped pull request can be (re-)added to the merge queue.
+pub fn can_merge(task: &KanbanTask) -> bool {
+    task.ship.is_shipped()
+        && matches!(
+            task.ship.merge,
+            KanbanMergeState::None | KanbanMergeState::Failed
+        )
+}
+
+/// Splits a "request changes" draft into findings (one per non-empty line).
+pub fn findings_from_input(input: &str) -> Vec<String> {
+    input
+        .lines()
+        .map(|l| l.trim().trim_start_matches(['-', '*']).trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Builds the editable board settings form from stored settings.
+pub fn board_settings_mode(settings: &KanbanBoardSettings) -> KanbanModalMode {
+    KanbanModalMode::BoardSettings {
+        board: settings.board.clone(),
+        ship_idx: ship_choice_idx(settings.ship),
+        auto_merge_idx: tri_bool_idx(settings.auto_merge),
+        draft_idx: tri_bool_idx(settings.draft),
+        labels: settings
+            .labels
+            .as_ref()
+            .map(|l| l.join(", "))
+            .unwrap_or_default(),
+        max_review_rounds: settings
+            .max_review_rounds
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+        max_ci_fix_rounds: settings
+            .max_ci_fix_rounds
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+        field: 0,
+    }
+}
+
+fn parse_round_limit(raw: &str, what: &str) -> Result<Option<u32>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed
+        .parse::<u32>()
+        .map(Some)
+        .map_err(|_| format!("{what} must be a whole number (blank = inherit)"))
+}
+
+/// Converts the board settings form back into wire settings (blank fields inherit).
+pub fn board_settings_from_form(
+    mode: &KanbanModalMode,
+) -> Option<Result<KanbanBoardSettings, String>> {
+    let KanbanModalMode::BoardSettings {
+        board,
+        ship_idx,
+        auto_merge_idx,
+        draft_idx,
+        labels,
+        max_review_rounds,
+        max_ci_fix_rounds,
+        ..
+    } = mode
+    else {
+        return None;
+    };
+    let build = || -> Result<KanbanBoardSettings, String> {
+        let labels: Vec<String> = labels
+            .split(',')
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+        Ok(KanbanBoardSettings {
+            board: board.clone(),
+            ship: ship_choice_at(*ship_idx),
+            auto_merge: tri_bool_at(*auto_merge_idx),
+            draft: tri_bool_at(*draft_idx),
+            labels: (!labels.is_empty()).then_some(labels),
+            max_review_rounds: parse_round_limit(max_review_rounds, "Max review rounds")?,
+            max_ci_fix_rounds: parse_round_limit(max_ci_fix_rounds, "Max CI-fix rounds")?,
+        })
+    };
+    Some(build())
+}
+
+fn attention_for(task: &KanbanTask) -> Option<String> {
+    match task.status {
+        KanbanStatus::Blocked => Some(
+            task.last_error
+                .as_deref()
+                .and_then(|e| e.lines().next())
+                .unwrap_or("blocked: needs a decision")
+                .to_owned(),
+        ),
+        KanbanStatus::Review => Some("waiting for review verdict".to_owned()),
+        KanbanStatus::AwaitingCi if task.ship.ci == KanbanCiState::Failing => Some(format!(
+            "CI failing: {}",
+            summarize_checks(&task.ship.failing_checks, 3)
+        )),
+        _ if task.ship.merge == KanbanMergeState::Failed => Some("merge failed".to_owned()),
+        _ => None,
+    }
+}
+
+/// Builds an epic report from locally known tasks (offline `--demo` mode only; the daemon
+/// renders the real digest).
+pub fn local_epic_report(
+    tasks: &[KanbanTask],
+    board: Option<&str>,
+    now: DateTime<Utc>,
+) -> EpicReport {
+    let scoped: Vec<&KanbanTask> = tasks
+        .iter()
+        .filter(|t| t.status != KanbanStatus::Archived && board.is_none_or(|b| t.board == b))
+        .collect();
+    let counts: Vec<(KanbanStatus, u32)> = KanbanStatus::ALL
+        .iter()
+        .filter_map(|st| {
+            let n = scoped.iter().filter(|t| t.status == *st).count();
+            (n > 0).then(|| (*st, u32::try_from(n).unwrap_or(u32::MAX)))
+        })
+        .collect();
+    let items: Vec<EpicReportItem> = scoped
+        .iter()
+        .map(|t| EpicReportItem {
+            task_id: t.id,
+            title: t.title.clone(),
+            status: t.status,
+            pr_url: t.pr_url.clone(),
+            ci: t.ship.ci,
+            failing_checks: t.ship.failing_checks.clone(),
+            merge: t.ship.merge,
+            review_rounds: t.ship.review_rounds,
+            ci_fix_rounds: t.ship.ci_fix_rounds,
+            attention: attention_for(t),
+        })
+        .collect();
+
+    let mut md = String::new();
+    let scope = board.map_or_else(|| "all boards".to_owned(), |b| format!("board `{b}`"));
+    let _ = writeln!(md, "# Epic report: {scope}");
+    let _ = writeln!(md, "Generated {}", now.format("%Y-%m-%d %H:%M UTC"));
+    let _ = writeln!(md);
+    let summary: Vec<String> = counts
+        .iter()
+        .map(|(st, n)| format!("{} {n}", st.as_str()))
+        .collect();
+    if summary.is_empty() {
+        let _ = writeln!(md, "No tasks.");
+    } else {
+        let _ = writeln!(md, "Status: {}", summary.join(" · "));
+    }
+    let attention: Vec<&EpicReportItem> = items.iter().filter(|i| i.attention.is_some()).collect();
+    if !attention.is_empty() {
+        let _ = writeln!(md);
+        let _ = writeln!(md, "## Needs attention");
+        for item in &attention {
+            let _ = writeln!(
+                md,
+                "- {}: {}",
+                item.title,
+                item.attention.as_deref().unwrap_or_default()
+            );
+        }
+    }
+    let shipped: Vec<&&KanbanTask> = scoped.iter().filter(|t| pr_label(t).is_some()).collect();
+    if !shipped.is_empty() {
+        let _ = writeln!(md);
+        let _ = writeln!(md, "## Pull requests");
+        for t in shipped {
+            let summary = ship_summary(t, 3).unwrap_or_default();
+            let _ = writeln!(md, "- {}: {summary}", t.title);
+        }
+    }
+    EpicReport {
+        board: board.map(str::to_owned),
+        generated_at: now,
+        counts,
+        items,
+        markdown: md,
+    }
+}
+
+/// Operator ship-pipeline action triggered from the Kanban detail view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KanbanShipAction {
+    Approve,
+    Ship,
+    RecheckCi,
+    Merge,
+}
+
+fn next_demo_pr_number(tasks: &[KanbanTask]) -> u64 {
+    tasks
+        .iter()
+        .filter_map(|t| t.ship.pr_number)
+        .max()
+        .map_or(101, |n| n + 1)
+}
+
+fn demo_open_pr(task: &mut KanbanTask, pr_number: u64, now: DateTime<Utc>) {
+    task.status = KanbanStatus::AwaitingCi;
+    task.ship.pr_number = Some(pr_number);
+    task.ship
+        .base_branch
+        .get_or_insert_with(|| "main".to_owned());
+    task.ship.ci = KanbanCiState::Pending;
+    task.ship.failing_checks.clear();
+    task.ship.pending_checks = vec!["build".to_owned(), "test".to_owned()];
+    task.ship.checked_at = Some(now);
+    task.ship.note = Some("Pushed branch and opened pull request (demo)".to_owned());
+    task.updated_at = now;
+}
+
+/// Applies a ship action to local demo tasks (offline `--demo` mode) and returns the banner.
+pub fn demo_apply_ship_action(
+    tasks: &mut [KanbanTask],
+    task_id: uuid::Uuid,
+    action: KanbanShipAction,
+    now: DateTime<Utc>,
+) -> String {
+    let pr_number = next_demo_pr_number(tasks);
+    let Some(task) = tasks.iter_mut().find(|t| t.id == task_id) else {
+        return "Task not found".to_owned();
+    };
+    match action {
+        KanbanShipAction::Approve => {
+            if can_ship(task) {
+                demo_open_pr(task, pr_number, now);
+                format!("Approved `{}` → PR #{pr_number} opened", task.title)
+            } else {
+                task.status = KanbanStatus::Done;
+                task.updated_at = now;
+                format!("Approved `{}` → done", task.title)
+            }
+        }
+        KanbanShipAction::Ship => {
+            demo_open_pr(task, pr_number, now);
+            format!("Shipped `{}` as PR #{pr_number}", task.title)
+        }
+        KanbanShipAction::RecheckCi => {
+            task.ship.checked_at = Some(now);
+            if task.ship.ci == KanbanCiState::Pending {
+                task.ship.ci = KanbanCiState::Passing;
+                task.ship.pending_checks.clear();
+                if matches!(
+                    task.ship.merge,
+                    KanbanMergeState::Queued | KanbanMergeState::AutoArmed
+                ) {
+                    task.ship.merge = KanbanMergeState::Merged;
+                    task.status = KanbanStatus::Done;
+                }
+            }
+            format!(
+                "Rechecked CI for `{}`: {}",
+                task.title,
+                ci_state_label(task.ship.ci)
+            )
+        }
+        KanbanShipAction::Merge => {
+            if task.ship.ci == KanbanCiState::Passing {
+                task.ship.merge = KanbanMergeState::Merged;
+                task.status = KanbanStatus::Done;
+                task.ship.note = Some("Merged (demo)".to_owned());
+                format!("Merged `{}`", task.title)
+            } else {
+                task.ship.merge = KanbanMergeState::Queued;
+                task.ship.note = Some("Queued; merges once CI is green (demo)".to_owned());
+                format!("Queued `{}` for merge", task.title)
+            }
+        }
+    }
+}
+
+/// Applies a `changes` review verdict to a local demo task and returns the banner.
+pub fn demo_request_changes(task: &mut KanbanTask, now: DateTime<Utc>) -> String {
+    task.ship.review_rounds = task.ship.review_rounds.saturating_add(1);
+    task.status = if task.session_id.is_some() {
+        KanbanStatus::Running
+    } else {
+        KanbanStatus::Ready
+    };
+    task.updated_at = now;
+    format!(
+        "Requested changes on `{}` (review round {})",
+        task.title, task.ship.review_rounds
+    )
+}

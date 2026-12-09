@@ -46,6 +46,7 @@ fn job_action_badge(
         JobAction::EvolveLayerB { .. } => ("Evo-B", t.accent_secondary),
         JobAction::Backup { .. } => ("Backup", t.success),
         JobAction::PlaybookQueue { .. } => ("Playbook", t.warning),
+        JobAction::EpicReport { .. } => ("Report", t.accent),
     }
 }
 
@@ -95,6 +96,10 @@ fn job_action_subtitle(job: &hespa_proto::Job) -> String {
         JobAction::PlaybookQueue { playbook } => {
             format!("Drain queued sources in playbook `{playbook}`")
         }
+        JobAction::EpicReport { board } => match board {
+            Some(board) => format!("Epic digest for board `{board}` (0 LLM tokens)"),
+            None => "Epic digest for all boards (0 LLM tokens)".to_owned(),
+        },
     }
 }
 
@@ -791,6 +796,14 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                     "Playbook",
                     if action_arg.is_empty() && *field != 4 {
                         "(playbook name)".to_owned()
+                    } else {
+                        action_arg.clone()
+                    },
+                ),
+                JobActionChoice::EpicReport => (
+                    "Board (opt)",
+                    if action_arg.is_empty() && *field != 4 {
+                        "(blank = all boards)".to_owned()
                     } else {
                         action_arg.clone()
                     },

@@ -2082,6 +2082,7 @@ async fn kanban_five_column_navigation_filter_keys_epic_and_inline_edit() {
         retries: 0,
         max_retries: 3,
         last_error: None,
+        ship: Default::default(),
         created_at: now,
         updated_at: now,
     };
@@ -3492,6 +3493,7 @@ async fn open_kanban_and_refresh_fetch_all_boards_and_b_cycles_board_filter() {
             retries: 0,
             max_retries: 3,
             last_error: None,
+            ship: Default::default(),
             created_at: now,
             updated_at: now,
         },
@@ -3514,6 +3516,7 @@ async fn open_kanban_and_refresh_fetch_all_boards_and_b_cycles_board_filter() {
             retries: 0,
             max_retries: 3,
             last_error: None,
+            ship: Default::default(),
             created_at: now,
             updated_at: now,
         },
@@ -5986,4 +5989,487 @@ async fn clicking_a_demo_search_result_jumps_to_it() {
     draw_frame(120, 40, &state);
     state.apply_chat_jump_results();
     assert_eq!(state.chat_highlight.get().map(|h| h.seq), Some(seq));
+}
+    .await;
+    assert_eq!(state.modal, Modal::None);
+}
+
+fn ship_test_task(title: &str, status: hespa_proto::KanbanStatus) -> hespa_proto::KanbanTask {
+    let now = chrono::Utc::now();
+    hespa_proto::KanbanTask {
+        id: Uuid::new_v4(),
+        board: "default".to_owned(),
+        title: title.to_owned(),
+        body: String::new(),
+        status,
+        assignee_bot_id: None,
+        reviewer_bot_id: None,
+        workspace_mode: hespa_proto::KanbanWorkspaceMode::Worktree,
+        worktree_path: Some("/tmp/wt".to_owned()),
+        session_id: None,
+        pr_url: None,
+        goal_mode: false,
+        quality_gate_cmd: None,
+        parent_ids: Vec::new(),
+        artifacts: Vec::new(),
+        retries: 0,
+        max_retries: 2,
+        last_error: None,
+        ship: hespa_proto::KanbanShipState::default(),
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+fn kanban_detail(task_id: Uuid) -> Modal {
+    Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: crate::app::KanbanModalMode::Detail {
+            task_id,
+            comment_input: String::new(),
+            input_mode: crate::app::KanbanDetailInputMode::None,
+            scroll: 0,
+        },
+    }
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+#[tokio::test]
+async fn kanban_detail_ship_actions_emit_verdict_ship_recheck_and_merge_frames() {
+    use hespa_proto::{KanbanMergeState, KanbanReviewVerdict, KanbanStatus};
+
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    let review = ship_test_task("Review me", KanbanStatus::Review);
+    let mut awaiting = ship_test_task("Awaiting", KanbanStatus::AwaitingCi);
+    awaiting.ship.pr_number = Some(42);
+    let mut queued = ship_test_task("Queued", KanbanStatus::AwaitingCi);
+    queued.ship.pr_number = Some(43);
+    queued.ship.merge = KanbanMergeState::Queued;
+    let (review_id, awaiting_id, queued_id) = (review.id, awaiting.id, queued.id);
+    state.kanban_tasks = vec![review, awaiting, queued];
+    let (tx, mut rx) = mpsc::channel(16);
+
+    // `y` approves a task in Review.
+    state.modal = kanban_detail(review_id);
+    handle_key(key(KeyCode::Char('y')), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::KanbanReviewVerdict {
+            task_id,
+            verdict: KanbanReviewVerdict::Approve,
+            findings,
+            summary: None,
+        }) => {
+            assert_eq!(task_id, review_id);
+            assert!(findings.is_empty());
+        }
+        other => panic!("expected approve verdict, got {other:?}"),
+    }
+
+    // `n` opens the findings input; each non-empty line becomes one finding.
+    handle_key(key(KeyCode::Char('n')), &mut state, Some(&tx)).await;
+    assert!(state.modal.is_text_input_submode());
+    for c in "Fix clippy lint".chars() {
+        handle_key(key(KeyCode::Char(c)), &mut state, Some(&tx)).await;
+    }
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    for c in "- Add a regression test".chars() {
+        handle_key(key(KeyCode::Char(c)), &mut state, Some(&tx)).await;
+    }
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::KanbanReviewVerdict {
+            task_id,
+            verdict: KanbanReviewVerdict::Changes,
+            findings,
+            ..
+        }) => {
+            assert_eq!(task_id, review_id);
+            assert_eq!(
+                findings,
+                vec![
+                    "Fix clippy lint".to_owned(),
+                    "Add a regression test".to_owned()
+                ]
+            );
+        }
+        other => panic!("expected changes verdict, got {other:?}"),
+    }
+    assert!(!state.modal.is_text_input_submode());
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Requested changes (2 findings)")
+    );
+
+    // `p` ships a worktree task that has no PR yet.
+    handle_key(key(KeyCode::Char('p')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ShipKanbanTask { task_id }) if task_id == review_id
+    ));
+
+    // `C` rechecks CI and `m` merges an awaiting-CI task.
+    state.modal = kanban_detail(awaiting_id);
+    handle_key(
+        KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RecheckKanbanCi { task_id }) if task_id == awaiting_id
+    ));
+    handle_key(key(KeyCode::Char('m')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::MergeKanbanTask { task_id }) if task_id == awaiting_id
+    ));
+
+    // Unavailable actions send nothing and explain why.
+    handle_key(key(KeyCode::Char('y')), &mut state, Some(&tx)).await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Approve is only available in Review")
+    );
+    handle_key(key(KeyCode::Char('p')), &mut state, Some(&tx)).await;
+    assert!(rx.try_recv().is_err());
+    state.modal = kanban_detail(queued_id);
+    handle_key(key(KeyCode::Char('m')), &mut state, Some(&tx)).await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Merge needs a shipped PR that is not queued or merged yet")
+    );
+}
+
+#[tokio::test]
+async fn kanban_board_settings_modal_loads_edits_and_saves_settings() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::{KanbanBoardSettings, KanbanShipMode};
+
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+
+    // `S` opens the form for the active board and fetches its stored settings.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('S'), KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::GetKanbanBoardSettings { board }) if board == "default"
+    ));
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::BoardSettings { .. },
+            ..
+        }
+    ));
+
+    // The daemon reply fills the open form.
+    state.apply_server_frame(ServerFrame::KanbanBoardSettings {
+        settings: KanbanBoardSettings {
+            board: "default".to_owned(),
+            ship: Some(KanbanShipMode::Pr),
+            auto_merge: None,
+            draft: Some(true),
+            labels: Some(vec!["bot".to_owned()]),
+            max_review_rounds: Some(2),
+            max_ci_fix_rounds: None,
+        },
+    });
+    match &state.modal {
+        Modal::Kanban {
+            mode:
+                KanbanModalMode::BoardSettings {
+                    ship_idx,
+                    draft_idx,
+                    labels,
+                    max_review_rounds,
+                    ..
+                },
+            ..
+        } => {
+            assert_eq!(*ship_idx, 1);
+            assert_eq!(*draft_idx, 1);
+            assert_eq!(labels, "bot");
+            assert_eq!(max_review_rounds, "2");
+        }
+        other => panic!("expected board settings form, got {other:?}"),
+    }
+
+    // Ship → none, auto-merge → on, labels += ", nightly", max CI fixes = 0.
+    handle_key(key(KeyCode::Right), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Right), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    for c in ", nightly".chars() {
+        handle_key(key(KeyCode::Char(c)), &mut state, Some(&tx)).await;
+    }
+    handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    // Non-digits are ignored in round-limit fields.
+    handle_key(key(KeyCode::Char('x')), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Char('0')), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::SetKanbanBoardSettings { settings }) => {
+            assert_eq!(
+                settings,
+                KanbanBoardSettings {
+                    board: "default".to_owned(),
+                    ship: Some(KanbanShipMode::None),
+                    auto_merge: Some(true),
+                    draft: Some(true),
+                    labels: Some(vec!["bot".to_owned(), "nightly".to_owned()]),
+                    max_review_rounds: Some(2),
+                    max_ci_fix_rounds: Some(0),
+                }
+            );
+        }
+        other => panic!("expected SetKanbanBoardSettings, got {other:?}"),
+    }
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Browse,
+            ..
+        }
+    ));
+
+    // `/epic settings other` opens the form for an explicit board from the composer.
+    state.modal = Modal::None;
+    state.focus = Focus::Composer;
+    state.composer_set("/epic settings other");
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    let mut saw_get = false;
+    while let Ok(frame) = rx.try_recv() {
+        if let ClientFrame::GetKanbanBoardSettings { board } = frame {
+            assert_eq!(board, "other");
+            saw_get = true;
+        }
+    }
+    assert!(saw_get);
+    assert!(matches!(
+        &state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::BoardSettings { board, .. },
+            ..
+        } if board == "other"
+    ));
+    // Esc returns to the board.
+    handle_key(key(KeyCode::Esc), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Browse,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn epic_report_key_and_slash_command_request_digest_and_show_markdown() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::EpicReport;
+
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    state.kanban_board_filter = Some("proj".to_owned());
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+
+    // `R` requests the digest for the current board filter.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::GetEpicReport { board: Some(b) }) if b == "proj"
+    ));
+    assert!(draw_frame(140, 30, &state).contains("Loading epic report"));
+
+    state.apply_server_frame(ServerFrame::EpicReport {
+        report: EpicReport {
+            board: Some("proj".to_owned()),
+            generated_at: chrono::Utc::now(),
+            counts: Vec::new(),
+            items: Vec::new(),
+            markdown: "# Epic report\n\n## Needs attention\n- Decide on cache TTL".to_owned(),
+        },
+    });
+    let out = draw_frame(140, 30, &state);
+    assert!(out.contains("Epic Report · board `proj`"));
+    assert!(out.contains("Decide on cache TTL"));
+
+    // Scroll keys move the read-only view; Esc returns to the board.
+    handle_key(key(KeyCode::Down), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::EpicReport { scroll: 1, .. },
+            ..
+        }
+    ));
+    handle_key(key(KeyCode::Esc), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Browse,
+            ..
+        }
+    ));
+
+    // `/epic report` from the composer opens the board and requests the digest.
+    state.modal = Modal::None;
+    state.focus = Focus::Composer;
+    state.kanban_board_filter = None;
+    state.composer_set("/epic report");
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    let frames: Vec<ClientFrame> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, ClientFrame::GetEpicReport { board: None }))
+    );
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::EpicReport { board: None, .. },
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn plan_epic_modal_sends_ship_and_auto_merge_overrides() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::KanbanShipMode;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+    handle_key(key(KeyCode::Char('E')), &mut state, Some(&tx)).await;
+    for c in "Ship OAuth".chars() {
+        handle_key(key(KeyCode::Char(c)), &mut state, Some(&tx)).await;
+    }
+    // Field 3 = ship (inherit → pr), field 4 = auto-merge (inherit → off via ←).
+    for _ in 0..3 {
+        handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    }
+    handle_key(key(KeyCode::Right), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Left), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::PlanEpic {
+            spec,
+            ship,
+            auto_merge,
+            ..
+        }) => {
+            assert_eq!(spec, "Ship OAuth");
+            assert_eq!(ship, Some(KanbanShipMode::Pr));
+            assert_eq!(auto_merge, Some(false));
+        }
+        other => panic!("expected PlanEpic, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn demo_mode_ship_actions_work_offline() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::{KanbanCiState, KanbanMergeState, KanbanStatus};
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let review_id = state
+        .kanban_tasks
+        .iter()
+        .find(|t| t.status == KanbanStatus::Review)
+        .map(|t| t.id)
+        .unwrap();
+
+    // Approve ships the worktree task as a PR awaiting CI.
+    state.modal = kanban_detail(review_id);
+    handle_key(key(KeyCode::Char('y')), &mut state, None).await;
+    let task = state
+        .kanban_tasks
+        .iter()
+        .find(|t| t.id == review_id)
+        .unwrap();
+    assert_eq!(task.status, KanbanStatus::AwaitingCi);
+    assert_eq!(task.ship.pr_number, Some(129));
+    assert_eq!(task.ship.ci, KanbanCiState::Pending);
+
+    // Merge queues while pending; recheck turns CI green and merges.
+    handle_key(key(KeyCode::Char('m')), &mut state, None).await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        &mut state,
+        None,
+    )
+    .await;
+    let task = state
+        .kanban_tasks
+        .iter()
+        .find(|t| t.id == review_id)
+        .unwrap();
+    assert_eq!(task.ship.merge, KanbanMergeState::Merged);
+    assert_eq!(task.status, KanbanStatus::Done);
+
+    // Board settings and epic report open from cached demo data without a daemon.
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    handle_key(key(KeyCode::Char('S')), &mut state, None).await;
+    assert!(matches!(
+        &state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::BoardSettings { ship_idx: 1, labels, .. },
+            ..
+        } if labels == "autopilot"
+    ));
+    handle_key(key(KeyCode::Esc), &mut state, None).await;
+    handle_key(key(KeyCode::Char('R')), &mut state, None).await;
+    let report = state.kanban_epic_report.as_ref().unwrap();
+    assert!(report.markdown.contains("PR #129"));
+    assert!(draw_frame(140, 30, &state).contains("Epic Report · all boards"));
 }

@@ -122,6 +122,8 @@ pub(super) async fn handle_modal_key(
                 KanbanModalMode::Detail { .. }
                 | KanbanModalMode::Create { .. }
                 | KanbanModalMode::PlanEpic { .. }
+                | KanbanModalMode::BoardSettings { .. }
+                | KanbanModalMode::EpicReport { .. }
                 | KanbanModalMode::Edit { .. } => {
                     *mode = KanbanModalMode::Browse;
                     return false;

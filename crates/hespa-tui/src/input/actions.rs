@@ -350,6 +350,8 @@ pub(super) async fn open_epic_planner(
                     reviewer_bot_id: None,
                     board: Some(state.kanban_board.clone()),
                     spec: trimmed,
+                    ship: None,
+                    auto_merge: None,
                 })
                 .await;
             state.status_banner = Some("Epic DAG planner started…".to_owned());
@@ -368,9 +370,39 @@ pub(super) async fn open_epic_planner(
             spec: String::new(),
             coder_idx: default_coder,
             reviewer_idx: 0,
+            ship_idx: 0,
+            auto_merge_idx: 0,
             field: 0,
         },
     };
+}
+
+/// `/epic report [board]` / menu: opens the Kanban board (loading tasks) and its epic report
+/// for `board`, else the current board filter.
+async fn open_epic_report_view(
+    board: Option<String>,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let board = board.or_else(|| state.kanban_board_filter.clone());
+    if !matches!(state.modal, Modal::Kanban { .. }) {
+        open_kanban(state, client_tx).await;
+    }
+    super::modals_v04::open_epic_report(board, state, client_tx).await;
+}
+
+/// `/epic settings [board]` / menu: opens the Kanban board (loading tasks) and the ship
+/// settings form for `board`, else the active target board.
+async fn open_board_settings_view(
+    board: Option<String>,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let board = board.unwrap_or_else(|| state.active_kanban_target_board());
+    if !matches!(state.modal, Modal::Kanban { .. }) {
+        open_kanban(state, client_tx).await;
+    }
+    super::modals_v04::open_kanban_board_settings(board, state, client_tx).await;
 }
 
 async fn handle_playbook_slash_arg(
@@ -931,6 +963,8 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenPlaybooks => open_playbooks(state, client_tx).await,
         CommandAction::OpenEvolution => open_evolution(state, client_tx).await,
         CommandAction::PlanEpic => open_epic_planner(String::new(), state, client_tx).await,
+        CommandAction::EpicReport => open_epic_report_view(None, state, client_tx).await,
+        CommandAction::BoardSettings => open_board_settings_view(None, state, client_tx).await,
         CommandAction::OpenHooks => open_hooks(state, client_tx).await,
         CommandAction::OpenQuota => open_quota(state, client_tx).await,
         CommandAction::OpenTasks => state.open_tasks_modal(),
@@ -1658,6 +1692,10 @@ pub(super) async fn execute_slash_command(
         }
         SlashCommand::Evolution => open_evolution(state, client_tx).await,
         SlashCommand::Epic(spec) => open_epic_planner(spec, state, client_tx).await,
+        SlashCommand::EpicReport(board) => open_epic_report_view(board, state, client_tx).await,
+        SlashCommand::BoardSettings(board) => {
+            open_board_settings_view(board, state, client_tx).await;
+        }
         SlashCommand::Hooks => open_hooks(state, client_tx).await,
         SlashCommand::Bots => {
             state.open_bot_switcher();
