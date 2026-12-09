@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-09
+
 ### Added
 - **Codex app-server transport**: Codex sessions run one warm `codex app-server` process (stdio JSON-RPC, verified against codex-cli 0.160.0) per session instead of one `codex exec` per turn. Codex's own prompts, tools and skills are untouched.
   - Steer-mode messages sent during a running turn go into that turn (`turn/steer`); if the turn ended in the meantime, they start a new one.
