@@ -11,6 +11,9 @@
 #                                                 # Isolated Staging daemon + Smoke Tests (never touches prod)
 #   scripts/workflow.sh promote [--offline]       # Backup -> Release install -> Restart -> Healthcheck + Auto-Rollback
 #   scripts/workflow.sh rollback                  # Roll back ~/.cargo/bin/hespa to hespa.prev
+#   scripts/workflow.sh release-prepare [patch|minor|major|X.Y.Z]
+#                                                 # Bump version + CHANGELOG on a release branch
+#   scripts/workflow.sh release-tag               # Tag main's version and push (signed release)
 
 set -euo pipefail
 
@@ -311,6 +314,110 @@ cmd_rollback() {
   ok "Rollback succeeded and daemon is healthy."
 }
 
+# --- Releases -------------------------------------------------------------
+# Hespa ships many small releases: every release is a PATCH bump (0.4.1, 0.4.2,
+# ...). MINOR is reserved for breaking wire-protocol/config changes or a
+# deliberate milestone; MAJOR for the 1.0 stability promise.
+
+current_version() {
+  awk -F'"' '/^\[workspace.package\]/{p=1} p && /^version *=/{print $2; exit}' "${ROOT_DIR}/Cargo.toml"
+}
+
+bump_version() {
+  local cur="$1" kind="$2" major minor patch
+  IFS=. read -r major minor patch <<EOF2
+${cur%%-*}
+EOF2
+  case "$kind" in
+    patch) echo "${major}.${minor}.$((patch + 1))" ;;
+    minor) echo "${major}.$((minor + 1)).0" ;;
+    major) echo "$((major + 1)).0.0" ;;
+    *)
+      if echo "$kind" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then echo "$kind"; else return 1; fi
+      ;;
+  esac
+}
+
+cmd_release_prepare() {
+  local kind="${1:-patch}"
+  cd "$ROOT_DIR"
+  if [[ -n "$(git status --porcelain)" ]]; then
+    err "Working tree is not clean; commit or stash first."
+    exit 1
+  fi
+  local cur next today branch
+  cur="$(current_version)"
+  next="$(bump_version "$cur" "$kind")" || { err "Usage: release-prepare [patch|minor|major|X.Y.Z]"; exit 2; }
+  today="$(date +%Y-%m-%d)"
+  branch="release/v${next}"
+
+  if ! awk '/^## \[Unreleased\]/{p=1; next} /^## \[/{exit} p && /[^[:space:]]/{found=1} END{exit !found}' CHANGELOG.md; then
+    err "CHANGELOG.md has no entries under '## [Unreleased]'. Describe the release first."
+    exit 1
+  fi
+
+  log "Preparing Hespa v${next} (from v${cur}) on branch ${branch}..."
+  git switch -c "$branch"
+
+  # Workspace version (only inside [workspace.package]).
+  awk -v v="$next" '
+    /^\[workspace.package\]/ { p = 1 }
+    /^\[/ && !/^\[workspace.package\]/ { p = 0 }
+    p && /^version *=/ && !done { print "version = \"" v "\""; done = 1; next }
+    { print }
+  ' Cargo.toml > Cargo.toml.tmp && mv Cargo.toml.tmp Cargo.toml
+
+  # Web PWA package version.
+  local pkg="crates/hespa-web/frontend/package.json"
+  if [[ -f "$pkg" ]]; then
+    sed -E "s/^(  \"version\": \")[^\"]+(\",)$/\1${next}\2/" "$pkg" > "$pkg.tmp" && mv "$pkg.tmp" "$pkg"
+  fi
+
+  # Refresh workspace entries in Cargo.lock without touching dependencies.
+  cargo update --workspace --offline >/dev/null 2>&1 || cargo update --workspace >/dev/null
+
+  # Move [Unreleased] entries into the new version section.
+  awk -v v="$next" -v d="$today" '
+    /^## \[Unreleased\]/ && !done { print; print ""; print "## [" v "] - " d; done = 1; next }
+    { print }
+  ' CHANGELOG.md > CHANGELOG.md.tmp && mv CHANGELOG.md.tmp CHANGELOG.md
+
+  git add Cargo.toml Cargo.lock CHANGELOG.md "$pkg" 2>/dev/null || git add Cargo.toml Cargo.lock CHANGELOG.md
+  git commit -m "chore(release): v${next}"
+  ok "Release commit created. Next: make check, push ${branch}, open a PR, merge it, then run: make release-tag"
+}
+
+cmd_release_tag() {
+  cd "$ROOT_DIR"
+  git fetch -q origin main --tags
+  if [[ "$(git rev-parse --abbrev-ref HEAD)" != "main" ]]; then
+    err "Switch to main first (git switch main && git pull --ff-only)."
+    exit 1
+  fi
+  if [[ -n "$(git status --porcelain)" ]]; then
+    err "Working tree is not clean."
+    exit 1
+  fi
+  if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+    err "Local main is not identical to origin/main; run git pull --ff-only."
+    exit 1
+  fi
+  local ver tag
+  ver="$(current_version)"
+  tag="v${ver}"
+  if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+    err "Tag ${tag} already exists."
+    exit 1
+  fi
+  if ! grep -q "^## \[${ver}\]" CHANGELOG.md; then
+    err "CHANGELOG.md has no '## [${ver}]' section."
+    exit 1
+  fi
+  git tag -a "$tag" -m "Hespa ${tag}"
+  git push origin "$tag"
+  ok "Pushed ${tag}. The Release workflow builds, signs and publishes it; installed Hespas pick it up automatically."
+}
+
 main() {
   local sub="${1:-help}"
   shift || true
@@ -320,11 +427,13 @@ main() {
     stage)           cmd_stage "$@" ;;
     promote)         cmd_promote "$@" ;;
     rollback)        cmd_rollback "$@" ;;
+    release-prepare) cmd_release_prepare "$@" ;;
+    release-tag)     cmd_release_tag "$@" ;;
     help|-h|--help)
-      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
       ;;
     *)
-      err "Unknown command: $sub (try: check | container-check | stage | promote | rollback)"
+      err "Unknown command: $sub (try: check | container-check | stage | promote | rollback | release-prepare | release-tag)"
       exit 2
       ;;
   esac
