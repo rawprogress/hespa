@@ -2309,11 +2309,21 @@ impl SessionManager {
     ) -> Result<hespa_proto::ChannelPairingCode, ManagerError> {
         let now = Utc::now();
         let entry = self.store.resolve_pairing_code(code, now)?;
+        // The daemon owns the allowlist write so approvals from any client (TUI, Web, CLI,
+        // channel commands) survive a restart. Rejections need no write: unpaired ids are
+        // never allowlisted, and the expired/resolved code is already gone.
+        let (persisted, persist_error) = if approved {
+            self.persist_approved_pairing(entry.channel, &entry.external_id)
+        } else {
+            (false, None)
+        };
         let _ = self.tx.send(DaemonBroadcast::PairingResolved {
             code: entry.code.clone(),
             approved,
             channel: entry.channel,
             external_id: entry.external_id.clone(),
+            persisted,
+            persist_error,
         });
         if let Ok(remaining) = self.store.list_pairing_codes(now) {
             let _ = self.tx.send(DaemonBroadcast::PairingCodes(remaining));
@@ -2335,6 +2345,89 @@ impl SessionManager {
             ),
         );
         Ok(entry)
+    }
+
+    /// Saves an approved pairing into the `config.toml` allowlist (when the daemon knows its
+    /// config path). Returns `(persisted, error)`.
+    fn persist_approved_pairing(
+        &self,
+        channel: hespa_proto::ChannelKind,
+        external_id: &str,
+    ) -> (bool, Option<String>) {
+        let Some(path) = self.config_path() else {
+            return (false, None);
+        };
+        match crate::config_file::persist_pairing_allowlist(path, channel, external_id) {
+            Ok(_) => (true, None),
+            Err(err) => {
+                warn!(
+                    channel = channel.as_str(),
+                    external_id,
+                    error = %err,
+                    "failed persisting approved pairing to config.toml"
+                );
+                self.record_audit(
+                    None,
+                    None,
+                    "pairing_persist_failed",
+                    &format!(
+                        "could not save {} `{external_id}` to {}: {err}",
+                        channel.as_str(),
+                        path.display()
+                    ),
+                );
+                (false, Some(err))
+            }
+        }
+    }
+
+    /// Files a channel bridge's undeliverable outbound message as an Inbox entry (and audit
+    /// record) so the operator learns about it in TUI, Web and `hespa inbox`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn report_outbound_dead_letter(
+        &self,
+        channel: hespa_proto::ChannelKind,
+        target: &str,
+        bot: Option<&str>,
+        preview: &str,
+        error: &str,
+        attempts: u32,
+        first_failed_at: DateTime<Utc>,
+    ) -> Result<hespa_proto::PostfachItem, ManagerError> {
+        let channel_label = match channel {
+            hespa_proto::ChannelKind::Telegram => "Telegram",
+            hespa_proto::ChannelKind::Discord => "Discord",
+            hespa_proto::ChannelKind::Slack => "Slack",
+        };
+        let target = crate::session_ops::truncate_chars(target.trim(), 80);
+        let preview = crate::session_ops::truncate_chars(preview.trim(), 280);
+        let error = crate::session_ops::truncate_chars(error.trim(), 300);
+        let title = format!("Undelivered {channel_label} message");
+        let summary = format!(
+            "Gave up delivering to `{target}` after {attempts} attempts since {} UTC. \
+             Last error: {error}\nMessage: {preview}",
+            first_failed_at.format("%Y-%m-%d %H:%M")
+        );
+        self.record_audit(
+            None,
+            None,
+            "channel_dead_letter",
+            &format!("{channel_label} → `{target}`: {error}"),
+        );
+
+        let by_name = bot
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(|b| self.store.get_bot_by_name(b))
+            .transpose()?
+            .flatten();
+        let bot = match by_name {
+            Some(bot) => bot,
+            None => self.store.list_bots()?.into_iter().next().ok_or_else(|| {
+                DbError::InvalidInput("no bot available to file the Inbox entry".to_owned())
+            })?,
+        };
+        self.add_postfach(bot.id, None, &title, &summary)
     }
 
     /// Computes live `LibraryItemMeta` (with up-to-date `eligible` & `missing_requirements`)

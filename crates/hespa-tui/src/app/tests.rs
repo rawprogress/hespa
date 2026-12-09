@@ -577,8 +577,14 @@ fn v04_server_frames_and_slash_commands_sync_app_state() {
         approved: true,
         channel: ChannelKind::Discord,
         external_id: "dc:1029".to_owned(),
+        persisted: true,
+        persist_error: None,
     });
     assert!(state.pairing_codes.is_empty());
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Approved discord pairing `PAIR99AB` (dc:1029) · saved to config.toml")
+    );
     assert_eq!(state.unread_inbox_count(), 0);
 
     state.apply_server_frame(ServerFrame::LibraryMeta {

@@ -10,54 +10,16 @@ use directories::{BaseDirs, ProjectDirs};
 use hespa_proto::HespaConfig;
 use serde_json::json;
 
-/// Number of rolling backup generations kept beside `config.toml` (`config.toml.bak.1..5`).
-pub const CONFIG_BACKUP_RING_SIZE: usize = 5;
-
-/// Returns the path for rolling backup slot `1..=CONFIG_BACKUP_RING_SIZE` (`config.toml.bak.<slot>`).
-#[must_use]
-pub fn backup_ring_path(config_path: &Path, slot: usize) -> PathBuf {
-    let mut os = config_path.as_os_str().to_os_string();
-    os.push(format!(".bak.{slot}"));
-    PathBuf::from(os)
-}
-
-/// Returns the `config.toml.last-good` rollback snapshot path.
-#[must_use]
-pub fn last_good_path(config_path: &Path) -> PathBuf {
-    let mut os = config_path.as_os_str().to_os_string();
-    os.push(".last-good");
-    PathBuf::from(os)
-}
+// The rolling backup ring is shared with the daemon (which writes approved pairings), so every
+// `config.toml` writer rotates `config.toml.bak.1..5` and `config.toml.last-good` identically.
+#[cfg(test)]
+use hespa_daemon::config_file::{CONFIG_BACKUP_RING_SIZE, backup_ring_path};
+pub use hespa_daemon::config_file::{last_good_path, rotate_config_backup_ring};
 
 /// Captures a `config.toml.last-good` snapshot of the current on-disk config if it exists and is valid TOML.
 pub fn save_last_good_backup(config_path: &Path) -> Result<()> {
-    if !config_path.exists() {
-        return Ok(());
-    }
-    let raw = fs::read_to_string(config_path)
-        .with_context(|| format!("failed reading {}", config_path.display()))?;
-    if toml::from_str::<HespaConfig>(&raw).is_ok() {
-        fs::write(last_good_path(config_path), raw)?;
-    }
-    Ok(())
-}
-
-/// Rotates `config.toml.bak.1..5` and copies the current `config.toml` into `.bak.1`.
-fn rotate_config_backup_ring(config_path: &Path) -> Result<()> {
-    if !config_path.exists() {
-        return Ok(());
-    }
-    for slot in (1..CONFIG_BACKUP_RING_SIZE).rev() {
-        let src = backup_ring_path(config_path, slot);
-        let dst = backup_ring_path(config_path, slot + 1);
-        if src.exists() {
-            let _ = fs::rename(&src, &dst);
-        }
-    }
-    let bak1 = backup_ring_path(config_path, 1);
-    fs::copy(config_path, &bak1)?;
-    save_last_good_backup(config_path)?;
-    Ok(())
+    hespa_daemon::config_file::save_last_good_backup(config_path)
+        .with_context(|| format!("failed backing up {}", config_path.display()))
 }
 
 /// Resolves a secret token from either a plain environment variable name or a

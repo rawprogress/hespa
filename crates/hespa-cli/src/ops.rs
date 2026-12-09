@@ -10,13 +10,13 @@ use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use hespa_engine::router::MultiEngineFactory;
 use hespa_proto::{
-    AuthMode, ChannelKind, ClientFrame, CreateBotSpec, DiscordConfig, EngineKind, PermissionMode,
-    ReasoningEffort, ServerFrame, SlackConfig, TelegramConfig,
+    AuthMode, ChannelKind, ClientFrame, CreateBotSpec, EngineKind, PermissionMode, ReasoningEffort,
+    ServerFrame,
 };
 use serde_json::json;
 
 use crate::client::{connect_and_hello, recv_frame, send_frame};
-use crate::config::{load_or_create_config, save_config, save_last_good_backup};
+use crate::config::{load_or_create_config, save_config};
 use crate::service;
 
 // ============================================================================
@@ -99,15 +99,17 @@ pub async fn run_pairing_command(
                 &ClientFrame::ApprovePairingCode { code: code.clone() },
             )
             .await?;
-            let (approved, channel, external_id) = loop {
+            let (approved, channel, external_id, persisted, persist_error) = loop {
                 match recv_frame(&mut ws).await? {
                     ServerFrame::PairingResolved {
                         code: resolved_code,
                         approved,
                         channel,
                         external_id,
+                        persisted,
+                        persist_error,
                     } if resolved_code.eq_ignore_ascii_case(&code) => {
-                        break (approved, channel, external_id);
+                        break (approved, channel, external_id, persisted, persist_error);
                     }
                     ServerFrame::Error { message, .. } => bail!("{message}"),
                     _ => {}
@@ -116,7 +118,17 @@ pub async fn run_pairing_command(
             if !approved {
                 bail!("pairing code `{code}` was not approved");
             }
-            persist_approved_pairing_to_config(config_path, channel, &external_id)?;
+            if let Some(err) = persist_error {
+                bail!(
+                    "approved {} pairing `{code}` ({external_id}), but the daemon could not save it to config.toml: {err}",
+                    channel.as_str()
+                );
+            }
+            // The daemon persists approvals itself; only a daemon that does not know its
+            // config path (embedded/older daemons) leaves the write to this client.
+            if !persisted {
+                persist_approved_pairing_to_config(config_path, channel, &external_id)?;
+            }
             if json_output {
                 println!(
                     "{}",
@@ -167,66 +179,16 @@ pub async fn run_pairing_command(
     }
 }
 
-/// Persists an approved channel `external_id` into `config.toml` allowlist,
-/// writing a `config.toml.last-good` backup first.
+/// Persists an approved channel `external_id` into the `config.toml` allowlist using the same
+/// format-preserving, backup-ring-rotating writer as the daemon.
 pub fn persist_approved_pairing_to_config(
     config_path: &Path,
     channel: ChannelKind,
     external_id: &str,
 ) -> Result<()> {
-    save_last_good_backup(config_path)?;
-    let mut cfg = load_or_create_config(config_path)?;
-    let ext = external_id.trim();
-    if ext.is_empty() {
-        bail!("cannot persist empty external_id for {}", channel.as_str());
-    }
-
-    match channel {
-        ChannelKind::Telegram => {
-            let chat_id: i64 = ext
-                .parse()
-                .with_context(|| format!("invalid Telegram chat_id `{ext}`"))?;
-            let tg = cfg.telegram.get_or_insert_with(|| TelegramConfig {
-                bot_token_env: "HESPA_TELEGRAM_BOT_TOKEN".to_owned(),
-                allowed_chat_ids: Vec::new(),
-                allowed_user_ids: Vec::new(),
-                default_bot: "default".to_owned(),
-                whisper_cmd: None,
-                push_postfach: true,
-            });
-            if !tg.allowed_chat_ids.contains(&chat_id) {
-                tg.allowed_chat_ids.push(chat_id);
-            }
-        }
-        ChannelKind::Discord => {
-            let dc = cfg.discord.get_or_insert_with(|| DiscordConfig {
-                bot_token_env: "HESPA_DISCORD_BOT_TOKEN".to_owned(),
-                allowed_channel_ids: Vec::new(),
-                allowed_user_ids: Vec::new(),
-                default_bot: "default".to_owned(),
-                push_postfach: true,
-            });
-            if !dc.allowed_channel_ids.iter().any(|c| c.trim() == ext) {
-                dc.allowed_channel_ids.push(ext.to_owned());
-            }
-        }
-        ChannelKind::Slack => {
-            let sl = cfg.slack.get_or_insert_with(|| SlackConfig {
-                bot_token_env: "HESPA_SLACK_BOT_TOKEN".to_owned(),
-                app_token_env: "HESPA_SLACK_APP_TOKEN".to_owned(),
-                allowed_channel_ids: Vec::new(),
-                allowed_user_ids: Vec::new(),
-                default_bot: "default".to_owned(),
-                push_postfach: true,
-            });
-            if !sl.allowed_channel_ids.iter().any(|c| c.trim() == ext) {
-                sl.allowed_channel_ids.push(ext.to_owned());
-            }
-        }
-    }
-
-    save_config(config_path, &cfg)?;
-    Ok(())
+    hespa_daemon::config_file::persist_pairing_allowlist(config_path, channel, external_id)
+        .map(|_| ())
+        .map_err(anyhow::Error::msg)
 }
 
 // ============================================================================

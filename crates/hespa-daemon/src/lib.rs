@@ -2,6 +2,7 @@
 //! process manager, and Axum WebSocket server.
 
 pub mod backup;
+pub mod config_file;
 pub mod context_refs;
 pub mod db;
 pub mod deliverables;
@@ -1790,7 +1791,11 @@ mod tests {
                 approved,
                 channel,
                 external_id,
+                persisted,
+                ..
             } => {
+                // No config path configured for this embedded daemon: nothing written.
+                assert!(!persisted);
                 assert_eq!(code, created_code);
                 assert!(approved);
                 assert_eq!(channel, ChannelKind::Discord);
@@ -1873,5 +1878,170 @@ mod tests {
         }
 
         server_task.abort();
+    }
+
+    /// Pairing approvals sent by any WebSocket client (TUI, Web PWA, bridges — not only the
+    /// CLI) are persisted by the daemon and survive a restart; channel dead letters land in
+    /// the Inbox.
+    #[tokio::test]
+    async fn pairing_approval_from_any_client_persists_and_dead_letters_reach_inbox() {
+        use hespa_proto::{ChannelKind, HespaConfig};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            "# operator notes stay intact\n[telegram]\nbot_token_env = \"TG_TOKEN\"\nallowed_chat_ids = [1]\ndefault_bot = \"coder\"\n",
+        )
+        .unwrap();
+
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let mgr = SessionManager::new(
+            Arc::clone(&store),
+            Arc::new(ReplayEngineFactory::builtin_fixture()),
+            None,
+            "test-host".to_owned(),
+        );
+        mgr.set_config_path(cfg_path.clone());
+        mgr.create_bot(&CreateBotSpec {
+            name: "coder".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: tmp.path().to_string_lossy().into_owned(),
+            persona: String::new(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::Manual,
+        })
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(Arc::clone(&mgr));
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        send(
+            &mut ws,
+            &ClientFrame::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client_name: "hespa-tui".to_owned(),
+                client_version: "0.1.0".to_owned(),
+                features: Vec::new(),
+            },
+        )
+        .await;
+        recv_until(&mut ws, |f| matches!(f, ServerFrame::HelloAck { .. })).await;
+
+        let mut codes = Vec::new();
+        for external_id in ["777", "888"] {
+            send(
+                &mut ws,
+                &ClientFrame::CreatePairingCode {
+                    channel: ChannelKind::Telegram,
+                    external_id: external_id.to_owned(),
+                    display_name: "Eve".to_owned(),
+                },
+            )
+            .await;
+            let ServerFrame::PairingCodes { codes: listed } =
+                recv_until(&mut ws, |f| matches!(f, ServerFrame::PairingCodes { .. })).await
+            else {
+                unreachable!()
+            };
+            codes.push(
+                listed
+                    .into_iter()
+                    .find(|c| c.external_id == external_id)
+                    .unwrap(),
+            );
+        }
+
+        // Approve like the TUI/Web PWA do (plain WS frame, no CLI involvement).
+        send(
+            &mut ws,
+            &ClientFrame::ApprovePairingCode {
+                code: codes[0].code.clone(),
+            },
+        )
+        .await;
+        match recv_until(&mut ws, |f| {
+            matches!(f, ServerFrame::PairingResolved { .. })
+        })
+        .await
+        {
+            ServerFrame::PairingResolved {
+                approved,
+                external_id,
+                persisted,
+                persist_error,
+                ..
+            } => {
+                assert!(approved);
+                assert_eq!(external_id, "777");
+                assert!(persisted, "daemon must persist: {persist_error:?}");
+                assert!(persist_error.is_none());
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+
+        // A bridge reports an undeliverable message: the operator sees it in the Inbox.
+        send(
+            &mut ws,
+            &ClientFrame::ReportOutboundDeadLetter {
+                channel: ChannelKind::Telegram,
+                target: "777".to_owned(),
+                bot: Some("coder".to_owned()),
+                preview: "Nightly build finished".to_owned(),
+                error: "Forbidden: bot was blocked by the user".to_owned(),
+                attempts: 57,
+                first_failed_at: chrono::Utc::now(),
+            },
+        )
+        .await;
+        match recv_until(&mut ws, |f| matches!(f, ServerFrame::PostfachAdded { .. })).await {
+            ServerFrame::PostfachAdded { item } => {
+                assert_eq!(item.title, "Undelivered Telegram message");
+                assert!(item.summary.contains("`777`"));
+                assert!(item.summary.contains("57 attempts"));
+                assert!(item.summary.contains("blocked by the user"));
+                assert!(item.summary.contains("Nightly build finished"));
+                assert!(!item.read);
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+        send(&mut ws, &ClientFrame::ListPostfach { unread_only: true }).await;
+        match recv_until(&mut ws, |f| matches!(f, ServerFrame::Postfach { .. })).await {
+            ServerFrame::Postfach { items } => {
+                assert!(
+                    items
+                        .iter()
+                        .any(|i| i.title == "Undelivered Telegram message")
+                );
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+        // The other pending code keeps its original TTL; rejecting it writes nothing.
+        let pending = mgr.list_pairing_codes().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].code, codes[1].code);
+        assert_eq!(pending[0].expires_at, codes[1].expires_at);
+        let before = std::fs::read_to_string(&cfg_path).unwrap();
+        mgr.resolve_pairing_code(&codes[1].code, false).unwrap();
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before);
+        server_task.abort();
+
+        // "Restart": bridges are started from config.toml, whose allowlist now authorizes
+        // the chat approved from a non-CLI client.
+        let raw = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(raw.contains("# operator notes stay intact"));
+        let cfg: HespaConfig = toml::from_str(&raw).unwrap();
+        let tg = cfg.telegram.unwrap();
+        assert_eq!(tg.allowed_chat_ids, vec![1, 777]);
+        assert!(!tg.allowed_chat_ids.contains(&888));
+        assert!(crate::config_file::backup_ring_path(&cfg_path, 1).exists());
     }
 }

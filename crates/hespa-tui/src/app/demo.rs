@@ -392,6 +392,19 @@ impl AppState {
                 read: true,
                 created_at: now - ChronoDuration::hours(2),
             },
+            PostfachItem {
+                id: Uuid::new_v4(),
+                bot_id: bot1_id,
+                session_id: None,
+                title: "Undelivered Telegram message".to_owned(),
+                summary: "Gave up delivering to `123456789` after 57 attempts since \
+                          2026-12-08 09:14 UTC. Last error: Telegram API returned error: \
+                          Forbidden: bot was blocked by the user\nMessage: Nightly build \
+                          finished: 412 tests passed, 0 failed."
+                    .to_owned(),
+                read: true,
+                created_at: now - ChronoDuration::hours(5),
+            },
         ];
 
         self.proposals = vec![UserCoreProposal {

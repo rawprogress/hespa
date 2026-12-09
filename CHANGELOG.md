@@ -6,6 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added
+- Wire protocol: new `report_outbound_dead_letter` client frame.
 - Wire protocol: `backup_databases` client frame and `databases_backed_up` server frame for consistent online database snapshots taken by the daemon.
 - `hespa restore --stop-daemon` stops the running daemon before restoring and starts it again afterwards with the same binary, bind address and Claude pin (read from the running process; otherwise a start hint is printed).
 - Automatic retention for Hespa-managed snapshots in `<data_dir>/backups/`: the newest 5 `pre-migrate-v*`, 5 `pre-migrate-memory-v*`, 10 `online-*` and 3 `pre-update-v*` directories are kept. User-chosen backup destinations, `auto-*` job snapshots and `undo-restore-*` points are never pruned.
@@ -16,6 +17,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - `hespa backup` no longer copies live SQLite files: with a running daemon the daemon writes `VACUUM INTO` snapshots of `hespa.db` and `memory.db`, otherwise the CLI takes the data-directory lock and runs `VACUUM INTO` itself. Backup errors are reported instead of being ignored.
 - `hespa restore` refuses to run while the daemon owns the data directory, verifies every database in the backup before replacing anything, and deletes the target's stale `-wal`/`-shm` files so old WAL frames are never replayed onto restored data. The pre-restore undo point is kept.
 - Every `hespa.db` and `memory.db` migration step runs in its own transaction and rolls back on error. Before upgrading an existing database, a pre-migration backup is written to `<data_dir>/backups/pre-migrate-v<n>-<timestamp>/` (`pre-migrate-memory-v<n>-…` for `memory.db`); if that backup fails, nothing is migrated: the daemon refuses to start for `hespa.db`, and memory stays disabled (with a logged error) for `memory.db`.
+- **DM pairing approvals survive restarts from every client**: the daemon now writes approved Telegram, Discord and Slack ids into the `config.toml` allowlist itself (format-preserving, rotating the 5-file backup ring), so approvals from the TUI, Web PWA or CLI all persist. `pairing_resolved` gains optional `persisted` / `persist_error` fields, shown in the TUI banner, the Web toast and `hespa pairing approve`. Pending codes keep their 1-hour TTL.
+- **Durable channel outbound queue**: failed sends are retried with exponential backoff plus jitter for up to 24 hours (honoring `retry_after` on HTTP 429) instead of giving up after about a minute. Queue entries track undelivered chunks, so a retry of a long message only sends the missing parts, also after a restart. Permission prompts are retried too and dropped once the permission is resolved elsewhere (buttons of a late prompt are cleared). Messages that still fail after 24 hours are recorded in `outbound-<channel>.dead.jsonl` and reported as an "Undelivered … message" Inbox entry (TUI, Web, `hespa inbox`). Queue files from older versions still load. Applies to Telegram, Discord and Slack.
 
 ### Security
 - Mesh: outbound peer connections use only the token configured for that peer (`hespa host auth`); the daemon's own `HESPA_AUTH_TOKEN` is never sent to peers. Without a per-peer token no `Authorization` header is sent and a warning is logged once per host.

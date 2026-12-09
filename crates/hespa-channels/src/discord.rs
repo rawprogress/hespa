@@ -27,16 +27,20 @@ use uuid::Uuid;
 use crate::common::{
     BotUpdateKind, CollectDebouncer, DISCORD_MAX_FILES_PER_MESSAGE, DISCORD_MAX_UPLOAD_BYTES,
     MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, MultipartBuilder,
-    OUTBOUND_RETRY_TICK, OutboundQueue, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
-    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE, build_attachment_from_download,
-    check_upload_size, clamp_retry_after_secs, connect_daemon_ws, export_mime_type,
-    format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
-    format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
-    format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
-    format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
-    now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
-    parse_loop_arg, parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
+    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd,
+    SAVE_USAGE, build_attachment_from_download, check_upload_size, clamp_retry_after_secs,
+    connect_daemon_ws, export_mime_type, format_bot_updated, format_btw_reply,
+    format_deliverable_fallback, format_export_caption, format_goal_status_changed,
+    format_goal_updated, format_handoff_result, format_kanban_board, format_kanban_task_updated,
+    format_loop_tick, format_loop_updated, format_pairing_reply, format_permission_prompt,
+    format_recalled_memory, format_task_event, inbound_attachment_dest, now_epoch_secs,
+    parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg, parse_loop_arg,
+    parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
     resolve_daemon_auth_token, sanitize_filename,
+};
+use crate::outbound::{
+    ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
+    RetryOutcome,
 };
 use crate::{ChannelError, is_sender_authorized};
 
@@ -152,6 +156,11 @@ pub fn parse_bot_routing<'a>(text: &'a str, default_bot: &'a str) -> (&'a str, &
 #[must_use]
 pub fn split_discord_message(text: &str, max_chars: usize) -> Vec<String> {
     crate::common::split_message(text, max_chars)
+}
+
+/// Outbound queue chunker: Discord-sized chunks of `text`.
+fn discord_chunks(text: &str) -> Vec<String> {
+    split_discord_message(text, DISCORD_CHUNK_LIMIT)
 }
 
 /// Built-in Discord slash-style commands handled directly by the bridge.
@@ -671,6 +680,11 @@ impl DiscordApi {
     }
 
     async fn extract_retry_after(resp: reqwest::Response) -> Duration {
+        clamp_retry_after_secs(Self::extract_retry_after_raw(resp).await)
+    }
+
+    /// Unclamped `retry_after` hint (body first, then header) in seconds.
+    async fn extract_retry_after_raw(resp: reqwest::Response) -> Option<f64> {
         let header_secs = resp
             .headers()
             .get(reqwest::header::RETRY_AFTER)
@@ -681,7 +695,7 @@ impl DiscordApi {
             .await
             .ok()
             .and_then(|r| r.retry_after);
-        clamp_retry_after_secs(body_secs.or(header_secs))
+        body_secs.or(header_secs)
     }
 
     async fn format_error_response(status: reqwest::StatusCode, resp: reqwest::Response) -> String {
@@ -697,59 +711,41 @@ impl DiscordApi {
     }
 
     async fn send_message(&self, channel_id: &str, text: &str) -> Result<(), ChannelError> {
-        let chunks = split_discord_message(text, DISCORD_CHUNK_LIMIT);
-        if chunks.is_empty() {
-            return Ok(());
-        }
-
-        let url = self.channel_messages_url(channel_id);
-        let auth_header = format!("Bot {}", self.token.as_str());
-
-        for chunk in chunks {
-            let trimmed = chunk.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let body = json!({ "content": trimmed });
-            self.post_json_with_retry(&url, Some(&auth_header), &body, "send_message")
-                .await?;
-        }
-
-        Ok(())
+        self.send_chunks(channel_id, &discord_chunks(text), None)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.error)
     }
 
-    async fn send_message_with_components(
+    /// Sends pre-split chunks in order (components on the last one) and returns the last
+    /// message id. On failure reports how many chunks were already delivered.
+    async fn send_chunks(
         &self,
         channel_id: &str,
-        text: &str,
-        components: &Value,
-    ) -> Result<Option<String>, ChannelError> {
-        let chunks = split_discord_message(text, DISCORD_CHUNK_LIMIT);
-        if chunks.is_empty() {
-            return Ok(None);
-        }
-
+        chunks: &[String],
+        components: Option<&Value>,
+    ) -> Result<Option<String>, ChunkSendError> {
         let url = self.channel_messages_url(channel_id);
         let auth_header = format!("Bot {}", self.token.as_str());
         let last_idx = chunks.len().saturating_sub(1);
         let mut last_msg_id: Option<String> = None;
 
-        for (idx, chunk) in chunks.into_iter().enumerate() {
+        for (idx, chunk) in chunks.iter().enumerate() {
             let trimmed = chunk.trim();
             if trimmed.is_empty() {
                 continue;
             }
-            let body = if idx == last_idx {
-                json!({
+            let body = match components {
+                Some(components) if idx == last_idx => json!({
                     "content": trimmed,
                     "components": components,
-                })
-            } else {
-                json!({ "content": trimmed })
+                }),
+                _ => json!({ "content": trimmed }),
             };
             let parsed = self
-                .post_json_with_retry(&url, Some(&auth_header), &body, "send_message_components")
-                .await?;
+                .post_json_with_retry(&url, Some(&auth_header), &body, "send_message")
+                .await
+                .map_err(|error| ChunkSendError::new(idx, error))?;
             if idx == last_idx {
                 last_msg_id = parsed
                     .as_ref()
@@ -914,8 +910,15 @@ impl DiscordApi {
             }
 
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                && attempt + 1 < MAX_RATE_LIMIT_ATTEMPTS
+                && attempt + 1 >= MAX_RATE_LIMIT_ATTEMPTS
             {
+                return Err(ChannelError::RateLimited {
+                    service: "Discord",
+                    description: format!("{op_label} still rate-limited after retries"),
+                    retry_after_secs: Self::extract_retry_after_raw(resp).await,
+                });
+            }
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                 let wait = Self::extract_retry_after(resp).await;
                 warn!(
                     op = op_label,
@@ -1133,6 +1136,15 @@ enum DiscordOutbound {
         channel_id: String,
         files: Vec<DeliverableFile>,
     },
+    /// Inbox digest push (retried, but never reported back to the Inbox when undeliverable).
+    InboxDigest {
+        channel_id: String,
+        text: String,
+    },
+    /// The permission was resolved elsewhere: drop any queued retry of its prompt.
+    DropPermissionPrompt {
+        request_id: String,
+    },
 }
 
 #[derive(Debug)]
@@ -1153,6 +1165,8 @@ enum DiscordInternal {
         message_id: String,
         prompt_text: String,
     },
+    /// A queued outbound message exhausted its retry window.
+    DeadLetter(Box<DeadLetter>),
 }
 
 #[derive(Debug, Clone)]
@@ -1428,6 +1442,8 @@ struct DiscordBridgeState {
     seen_permissions: HashSet<String>,
     perm_aliases: HashMap<String, (Uuid, String)>,
     perm_messages: HashMap<String, (String, String, String)>,
+    /// Decision labels of permissions resolved while their prompt was queued or in flight.
+    resolved_permissions: HashMap<String, String>,
 
     debouncer: CollectDebouncer<String>,
     pairing_requested_at: HashMap<String, Instant>,
@@ -1478,6 +1494,7 @@ impl DiscordBridgeState {
             seen_permissions: HashSet::new(),
             perm_aliases: HashMap::new(),
             perm_messages: HashMap::new(),
+            resolved_permissions: HashMap::new(),
             debouncer: CollectDebouncer::new(0),
             pairing_requested_at: HashMap::new(),
             pending_pairing_replies: HashSet::new(),
@@ -2092,7 +2109,13 @@ impl DiscordBridgeState {
                 {
                     let bot_name = self.bot_name_by_id(item.bot_id);
                     let digest = format_postfach_digest(&item, bot_name);
-                    self.reply(&first_channel, digest).await;
+                    let _ = self
+                        .discord_out_tx
+                        .send(DiscordOutbound::InboxDigest {
+                            channel_id: first_channel,
+                            text: digest,
+                        })
+                        .await;
                 }
             }
             ServerFrame::PairingCodes { codes } => {
@@ -2185,14 +2208,14 @@ impl DiscordBridgeState {
                 request_id,
                 behavior,
             } => {
+                let label = match behavior {
+                    PermissionBehavior::AllowOnce => "Allowed once",
+                    PermissionBehavior::AllowAlways => "Allowed for session",
+                    PermissionBehavior::Reject { .. } => "Denied",
+                };
                 if let Some((msg_channel, msg_id, prompt_text)) =
                     self.perm_messages.remove(&request_id)
                 {
-                    let label = match behavior {
-                        PermissionBehavior::AllowOnce => "Allowed once",
-                        PermissionBehavior::AllowAlways => "Allowed for session",
-                        PermissionBehavior::Reject { .. } => "Denied",
-                    };
                     let _ = self
                         .discord_out_tx
                         .send(DiscordOutbound::ClearPermissionButtons {
@@ -2200,6 +2223,18 @@ impl DiscordBridgeState {
                             message_id: msg_id,
                             content: Some(format!("{prompt_text}\n\n**Decision:** {label}")),
                         })
+                        .await;
+                } else {
+                    // Prompt still queued for retry (or in flight): drop it, and clear its
+                    // buttons should it land anyway.
+                    if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
+                        self.resolved_permissions.clear();
+                    }
+                    self.resolved_permissions
+                        .insert(request_id.clone(), label.to_owned());
+                    let _ = self
+                        .discord_out_tx
+                        .send(DiscordOutbound::DropPermissionPrompt { request_id })
                         .await;
                 }
             }
@@ -2577,11 +2612,35 @@ impl DiscordBridgeState {
                 message_id,
                 prompt_text,
             } => {
+                if let Some(label) = self.resolved_permissions.remove(&request_id) {
+                    let _ = self
+                        .discord_out_tx
+                        .send(DiscordOutbound::ClearPermissionButtons {
+                            channel_id,
+                            message_id,
+                            content: Some(format!("{prompt_text}\n\n**Decision:** {label}")),
+                        })
+                        .await;
+                    return;
+                }
                 if self.perm_messages.len() >= MAX_SEEN_PERMISSIONS {
                     self.perm_messages.clear();
                 }
                 self.perm_messages
                     .insert(request_id, (channel_id, message_id, prompt_text));
+            }
+            DiscordInternal::DeadLetter(dead) => {
+                warn!(
+                    channel_id = %dead.entry.target,
+                    attempts = dead.entry.attempts,
+                    reason = %dead.reason,
+                    "Discord message undeliverable; reporting to the Inbox"
+                );
+                if let Some(frame) =
+                    dead.inbox_report(ChannelKind::Discord, Some(&self.config.default_bot))
+                {
+                    self.send_ws(frame).await;
+                }
             }
         }
     }
@@ -3847,6 +3906,122 @@ fn spawn_discord_gateway(
     })
 }
 
+/// Notifies the bridge once a permission prompt is on screen so its buttons can be cleared.
+async fn notify_discord_prompt_sent(
+    internal_tx: &mpsc::Sender<DiscordInternal>,
+    request_id: Option<String>,
+    channel_id: String,
+    message_id: Option<String>,
+    prompt_text: String,
+) {
+    if let (Some(request_id), Some(message_id)) = (request_id, message_id) {
+        let _ = internal_tx
+            .send(DiscordInternal::PermissionMessageSent {
+                request_id,
+                channel_id,
+                message_id,
+                prompt_text,
+            })
+            .await;
+    }
+}
+
+/// First delivery attempt; on failure only the undelivered chunks are queued for retry.
+async fn send_or_enqueue_discord(
+    api: &DiscordApi,
+    queue: &mut OutboundQueue,
+    internal_tx: &mpsc::Sender<DiscordInternal>,
+    item: OutboundItem,
+) {
+    let chunks = discord_chunks(&item.text);
+    match api
+        .send_chunks(&item.target, &chunks, item.markup.as_ref())
+        .await
+    {
+        Ok(message_id) => {
+            notify_discord_prompt_sent(
+                internal_tx,
+                item.request_id,
+                item.target,
+                message_id,
+                item.text,
+            )
+            .await;
+        }
+        Err(err) => {
+            warn!(
+                channel_id = %item.target,
+                error = %err,
+                "failed to send Discord message; enqueueing for retry"
+            );
+            let remaining = chunks.get(err.delivered..).unwrap_or_default().to_vec();
+            queue.enqueue(
+                item.with_pending_chunks(remaining),
+                now_epoch_secs(),
+                err.retry_after(),
+                &err.error.to_string(),
+            );
+        }
+    }
+}
+
+/// Retries every due queue entry, sending only its still-pending chunks.
+async fn retry_due_discord_entries(
+    api: &DiscordApi,
+    queue: &mut OutboundQueue,
+    internal_tx: &mpsc::Sender<DiscordInternal>,
+    now: i64,
+) {
+    for entry in queue.due_entries(now) {
+        match api
+            .send_chunks(&entry.target, &entry.pending_chunks, entry.markup.as_ref())
+            .await
+        {
+            Ok(message_id) => {
+                queue.mark_delivered(entry.id);
+                notify_discord_prompt_sent(
+                    internal_tx,
+                    entry.request_id,
+                    entry.target,
+                    message_id,
+                    entry.text,
+                )
+                .await;
+            }
+            Err(err) => {
+                let outcome = queue.mark_failed(
+                    entry.id,
+                    now,
+                    err.delivered,
+                    err.retry_after(),
+                    &err.error.to_string(),
+                );
+                log_discord_retry_failure(&entry, &err, &outcome);
+                if let RetryOutcome::DeadLettered(dead) = outcome {
+                    let _ = internal_tx.send(DiscordInternal::DeadLetter(dead)).await;
+                }
+            }
+        }
+    }
+}
+
+fn log_discord_retry_failure(entry: &OutboundEntry, err: &ChunkSendError, outcome: &RetryOutcome) {
+    match outcome {
+        RetryOutcome::DeadLettered(_) => warn!(
+            channel_id = %entry.target,
+            attempts = entry.attempts + 1,
+            error = %err,
+            "Discord outbound message undeliverable after retry window; moved to dead letters"
+        ),
+        _ => warn!(
+            channel_id = %entry.target,
+            attempts = entry.attempts + 1,
+            error = %err,
+            "Discord queued outbound retry failed"
+        ),
+    }
+}
+
 fn spawn_discord_sender(
     api: DiscordApi,
     data_dir: PathBuf,
@@ -3854,7 +4029,7 @@ fn spawn_discord_sender(
     internal_tx: mpsc::Sender<DiscordInternal>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut outbound_queue = OutboundQueue::open(&data_dir, "discord");
+        let mut outbound_queue = OutboundQueue::open(&data_dir, "discord", discord_chunks);
         let mut retry_ticker = tokio::time::interval(OUTBOUND_RETRY_TICK);
         retry_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -3865,35 +4040,18 @@ fn spawn_discord_sender(
                     None => break,
                 },
                 _ = retry_ticker.tick() => {
-                    let now = now_epoch_secs();
-                    for entry in outbound_queue.due_entries(now) {
-                        match api.send_message(&entry.target, &entry.text).await {
-                            Ok(()) => outbound_queue.mark_delivered(entry.id),
-                            Err(err) => {
-                                let kept = outbound_queue.mark_failed(entry.id, now_epoch_secs());
-                                warn!(
-                                    channel_id = %entry.target,
-                                    attempts = entry.attempts + 1,
-                                    kept,
-                                    error = %err,
-                                    "Discord queued outbound retry failed"
-                                );
-                            }
-                        }
-                    }
+                    retry_due_discord_entries(&api, &mut outbound_queue, &internal_tx, now_epoch_secs()).await;
                     continue;
                 }
             };
             match job {
                 DiscordOutbound::Message { channel_id, text } => {
-                    if let Err(err) = api.send_message(&channel_id, &text).await {
-                        warn!(
-                            channel_id = %channel_id,
-                            error = %err,
-                            "failed to send Discord message; enqueueing for retry"
-                        );
-                        outbound_queue.enqueue(channel_id, None, text, now_epoch_secs());
-                    }
+                    let item = OutboundItem::message(channel_id, None, text);
+                    send_or_enqueue_discord(&api, &mut outbound_queue, &internal_tx, item).await;
+                }
+                DiscordOutbound::InboxDigest { channel_id, text } => {
+                    let item = OutboundItem::inbox_digest(channel_id, None, text);
+                    send_or_enqueue_discord(&api, &mut outbound_queue, &internal_tx, item).await;
                 }
                 DiscordOutbound::PermissionPrompt {
                     channel_id,
@@ -3901,28 +4059,15 @@ fn spawn_discord_sender(
                     text,
                     components,
                 } => {
-                    match api
-                        .send_message_with_components(&channel_id, &text, &components)
-                        .await
-                    {
-                        Ok(Some(message_id)) => {
-                            let _ = internal_tx
-                                .send(DiscordInternal::PermissionMessageSent {
-                                    request_id,
-                                    channel_id,
-                                    message_id,
-                                    prompt_text: text,
-                                })
-                                .await;
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            warn!(
-                                channel_id = %channel_id,
-                                error = %err,
-                                "failed to send Discord permission prompt"
-                            );
-                        }
+                    let item = OutboundItem::permission_prompt(
+                        channel_id, None, text, request_id, components,
+                    );
+                    send_or_enqueue_discord(&api, &mut outbound_queue, &internal_tx, item).await;
+                }
+                DiscordOutbound::DropPermissionPrompt { request_id } => {
+                    let dropped = outbound_queue.drop_permission_prompt(&request_id);
+                    if dropped > 0 {
+                        debug!(%request_id, dropped, "dropped queued Discord permission prompt resolved elsewhere");
                     }
                 }
                 DiscordOutbound::ClearPermissionButtons {
@@ -4448,8 +4593,8 @@ mod tests {
         let sent = discord_out_rx
             .try_recv()
             .expect("expected Postfach digest message");
-        let DiscordOutbound::Message { channel_id, text } = sent else {
-            panic!("expected SendMessage outbound");
+        let DiscordOutbound::InboxDigest { channel_id, text } = sent else {
+            panic!("expected InboxDigest outbound");
         };
         assert_eq!(channel_id, "111111111111111111");
         assert!(text.contains("Nightly build green"));
@@ -5727,6 +5872,8 @@ mod tests {
                 approved: true,
                 channel: ChannelKind::Discord,
                 external_id: "DM_999".to_owned(),
+                persisted: true,
+                persist_error: None,
             })
             .await;
         assert!(
@@ -5783,5 +5930,115 @@ mod tests {
             }
         }
         assert_eq!(sent, crate::common::SUBAGENT_TASK_TEST_LINES);
+    }
+
+    fn perm_events(sid: Uuid) -> (SessionEvent, SessionEvent) {
+        let request: SessionEvent = serde_json::from_value(json!({
+            "seq": 6,
+            "session_id": sid,
+            "ts": "2026-12-06T00:00:02Z",
+            "payload": {
+                "kind": "permission_request",
+                "request_id": "req-5",
+                "tool_use_id": null,
+                "tool_name": "Bash",
+                "description": "run tests",
+                "input": {"command": "cargo test"}
+            }
+        }))
+        .expect("event");
+        let decision: SessionEvent = serde_json::from_value(json!({
+            "seq": 7,
+            "session_id": sid,
+            "ts": "2026-12-06T00:00:03Z",
+            "payload": {
+                "kind": "permission_decision",
+                "request_id": "req-5",
+                "behavior": {"kind": "reject", "reason": null}
+            }
+        }))
+        .expect("event");
+        (request, decision)
+    }
+
+    fn dead_letter_for(target: &str) -> Box<DeadLetter> {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut queue =
+            OutboundQueue::with_path(tmp.path().join("q.jsonl"), 1, |t| vec![t.to_owned()]);
+        let id = queue
+            .enqueue(
+                OutboundItem::message(target, None, "nightly report"),
+                0,
+                None,
+                "HTTP 502",
+            )
+            .expect("queued");
+        match queue.mark_failed(id, 10, 0, None, "HTTP 502") {
+            RetryOutcome::DeadLettered(dead) => dead,
+            other => panic!("expected dead letter, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn discord_bridge_drops_resolved_prompts_and_surfaces_dead_letters() {
+        let cfg = DiscordConfig {
+            bot_token_env: "DISCORD_TOKEN".to_owned(),
+            allowed_channel_ids: vec!["111".to_owned()],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            push_postfach: false,
+        };
+        let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
+        let (discord_out_tx, mut discord_out_rx) = mpsc::channel(16);
+        let (internal_tx, _internal_rx) = mpsc::channel(16);
+        let api = DiscordApi::new(BotToken("test-token".to_owned())).expect("api");
+        let mut state = DiscordBridgeState::new(
+            cfg,
+            PathBuf::from("/tmp/hespa-dc-test"),
+            api,
+            ws_out_tx,
+            discord_out_tx,
+            internal_tx,
+        );
+        let sid = Uuid::new_v4();
+        state.session_origin_channel.insert(sid, "111".to_owned());
+        let (request, decision) = perm_events(sid);
+
+        state
+            .handle_server_frame(ServerFrame::Event { event: request })
+            .await;
+        assert!(matches!(
+            discord_out_rx.try_recv().ok(),
+            Some(DiscordOutbound::PermissionPrompt { ref request_id, .. }) if request_id == "req-5"
+        ));
+        state
+            .handle_server_frame(ServerFrame::Event { event: decision })
+            .await;
+        assert!(matches!(
+            discord_out_rx.try_recv().ok(),
+            Some(DiscordOutbound::DropPermissionPrompt { ref request_id }) if request_id == "req-5"
+        ));
+        state
+            .handle_internal_event(DiscordInternal::PermissionMessageSent {
+                request_id: "req-5".to_owned(),
+                channel_id: "111".to_owned(),
+                message_id: "m1".to_owned(),
+                prompt_text: "Allow Bash?".to_owned(),
+            })
+            .await;
+        assert!(matches!(
+            discord_out_rx.try_recv().ok(),
+            Some(DiscordOutbound::ClearPermissionButtons { ref message_id, content: Some(ref c), .. })
+                if message_id == "m1" && c.contains("Denied")
+        ));
+
+        state
+            .handle_internal_event(DiscordInternal::DeadLetter(dead_letter_for("111")))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::ReportOutboundDeadLetter { channel: ChannelKind::Discord, ref target, ref bot, .. })
+                if target == "111" && bot.as_deref() == Some("coder")
+        ));
     }
 }

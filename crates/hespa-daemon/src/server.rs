@@ -847,6 +847,8 @@ fn spawn_broadcast_forwarder(
                     approved,
                     channel,
                     external_id,
+                    persisted,
+                    persist_error,
                 }) => {
                     if out_bcast
                         .send(ServerFrame::PairingResolved {
@@ -854,6 +856,8 @@ fn spawn_broadcast_forwarder(
                             approved,
                             channel,
                             external_id,
+                            persisted,
+                            persist_error,
                         })
                         .await
                         .is_err()
@@ -2117,6 +2121,26 @@ async fn dispatch_frame(
             .map_err(|e| e.to_string()),
         ClientFrame::RejectPairingCode { code } => manager
             .resolve_pairing_code(&code, false)
+            .map(|_| None)
+            .map_err(|e| e.to_string()),
+        ClientFrame::ReportOutboundDeadLetter {
+            channel,
+            target,
+            bot,
+            preview,
+            error,
+            attempts,
+            first_failed_at,
+        } => manager
+            .report_outbound_dead_letter(
+                channel,
+                &target,
+                bot.as_deref(),
+                &preview,
+                &error,
+                attempts,
+                first_failed_at,
+            )
             .map(|_| None)
             .map_err(|e| e.to_string()),
         ClientFrame::InstallLibrarySkill {

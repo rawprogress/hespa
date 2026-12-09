@@ -8,6 +8,7 @@
 
 pub(crate) mod common;
 pub mod discord;
+pub mod outbound;
 pub mod slack;
 pub mod telegram;
 
@@ -16,8 +17,11 @@ use std::path::PathBuf;
 use hespa_proto::{DiscordConfig, SlackConfig, TelegramConfig};
 use thiserror::Error;
 
-pub use common::{CollectDebouncer, OutboundEntry, OutboundQueue};
+pub use common::CollectDebouncer;
 pub use discord::DiscordBridge;
+pub use outbound::{
+    DeadLetter, OutboundEntry, OutboundItem, OutboundKind, OutboundQueue, RetryOutcome,
+};
 pub use slack::SlackBridge;
 pub use telegram::TelegramBridge;
 
@@ -64,6 +68,31 @@ pub enum ChannelError {
 
     #[error("WebSocket bridge error: {0}")]
     WebSocket(String),
+
+    /// HTTP 429 that persisted through the in-call retries; `retry_after_secs` is the last
+    /// server hint (unclamped) so the durable outbound queue can honor it.
+    #[error("{service} rate limit persisted: {description}")]
+    RateLimited {
+        service: &'static str,
+        description: String,
+        retry_after_secs: Option<f64>,
+    },
+}
+
+impl ChannelError {
+    /// Server-provided `retry_after` hint carried by a rate-limit error, if any.
+    #[must_use]
+    pub fn retry_after(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::RateLimited {
+                retry_after_secs: Some(secs),
+                ..
+            } if secs.is_finite() && *secs > 0.0 => {
+                Some(std::time::Duration::from_secs_f64(secs.min(86_400.0)))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Starts the Telegram long-polling bridge connected to the local Hespa daemon.
