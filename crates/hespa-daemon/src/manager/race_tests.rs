@@ -452,3 +452,108 @@ async fn forked_claude_session_resumes_its_own_transcript_after_restart() {
     );
     assert!(!resume_args.iter().any(|a| a == "--fork-session"));
 }
+
+async fn wait_for_sends(factory: &ManualFactory, count: usize) -> Vec<Sent> {
+    let f = factory.clone();
+    wait_until(&format!("{count} messages reached the engine"), || {
+        let f = f.clone();
+        async move { f.sends().await.len() >= count }
+    })
+    .await;
+    factory.sends().await
+}
+
+async fn wait_for_inbox(store: &Arc<Store>, delivery_id: Uuid, status: &str) {
+    let store = Arc::clone(store);
+    wait_until(&format!("inbox row is {status}"), || {
+        let current = store.inbox_status(delivery_id);
+        async move { current.as_deref() == Some(status) }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn steer_into_running_turn_is_delivered_once_and_finishes_with_that_turn() {
+    let h = harness().await;
+    let sid = h.session.id;
+    let first = Uuid::new_v4();
+    h.mgr
+        .send_message(sid, first, "work".to_owned(), InboxMode::Queue)
+        .await
+        .unwrap();
+
+    let steer = Uuid::new_v4();
+    h.mgr
+        .send_message(sid, steer, "also this".to_owned(), InboxMode::Steer)
+        .await
+        .unwrap();
+    // A client retry of the same delivery must not reach the engine again.
+    h.mgr
+        .send_message(sid, steer, "also this".to_owned(), InboxMode::Steer)
+        .await
+        .unwrap();
+
+    let sends = wait_for_sends(&h.factory, 2).await;
+    assert_eq!(
+        sends.iter().map(|s| s.delivery_id).collect::<Vec<_>>(),
+        [first, steer]
+    );
+    // Tracked as part of the running turn, not reported done before the turn ends.
+    assert_eq!(h.store.inbox_status(steer).as_deref(), Some("running"));
+
+    h.factory.reply(0, "both handled").await;
+    wait_for_inbox(&h.store, steer, "done").await;
+    wait_for_inbox(&h.store, first, "done").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(h.factory.sends().await.len(), 2, "no second delivery");
+}
+
+#[tokio::test]
+async fn steer_already_claimed_by_the_pump_is_not_sent_again() {
+    let h = harness().await;
+    let sid = h.session.id;
+    h.mgr
+        .send_message(sid, Uuid::new_v4(), "work".to_owned(), InboxMode::Queue)
+        .await
+        .unwrap();
+    wait_for_sends(&h.factory, 1).await;
+
+    // The pump claimed the steer row (as its own turn) before the steer path ran.
+    let steer = Uuid::new_v4();
+    let item = h
+        .store
+        .enqueue_inbox(sid, steer, "late steer", InboxMode::Steer, &[])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        h.store.claim_next_inbox(sid).unwrap().map(|i| i.id),
+        Some(item.id)
+    );
+
+    assert!(h.mgr.try_steer(sid, &item).await.unwrap());
+    assert_eq!(
+        h.factory.sends().await.len(),
+        1,
+        "steer must not deliver twice"
+    );
+    assert!(h.mgr.warm.lock().await[&sid].steered_inbox_ids.is_empty());
+}
+
+#[tokio::test]
+async fn steered_message_fails_when_the_engine_exits_before_the_turn_ends() {
+    let h = harness().await;
+    let sid = h.session.id;
+    h.mgr
+        .send_message(sid, Uuid::new_v4(), "work".to_owned(), InboxMode::Queue)
+        .await
+        .unwrap();
+    let steer = Uuid::new_v4();
+    h.mgr
+        .send_message(sid, steer, "also this".to_owned(), InboxMode::Steer)
+        .await
+        .unwrap();
+    wait_for_sends(&h.factory, 2).await;
+
+    h.factory.exit(0).await;
+    wait_for_inbox(&h.store, steer, "failed").await;
+}

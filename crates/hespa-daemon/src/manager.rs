@@ -173,6 +173,8 @@ struct WarmProcess {
     running: bool,
     background_tasks: u32,
     active_inbox_id: Option<i64>,
+    /// Inbox entries steered into the running turn; they finish with that turn.
+    steered_inbox_ids: Vec<i64>,
     /// Main-thread output (text, thinking, tools) arrived since the current turn began.
     turn_output_seen: bool,
     /// A `TaskFinished` arrived since the current turn began, before any turn output.
@@ -2496,29 +2498,55 @@ impl SessionManager {
                 .store
                 .get_bot(session.bot_id)
                 .is_ok_and(|b| b.engine == EngineKind::ClaudeCode);
-            if supports_mid_turn_steer {
-                let steer_handle = {
-                    let mut guard = self.warm.lock().await;
-                    if let Some(proc) = guard.get_mut(&session_id)
-                        && proc.running
-                    {
-                        proc.last_activity = Instant::now();
-                        Some(Arc::clone(&proc.handle))
-                    } else {
-                        None
-                    }
-                };
-                if let Some(handle) = steer_handle {
-                    handle
-                        .send_user_message_with_attachments(delivery_id, &text, &attachments)
-                        .await?;
-                    let _ = self.store.complete_inbox(item.id, true);
-                    return Ok(());
-                }
+            if supports_mid_turn_steer && self.try_steer(session_id, &item).await? {
+                return Ok(());
             }
         }
 
         self.pump_inbox(session_id).await
+    }
+
+    /// Steers `item` into the session's running turn. Returns `false` when no turn is
+    /// running (the caller queues it instead).
+    ///
+    /// The exact inbox row is claimed while the warm-process lock is held, so it is
+    /// delivered at most once: either here or by the inbox pump as its own turn, never
+    /// both. A steered row stays `running` and is finished together with the turn it
+    /// joined (or failed if the engine process exits first).
+    async fn try_steer(
+        self: &Arc<Self>,
+        session_id: Uuid,
+        item: &crate::db::InboxItem,
+    ) -> Result<bool, ManagerError> {
+        let steer_handle = {
+            let mut guard = self.warm.lock().await;
+            match guard.get_mut(&session_id) {
+                Some(proc) if proc.running => {
+                    if !self.store.claim_inbox_item(item.id)? {
+                        // Already claimed (and delivered) by the pump: nothing left to do.
+                        return Ok(true);
+                    }
+                    proc.last_activity = Instant::now();
+                    proc.steered_inbox_ids.push(item.id);
+                    Some(Arc::clone(&proc.handle))
+                }
+                _ => None,
+            }
+        };
+        let Some(handle) = steer_handle else {
+            return Ok(false);
+        };
+        if let Err(err) = handle
+            .send_user_message_with_attachments(item.delivery_id, &item.text, &item.attachments)
+            .await
+        {
+            if let Some(proc) = self.warm.lock().await.get_mut(&session_id) {
+                proc.steered_inbox_ids.retain(|id| *id != item.id);
+            }
+            let _ = self.store.complete_inbox(item.id, false);
+            return Err(ManagerError::Engine(err));
+        }
+        Ok(true)
     }
 
     /// Sends an interrupt control request to an active session, with a 3-second
@@ -2902,6 +2930,9 @@ impl SessionManager {
                 if let Some(proc) = guard.get_mut(&session_id) {
                     proc.running = false;
                     proc.active_inbox_id = None;
+                    for id in std::mem::take(&mut proc.steered_inbox_ids) {
+                        let _ = self.store.complete_inbox(id, false);
+                    }
                 }
             }
             if let Ok(session) = self.store.get_session(session_id)
@@ -3068,6 +3099,7 @@ impl SessionManager {
                     turn_output_seen: false,
                     turn_saw_task_finish: false,
                     active_inbox_id: None,
+                    steered_inbox_ids: Vec::new(),
                 },
             );
         }
@@ -3109,17 +3141,24 @@ impl SessionManager {
                 let mut guard = mgr.warm.lock().await;
                 match guard.get(&session_id) {
                     Some(p) if Arc::ptr_eq(&p.handle, &handle_for_cleanup) => {
-                        let inbox = guard.remove(&session_id).and_then(|p| p.active_inbox_id);
+                        let inbox = guard
+                            .remove(&session_id)
+                            .map(|p| {
+                                let mut ids = p.steered_inbox_ids;
+                                ids.extend(p.active_inbox_id);
+                                ids
+                            })
+                            .unwrap_or_default();
                         (false, inbox)
                     }
-                    Some(_) => (true, None),
-                    None => (false, None),
+                    Some(_) => (true, Vec::new()),
+                    None => (false, Vec::new()),
                 }
             };
             if replaced {
                 return;
             }
-            if let Some(inbox_id) = stale_inbox {
+            for inbox_id in stale_inbox {
                 let _ = mgr.store.complete_inbox(inbox_id, false);
             }
             {
@@ -3476,15 +3515,20 @@ impl SessionManager {
                     .notify(&format!("Hespa Turn Error ({bot_name})"), body);
             }
 
-            let inbox_id = {
+            let finished_inbox_ids: Vec<i64> = {
                 let mut guard = self.warm.lock().await;
-                guard.get_mut(&session_id).and_then(|proc| {
-                    proc.running = false;
-                    proc.last_activity = Instant::now();
-                    proc.active_inbox_id.take()
-                })
+                guard
+                    .get_mut(&session_id)
+                    .map(|proc| {
+                        proc.running = false;
+                        proc.last_activity = Instant::now();
+                        let mut ids = std::mem::take(&mut proc.steered_inbox_ids);
+                        ids.extend(proc.active_inbox_id.take());
+                        ids
+                    })
+                    .unwrap_or_default()
             };
-            if let Some(id) = inbox_id {
+            for id in finished_inbox_ids {
                 let _ = self.store.complete_inbox(id, !turn_failed);
             }
 
@@ -5566,6 +5610,7 @@ mod tests {
                 turn_output_seen: false,
                 turn_saw_task_finish: false,
                 active_inbox_id: None,
+                steered_inbox_ids: Vec::new(),
             },
         );
 

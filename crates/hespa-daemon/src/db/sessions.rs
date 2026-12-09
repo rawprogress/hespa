@@ -541,6 +541,32 @@ impl Store {
         }))
     }
 
+    /// Atomically claims one specific `'pending'` inbox entry (`pending -> running`).
+    /// Returns `false` if it was already claimed, e.g. by the inbox pump.
+    pub fn claim_inbox_item(&self, inbox_id: i64) -> Result<bool, DbError> {
+        let conn = self.lock_conn();
+        let affected = conn.execute(
+            "UPDATE inbox SET status = 'running', attempts = attempts + 1
+             WHERE id = ?1 AND status = 'pending'",
+            params![inbox_id],
+        )?;
+        Ok(affected == 1)
+    }
+
+    /// Status (`pending`/`running`/`done`/`failed`) of the inbox entry for `delivery_id`.
+    #[cfg(test)]
+    pub(crate) fn inbox_status(&self, delivery_id: Uuid) -> Option<String> {
+        let conn = self.lock_conn();
+        conn.query_row(
+            "SELECT status FROM inbox WHERE delivery_id = ?1",
+            params![delivery_id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
     pub fn complete_inbox(&self, inbox_id: i64, succeeded: bool) -> Result<(), DbError> {
         let status = if succeeded { "done" } else { "failed" };
         let conn = self.lock_conn();
