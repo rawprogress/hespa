@@ -50,7 +50,6 @@ pub(crate) fn is_newline_enter(key: &KeyEvent) -> bool {
 }
 
 pub fn handle_paste(text: &str, state: &mut AppState) {
-    state.last_key_at = Some(std::time::Instant::now());
     let single_line = text.replace("\r\n", " ").replace(['\n', '\r'], " ");
     match &mut state.modal {
         Modal::None => {
@@ -58,6 +57,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
                 draft.reason.push_str(&single_line);
             } else {
                 state.focus = Focus::Composer;
+                state.last_key_at = Some(std::time::Instant::now());
                 if let Some(paths) = parse_pasted_file_paths(text) {
                     let atts = paths.iter().map(|p| attachment_from_disk_path(p)).collect();
                     let msg = state.queue_attachments(atts);
@@ -1327,7 +1327,6 @@ pub async fn handle_key(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) -> bool {
-    state.last_key_at = Some(std::time::Instant::now());
     state.normalize_focus();
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
@@ -1440,6 +1439,7 @@ pub async fn handle_key(
                 return false;
             }
             KeyCode::Char('v') if state.permission_reject.is_none() => {
+                state.last_key_at = Some(std::time::Instant::now());
                 paste_from_clipboard(state);
                 return false;
             }
@@ -1950,6 +1950,9 @@ async fn handle_composer_key(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
+    // Only composer typing delays prompt auto-focus; keys that answer a focused prompt
+    // do not, so chained prompts take focus one after another.
+    state.last_key_at = Some(std::time::Instant::now());
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
             KeyCode::Char('j') => {

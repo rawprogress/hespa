@@ -325,7 +325,8 @@ pub struct AppState {
     /// Request id of the prompt that received `Focus::Prompt`: focus never carries over
     /// to a different (newly arrived) prompt.
     pub focused_prompt_id: Option<String>,
-    /// Time of the last key press or paste (auto-focus guard for new prompts).
+    /// Time of the last key or paste that went to the composer (auto-focus guard for new
+    /// prompts; keys answering a focused prompt do not count).
     pub last_key_at: Option<std::time::Instant>,
     /// Request id of the last prompt considered for auto-focus (each prompt only once).
     pub auto_focus_checked_id: Option<String>,
@@ -659,8 +660,8 @@ impl AppState {
     pub const PROMPT_AUTOFOCUS_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// Gives a newly arrived prompt keyboard focus, once per prompt, but only when it is
-    /// safe: no dialog is open, the composer (and attachment strip) is empty and no key
-    /// was pressed in the last [`Self::PROMPT_AUTOFOCUS_QUIET`]. Otherwise the bar stays
+    /// safe: no dialog is open, the composer (and attachment strip) is empty and nothing
+    /// was typed or pasted into the composer in the last [`Self::PROMPT_AUTOFOCUS_QUIET`]. Otherwise the bar stays
     /// unfocused with its "Tab to focus" hint, so text being typed ("yes, but…") can
     /// never answer it. Called by the event loop before every frame.
     pub fn auto_focus_new_prompt(&mut self, now: std::time::Instant) -> bool {

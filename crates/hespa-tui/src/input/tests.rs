@@ -5644,3 +5644,53 @@ async fn new_prompt_auto_focuses_only_when_the_user_is_not_typing() {
     assert!(state.auto_focus_new_prompt(std::time::Instant::now()));
     assert_eq!(state.focus, Focus::Prompt);
 }
+
+#[tokio::test]
+async fn chained_prompts_auto_focus_one_after_another_but_composer_typing_blocks_it() {
+    let nil = Uuid::nil();
+    let perm = |rid: &str| {
+        prompt_perm(
+            nil,
+            rid,
+            "Bash",
+            serde_json::json!({"command": "ls"}),
+            Vec::new(),
+        )
+    };
+    let (mut state, sid) = live_prompt_state(vec![perm("chain-1")]);
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    assert!(state.auto_focus_new_prompt(std::time::Instant::now()));
+
+    // Answering with `y` on the focused bar does not count as typing: the next prompt,
+    // arriving right away, takes focus too and `y` answers it.
+    press_key(&mut state, &tx, KeyCode::Char('y')).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RespondPermission { ref request_id, .. }) if request_id == "chain-1"
+    ));
+    state.pending_permissions.insert(sid, vec![perm("chain-2")]);
+    assert!(state.auto_focus_new_prompt(std::time::Instant::now()));
+    press_key(&mut state, &tx, KeyCode::Char('y')).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RespondPermission { ref request_id, .. }) if request_id == "chain-2"
+    ));
+
+    // A key typed into the composer (even if deleted again) blocks the next one.
+    state.pending_permissions.remove(&sid);
+    press_key(&mut state, &tx, KeyCode::Char('h')).await;
+    press_key(&mut state, &tx, KeyCode::Backspace).await;
+    assert!(state.composer.is_empty());
+    state.pending_permissions.insert(sid, vec![perm("chain-3")]);
+    assert!(!state.auto_focus_new_prompt(std::time::Instant::now()));
+    assert_eq!(state.effective_focus(), Focus::Composer);
+
+    // So does a paste into the composer.
+    state.composer_clear();
+    state.pending_permissions.insert(sid, vec![perm("chain-4")]);
+    state.last_key_at = None;
+    handle_paste("x", &mut state);
+    state.composer_clear();
+    assert!(!state.auto_focus_new_prompt(std::time::Instant::now()));
+    assert!(rx.try_recv().is_err());
+}
