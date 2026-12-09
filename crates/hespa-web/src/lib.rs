@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::body::Bytes;
+use axum::Extension;
 use axum::extract::{DefaultBodyLimit, RawQuery};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -58,6 +59,22 @@ where
             "/upload",
             post(upload_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
+}
+
+/// Validates a Web PWA session cookie (`hespa_session`) for a request; supplied by the
+/// daemon, which owns the session store.
+pub type SessionCheck = std::sync::Arc<dyn Fn(&HeaderMap) -> bool + Send + Sync>;
+
+#[derive(Clone)]
+struct SessionCheckLayer(SessionCheck);
+
+/// Like [`web_router`], but the upload endpoint also accepts a signed-in Web PWA device
+/// (its `hespa_session` cookie validated by `check`) in place of the daemon token.
+pub fn web_router_with_session_check<S>(check: SessionCheck) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    web_router().layer(Extension(SessionCheckLayer(check)))
 }
 
 fn compute_strong_etag(bytes: &[u8]) -> String {
@@ -283,18 +300,6 @@ fn extract_client_token(headers: &HeaderMap, raw_query: Option<&str>) -> Option<
         return Some(auth.to_owned());
     }
 
-    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        for pair in cookie_hdr.split(';') {
-            let trimmed = pair.trim();
-            if let Some(val) = trimmed.strip_prefix("hespa_session=") {
-                let tok = val.trim().trim_matches('"');
-                if !tok.is_empty() {
-                    return Some(tok.to_owned());
-                }
-            }
-        }
-    }
-
     if let Some(q) = raw_query {
         for pair in q.split('&') {
             if let Some(val) = pair.strip_prefix("token=") {
@@ -376,6 +381,7 @@ fn verify_upload_auth_with(
     raw_query: Option<&str>,
     env_token: Option<&str>,
     disk_token: Option<&str>,
+    session_check: Option<&SessionCheck>,
 ) -> Result<(), &'static str> {
     let env_tok = env_token.map(str::trim).filter(|s| !s.is_empty());
     let non_loopback = is_non_loopback_request(headers);
@@ -395,6 +401,11 @@ fn verify_upload_auth_with(
         return Ok(());
     };
 
+    // A signed-in Web PWA device presents its `hespa_session` cookie instead of the token.
+    if session_check.is_some_and(|check| check(headers)) {
+        return Ok(());
+    }
+
     let Some(supplied) = extract_client_token(headers, raw_query) else {
         return Err("Missing daemon auth token");
     };
@@ -406,7 +417,11 @@ fn verify_upload_auth_with(
     }
 }
 
-fn verify_upload_auth(headers: &HeaderMap, raw_query: Option<&str>) -> Result<(), &'static str> {
+fn verify_upload_auth(
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+    session_check: Option<&SessionCheck>,
+) -> Result<(), &'static str> {
     let env_token = std::env::var("HESPA_AUTH_TOKEN").ok();
     let disk_token = if env_token
         .as_deref()
@@ -424,6 +439,7 @@ fn verify_upload_auth(headers: &HeaderMap, raw_query: Option<&str>) -> Result<()
         raw_query,
         env_token.as_deref(),
         disk_token.as_deref(),
+        session_check,
     )
 }
 
@@ -587,6 +603,7 @@ fn is_raster_image_mime(mime: &str) -> bool {
 }
 
 async fn upload_handler(
+    session_check: Option<Extension<SessionCheckLayer>>,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
     body: Bytes,
@@ -599,7 +616,8 @@ async fn upload_handler(
         );
     }
 
-    if let Err(msg) = verify_upload_auth(&headers, query.as_deref()) {
+    let session_check = session_check.map(|Extension(SessionCheckLayer(check))| check);
+    if let Err(msg) = verify_upload_auth(&headers, query.as_deref(), session_check.as_ref()) {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::CONTENT_TYPE, "application/json")],
@@ -1262,27 +1280,49 @@ mod tests {
         // Auth verification: HESPA_AUTH_TOKEN enforces auth even on loopback.
         let mut loopback_hdrs = HeaderMap::new();
         loopback_hdrs.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7420"));
-        assert!(verify_upload_auth_with(&loopback_hdrs, None, Some("secret123"), None).is_err());
+        assert!(verify_upload_auth_with(&loopback_hdrs, None, Some("secret123"), None, None).is_err());
 
         let mut bearer_hdrs = loopback_hdrs.clone();
         bearer_hdrs.insert(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer secret123"),
         );
-        assert!(verify_upload_auth_with(&bearer_hdrs, None, Some("secret123"), None).is_ok());
+        assert!(verify_upload_auth_with(&bearer_hdrs, None, Some("secret123"), None, None).is_ok());
 
+        // The raw token in a cookie is not accepted; a session the daemon validates is.
         let mut cookie_hdrs = loopback_hdrs.clone();
         cookie_hdrs.insert(
             header::COOKIE,
             HeaderValue::from_static("foo=bar; hespa_session=secret123"),
         );
-        assert!(verify_upload_auth_with(&cookie_hdrs, None, Some("secret123"), None).is_ok());
+        assert!(
+            verify_upload_auth_with(&cookie_hdrs, None, Some("secret123"), None, None).is_err()
+        );
+        let check: SessionCheck = std::sync::Arc::new(|h: &HeaderMap| {
+            h.get(header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|c| c.contains("hespa_session=hs1.valid"))
+        });
+        let mut session_hdrs = loopback_hdrs.clone();
+        session_hdrs.insert(
+            header::COOKIE,
+            HeaderValue::from_static("hespa_session=hs1.valid"),
+        );
+        assert!(
+            verify_upload_auth_with(&session_hdrs, None, Some("secret123"), None, Some(&check))
+                .is_ok()
+        );
+        assert!(
+            verify_upload_auth_with(&cookie_hdrs, None, Some("secret123"), None, Some(&check))
+                .is_err()
+        );
 
         assert!(
             verify_upload_auth_with(
                 &loopback_hdrs,
                 Some("a=1&token=secret123"),
                 Some("secret123"),
+                None,
                 None
             )
             .is_ok()
@@ -1294,17 +1334,18 @@ mod tests {
             header::HOST,
             HeaderValue::from_static("mac-studio.ts.net:7420"),
         );
-        assert!(verify_upload_auth_with(&tailscale_hdrs, None, None, Some("disktok")).is_err());
+        assert!(verify_upload_auth_with(&tailscale_hdrs, None, None, Some("disktok"), None).is_err());
         assert!(
             verify_upload_auth_with(
                 &tailscale_hdrs,
                 Some("token=disktok"),
                 None,
-                Some("disktok")
+                Some("disktok"),
+                None
             )
             .is_ok()
         );
-        assert!(verify_upload_auth_with(&tailscale_hdrs, None, None, None).is_err());
+        assert!(verify_upload_auth_with(&tailscale_hdrs, None, None, None, None).is_err());
 
         Ok(())
     }
@@ -1445,6 +1486,7 @@ mod tests {
 
         // 5. >50 MiB guard returns 413 Payload Too Large
         let oversized = upload_handler(
+            None,
             HeaderMap::new(),
             RawQuery(None),
             Bytes::from(vec![b'a'; MAX_UPLOAD_BYTES + 1]),

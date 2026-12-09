@@ -9,6 +9,7 @@ pub mod app;
 pub mod fx;
 pub mod input;
 pub mod markdown;
+pub mod qr;
 pub mod theme;
 pub mod ui;
 pub mod ws;

@@ -15,6 +15,7 @@ mod config;
 mod daemon_ctl;
 mod ops;
 mod prompts_cli;
+mod remote_cmd;
 mod resolve;
 mod service;
 #[cfg(test)]
@@ -477,6 +478,30 @@ enum Commands {
         action: ops::PairingAction,
     },
 
+    /// Pair a phone or another browser with the Web PWA: prints a QR code with a
+    /// one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN).
+    Pair {
+        /// Code lifetime in seconds (30–900, default 300).
+        #[arg(long)]
+        ttl: Option<u64>,
+
+        /// Return right away instead of waiting for the device to sign in.
+        #[arg(long)]
+        no_wait: bool,
+    },
+
+    /// Manage signed-in Web PWA devices (list, sign out).
+    Auth {
+        #[command(subcommand)]
+        action: remote_cmd::AuthAction,
+    },
+
+    /// Notification helpers (send a test notification).
+    Notify {
+        #[command(subcommand)]
+        action: remote_cmd::NotifyAction,
+    },
+
     /// Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, `playbooks/`, and `tool-images/` to a directory or `.tar.gz`.
     ///
     /// Databases are captured with SQLite `VACUUM INTO`: by the running daemon when there
@@ -900,6 +925,15 @@ async fn main() -> Result<()> {
         }
         Some(Commands::Pairing { action }) => {
             ops::run_pairing_command(&ws_url, &config_path, action, json_output).await
+        }
+        Some(Commands::Pair { ttl, no_wait }) => {
+            remote_cmd::run_pair(&ws_url, ttl, no_wait, json_output).await
+        }
+        Some(Commands::Auth { action }) => {
+            remote_cmd::run_auth(&ws_url, action, json_output).await
+        }
+        Some(Commands::Notify { action }) => {
+            remote_cmd::run_notify(&ws_url, action, json_output).await
         }
         Some(Commands::Backup { dest }) => {
             backup::run_backup(&ws_url, &data_dir, &config_path, &dest, json_output).await

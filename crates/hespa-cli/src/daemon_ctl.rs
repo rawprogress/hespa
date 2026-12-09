@@ -341,7 +341,9 @@ pub async fn run_daemon(
     }
 
     let shutdown_mgr = Arc::clone(&manager);
-    let serve_fut = server::serve_with_web(bind, manager, hespa_web::web_router());
+    let web_router =
+        hespa_web::web_router_with_session_check(server::web_session_validator(&manager));
+    let serve_fut = server::serve_with_web(bind, manager, web_router);
 
     tokio::select! {
         res = serve_fut => {

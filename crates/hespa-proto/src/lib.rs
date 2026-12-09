@@ -15,6 +15,7 @@ pub mod hooks;
 pub mod kanban;
 pub mod playbooks;
 pub mod prompts;
+pub mod remote;
 pub mod session_ops;
 pub mod update;
 
@@ -38,6 +39,10 @@ pub use playbooks::{
     DEFAULT_PLAYBOOK_FRAME_WIDTH, DEFAULT_PLAYBOOK_MAX_FRAMES, PlaybookCapabilities,
     PlaybookConfig, PlaybookGuideSummary, PlaybookIngestProgress, PlaybookLlmConfig,
     PlaybookObservationSummary, PlaybookSearchHit, PlaybookSourceKind, PlaybookSummary,
+};
+pub use remote::{
+    NotifyKind, NotifyPriority, PairingInfo, ReachableUrlSource, RemoteConfig, RemoteNotifyStatus,
+    WebSessionInfo, WebSessionOrigin,
 };
 pub use session_ops::{
     ContextRefSuggestion, DeliverableFile, DeliverableKind, ExportFormat, HandoffTarget,
@@ -254,6 +259,43 @@ pub struct NotificationConfig {
     /// Optional env var holding a Bearer token for self-hosted ntfy.
     #[serde(default)]
     pub ntfy_token_env: Option<String>,
+    /// Add `Click` deep links and Allow/Deny `Actions` to ntfy messages (default `true`).
+    /// Action URLs carry a short-lived, single-prompt action token, never the daemon
+    /// auth token; they pass through the ntfy server.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub ntfy_actions: bool,
+    /// Send Web Push notifications to subscribed Web PWA devices (default `true`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub web_push: bool,
+    /// VAPID `sub` claim (a `mailto:` or `https:` contact for push services). Defaults to
+    /// the Hespa project URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_push_subject: Option<String>,
+    /// Quiet hours as `"HH:MM-HH:MM"` (may wrap midnight, e.g. `"22:00-07:00"`). During
+    /// quiet hours phone notifications arrive silently and desktop notifications are
+    /// skipped, except for kinds in `quiet_hours_bypass`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<String>,
+    /// IANA time zone for `quiet_hours` (e.g. `"Europe/Berlin"`); defaults to the
+    /// daemon's local time zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Notification kinds that still alert during quiet hours (default: `["permission"]`).
+    #[serde(
+        default = "remote::default_quiet_hours_bypass",
+        skip_serializing_if = "is_default_quiet_bypass"
+    )]
+    pub quiet_hours_bypass: Vec<NotifyKind>,
+    /// Per-kind priority overrides (`[notifications.priority]`, e.g. `inbox = "low"`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub priority: remote::NotifyPriorityMap,
+    /// Push "turn finished" only for turns that ran at least this many seconds
+    /// (default 120; `0` disables these notifications).
+    #[serde(
+        default = "default_long_turn_secs",
+        skip_serializing_if = "is_default_long_turn_secs"
+    )]
+    pub long_turn_secs: u64,
 }
 
 impl Default for NotificationConfig {
@@ -262,8 +304,44 @@ impl Default for NotificationConfig {
             desktop: true,
             ntfy_url: None,
             ntfy_token_env: None,
+            ntfy_actions: true,
+            web_push: true,
+            web_push_subject: None,
+            quiet_hours: None,
+            timezone: None,
+            quiet_hours_bypass: remote::default_quiet_hours_bypass(),
+            priority: remote::NotifyPriorityMap::new(),
+            long_turn_secs: remote::DEFAULT_LONG_TURN_SECS,
         }
     }
+}
+
+impl NotificationConfig {
+    /// Effective priority for `kind` (override or built-in default).
+    pub fn priority_for(&self, kind: NotifyKind) -> NotifyPriority {
+        self.priority
+            .get(&kind)
+            .copied()
+            .unwrap_or_else(|| kind.default_priority())
+    }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_default_quiet_bypass(kinds: &[NotifyKind]) -> bool {
+    kinds == remote::default_quiet_hours_bypass().as_slice()
+}
+
+const fn default_long_turn_secs() -> u64 {
+    remote::DEFAULT_LONG_TURN_SECS
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_default_long_turn_secs(secs: &u64) -> bool {
+    *secs == remote::DEFAULT_LONG_TURN_SECS
 }
 
 const fn default_true() -> bool {
@@ -360,6 +438,9 @@ pub struct HespaConfig {
     /// Engine subprocess settings (`[engine]`; `[engines]` is accepted as an alias).
     #[serde(default, alias = "engines")]
     pub engine: EngineSettings,
+    /// Remote access for phones and other browsers (`[remote]`).
+    #[serde(default, skip_serializing_if = "RemoteConfig::is_default")]
+    pub remote: RemoteConfig,
 }
 
 /// `[engine]` section of `config.toml`.
@@ -495,6 +576,7 @@ impl Default for HespaConfig {
             tui: TuiUserConfig::default(),
             update: UpdateConfig::default(),
             engine: EngineSettings::default(),
+            remote: RemoteConfig::default(),
         }
     }
 }
@@ -2758,6 +2840,23 @@ pub enum ClientFrame {
     },
     /// Dismiss the "what's new" notice (clears `just_updated`).
     AckUpdateNotes,
+    // Remote access (Web PWA devices, pairing, phone notifications)
+    /// Create a one-time pairing code for another device (replies with `pairing_created`).
+    CreatePairing {
+        /// Code lifetime in seconds (default 300, at most 900).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ttl_secs: Option<u64>,
+    },
+    /// List signed-in Web PWA devices (replies with `web_sessions`).
+    ListWebSessions,
+    /// Sign out one Web PWA device (`id` from `web_sessions`, or `"all"`); removes its
+    /// push subscriptions and replies with `web_sessions`.
+    RevokeWebSession {
+        id: String,
+    },
+    /// Send a test notification through every configured channel (replies with
+    /// `test_notification_sent`).
+    SendTestNotification,
 }
 
 const fn default_playbook_search_limit() -> u32 {
@@ -3138,6 +3237,20 @@ pub enum ServerFrame {
     /// Self-update state; sent right after `hello_ack` and broadcast on every change.
     UpdateStatus {
         status: UpdateStatus,
+    },
+    /// Reply to `create_pairing`.
+    PairingCreated {
+        pairing: PairingInfo,
+    },
+    /// Reply to `list_web_sessions` / `revoke_web_session`.
+    WebSessions {
+        sessions: Vec<WebSessionInfo>,
+        #[serde(default)]
+        notify: RemoteNotifyStatus,
+    },
+    /// Reply to `send_test_notification`: channels the test was handed to.
+    TestNotificationSent {
+        channels: Vec<String>,
     },
     Error {
         code: String,

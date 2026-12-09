@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, FromRequestParts, Path, RawQuery, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, RawQuery, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -105,12 +105,48 @@ pub fn build_router(manager: Arc<SessionManager>) -> Router {
             post(crate::openai_api::chat_completions_handler),
         )
         .route("/v1/runs", post(crate::openai_api::create_run_handler))
+        .route("/auth/status", get(crate::remote::http::auth_status_handler))
+        .route(
+            "/auth/pair",
+            post(crate::remote::http::pair_handler).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route("/auth/logout", post(crate::remote::http::logout_handler))
+        .route("/push/config", get(crate::remote::http::push_config_handler))
+        .route(
+            "/push/subscribe",
+            post(crate::remote::http::push_subscribe_handler)
+                .layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/push/unsubscribe",
+            post(crate::remote::http::push_unsubscribe_handler)
+                .layer(DefaultBodyLimit::max(8192)),
+        )
+        .route(
+            "/push/action/{token}",
+            post(crate::remote::http::push_action_handler),
+        )
         .with_state(manager)
 }
 
 /// Builds the Axum `Router` merging the daemon API with an external Web UI router.
+///
+/// The Web UI routes get the `?token=` → session-cookie exchange.
 pub fn build_router_with_web(manager: Arc<SessionManager>, web_router: Router) -> Router {
+    let web_router = web_router.layer(axum::middleware::from_fn_with_state(
+        Arc::clone(&manager),
+        crate::remote::http::token_exchange_middleware,
+    ));
     build_router(manager).merge(web_router)
+}
+
+/// Validator for Web PWA session cookies, for routers outside this crate (the PWA's
+/// upload endpoint).
+pub fn web_session_validator(
+    manager: &Arc<SessionManager>,
+) -> Arc<dyn Fn(&HeaderMap) -> bool + Send + Sync> {
+    let manager = Arc::clone(manager);
+    Arc::new(move |headers: &HeaderMap| manager.remote().session_from_headers(headers).is_some())
 }
 
 /// Normalizes unspecified wildcard bind addresses (`0.0.0.0` / `[::]`) to
@@ -131,6 +167,7 @@ pub async fn serve(addr: SocketAddr, manager: Arc<SessionManager>) -> Result<(),
     let listener = TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     manager.set_mcp_url(loopback_mcp_url(bound)).await;
+    manager.remote().set_listen_addr(bound);
     manager.complete_startup();
     info!(%bound, "hespa daemon listening");
     let app = build_router(manager);
@@ -150,6 +187,7 @@ pub async fn serve_with_web(
     let listener = TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     manager.set_mcp_url(loopback_mcp_url(bound)).await;
+    manager.remote().set_listen_addr(bound);
     manager.complete_startup();
     info!(%bound, "hespa daemon + web ui listening");
     let app = build_router_with_web(manager, web_router);
@@ -162,7 +200,7 @@ pub async fn serve_with_web(
 
 /// Extracts peer `SocketAddr` when `into_make_service_with_connect_info` is active,
 /// returning `None` cleanly in in-process `oneshot` / raw router tests.
-struct MaybePeerAddr(Option<SocketAddr>);
+pub(crate) struct MaybePeerAddr(pub(crate) Option<SocketAddr>);
 
 impl<S: Send + Sync> FromRequestParts<S> for MaybePeerAddr {
     type Rejection = std::convert::Infallible;
@@ -280,13 +318,7 @@ pub(crate) fn validate_origin_header(
 }
 
 fn extract_daemon_auth_token(headers: &HeaderMap, raw_query: Option<&str>) -> Option<String> {
-    if let Some(tok) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(tok) = bearer_token(headers) {
         return Some(tok.to_owned());
     }
 
@@ -301,28 +333,31 @@ fn extract_daemon_auth_token(headers: &HeaderMap, raw_query: Option<&str>) -> Op
         }
     }
 
-    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        for part in cookie_hdr.split(';') {
-            if let Some(val) = part.trim().strip_prefix("hespa_session=") {
-                let trimmed = val.trim().trim_matches('"');
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_owned());
-                }
-            }
-        }
-    }
-
     None
 }
 
-fn check_daemon_http_security(
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether the request carries the daemon auth token as a Bearer header.
+pub(crate) fn bearer_token_matches(manager: &SessionManager, headers: &HeaderMap) -> bool {
+    let expected = manager.auth_token();
+    bearer_token(headers).is_some_and(|tok| constant_time_eq(tok.as_bytes(), expected.as_bytes()))
+}
+
+/// Whether a request must authenticate: non-loopback peers or `Host`, proxied and
+/// cross-site requests, or a forced `HESPA_AUTH_TOKEN`.
+pub(crate) fn daemon_auth_required(
     manager: &SessionManager,
     peer: Option<SocketAddr>,
     headers: &HeaderMap,
-    raw_query: Option<&str>,
-) -> Result<(), (StatusCode, &'static str)> {
-    validate_origin_header(headers, false).map_err(|msg| (StatusCode::FORBIDDEN, msg))?;
-
+) -> bool {
     let peer_non_loopback = peer.is_some_and(|a| !a.ip().is_loopback());
     let host_non_loopback = headers
         .get(header::HOST)
@@ -336,27 +371,43 @@ fn check_daemon_http_security(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|s| s.trim().eq_ignore_ascii_case("cross-site"));
 
-    let auth_required = peer_non_loopback
+    peer_non_loopback
         || host_non_loopback
         || has_proxy_header
         || is_cross_site
-        || manager.auth_token_env_forced();
+        || manager.auth_token_env_forced()
+}
 
-    if auth_required {
-        let expected = manager.auth_token();
-        let supplied = extract_daemon_auth_token(headers, raw_query);
-        let valid = supplied
-            .as_deref()
-            .is_some_and(|tok| constant_time_eq(tok.as_bytes(), expected.as_bytes()));
-        if !valid {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                "missing or invalid daemon auth token",
-            ));
-        }
+/// Origin check plus authentication for daemon HTTP endpoints. Accepts the daemon auth
+/// token (`Authorization: Bearer` or `?token=`) or a Web PWA session cookie
+/// (`hespa_session`). Returns the public id of the Web PWA session when the request was
+/// authenticated by its cookie.
+pub(crate) fn check_daemon_http_security(
+    manager: &SessionManager,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+) -> Result<Option<String>, (StatusCode, &'static str)> {
+    validate_origin_header(headers, false).map_err(|msg| (StatusCode::FORBIDDEN, msg))?;
+
+    if !daemon_auth_required(manager, peer, headers) {
+        return Ok(None);
     }
 
-    Ok(())
+    let expected = manager.auth_token();
+    let token_ok = extract_daemon_auth_token(headers, raw_query)
+        .as_deref()
+        .is_some_and(|tok| constant_time_eq(tok.as_bytes(), expected.as_bytes()));
+    if token_ok {
+        return Ok(None);
+    }
+    if let Some(session) = manager.remote().session_from_headers(headers) {
+        return Ok(Some(session.id));
+    }
+    Err((
+        StatusCode::UNAUTHORIZED,
+        "missing or invalid daemon auth token",
+    ))
 }
 
 async fn health_handler(State(manager): State<Arc<SessionManager>>) -> impl IntoResponse {
@@ -510,18 +561,52 @@ async fn ws_handler(
     State(manager): State<Arc<SessionManager>>,
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
-    if let Err((status, msg)) =
-        check_daemon_http_security(&manager, peer, &headers, raw_query.as_deref())
-    {
-        return (status, Json(json!({ "error": msg }))).into_response();
-    }
+    let web_session =
+        match check_daemon_http_security(&manager, peer, &headers, raw_query.as_deref()) {
+            Ok(id) => id,
+            Err((status, msg)) => {
+                return (status, Json(json!({ "error": msg }))).into_response();
+            }
+        };
     match ws {
-        Ok(ws) => ws.on_upgrade(move |socket| handle_socket(socket, manager)),
+        Ok(ws) => ws.on_upgrade(move |socket| handle_socket(socket, manager, web_session)),
         Err(rej) => rej.into_response(),
     }
 }
 
-async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
+/// Resolves once the Web PWA session `id` is revoked (never for token-authenticated or
+/// loopback connections).
+async fn wait_for_revocation(
+    revocations: Option<&mut tokio::sync::broadcast::Receiver<String>>,
+    id: Option<&str>,
+) {
+    let (Some(rx), Some(id)) = (revocations, id) else {
+        return std::future::pending().await;
+    };
+    loop {
+        match rx.recv().await {
+            Ok(revoked) if revoked == id => return,
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                return std::future::pending().await;
+            }
+        }
+    }
+}
+
+async fn handle_socket(
+    socket: WebSocket,
+    manager: Arc<SessionManager>,
+    web_session: Option<String>,
+) {
+    let mut revocations = web_session
+        .as_ref()
+        .map(|_| manager.remote().subscribe_revocations());
+    if let Some(id) = web_session.as_deref()
+        && !manager.remote().session_active(id)
+    {
+        return;
+    }
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (out_tx, mut out_rx) = mpsc::channel::<ServerFrame>(CLIENT_QUEUE_CAPACITY);
     let subscriptions: Subscriptions = Arc::new(RwLock::new(HashMap::new()));
@@ -555,7 +640,17 @@ async fn handle_socket(socket: WebSocket, manager: Arc<SessionManager>) {
     let mut forwarder: Option<JoinHandle<()>> = None;
     let mut greeted = false;
 
-    while let Some(msg_res) = ws_rx.next().await {
+    loop {
+        let next = tokio::select! {
+            next = ws_rx.next() => next,
+            () = wait_for_revocation(revocations.as_mut(), web_session.as_deref()) => {
+                info!("closing WebSocket of a revoked Web PWA session");
+                break;
+            }
+        };
+        let Some(msg_res) = next else {
+            break;
+        };
         let msg = match msg_res {
             Ok(m) => m,
             Err(err) => {
@@ -2555,6 +2650,40 @@ async fn dispatch_frame(
             Ok(update_reply(manager, UpdateCommand::SetAuto(enabled)).await)
         }
         ClientFrame::AckUpdateNotes => Ok(update_reply(manager, UpdateCommand::AckNotes).await),
+        // Remote access: device pairing, signed-in Web PWA devices, test notifications.
+        ClientFrame::CreatePairing { ttl_secs } => {
+            let pairing = manager.remote().create_pairing(ttl_secs).await;
+            manager.record_audit(
+                None,
+                None,
+                "pairing_code",
+                &format!(
+                    "created a device pairing code for {} (valid until {})",
+                    pairing.base_url,
+                    pairing.expires_at.format("%H:%M:%S UTC")
+                ),
+            );
+            Ok(Some(ServerFrame::PairingCreated { pairing }))
+        }
+        ClientFrame::ListWebSessions => Ok(Some(web_sessions_frame(manager).await)),
+        ClientFrame::RevokeWebSession { id } => {
+            let removed = manager.remote().revoke(&id);
+            if removed.is_empty() {
+                Err(format!("no signed-in device `{id}`"))
+            } else {
+                manager.record_audit(
+                    None,
+                    None,
+                    "web_session_revoked",
+                    &format!("signed out Web PWA device(s): {}", removed.join(", ")),
+                );
+                Ok(Some(web_sessions_frame(manager).await))
+            }
+        }
+        ClientFrame::SendTestNotification => {
+            let channels = manager.send_test_notification().await;
+            Ok(Some(ServerFrame::TestNotificationSent { channels }))
+        }
     };
 
     match result {
@@ -2570,6 +2699,17 @@ async fn dispatch_frame(
                 })
                 .await;
         }
+    }
+}
+
+async fn web_sessions_frame(manager: &SessionManager) -> ServerFrame {
+    let cfg = manager.notification_config().await;
+    let remote = manager.remote();
+    // Warm the reachable-URL cache so notification links can use it.
+    remote.reachable(false).await;
+    ServerFrame::WebSessions {
+        sessions: remote.list_sessions(),
+        notify: remote.notify_status(&cfg, Utc::now()),
     }
 }
 
@@ -3345,7 +3485,7 @@ mod tests {
             .unwrap();
         assert_eq!(remote_deliv_unauth.status(), StatusCode::UNAUTHORIZED);
 
-        // 6. Deliverable accepts Bearer, ?token=, and Cookie: hespa_session= on non-loopback Host.
+        // 6. Deliverable accepts Bearer, ?token=, and a Web PWA session cookie on non-loopback Host.
         let bearer_ok = app
             .clone()
             .oneshot(
@@ -3375,7 +3515,8 @@ mod tests {
             .unwrap();
         assert_eq!(query_ok.status(), StatusCode::OK);
 
-        let cookie_ok = app
+        // The raw daemon token is never accepted as a cookie value.
+        let raw_token_cookie = app
             .clone()
             .oneshot(
                 Request::builder()
@@ -3383,6 +3524,24 @@ mod tests {
                     .uri(format!("/deliverables/{}", deliv.id))
                     .header("host", "studio.ts.net:7420")
                     .header("cookie", format!("foo=bar; hespa_session={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw_token_cookie.status(), StatusCode::UNAUTHORIZED);
+
+        let (session_cookie, _) = mgr
+            .remote()
+            .create_session(hespa_proto::WebSessionOrigin::Token, None);
+        let cookie_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/deliverables/{}", deliv.id))
+                    .header("host", "studio.ts.net:7420")
+                    .header("cookie", format!("foo=bar; hespa_session={session_cookie}"))
                     .body(Body::empty())
                     .unwrap(),
             )

@@ -480,3 +480,48 @@ async fn unattended_turns_auto_answer_questions_but_keep_plan_reviews_waiting() 
     wait_turn_complete(&mut ws).await;
     h.server.abort();
 }
+
+#[tokio::test]
+async fn notification_action_token_answers_the_pending_permission_once() {
+    let bash = fixture_line("ebcdaff9-90fa-45aa-8d68-9d24cc377a2f");
+    let h = harness(&[(bash, None)]).await;
+    let mut ws = subscribed_client(&h, vec![FEATURE_INTERACTIVE_PROMPTS.to_owned()]).await;
+    send_prompt(&mut ws, h.session_id, "mkdir").await;
+    let (rid, _, input) = wait_request(&mut ws).await;
+
+    let deny = h.mgr.remote().issue_action(
+        h.session_id,
+        &rid,
+        crate::remote::action::ActionDecision::Deny,
+    );
+    let allow = h.mgr.remote().issue_action(
+        h.session_id,
+        &rid,
+        crate::remote::action::ActionDecision::Allow,
+    );
+    let base = h.url.replace("ws://", "http://").replace("/ws", "");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let resp = client
+        .post(format!("{base}/push/action/{allow}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["decision"], "allow");
+    wait_turn_complete(&mut ws).await;
+    assert_eq!(
+        read_responses(&h.dir)[0]["response"]["response"],
+        json!({"behavior": "allow", "updatedInput": input})
+    );
+
+    // The other button of the same notification no longer finds a pending prompt.
+    let late = client
+        .post(format!("{base}/push/action/{deny}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late.status(), reqwest::StatusCode::NOT_FOUND);
+    assert_eq!(read_responses(&h.dir).len(), 1);
+    h.server.abort();
+}
