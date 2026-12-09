@@ -7,6 +7,7 @@ pub mod composer;
 mod demo;
 mod events;
 pub mod modals;
+pub mod tasks;
 #[cfg(test)]
 mod tests;
 pub mod v5_parsers;
@@ -62,6 +63,11 @@ pub use modals::{
     PermissionRejectDraft, PlaybookModalMode, PlaybookModalTab, RoomsModalMode, SidebarEntry,
     TopNavTab,
 };
+pub use tasks::{
+    FinishedTask, RunningTask, SessionTasks, TASK_TYPE_AGENT, TASK_TYPE_BASH, TaskOutcome,
+    TaskOverview, format_task_duration, is_agent_tool, running_indicator_text, task_outcome,
+    task_type_label,
+};
 pub use v5_parsers::{
     ParsedGoalCommand, ParsedHandoffCommand, ParsedLoopCommand, ParsedSaveCommand,
     builtin_context_refs, extract_at_ref_token, format_compact_duration, format_file_size,
@@ -84,6 +90,7 @@ pub struct ChatCacheKey {
     pub expanded_tools_len: usize,
     pub expanded_thoughts_len: usize,
     pub toggle_rev: u64,
+    pub tasks_rev: u64,
     pub is_running: bool,
     pub pending_tool_spinner: Option<usize>,
     pub assistant_name: String,
@@ -161,6 +168,10 @@ pub struct AppState {
     pub stream_buffer: HashMap<Uuid, String>,
     pub thinking_buffer: HashMap<Uuid, String>,
     pub pending_permissions: HashMap<Uuid, Vec<PendingPermission>>,
+    /// Live subagent / background task state per session (ephemeral engine snapshots + progress).
+    pub tasks_by_session: HashMap<Uuid, SessionTasks>,
+    /// Monotonic revision bumped whenever live task state changes (chat cache invalidation).
+    pub tasks_rev: u64,
     pub last_rate_limit: Option<RateLimitStatus>,
     pub active_model: Option<String>,
     pub engine_slash_commands: Vec<SlashCommandInfo>,
@@ -311,6 +322,8 @@ pub struct AppState {
     pub last_status_strip_area: Cell<Rect>,
     /// Exact `(x_start, x_end)` ranges inside `last_status_strip_area` for `[model, effort, mode, inbox_mode]`.
     pub last_status_pill_bounds: Cell<[(u16, u16); 4]>,
+    /// `(x_start, x_end)` inside `last_status_strip_area` of the live background-task pill.
+    pub last_status_tasks_bounds: Cell<(u16, u16)>,
     pub last_attachment_strip_area: Cell<Rect>,
     /// Clickable `(x_start, x_end, attachment_index)` ranges for `[×]` buttons on attachment chips.
     pub last_attachment_remove_bounds: RefCell<Vec<(u16, u16, usize)>>,
@@ -344,6 +357,8 @@ impl AppState {
             stream_buffer: HashMap::new(),
             thinking_buffer: HashMap::new(),
             pending_permissions: HashMap::new(),
+            tasks_by_session: HashMap::new(),
+            tasks_rev: 0,
             last_rate_limit: None,
             active_model: None,
             engine_slash_commands: Vec::new(),
@@ -468,6 +483,7 @@ impl AppState {
             last_knowledge_preview_area: Cell::new(Rect::default()),
             last_status_strip_area: Cell::new(Rect::default()),
             last_status_pill_bounds: Cell::new([(0, 0); 4]),
+            last_status_tasks_bounds: Cell::new((0, 0)),
             last_attachment_strip_area: Cell::new(Rect::default()),
             last_attachment_remove_bounds: RefCell::new(Vec::new()),
             last_composer_inner_width: Cell::new(80),
@@ -494,11 +510,16 @@ impl AppState {
 
     pub fn active_session(&self) -> Option<&Session> {
         let sid = self.active_session_id()?;
+        self.find_session(sid)
+    }
+
+    /// Looks up any known local or remote session by id.
+    pub fn find_session(&self, session_id: Uuid) -> Option<&Session> {
         self.sessions_by_bot
             .values()
             .flat_map(|list| list.iter())
             .chain(self.remote_sessions.values().flat_map(|list| list.iter()))
-            .find(|s| s.id == sid)
+            .find(|s| s.id == session_id)
     }
 
     pub fn active_pending_permission(&self) -> Option<&PendingPermission> {

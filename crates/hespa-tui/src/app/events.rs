@@ -1034,6 +1034,9 @@ impl AppState {
 
     fn apply_session_event(&mut self, event: SessionEvent) {
         let sid = event.session_id;
+        if self.apply_task_event(&event) {
+            return;
+        }
         match &event.payload {
             EventPayload::TextDelta { text } => {
                 self.stream_buffer.entry(sid).or_default().push_str(text);
@@ -1045,9 +1048,6 @@ impl AppState {
             }
             EventPayload::RateLimit { info } => {
                 self.last_rate_limit = Some(info.clone());
-                return;
-            }
-            EventPayload::BackgroundTasksChanged { .. } => {
                 return;
             }
             EventPayload::SessionInit {

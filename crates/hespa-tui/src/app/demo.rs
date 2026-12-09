@@ -1,6 +1,6 @@
 //! Offline demo fixture data showcasing all Hespa v0.3 TUI workflows.
 
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hespa_proto::{
     AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig, ChannelKind, ChannelPairingCode,
     Checkpoint, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind, EngineModelInfo,
@@ -12,12 +12,12 @@ use hespa_proto::{
     LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, PendingPermission,
     PermissionMode, PostfachItem, ProposalStatus, QuotaPolicy, QuotaStats, RateLimitStatus,
     ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session, SessionEvent,
-    SessionKind, SessionStatus, TurnUsage, UserCoreProposal,
+    SessionKind, SessionStatus, TaskUsage, TurnUsage, UserCoreProposal,
 };
 use serde_json::json;
 use uuid::Uuid;
 
-use super::AppState;
+use super::{AppState, RunningTask, SessionTasks};
 
 impl AppState {
     /// Populates realistic offline demo data to showcase all v0.3 TUI capabilities.
@@ -152,6 +152,7 @@ impl AppState {
 
         let main1 = Uuid::new_v4();
         let thread1 = Uuid::new_v4();
+        let tasks_thread = Uuid::new_v4();
         let main2 = Uuid::new_v4();
         let main3 = Uuid::new_v4();
 
@@ -190,8 +191,25 @@ impl AppState {
                     created_at: now,
                     updated_at: now,
                 },
+                Session {
+                    id: tasks_thread,
+                    bot_id: bot1_id,
+                    kind: SessionKind::Thread,
+                    engine_session_id: Uuid::new_v4(),
+                    title: "ws-auth-audit".to_owned(),
+                    status: SessionStatus::Idle,
+                    parent_id: Some(main1),
+                    worktree_path: None,
+                    unread_count: 0,
+                    last_seq: 27,
+                    pinned: false,
+                    archived: false,
+                    created_at: now,
+                    updated_at: now,
+                },
             ],
         );
+        self.populate_demo_subagents(tasks_thread, now);
         self.sessions_by_bot.insert(
             bot2_id,
             vec![Session {
@@ -1398,5 +1416,396 @@ impl AppState {
             },
         ];
         self.recompute_evolution_summary();
+    }
+}
+
+impl AppState {
+    /// Demo thread showcasing a foreground subagent with nested steps, a backgrounded
+    /// subagent still running after the turn ended, and background shell / Monitor tasks
+    /// (one running, one finished, one failed).
+    fn populate_demo_subagents(&mut self, sid: Uuid, now: DateTime<Utc>) {
+        let start = now - ChronoDuration::minutes(2);
+        let mut seq = 0_i64;
+        let mut events: Vec<SessionEvent> = Vec::new();
+        let mut push = |offset_s: i64, payload: EventPayload| {
+            seq += 1;
+            events.push(SessionEvent {
+                seq,
+                session_id: sid,
+                ts: start + ChronoDuration::seconds(offset_s),
+                payload,
+            });
+        };
+        let step = |parent: &str, event: EventPayload| EventPayload::SubagentActivity {
+            parent_tool_use_id: parent.to_owned(),
+            event: Box::new(event),
+        };
+        let started = |task_id: &str,
+                       tool: &str,
+                       task_type: &str,
+                       description: &str,
+                       subagent_type: Option<&str>,
+                       is_backgrounded: bool| EventPayload::TaskStarted {
+            task_id: task_id.to_owned(),
+            tool_use_id: Some(tool.to_owned()),
+            task_type: task_type.to_owned(),
+            description: description.to_owned(),
+            subagent_type: subagent_type.map(str::to_owned),
+            is_backgrounded,
+        };
+        let tool_call = |id: &str, name: &str, input: serde_json::Value| EventPayload::ToolCall {
+            tool_use_id: id.to_owned(),
+            tool_name: name.to_owned(),
+            input,
+        };
+        let tool_result = |id: &str, content: &str| EventPayload::ToolResult {
+            tool_use_id: id.to_owned(),
+            content: content.to_owned(),
+            is_error: false,
+        };
+
+        push(
+            0,
+            EventPayload::UserMessage {
+                delivery_id: Uuid::new_v4(),
+                text: "Audit the WebSocket handlers for missing auth checks and run the e2e suite in the background.".to_owned(),
+                attachments: Vec::new(),
+            },
+        );
+        // Foreground Explore subagent with nested steps.
+        push(
+            2,
+            tool_call(
+                "toolu_demo_agent_audit",
+                "Agent",
+                json!({
+                    "description": "Audit WebSocket auth checks",
+                    "subagent_type": "Explore",
+                    "prompt": "Find every WebSocket handler in crates/hespa-daemon and report which ones skip the Bearer or Origin check."
+                }),
+            ),
+        );
+        push(
+            2,
+            started(
+                "a_demo_audit",
+                "toolu_demo_agent_audit",
+                "local_agent",
+                "Audit WebSocket auth checks",
+                Some("Explore"),
+                false,
+            ),
+        );
+        push(
+            3,
+            step(
+                "toolu_demo_agent_audit",
+                EventPayload::AssistantThinking {
+                    text: "Locate the upgrade handlers first, then read the auth middleware."
+                        .to_owned(),
+                    duration_ms: Some(640),
+                },
+            ),
+        );
+        push(
+            3,
+            step(
+                "toolu_demo_agent_audit",
+                tool_call(
+                    "toolu_sub_grep",
+                    "Grep",
+                    json!({"pattern": "WebSocketUpgrade"}),
+                ),
+            ),
+        );
+        push(
+            4,
+            step(
+                "toolu_demo_agent_audit",
+                tool_result(
+                    "toolu_sub_grep",
+                    "crates/hespa-daemon/src/server.rs: 4 matches",
+                ),
+            ),
+        );
+        push(
+            4,
+            step(
+                "toolu_demo_agent_audit",
+                tool_call(
+                    "toolu_sub_read",
+                    "Read",
+                    json!({"file_path": "crates/hespa-daemon/src/server.rs"}),
+                ),
+            ),
+        );
+        push(
+            5,
+            step(
+                "toolu_demo_agent_audit",
+                tool_result("toolu_sub_read", "412 lines"),
+            ),
+        );
+        push(
+            6,
+            step(
+                "toolu_demo_agent_audit",
+                EventPayload::AssistantText {
+                    text: "All 4 handlers call `require_auth` before upgrading; `/hooks/github` verifies its HMAC separately.".to_owned(),
+                    thinking_duration_ms: None,
+                },
+            ),
+        );
+        push(
+            6,
+            EventPayload::TaskFinished {
+                task_id: "a_demo_audit".to_owned(),
+                tool_use_id: Some("toolu_demo_agent_audit".to_owned()),
+                status: "completed".to_owned(),
+                summary: "All 4 WebSocket handlers enforce Bearer + Origin checks.".to_owned(),
+                output_file: None,
+                usage: TaskUsage {
+                    total_tokens: Some(11_240),
+                    tool_uses: Some(2),
+                    duration_ms: Some(4_100),
+                },
+            },
+        );
+        push(
+            6,
+            tool_result(
+                "toolu_demo_agent_audit",
+                "All 4 WebSocket handlers enforce Bearer + Origin checks.\n- /ws: require_auth + Origin allowlist\n- /mcp: Bearer token\n- /hooks/github: HMAC signature",
+            ),
+        );
+        // Background shell commands (one completes, one fails after the turn).
+        push(
+            7,
+            tool_call(
+                "toolu_demo_bg_e2e",
+                "Bash",
+                json!({"command": "cargo test -p hespa-daemon --test e2e", "run_in_background": true}),
+            ),
+        );
+        push(
+            7,
+            started(
+                "b_demo_e2e",
+                "toolu_demo_bg_e2e",
+                "local_bash",
+                "Run daemon e2e suite",
+                None,
+                true,
+            ),
+        );
+        push(
+            7,
+            tool_result(
+                "toolu_demo_bg_e2e",
+                "Command running in background with ID: b_demo_e2e",
+            ),
+        );
+        push(
+            8,
+            tool_call(
+                "toolu_demo_bg_docs",
+                "Bash",
+                json!({"command": "pnpm lint:docs", "run_in_background": true}),
+            ),
+        );
+        push(
+            8,
+            started(
+                "b_demo_docs",
+                "toolu_demo_bg_docs",
+                "local_bash",
+                "Lint documentation",
+                None,
+                true,
+            ),
+        );
+        push(
+            8,
+            tool_result(
+                "toolu_demo_bg_docs",
+                "Command running in background with ID: b_demo_docs",
+            ),
+        );
+        // Backgrounded general-purpose subagent still running after the turn.
+        push(
+            9,
+            tool_call(
+                "toolu_demo_agent_notes",
+                "Agent",
+                json!({
+                    "description": "Draft auth hardening notes",
+                    "subagent_type": "general-purpose",
+                    "prompt": "Draft short hardening notes for the WebSocket auth layer.",
+                    "run_in_background": true
+                }),
+            ),
+        );
+        push(
+            9,
+            started(
+                "a_demo_notes",
+                "toolu_demo_agent_notes",
+                "local_agent",
+                "Draft auth hardening notes",
+                Some("general-purpose"),
+                true,
+            ),
+        );
+        push(
+            9,
+            tool_result(
+                "toolu_demo_agent_notes",
+                "Async agent launched successfully.",
+            ),
+        );
+        push(
+            10,
+            step(
+                "toolu_demo_agent_notes",
+                tool_call(
+                    "toolu_sub_notes_read",
+                    "Read",
+                    json!({"file_path": "SECURITY.md"}),
+                ),
+            ),
+        );
+        push(
+            11,
+            step(
+                "toolu_demo_agent_notes",
+                tool_result("toolu_sub_notes_read", "86 lines"),
+            ),
+        );
+        push(
+            12,
+            step(
+                "toolu_demo_agent_notes",
+                tool_call("toolu_sub_notes_grep", "Grep", json!({"pattern": "Origin"})),
+            ),
+        );
+        // Monitor watching the e2e log.
+        push(
+            12,
+            tool_call(
+                "toolu_demo_monitor",
+                "Monitor",
+                json!({"command": "tail -f target/e2e.log", "description": "Watch e2e log for failures"}),
+            ),
+        );
+        push(
+            12,
+            started(
+                "b_demo_monitor",
+                "toolu_demo_monitor",
+                "local_bash",
+                "Watch e2e log for failures",
+                None,
+                true,
+            ),
+        );
+        push(12, tool_result("toolu_demo_monitor", "Monitor started."));
+        push(
+            13,
+            EventPayload::AssistantText {
+                text: "No auth gaps: every WebSocket route is guarded. The e2e suite, a log monitor, and a notes subagent keep running in the background — `/tasks` shows their progress.".to_owned(),
+                thinking_duration_ms: Some(820),
+            },
+        );
+        push(
+            14,
+            EventPayload::TurnComplete {
+                usage: TurnUsage {
+                    input_tokens: 42,
+                    output_tokens: 318,
+                    cache_read_tokens: 31_200,
+                    cache_creation_tokens: 1_140,
+                    thinking_tokens: 96,
+                    cost_usd: 0.031,
+                    duration_ms: 14_200,
+                },
+                is_error: false,
+                result_text: None,
+            },
+        );
+        push(
+            16,
+            EventPayload::TaskFinished {
+                task_id: "b_demo_docs".to_owned(),
+                tool_use_id: Some("toolu_demo_bg_docs".to_owned()),
+                status: "failed".to_owned(),
+                summary: "Background command \"Lint documentation\" failed (exit code 1)"
+                    .to_owned(),
+                output_file: None,
+                usage: TaskUsage {
+                    total_tokens: None,
+                    tool_uses: None,
+                    duration_ms: Some(1_200),
+                },
+            },
+        );
+        push(
+            21,
+            EventPayload::TaskFinished {
+                task_id: "b_demo_e2e".to_owned(),
+                tool_use_id: Some("toolu_demo_bg_e2e".to_owned()),
+                status: "completed".to_owned(),
+                summary: "Background command \"Run daemon e2e suite\" completed (exit code 0)"
+                    .to_owned(),
+                output_file: None,
+                usage: TaskUsage {
+                    total_tokens: None,
+                    tool_uses: None,
+                    duration_ms: Some(14_000),
+                },
+            },
+        );
+        self.events_by_session.insert(sid, events);
+
+        let started_ms = |secs_ago: i64| {
+            u64::try_from((now - ChronoDuration::seconds(secs_ago)).timestamp_millis()).ok()
+        };
+        self.tasks_by_session.insert(
+            sid,
+            SessionTasks {
+                running: vec![
+                    RunningTask {
+                        task_id: "a_demo_notes".to_owned(),
+                        tool_use_id: Some("toolu_demo_agent_notes".to_owned()),
+                        task_type: "local_agent".to_owned(),
+                        description: "Draft auth hardening notes".to_owned(),
+                        subagent_type: Some("general-purpose".to_owned()),
+                        is_backgrounded: true,
+                        started_at_ms: started_ms(111),
+                        activity: Some("Searching SECURITY.md for Origin rules".to_owned()),
+                        last_tool_name: Some("Grep".to_owned()),
+                        usage: TaskUsage {
+                            total_tokens: Some(5_820),
+                            tool_uses: Some(2),
+                            duration_ms: Some(9_400),
+                        },
+                    },
+                    RunningTask {
+                        task_id: "b_demo_monitor".to_owned(),
+                        tool_use_id: Some("toolu_demo_monitor".to_owned()),
+                        task_type: "local_bash".to_owned(),
+                        description: "Watch e2e log for failures".to_owned(),
+                        subagent_type: None,
+                        is_backgrounded: true,
+                        started_at_ms: started_ms(108),
+                        activity: None,
+                        last_tool_name: None,
+                        usage: TaskUsage::default(),
+                    },
+                ],
+                progress: std::collections::HashMap::new(),
+                snapshot_seen: true,
+                unlisted_active: 0,
+            },
+        );
     }
 }

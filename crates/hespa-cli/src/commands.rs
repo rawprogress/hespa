@@ -1116,6 +1116,13 @@ pub async fn run_send(
                 EventPayload::ToolCall { tool_name, .. } => {
                     eprintln!("[tool] {tool_name}");
                 }
+                ref payload @ (EventPayload::SubagentActivity { .. }
+                | EventPayload::TaskStarted { .. }
+                | EventPayload::TaskFinished { .. }) => {
+                    if let Some(line) = task_event_line(payload) {
+                        eprintln!("{line}");
+                    }
+                }
                 EventPayload::PermissionRequest {
                     request_id,
                     tool_name,
@@ -1224,6 +1231,41 @@ pub async fn run_send(
     }
 
     Ok(())
+}
+
+/// Compact stderr line for subagent steps and engine tasks. Subagent work is indented under
+/// the `Agent` call and never printed to stdout, which carries only the main answer.
+fn task_event_line(payload: &EventPayload) -> Option<String> {
+    match payload {
+        EventPayload::SubagentActivity { event, .. } => match event.as_ref() {
+            EventPayload::ToolCall { tool_name, .. } => Some(format!("  [subagent] {tool_name}")),
+            EventPayload::ToolResult { is_error: true, .. } => {
+                Some("  [subagent] tool error".to_owned())
+            }
+            _ => None,
+        },
+        EventPayload::TaskStarted {
+            task_type,
+            description,
+            subagent_type,
+            is_backgrounded,
+            ..
+        } => {
+            let kind = match subagent_type {
+                Some(sub) => format!("subagent {sub}"),
+                None => task_type.clone(),
+            };
+            let mode = if *is_backgrounded { ", background" } else { "" };
+            Some(format!("[task] started ({kind}{mode}): {description}"))
+        }
+        EventPayload::TaskFinished {
+            status, summary, ..
+        } => {
+            let summary: String = summary.trim().chars().take(200).collect();
+            Some(format!("[task] {status}: {summary}"))
+        }
+        _ => None,
+    }
 }
 
 pub async fn run_search(url: &str, query: &str, limit: u32, json_output: bool) -> Result<()> {
@@ -2645,5 +2687,61 @@ mod tests {
         );
         assert!(parse_cli_remember_args("only".to_owned(), Some("two".to_owned()), None).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn task_event_lines_are_compact_and_skip_subagent_prose() {
+        let nested = |event: EventPayload| EventPayload::SubagentActivity {
+            parent_tool_use_id: "toolu_agent".to_owned(),
+            event: Box::new(event),
+        };
+        assert_eq!(
+            task_event_line(&nested(EventPayload::ToolCall {
+                tool_use_id: "toolu_sub".to_owned(),
+                tool_name: "Bash".to_owned(),
+                input: serde_json::json!({}),
+            }))
+            .as_deref(),
+            Some("  [subagent] Bash")
+        );
+        assert!(
+            task_event_line(&nested(EventPayload::AssistantText {
+                text: "subagent answer".to_owned(),
+                thinking_duration_ms: None,
+            }))
+            .is_none()
+        );
+        assert!(
+            task_event_line(&nested(EventPayload::ToolResult {
+                tool_use_id: "toolu_sub".to_owned(),
+                content: "ok".to_owned(),
+                is_error: false,
+            }))
+            .is_none()
+        );
+        assert_eq!(
+            task_event_line(&EventPayload::TaskStarted {
+                task_id: "a1".to_owned(),
+                tool_use_id: None,
+                task_type: "local_agent".to_owned(),
+                description: "List and read txt files".to_owned(),
+                subagent_type: Some("Explore".to_owned()),
+                is_backgrounded: true,
+            })
+            .as_deref(),
+            Some("[task] started (subagent Explore, background): List and read txt files")
+        );
+        assert_eq!(
+            task_event_line(&EventPayload::TaskFinished {
+                task_id: "b1".to_owned(),
+                tool_use_id: None,
+                status: "completed".to_owned(),
+                summary: "Background command completed (exit code 0)".to_owned(),
+                output_file: None,
+                usage: Default::default(),
+            })
+            .as_deref(),
+            Some("[task] completed: Background command completed (exit code 0)")
+        );
     }
 }

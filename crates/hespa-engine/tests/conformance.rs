@@ -1,8 +1,8 @@
 //! Hespa Engine Conformance & Prompt Surface Budget Test Suite.
 //!
 //! Verifies engine trait lifecycle invariants, untouched Claude Code CLI
-//! argument construction, parser resilience against Claude Code 2.1.336 wire
-//! frames, version-pin compatibility checks, and prompt surface budgets.
+//! argument construction, parser resilience against Claude Code 2.1.336 and
+//! 2.1.340 wire frames (subagents, background tasks, self-started turns), version-pin compatibility checks, and prompt surface budgets.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -25,8 +25,8 @@ use hespa_engine::sandbox::{
 };
 use hespa_engine::{EngineCapabilities, EngineError, EngineFactory, LaunchConfig};
 use hespa_proto::{
-    Attachment, AuthMode, EngineKind, EventPayload, PermissionBehavior, PermissionMode,
-    ReasoningEffort, SandboxMode,
+    Attachment, AuthMode, BackgroundTaskInfo, EngineKind, EventPayload, PermissionBehavior,
+    PermissionMode, ReasoningEffort, SandboxMode, TaskUsage,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -412,27 +412,46 @@ fn parser_handles_malformed_unknown_and_hardened_events_without_panicking() {
             if tool_use_id == "toolu_99" && tool_name == "Read"
     ));
 
-    // system/task_started -> clean SystemNotice
+    // system/task_started -> structured TaskStarted (no legacy SystemNotice)
     let task_started = r#"{"type":"system","subtype":"task_started","task_id":"task_7","task_type":"local_bash","description":"cargo test"}"#;
-    let ts_events = parse_stream_line(task_started).unwrap();
-    assert_eq!(ts_events.len(), 1);
-    assert!(matches!(
-        &ts_events[0],
-        EventPayload::SystemNotice { message }
-            if message.contains("local_bash") && message.contains("cargo test")
-    ));
+    assert_eq!(
+        parse_stream_line(task_started).unwrap(),
+        vec![EventPayload::TaskStarted {
+            task_id: "task_7".to_owned(),
+            tool_use_id: None,
+            task_type: "local_bash".to_owned(),
+            description: "cargo test".to_owned(),
+            subagent_type: None,
+            is_backgrounded: false,
+        }]
+    );
 
     // system/background_tasks_changed supports snake_case, camelCase, and arrays
     let bg_count = r#"{"type":"system","subtype":"background_tasks_changed","activeCount":3}"#;
     assert_eq!(
         parse_stream_line(bg_count).unwrap(),
-        vec![EventPayload::BackgroundTasksChanged { active_count: 3 }]
+        vec![EventPayload::BackgroundTasksChanged {
+            active_count: 3,
+            tasks: Vec::new()
+        }]
     );
     let bg_tasks =
         r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"id":"a"},{"id":"b"}]}"#;
     assert_eq!(
         parse_stream_line(bg_tasks).unwrap(),
-        vec![EventPayload::BackgroundTasksChanged { active_count: 2 }]
+        vec![EventPayload::BackgroundTasksChanged {
+            active_count: 2,
+            tasks: ["a", "b"]
+                .into_iter()
+                .map(|id| BackgroundTaskInfo {
+                    task_id: id.to_owned(),
+                    task_type: "unknown".to_owned(),
+                    description: String::new(),
+                    subagent_type: None,
+                    start_time_ms: None,
+                })
+                .collect()
+        }]
     );
 
     // result error subtypes preserve error text cleanly
@@ -1187,4 +1206,565 @@ fn gemini_loopback_mcp_and_claude_mcp_init_warning_conformance() {
         EventPayload::SystemNotice { message }
             if message.contains("Hespa MCP server") && message.contains("disconnected")
     )));
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code 2.1.340: subagents (`Agent` tool) and engine background tasks.
+// ---------------------------------------------------------------------------
+
+const BG_SUBAGENT_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_subagent_background.jsonl");
+const FG_SUBAGENT_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_foreground_subagent.jsonl");
+const SELF_STARTED_FIXTURE: &str = include_str!("fixtures/claude_2_1_340_self_started_turn.jsonl");
+
+fn parse_fixture(jsonl: &str) -> Vec<EventPayload> {
+    jsonl
+        .lines()
+        .flat_map(|line| match parse_stream_line(line) {
+            Ok(events) => events,
+            Err(err) => panic!("malformed fixture line ({err}): {line}"),
+        })
+        .collect()
+}
+
+/// `(parent_tool_use_id, inner event)` for every nested subagent step.
+fn subagent_steps(events: &[EventPayload]) -> Vec<(&str, &EventPayload)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::SubagentActivity {
+                parent_tool_use_id,
+                event,
+            } => Some((parent_tool_use_id.as_str(), event.as_ref())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn top_level_tool_call_ids(events: &[EventPayload]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::ToolCall { tool_use_id, .. } => Some(tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn top_level_tool_result_ids(events: &[EventPayload]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn top_level_texts(events: &[EventPayload]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::AssistantText { text, .. } | EventPayload::TextDelta { text } => {
+                Some(text.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn claude_2_1_340_background_subagent_fixture_nests_subagent_and_maps_tasks() {
+    const AGENT: &str = "toolu_01BGM5LaU96UVWUXSJbisn9e";
+    const SUB_BASH: &str = "toolu_01A4tWmJyWtLUf64wmAzR8td";
+    let events = parse_fixture(BG_SUBAGENT_FIXTURE);
+
+    // No legacy `task_started` notices and never a user message from the subagent prompt.
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        EventPayload::SystemNotice { message } if message.contains("task started")
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EventPayload::UserMessage { .. }))
+    );
+
+    // Subagent steps are nested under the Agent tool call, in stream order.
+    let steps = subagent_steps(&events);
+    assert!(steps.iter().all(|(parent, _)| *parent == AGENT));
+    let inner_kinds: Vec<&str> = steps
+        .iter()
+        .map(|(_, e)| match e {
+            EventPayload::AssistantThinking { .. } => "thinking",
+            EventPayload::AssistantText { .. } => "text",
+            EventPayload::ToolCall { .. } => "call",
+            EventPayload::ToolResult { .. } => "result",
+            other => panic!("unexpected nested event {other:?}"),
+        })
+        .filter(|k| *k != "thinking")
+        .collect();
+    assert_eq!(inner_kinds, ["call", "result", "text"]);
+    assert!(steps.iter().any(|(_, e)| matches!(
+        e,
+        EventPayload::ToolCall { tool_use_id, tool_name, .. } if tool_use_id == SUB_BASH && tool_name == "Bash"
+    )));
+    assert!(steps.iter().any(|(_, e)| matches!(
+        e,
+        EventPayload::ToolResult { tool_use_id, content, is_error: false } if tool_use_id == SUB_BASH && content.contains("alpha")
+    )));
+    assert!(steps.iter().any(|(_, e)| matches!(
+        e,
+        EventPayload::AssistantText { text, .. } if text.starts_with("`a.txt` contains \"alpha\"")
+    )));
+
+    // Subagent work never shows up top-level; main-thread calls do.
+    assert!(!top_level_tool_call_ids(&events).contains(&SUB_BASH));
+    assert!(!top_level_tool_result_ids(&events).contains(&SUB_BASH));
+    assert_eq!(
+        top_level_tool_call_ids(&events),
+        [
+            "toolu_011RRuNsec9LCQyCCmUTaVP3",
+            AGENT,
+            "toolu_01VVRMnwRMNP7D1REJawsmZi",
+            "toolu_01DRaEXCRPM6q2PmAxaK5ae7",
+            "toolu_01K65DPnyjEnsNvZEKXvbxfw",
+            "toolu_012Y756LTthdUsVHPuTqCRUN",
+        ]
+    );
+    assert!(
+        top_level_texts(&events)
+            .iter()
+            .all(|t| !t.starts_with("`a.txt` contains"))
+    );
+
+    // Task lifecycle: Agent (backgrounded Explore), background Bash, two Monitors.
+    let started: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::TaskStarted {
+                task_id,
+                tool_use_id,
+                task_type,
+                description,
+                subagent_type,
+                is_backgrounded,
+            } => Some((
+                task_id.as_str(),
+                tool_use_id.as_deref(),
+                task_type.as_str(),
+                description.as_str(),
+                subagent_type.as_deref(),
+                *is_backgrounded,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        started,
+        [
+            (
+                "a889593ff5868b19a",
+                Some(AGENT),
+                "local_agent",
+                "List and read txt files",
+                Some("Explore"),
+                true
+            ),
+            (
+                "biiwx6ofu",
+                Some("toolu_011RRuNsec9LCQyCCmUTaVP3"),
+                "local_bash",
+                "Run a 6-second sleep then echo bg-done in background",
+                None,
+                true
+            ),
+            (
+                "b1fretnzb",
+                Some("toolu_01DRaEXCRPM6q2PmAxaK5ae7"),
+                "local_bash",
+                "Wait for background bg-done output",
+                None,
+                true
+            ),
+            (
+                "bpwg39h8l",
+                Some("toolu_01K65DPnyjEnsNvZEKXvbxfw"),
+                "local_bash",
+                "Wait for background bg-done output",
+                None,
+                true
+            ),
+        ]
+    );
+
+    let progress: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, EventPayload::TaskProgress { .. }))
+        .collect();
+    assert_eq!(
+        progress,
+        [&EventPayload::TaskProgress {
+            task_id: "a889593ff5868b19a".to_owned(),
+            tool_use_id: Some(AGENT.to_owned()),
+            description: "Running List and print .txt files in the working directory".to_owned(),
+            last_tool_name: Some("Bash".to_owned()),
+            usage: TaskUsage {
+                total_tokens: Some(9432),
+                tool_uses: Some(1),
+                duration_ms: Some(1776),
+            },
+        }]
+    );
+
+    let finished: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::TaskFinished {
+                task_id,
+                tool_use_id,
+                status,
+                summary,
+                output_file,
+                usage,
+            } => Some((
+                task_id.as_str(),
+                tool_use_id.as_deref(),
+                status.as_str(),
+                summary.as_str(),
+                output_file.as_deref(),
+                usage.clone(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished.len(), 4, "exactly one TaskFinished per task");
+    let (id, tool, status, summary, output_file, usage) = &finished[0];
+    assert_eq!(*id, "a889593ff5868b19a");
+    assert_eq!(*tool, Some(AGENT));
+    assert_eq!(*status, "completed");
+    assert!(summary.starts_with("`a.txt` contains \"alpha\""));
+    assert!(output_file.is_some_and(|f| f.ends_with("a889593ff5868b19a.output")));
+    assert_eq!(
+        usage,
+        &TaskUsage {
+            total_tokens: Some(11065),
+            tool_uses: Some(1),
+            duration_ms: Some(3996),
+        }
+    );
+    // Shell / monitor notifications report `duration_ms` at the top level.
+    assert_eq!(finished[1].0, "biiwx6ofu");
+    assert_eq!(
+        finished[1].5,
+        TaskUsage {
+            total_tokens: None,
+            tool_uses: None,
+            duration_ms: Some(6017),
+        }
+    );
+    assert!(finished[1].3.contains("completed (exit code 0)"));
+    assert_eq!(
+        finished.iter().map(|f| f.0).collect::<Vec<_>>(),
+        ["a889593ff5868b19a", "biiwx6ofu", "b1fretnzb", "bpwg39h8l"]
+    );
+
+    // Background task snapshots carry the full task list.
+    let snapshots: Vec<(u32, Vec<&str>)> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::BackgroundTasksChanged {
+                active_count,
+                tasks,
+            } => {
+                assert_eq!(*active_count as usize, tasks.len());
+                Some((
+                    *active_count,
+                    tasks.iter().map(|t| t.task_id.as_str()).collect(),
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        snapshots,
+        [
+            (1, vec!["a889593ff5868b19a"]),
+            (2, vec!["a889593ff5868b19a", "biiwx6ofu"]),
+            (1, vec!["biiwx6ofu"]),
+            (2, vec!["biiwx6ofu", "b1fretnzb"]),
+            (3, vec!["biiwx6ofu", "b1fretnzb", "bpwg39h8l"]),
+            (2, vec!["b1fretnzb", "bpwg39h8l"]),
+            (1, vec!["bpwg39h8l"]),
+            (0, vec![]),
+        ]
+    );
+    let first_snapshot = events.iter().find_map(|e| match e {
+        EventPayload::BackgroundTasksChanged { tasks, .. } => tasks.first(),
+        _ => None,
+    });
+    assert_eq!(
+        first_snapshot,
+        Some(&BackgroundTaskInfo {
+            task_id: "a889593ff5868b19a".to_owned(),
+            task_type: "local_agent".to_owned(),
+            description: "List and read txt files".to_owned(),
+            subagent_type: Some("Explore".to_owned()),
+            start_time_ms: Some(1_796_816_995_090),
+        })
+    );
+
+    // Exactly one turn; its result text is the main thread's answer.
+    let completes: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::TurnComplete { result_text, .. } => Some(result_text.as_deref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completes.len(), 1);
+    assert!(completes[0].is_some_and(|t| t.starts_with("The background command printed")));
+}
+
+#[test]
+fn claude_2_1_340_foreground_subagent_fixture_nests_steps_before_agent_result() {
+    const AGENT: &str = "toolu_01NxGMSYpjcC8bcAucaiv9uB";
+    const SUB_READ: &str = "toolu_019VA6UnGpCbFW4EPNc5P7Mw";
+    let events = parse_fixture(FG_SUBAGENT_FIXTURE);
+
+    let pos = |pred: &dyn Fn(&EventPayload) -> bool| {
+        events
+            .iter()
+            .position(pred)
+            .unwrap_or_else(|| panic!("event not found in {events:?}"))
+    };
+    let agent_call = pos(
+        &|e| matches!(e, EventPayload::ToolCall { tool_use_id, tool_name, .. } if tool_use_id == AGENT && tool_name == "Agent"),
+    );
+    let task_started = pos(&|e| {
+        matches!(
+            e,
+            EventPayload::TaskStarted {
+                task_id,
+                tool_use_id: Some(tool),
+                task_type,
+                subagent_type: Some(sub),
+                is_backgrounded: false,
+                description,
+            } if task_id == "a78c048464eb46977"
+                && tool == AGENT
+                && task_type == "local_agent"
+                && sub == "general-purpose"
+                && description == "Read a.txt contents"
+        )
+    });
+    let progress = pos(&|e| {
+        matches!(
+            e,
+            EventPayload::TaskProgress { task_id, last_tool_name: Some(tool), usage, .. }
+                if task_id == "a78c048464eb46977" && tool == "Read" && usage.total_tokens == Some(13339)
+        )
+    });
+    let nested_call = pos(&|e| {
+        matches!(
+            e,
+            EventPayload::SubagentActivity { parent_tool_use_id, event }
+                if parent_tool_use_id == AGENT
+                    && matches!(event.as_ref(), EventPayload::ToolCall { tool_use_id, tool_name, .. } if tool_use_id == SUB_READ && tool_name == "Read")
+        )
+    });
+    let nested_result = pos(&|e| {
+        matches!(
+            e,
+            EventPayload::SubagentActivity { parent_tool_use_id, event }
+                if parent_tool_use_id == AGENT
+                    && matches!(event.as_ref(), EventPayload::ToolResult { tool_use_id, content, .. } if tool_use_id == SUB_READ && content.contains("alpha"))
+        )
+    });
+    let finished = pos(&|e| {
+        matches!(
+            e,
+            EventPayload::TaskFinished { task_id, status, summary, usage, .. }
+                if task_id == "a78c048464eb46977"
+                    && status == "completed"
+                    && summary == "alpha"
+                    && usage.duration_ms == Some(2767)
+        )
+    });
+    let agent_result = pos(
+        &|e| matches!(e, EventPayload::ToolResult { tool_use_id, is_error: false, .. } if tool_use_id == AGENT),
+    );
+    let turn_complete = pos(&|e| matches!(e, EventPayload::TurnComplete { .. }));
+    assert!(
+        agent_call < task_started
+            && task_started < progress
+            && progress < nested_call
+            && nested_call < nested_result
+            && nested_result < finished
+            && finished < agent_result
+            && agent_result < turn_complete,
+        "unexpected order: {events:?}"
+    );
+
+    // The subagent prompt is never a user message and nothing nested leaks top-level.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EventPayload::UserMessage { .. }))
+    );
+    assert!(!top_level_tool_call_ids(&events).contains(&SUB_READ));
+    assert!(!top_level_tool_result_ids(&events).contains(&SUB_READ));
+    assert_eq!(subagent_steps(&events).len(), 2);
+    assert!(top_level_texts(&events).contains(&"The file a.txt contains \"alpha\"."));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, EventPayload::TaskFinished { .. }))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn claude_2_1_340_self_started_turn_fixture_yields_second_turn_complete() {
+    let events = parse_fixture(SELF_STARTED_FIXTURE);
+
+    let first_complete = events
+        .iter()
+        .position(|e| matches!(e, EventPayload::TurnComplete { .. }))
+        .unwrap();
+    let rest = &events[first_complete + 1..];
+
+    // After the first turn ends, the background shell finishes...
+    let finished = rest
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EventPayload::TaskFinished { task_id, tool_use_id: Some(tool), status, usage, .. }
+                    if task_id == "b9ji6w5h2"
+                        && tool == "toolu_0154TKiMiMC7scNUMv6EUZdk"
+                        && status == "completed"
+                        && usage.duration_ms == Some(8018)
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        &rest[finished + 1],
+        EventPayload::BackgroundTasksChanged { active_count: 0, tasks } if tasks.is_empty()
+    ));
+    // ...and Claude starts a new turn on its own: init, reply, second TurnComplete.
+    let second_init = rest
+        .iter()
+        .position(|e| matches!(e, EventPayload::SessionInit { .. }))
+        .unwrap();
+    assert!(second_init > finished);
+    assert!(rest[second_init..].iter().any(|e| matches!(
+        e,
+        EventPayload::AssistantText { text, .. } if text.starts_with("The background command finished")
+    )));
+    let completes: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::TurnComplete {
+                result_text,
+                is_error,
+                ..
+            } => Some((result_text.as_deref(), *is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completes.len(), 2);
+    assert_eq!(completes[0], (Some("STARTED"), false));
+    assert!(
+        completes[1]
+            .0
+            .is_some_and(|t| t.starts_with("The background command finished"))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(EventPayload::TurnComplete { .. })
+    ));
+
+    // The only task started in the first turn is a backgrounded shell.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        EventPayload::TaskStarted { task_id, task_type, is_backgrounded: true, subagent_type: None, .. }
+            if task_id == "b9ji6w5h2" && task_type == "local_bash"
+    )));
+}
+
+#[tokio::test]
+async fn replay_engine_streams_self_started_turn_fixture_through_production_parser() {
+    let factory = ReplayEngineFactory::from_jsonl(SELF_STARTED_FIXTURE);
+    let (handle, mut rx) = factory
+        .spawn(sample_launch_config(Uuid::new_v4(), false))
+        .await
+        .unwrap();
+    handle
+        .send_user_message(Uuid::new_v4(), "start it")
+        .await
+        .unwrap();
+    let mut completes = 0;
+    let mut events = Vec::new();
+    while completes < 2 {
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if matches!(ev, EventPayload::TurnComplete { .. }) {
+            completes += 1;
+        }
+        events.push(ev);
+    }
+    assert_eq!(events, parse_fixture(SELF_STARTED_FIXTURE));
+}
+
+#[test]
+fn parser_maps_task_events_with_partial_fields_and_ignores_nested_stream_deltas() {
+    // task_updated is superseded by task_notification.
+    let updated = r#"{"type":"system","subtype":"task_updated","task_id":"t1","patch":{"status":"completed"}}"#;
+    assert!(parse_stream_line(updated).unwrap().is_empty());
+
+    // Missing task ids are dropped rather than producing anonymous tasks.
+    for line in [
+        r#"{"type":"system","subtype":"task_started","task_type":"local_bash"}"#,
+        r#"{"type":"system","subtype":"task_progress","description":"x"}"#,
+        r#"{"type":"system","subtype":"task_notification","status":"failed"}"#,
+    ] {
+        assert!(parse_stream_line(line).unwrap().is_empty(), "{line}");
+    }
+
+    let failed =
+        r#"{"type":"system","subtype":"task_notification","task_id":"t2","status":"failed"}"#;
+    assert_eq!(
+        parse_stream_line(failed).unwrap(),
+        vec![EventPayload::TaskFinished {
+            task_id: "t2".to_owned(),
+            tool_use_id: None,
+            status: "failed".to_owned(),
+            summary: String::new(),
+            output_file: None,
+            usage: TaskUsage::default(),
+        }]
+    );
+
+    // Partial deltas from a subagent never reach the main stream.
+    let nested_delta = r#"{"type":"stream_event","parent_tool_use_id":"toolu_parent","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"leak"}}}"#;
+    assert!(parse_stream_line(nested_delta).unwrap().is_empty());
+
+    // A subagent's prompt (plain text user message) yields nothing.
+    let prompt = r#"{"type":"user","parent_tool_use_id":"toolu_parent","message":{"role":"user","content":[{"type":"text","text":"Do the thing"}]}}"#;
+    assert!(parse_stream_line(prompt).unwrap().is_empty());
+
+    // Null / empty parent ids are main-thread messages.
+    let main = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"hi"}]}}"#;
+    assert!(matches!(
+        parse_stream_line(main).unwrap().as_slice(),
+        [EventPayload::AssistantText { text, .. }] if text == "hi"
+    ));
+    let empty_parent = r#"{"type":"assistant","parent_tool_use_id":"","message":{"content":[{"type":"text","text":"hi"}]}}"#;
+    assert!(matches!(
+        parse_stream_line(empty_parent).unwrap().as_slice(),
+        [EventPayload::AssistantText { .. }]
+    ));
 }

@@ -863,6 +863,7 @@ pub(super) async fn execute_command_action(
         CommandAction::PlanEpic => open_epic_planner(String::new(), state, client_tx).await,
         CommandAction::OpenHooks => open_hooks(state, client_tx).await,
         CommandAction::OpenQuota => open_quota(state, client_tx).await,
+        CommandAction::OpenTasks => state.open_tasks_modal(),
         CommandAction::OpenHosts => open_hosts(state, client_tx).await,
         CommandAction::CopyLastReply => copy_last_reply(state),
         CommandAction::ToggleTools => state.toggle_all_tools(),
@@ -1824,6 +1825,7 @@ pub(super) async fn execute_slash_command(
         SlashCommand::Knowledge(query) => open_knowledge(query, state, client_tx).await,
         SlashCommand::Hosts => open_hosts(state, client_tx).await,
         SlashCommand::Quota => open_quota(state, client_tx).await,
+        SlashCommand::Tasks => state.open_tasks_modal(),
         SlashCommand::Copy => copy_last_reply(state),
         SlashCommand::CopyCode => copy_last_code_block(state),
         SlashCommand::Theme(arg) => {

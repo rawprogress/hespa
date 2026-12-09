@@ -14,6 +14,7 @@ import {
   History,
   Inbox,
   Kanban,
+  ListChecks,
   Layers,
   Moon,
   Plus,
@@ -30,7 +31,7 @@ import {
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { formatModelOption, modelsForEngine, shortEngine } from "@/lib/format";
-import { THEME_MODES, isDarkTheme, useHespa } from "@/lib/store";
+import { THEME_MODES, isDarkTheme, useBackgroundTasks, useHespa } from "@/lib/store";
 
 export function CommandPalette() {
   const {
@@ -67,6 +68,8 @@ export function CommandPalette() {
     sendChatInput,
     updateActiveBot,
   } = useHespa();
+
+  const { setTasksDialogOpen } = useBackgroundTasks();
 
   const run = (fn: () => void) => {
     setPaletteOpen(false);
@@ -172,6 +175,14 @@ export function CommandPalette() {
               >
                 <BarChart3 className="h-4 w-4 text-muted-foreground" />
                 Quota & Spend
+              </Command.Item>
+              <Command.Item
+                keywords={["subagents", "agents", "tasks", "monitor", "shell"]}
+                onSelect={() => run(() => setTasksDialogOpen(true))}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <ListChecks className="h-4 w-4 text-muted-foreground" />
+                Background tasks
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setInboxOpen(true))}

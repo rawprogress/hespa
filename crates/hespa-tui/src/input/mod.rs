@@ -348,6 +348,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::Checkpoints { .. }
         | Modal::DiffView { .. }
         | Modal::Quota
+        | Modal::Tasks { .. }
         | Modal::Help => {}
     }
 }
@@ -581,6 +582,11 @@ pub async fn handle_mouse(
                     return;
                 } else if rel_x >= i_s && rel_x < i_e {
                     toggle_inbox_mode(state);
+                    return;
+                }
+                let (task_s, task_e) = state.last_status_tasks_bounds.get();
+                if task_e > task_s && rel_x >= task_s && rel_x < task_e {
+                    state.open_tasks_modal();
                     return;
                 }
             }
@@ -989,6 +995,18 @@ fn handle_mouse_wheel(col: u16, row: u16, scroll_up: bool, state: &mut AppState)
         Modal::BotSwitcher { query, .. } => {
             let len = state.filtered_bot_switcher_items(query).len();
             if let Modal::BotSwitcher { selected, .. } = &mut state.modal
+                && len > 0
+            {
+                *selected = if scroll_up {
+                    selected.saturating_sub(1)
+                } else {
+                    (*selected + 1).min(len - 1)
+                };
+            }
+        }
+        Modal::Tasks { .. } => {
+            let len = state.tasks_modal_row_count();
+            if let Modal::Tasks { selected } = &mut state.modal
                 && len > 0
             {
                 *selected = if scroll_up {

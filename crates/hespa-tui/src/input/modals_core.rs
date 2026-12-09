@@ -914,6 +914,7 @@ pub(super) async fn handle_modal_key(
         Modal::Evolution { .. } => {
             handle_evolution_modal_key(key, state, client_tx).await;
         }
+        Modal::Tasks { selected } => handle_tasks_modal_key(selected, key, state),
         Modal::None => {}
         other => {
             handle_v03_modal_key(other, key, state, client_tx).await;
@@ -921,4 +922,49 @@ pub(super) async fn handle_modal_key(
     }
 
     false
+}
+
+/// `/tasks` Background Tasks modal: `↑/↓` select, `Enter` expands the subagent card in chat.
+fn handle_tasks_modal_key(selected: usize, key: KeyEvent, state: &mut AppState) {
+    let len = state.tasks_modal_row_count();
+    let clamped = selected.min(len.saturating_sub(1));
+    match key.code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            state.modal = Modal::Tasks {
+                selected: clamped.saturating_sub(1),
+            };
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            state.modal = Modal::Tasks {
+                selected: (clamped + 1).min(len.saturating_sub(1)),
+            };
+        }
+        KeyCode::Enter => {
+            let target = state.active_session_id().and_then(|sid| {
+                let overview = state.task_overview(sid);
+                let running = overview
+                    .running
+                    .iter()
+                    .map(|t| (t.tool_use_id.clone(), t.description.clone()));
+                let finished = overview
+                    .finished
+                    .iter()
+                    .map(|t| (t.tool_use_id.clone(), t.description.clone()));
+                running.chain(finished).nth(clamped)
+            });
+            state.modal = Modal::None;
+            if let Some((Some(tool_use_id), description)) = target
+                && state.has_agent_tool_call(&tool_use_id)
+            {
+                if !state.is_tool_expanded(&tool_use_id) {
+                    state.toggle_tool_card(&tool_use_id);
+                }
+                state.status_banner = Some(format!("Expanded subagent · {description}"));
+            }
+        }
+        KeyCode::Char('q') => {
+            state.modal = Modal::None;
+        }
+        _ => {}
+    }
 }

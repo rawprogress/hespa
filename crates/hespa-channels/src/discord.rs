@@ -33,9 +33,9 @@ use crate::common::{
     format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
     format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
     format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
-    format_permission_prompt, format_recalled_memory, inbound_attachment_dest, now_epoch_secs,
-    parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg, parse_loop_arg,
-    parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
+    format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
+    now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
+    parse_loop_arg, parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
     resolve_daemon_auth_token, sanitize_filename,
 };
 use crate::{ChannelError, is_sender_authorized};
@@ -2243,6 +2243,14 @@ impl DiscordBridgeState {
                     format_loop_tick(tick, max_ticks, &detail, true),
                 )
                 .await;
+            }
+            // Subagent steps and live task progress are never sent to the chat.
+            EventPayload::SubagentActivity { .. } | EventPayload::TaskProgress { .. } => {}
+            ref
+            payload @ (EventPayload::TaskStarted { .. } | EventPayload::TaskFinished { .. }) => {
+                if let Some(line) = format_task_event(payload, true) {
+                    self.reply(&channel_id, line).await;
+                }
             }
             EventPayload::Deliverables { files } => {
                 self.send_deliverables(&channel_id, files).await;
@@ -5738,5 +5746,40 @@ mod tests {
             Some(ClientFrame::SendMessage { session_id, ref text, .. })
                 if session_id == sid && text == "check status"
         ));
+    }
+
+    #[tokio::test]
+    async fn discord_sends_task_lines_but_never_subagent_steps() {
+        let (ws_out_tx, _ws_out_rx) = mpsc::channel(16);
+        let (discord_out_tx, mut discord_out_rx) = mpsc::channel(16);
+        let cfg = DiscordConfig {
+            bot_token_env: "DISCORD_TOKEN".to_owned(),
+            allowed_channel_ids: vec!["111111111111111111".to_owned()],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            push_postfach: false,
+        };
+        let (mut state, _internal_rx) = test_discord_state(cfg, ws_out_tx, discord_out_tx);
+        let sid = Uuid::new_v4();
+        state
+            .session_origin_channel
+            .insert(sid, "111111111111111111".to_owned());
+
+        for event in crate::common::subagent_task_test_events(sid) {
+            state
+                .handle_server_frame(ServerFrame::Event { event })
+                .await;
+        }
+        let mut sent = Vec::new();
+        while let Ok(out) = discord_out_rx.try_recv() {
+            match out {
+                DiscordOutbound::Message { channel_id, text } => {
+                    assert_eq!(channel_id, "111111111111111111");
+                    sent.push(text);
+                }
+                other => panic!("unexpected outbound {other:?}"),
+            }
+        }
+        assert_eq!(sent, crate::common::SUBAGENT_TASK_TEST_LINES);
     }
 }

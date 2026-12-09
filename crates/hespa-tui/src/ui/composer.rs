@@ -393,6 +393,7 @@ pub(super) fn draw_composer_status_strip(frame: &mut Frame<'_>, area: Rect, stat
     let Some(bot) = state.active_bot() else {
         state.last_status_strip_area.set(Rect::default());
         state.last_status_pill_bounds.set([(0, 0); 4]);
+        state.last_status_tasks_bounds.set((0, 0));
         return;
     };
     state.last_status_strip_area.set(area);
@@ -471,7 +472,32 @@ pub(super) fn draw_composer_status_strip(frame: &mut Frame<'_>, area: Rect, stat
         Span::styled(inbox_text, inbox_style),
     ];
 
-    let remaining = area.width.saturating_sub(inbox_end);
+    // Live subagent / background task indicator (click or `/tasks` for details).
+    let mut strip_end = inbox_end;
+    let tasks_text = state
+        .active_session_id()
+        .map(|sid| state.running_task_counts(sid))
+        .and_then(|(agents, background)| crate::app::running_indicator_text(agents, background))
+        .map(|text| format!(" ⏵ {text} "));
+    let mut tasks_bounds = (0, 0);
+    if let Some(text) = tasks_text {
+        let text_w = UnicodeWidthStr::width(text.as_str()) as u16;
+        let start = inbox_end.saturating_add(3);
+        if area.width.saturating_sub(start) >= text_w {
+            spans.push(Span::styled(" · ", Style::default().fg(t.border)));
+            spans.push(Span::styled(
+                text,
+                Style::default()
+                    .fg(t.accent_secondary)
+                    .bg(t.surface_elevated),
+            ));
+            tasks_bounds = (start, start.saturating_add(text_w));
+            strip_end = tasks_bounds.1;
+        }
+    }
+    state.last_status_tasks_bounds.set(tasks_bounds);
+
+    let remaining = area.width.saturating_sub(strip_end);
     let is_running = state
         .active_session()
         .is_some_and(|s| s.status == SessionStatus::Running);

@@ -923,4 +923,72 @@ mod tests {
         assert!(sse_text.contains("chat.completion.chunk"));
         assert!(sse_text.contains("data: [DONE]"));
     }
+
+    #[tokio::test]
+    async fn chat_completion_reply_excludes_subagent_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::from_jsonl(include_str!(
+            "../../hespa-engine/tests/fixtures/claude_2_1_340_subagent_background.jsonl"
+        )));
+        let mgr = SessionManager::new(store, engine, None, "test-host".to_owned());
+        let token = mgr.auth_token().to_owned();
+        let ws = tmp.path().join("bot-api");
+        let _ = mgr
+            .create_bot(&CreateBotSpec {
+                name: "coder".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Engineer".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let app = build_router(Arc::clone(&mgr));
+
+        for stream in [false, true] {
+            let body = json!({
+                "model": "hespa/coder",
+                "messages": [{"role": "user", "content": "Run the subagent"}],
+                "stream": stream
+            })
+            .to_string();
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/chat/completions")
+                        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let raw = read_body_string(resp).await;
+            let text = if stream {
+                raw.lines()
+                    .filter_map(|l| l.strip_prefix("data: "))
+                    .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+                    .filter_map(|v| {
+                        v["choices"][0]["delta"]["content"]
+                            .as_str()
+                            .map(str::to_owned)
+                    })
+                    .collect::<String>()
+            } else {
+                serde_json::from_str::<Value>(&raw).unwrap()["choices"][0]["message"]["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            // Main-thread answer is present; the subagent's own report is not.
+            assert!(text.contains("Both results are in hand."), "{text}");
+            assert!(!text.contains("(both in /tmp/hespa-fixture/)"), "{text}");
+        }
+    }
 }
