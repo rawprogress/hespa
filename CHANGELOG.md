@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-10
+
 ### Added
 - CLI: every argument that names a session (`session fork/rename/pin/archive/delete/interrupt`, `send --session`, `answer`, `export`, `btw`, `handoff`, `goal`, `loop` and the new commands below) accepts a full UUID, a unique id prefix (hex, at least 4 characters, hyphens optional), an exact title, `bot/title`, or a bot name / bot UUID for that bot's Main session. Ambiguous references fail with a short candidate list.
 - CLI commands mirroring the TUI slash commands: `hespa diff <session> [--stat]`, `hespa merge <session> [--rebase] [--yes]`, `hespa discard <session> [--yes]` (both ask on a terminal and refuse without `--yes` otherwise), `hespa pr <session> [--title] [--body]`, `hespa rewind <session> [--to <#|id-prefix>] [--yes]` (lists checkpoints without `--to`), `hespa follow <session> [--history N]` (live tail until Ctrl+C; `--json` prints one event per line) and `hespa copy <session> [--print]` (pbcopy, wl-copy, xclip or xsel from `PATH`, printing the reply when none is found).
