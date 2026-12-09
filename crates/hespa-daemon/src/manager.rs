@@ -18,9 +18,9 @@ use hespa_proto::{
     JobDelivery, JobRun, JobRunOutcome, JobTarget, KanbanTask, KnowledgeDoc, KnowledgeHit,
     LibraryItem, LibraryItemMeta, MemoryFact, MemoryStats, NotificationConfig, PendingPermission,
     PermissionBehavior, PostfachItem, QuotaStats, RecalledFact, RememberFactSpec, RemoteHostState,
-    Room, RoomMessage, SandboxMode, SearchHit, ServerFrame, Session, SessionEvent, SessionGoal,
-    SessionKind, SessionLoop, SessionStatus, TelegramConfig, UpdateBotSpec, UpdateJobSpec,
-    UserCoreProposal, WorktreeActionKind,
+    Room, RoomMessage, SearchHit, ServerFrame, Session, SessionEvent, SessionGoal, SessionKind,
+    SessionLoop, SessionStatus, TelegramConfig, UpdateBotSpec, UpdateJobSpec, UserCoreProposal,
+    WorktreeActionKind,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -176,7 +176,6 @@ pub struct SessionManager {
     pump_state: Arc<Mutex<HashMap<Uuid, bool>>>,
     pending_perms: Arc<Mutex<HashMap<Uuid, HashMap<String, PendingPermission>>>>,
     untrusted_sessions: Arc<Mutex<HashSet<Uuid>>>,
-    untrusted_deliveries: Arc<Mutex<HashSet<Uuid>>>,
     room_deliveries: Arc<Mutex<HashMap<Uuid, RoomDispatchTarget>>>,
     active_room_turns: Arc<Mutex<HashMap<Uuid, ActiveRoomTurn>>>,
     job_run_deliveries: Arc<Mutex<HashMap<Uuid, ActiveJobRun>>>,
@@ -261,6 +260,17 @@ impl SessionManager {
 
         let (auth_token, auth_token_env_override) = load_or_generate_auth_token(store.data_dir());
 
+        // Untrusted taint is durable: reload it so a restart never "launders" a session or
+        // Kanban task that already ingested external content.
+        let initial_untrusted_sessions = store.list_untrusted_session_ids().unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "failed to load untrusted sessions; starting empty");
+            HashSet::new()
+        });
+        let initial_untrusted_tasks = store.list_untrusted_kanban_task_ids().unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "failed to load untrusted Kanban tasks; starting empty");
+            HashSet::new()
+        });
+
         let (tx, _) = broadcast::channel(1024);
         let (pump_tx, mut pump_rx) = mpsc::unbounded_channel::<Uuid>();
         let mgr = Arc::new(Self {
@@ -270,8 +280,7 @@ impl SessionManager {
             warm: Arc::new(Mutex::new(HashMap::new())),
             pump_state: Arc::new(Mutex::new(HashMap::new())),
             pending_perms: Arc::new(Mutex::new(HashMap::new())),
-            untrusted_sessions: Arc::new(Mutex::new(HashSet::new())),
-            untrusted_deliveries: Arc::new(Mutex::new(HashSet::new())),
+            untrusted_sessions: Arc::new(Mutex::new(initial_untrusted_sessions)),
             room_deliveries: Arc::new(Mutex::new(HashMap::new())),
             active_room_turns: Arc::new(Mutex::new(HashMap::new())),
             job_run_deliveries: Arc::new(Mutex::new(HashMap::new())),
@@ -284,7 +293,7 @@ impl SessionManager {
             tx,
             pump_tx,
             kanban_dispatch_lock: Arc::new(Mutex::new(())),
-            untrusted_kanban_tasks: Arc::new(Mutex::new(HashSet::new())),
+            untrusted_kanban_tasks: Arc::new(Mutex::new(initial_untrusted_tasks)),
             auth_token,
             auth_token_env_override,
             github_webhook_secret_override: Arc::new(RwLock::new(None)),
@@ -434,20 +443,16 @@ impl SessionManager {
             .filter(|s| !s.is_empty())
     }
 
+    /// Durably marks a Kanban task as originating from untrusted external input.
     pub async fn mark_kanban_task_untrusted(&self, task_id: Uuid) {
         self.untrusted_kanban_tasks.lock().await.insert(task_id);
+        if let Err(err) = self.store.set_kanban_task_untrusted(task_id, true) {
+            tracing::warn!(%task_id, error = %err, "failed to persist untrusted Kanban taint");
+        }
     }
 
     pub async fn is_kanban_task_untrusted(&self, task_id: Uuid) -> bool {
         self.untrusted_kanban_tasks.lock().await.contains(&task_id)
-    }
-
-    pub(crate) async fn mark_delivery_untrusted(&self, delivery_id: Uuid) {
-        self.untrusted_deliveries.lock().await.insert(delivery_id);
-    }
-
-    pub(crate) async fn unmark_delivery_untrusted(&self, delivery_id: Uuid) {
-        self.untrusted_deliveries.lock().await.remove(&delivery_id);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<DaemonBroadcast> {
@@ -550,12 +555,22 @@ impl SessionManager {
         self.notifier.notify(title, body);
     }
 
+    /// Durably taints a session that is about to ingest external content. The taint is
+    /// sticky: the engine keeps that content in context across turns and `--resume`, so
+    /// every later turn in the session runs with the untrusted MCP tool allowlist.
     pub async fn mark_session_untrusted(&self, session_id: Uuid) {
         self.untrusted_sessions.lock().await.insert(session_id);
+        if let Err(err) = self.store.set_session_untrusted(session_id, true) {
+            tracing::warn!(%session_id, error = %err, "failed to persist untrusted session taint");
+        }
     }
 
+    /// Explicitly lifts the untrusted taint (operator action / tests only).
     pub async fn clear_session_untrusted(&self, session_id: Uuid) {
         self.untrusted_sessions.lock().await.remove(&session_id);
+        if let Err(err) = self.store.set_session_untrusted(session_id, false) {
+            tracing::warn!(%session_id, error = %err, "failed to persist untrusted session clear");
+        }
     }
 
     pub async fn is_session_untrusted(&self, session_id: Uuid) -> bool {
@@ -1346,20 +1361,7 @@ impl SessionManager {
         prompt: String,
         untrusted: bool,
     ) -> Result<JobRun, ManagerError> {
-        let target_session_id = match job.target {
-            JobTarget::Main => {
-                let sessions = self.store.list_sessions(job.bot_id)?;
-                sessions
-                    .into_iter()
-                    .find(|s| s.kind == SessionKind::Main)
-                    .map(|s| s.id)
-                    .ok_or(ManagerError::NoMainSession(job.bot_id))?
-            }
-            JobTarget::Thread => {
-                let title = format!("job: {}", job.name);
-                self.create_thread(job.bot_id, &title)?.id
-            }
-        };
+        let target_session_id = self.resolve_job_target_session(job, untrusted)?;
 
         let run = self.start_job_run(job, trigger, Some(target_session_id))?;
         let delivery_id = Uuid::new_v4();
@@ -1379,7 +1381,7 @@ impl SessionManager {
             .insert(delivery_id, active);
 
         if untrusted {
-            self.untrusted_deliveries.lock().await.insert(delivery_id);
+            self.mark_session_untrusted(target_session_id).await;
             self.record_audit(
                 Some(job.bot_id),
                 Some(target_session_id),
@@ -1400,9 +1402,6 @@ impl SessionManager {
             .await
         {
             self.job_run_deliveries.lock().await.remove(&delivery_id);
-            if untrusted {
-                self.untrusted_deliveries.lock().await.remove(&delivery_id);
-            }
             let err_msg = err.to_string();
             let _ = self.finish_job_run(
                 run.id,
@@ -1489,24 +1488,11 @@ impl SessionManager {
         prompt: String,
         untrusted: bool,
     ) -> Result<Uuid, ManagerError> {
-        let target_session_id = match job.target {
-            JobTarget::Main => {
-                let sessions = self.store.list_sessions(job.bot_id)?;
-                sessions
-                    .into_iter()
-                    .find(|s| s.kind == SessionKind::Main)
-                    .map(|s| s.id)
-                    .ok_or(ManagerError::NoMainSession(job.bot_id))?
-            }
-            JobTarget::Thread => {
-                let title = format!("job: {}", job.name);
-                self.create_thread(job.bot_id, &title)?.id
-            }
-        };
+        let target_session_id = self.resolve_job_target_session(job, untrusted)?;
 
         let delivery_id = Uuid::new_v4();
         if untrusted {
-            self.untrusted_deliveries.lock().await.insert(delivery_id);
+            self.mark_session_untrusted(target_session_id).await;
             self.record_audit(
                 Some(job.bot_id),
                 Some(target_session_id),
@@ -1515,16 +1501,34 @@ impl SessionManager {
             );
         }
 
-        if let Err(err) = self
-            .send_message(target_session_id, delivery_id, prompt, InboxMode::Queue)
-            .await
-        {
-            if untrusted {
-                self.untrusted_deliveries.lock().await.remove(&delivery_id);
-            }
-            return Err(err);
-        }
+        self.send_message(target_session_id, delivery_id, prompt, InboxMode::Queue)
+            .await?;
         Ok(target_session_id)
+    }
+
+    /// Resolves the session a job fires into. Untrusted (webhook) payloads are never
+    /// delivered into a bot's long-lived Main session: the sticky untrusted taint would
+    /// otherwise restrict the operator's primary conversation for good, so they are
+    /// redirected into a fresh, isolated thread instead.
+    fn resolve_job_target_session(&self, job: &Job, untrusted: bool) -> Result<Uuid, ManagerError> {
+        match job.target {
+            JobTarget::Main if !untrusted => {
+                let sessions = self.store.list_sessions(job.bot_id)?;
+                sessions
+                    .into_iter()
+                    .find(|s| s.kind == SessionKind::Main)
+                    .map(|s| s.id)
+                    .ok_or(ManagerError::NoMainSession(job.bot_id))
+            }
+            JobTarget::Main => {
+                let title = format!("webhook: {}", job.name);
+                Ok(self.create_thread(job.bot_id, &title)?.id)
+            }
+            JobTarget::Thread => {
+                let title = format!("job: {}", job.name);
+                Ok(self.create_thread(job.bot_id, &title)?.id)
+            }
+        }
     }
 
     pub fn list_postfach(&self, unread_only: bool) -> Result<Vec<PostfachItem>, ManagerError> {
@@ -2435,16 +2439,6 @@ impl SessionManager {
             return Ok(());
         };
 
-        // Mark session untrusted if this inbox item originated from a webhook.
-        let is_untrusted = self
-            .untrusted_deliveries
-            .lock()
-            .await
-            .remove(&item.delivery_id);
-        if is_untrusted {
-            self.untrusted_sessions.lock().await.insert(session_id);
-        }
-
         // Bind War-Room reply capture if this inbox item originated from a War-Room.
         let is_room_turn =
             if let Some(target) = self.room_deliveries.lock().await.remove(&item.delivery_id) {
@@ -2517,9 +2511,6 @@ impl SessionManager {
         let handle = match self.ensure_warm_process(session_id).await {
             Ok(h) => h,
             Err(err) => {
-                if is_untrusted {
-                    self.untrusted_sessions.lock().await.remove(&session_id);
-                }
                 if is_room_turn {
                     self.active_room_turns.lock().await.remove(&session_id);
                 }
@@ -2596,9 +2587,6 @@ impl SessionManager {
             .send_user_message_with_attachments(item.delivery_id, &item.text, &item.attachments)
             .await
         {
-            if is_untrusted {
-                self.untrusted_sessions.lock().await.remove(&session_id);
-            }
             if is_room_turn {
                 self.active_room_turns.lock().await.remove(&session_id);
             }
@@ -2735,15 +2723,9 @@ impl SessionManager {
             self.store.fork_from_engine_session_id(session_id)?
         };
 
-        let bot_sandbox = self
-            .store
-            .get_bot_sandbox(bot.id)
-            .unwrap_or(BotSandboxConfig {
-                bot_id: bot.id,
-                mode: SandboxMode::Off,
-                image: None,
-                network_none: false,
-            });
+        // Fail closed: if the sandbox configuration cannot be read, refuse to spawn
+        // rather than silently falling back to unsandboxed host execution.
+        let bot_sandbox = self.store.get_bot_sandbox(bot.id)?;
         let default_image = self.default_sandbox_image().await;
         let sandbox_image = bot_sandbox.image.or(default_image);
 
@@ -2829,7 +2811,6 @@ impl SessionManager {
                 let mut pguard = mgr.pending_perms.lock().await;
                 pguard.remove(&session_id);
             }
-            mgr.untrusted_sessions.lock().await.remove(&session_id);
             mgr.active_room_turns.lock().await.remove(&session_id);
             if let Some(active_run) = mgr.active_job_runs.lock().await.remove(&session_id) {
                 let duration_ms =
@@ -3063,9 +3044,6 @@ impl SessionManager {
         let _ = self.tx.send(DaemonBroadcast::Event(event));
 
         if is_turn_complete {
-            // Clear untrusted webhook marker now that the turn has completed.
-            self.untrusted_sessions.lock().await.remove(&session_id);
-
             let collected_turn_text = self
                 .active_turn_text
                 .lock()
@@ -3594,7 +3572,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use hespa_engine::{EngineCapabilities, EngineHealth};
-    use hespa_proto::{AuthMode, PermissionMode, ReasoningEffort, TurnUsage};
+    use hespa_proto::{AuthMode, PermissionMode, ReasoningEffort, SandboxMode, TurnUsage};
 
     use super::*;
 

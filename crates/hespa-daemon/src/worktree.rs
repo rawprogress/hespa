@@ -876,8 +876,8 @@ pub fn slugify_title(title: &str) -> String {
 }
 
 async fn run_git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir).args(args).kill_on_drop(true);
+    let mut cmd = crate::git_cmd::hardened_git(dir);
+    cmd.args(crate::git_cmd::harden_diff_args(args));
     timeout(GIT_TIMEOUT, cmd.output())
         .await
         .map_err(|_| format!("git {:?} timed out after {}s", args, GIT_TIMEOUT.as_secs()))?

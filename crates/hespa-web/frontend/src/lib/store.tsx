@@ -123,6 +123,16 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/effort", hint: "[default | low | medium | high | xhigh | max]", desc: "Switch reasoning effort" },
   { name: "/mode", hint: "[bypass | acceptEdits | plan | manual]", desc: "Switch permission mode" },
   {
+    name: "/steer",
+    hint: "[message]",
+    desc: "Switch to steer mode, or steer active turn with a message",
+  },
+  {
+    name: "/queue",
+    hint: "[message]",
+    desc: "Switch to queue mode, or queue a message for next turn",
+  },
+  {
     name: "/theme",
     hint: "[dark | obsidian | slate | forest | light | sand]",
     desc: "Switch neutral architectural appearance theme",
@@ -1880,6 +1890,48 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             return;
           }
         }
+        if (cmd === "/steer" || cmd === "/queue") {
+          const targetMode: InboxMode = cmd === "/steer" ? "steer" : "queue";
+          if (!arg) {
+            setInboxMode(targetMode);
+            showToast(
+              targetMode === "steer"
+                ? "Send mode → steer (mid-turn on Claude)"
+                : "Send mode → queue",
+              true
+            );
+            return;
+          }
+          if (!sid) {
+            showToast("Select a bot thread first", false);
+            return;
+          }
+          const sent = sendFrame({
+            type: "send_message",
+            session_id: sid,
+            delivery_id: uuidv4(),
+            text: arg,
+            mode: targetMode,
+            attachments: [],
+          });
+          if (sent) {
+            const activeSess = bid
+              ? (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid)
+              : undefined;
+            if (activeSess?.status === "running") {
+              const activeBot = botsRef.current.find((b) => b.id === bid);
+              showToast(
+                targetMode === "queue"
+                  ? "Queued for next turn"
+                  : activeBot?.engine === "claude_code"
+                    ? "Steered active turn"
+                    : "Queued (engine runs per turn)",
+                true
+              );
+            }
+          }
+          return;
+        }
         if (cmd === "/goal" && sid) {
           if (!arg) {
             setGoalModalOpen(true);
@@ -1959,7 +2011,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      sendFrame({
+      const sent = sendFrame({
         type: "send_message",
         session_id: sid,
         delivery_id: uuidv4(),
@@ -1977,6 +2029,22 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               }
         ),
       });
+      if (sent) {
+        const activeSess = bid
+          ? (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid)
+          : undefined;
+        if (activeSess?.status === "running") {
+          const activeBot = botsRef.current.find((b) => b.id === bid);
+          showToast(
+            inboxMode === "queue"
+              ? "Queued for next turn"
+              : activeBot?.engine === "claude_code"
+                ? "Steered active turn"
+                : "Queued (engine runs per turn)",
+            true
+          );
+        }
+      }
     },
     [
       archiveSession,

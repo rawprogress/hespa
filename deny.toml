@@ -1,0 +1,42 @@
+# cargo-deny configuration: supply-chain gate for advisories, licenses, bans and sources.
+# Run locally with `cargo deny check` (https://github.com/EmbarkStudios/cargo-deny).
+
+[graph]
+all-features = true
+
+[advisories]
+# Fail on every vulnerability and unsound advisory; unmaintained crates only fail when
+# they are direct workspace dependencies.
+unmaintained = "workspace"
+yanked = "deny"
+ignore = [
+    # chrono is flagged unmaintained but has no maintained drop-in replacement yet and is
+    # also required transitively by `croner`. Revisit when a successor stabilizes.
+    { id = "RUSTSEC-2026-0543", reason = "no maintained drop-in replacement for chrono yet" },
+]
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "Unicode-3.0",
+    # File-level copyleft; pulled in unmodified via `directories` -> `option-ext`.
+    "MPL-2.0",
+]
+
+[bans]
+multiple-versions = "warn"
+# Internal workspace crates reference each other by path without a version; every
+# registry dependency is pinned in the root `[workspace.dependencies]` table.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
