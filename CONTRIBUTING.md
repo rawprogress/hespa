@@ -74,6 +74,7 @@ Because Hespa relies on Claude Code's `stream-json` wire format and interactive 
    (See `crates/hespa-engine/tests/fixtures/claude_2_1_336_turn.jsonl` for an example.)
 2. **Sanitize the fixture before committing:** Strip all personal paths, usernames, emails, organization IDs, API keys, Bearer tokens, and private repository contents.
 3. **Verify full parser & replay coverage:** Ensure `hespa-engine` tests exercise `system/init` (model, version, permission mode, auth source, MCP server status, slash commands), partial text/thinking deltas, native tool calls and results, interactive permission prompts (`can_use_tool`), `rate_limit_event`, `background_tasks_changed`, and `TurnComplete` usage metrics against the new fixture.
+   `every_claude_parser_event_kind_is_covered_by_a_recorded_fixture` (in `crates/hespa-engine/tests/conformance.rs`) fails when the Claude stream parser can emit an event kind that no fixture in `ALL_CLAUDE_FIXTURES` produces. When you add a parser mapping, record a small fixture for it (e.g. with `--model haiku` in a scratch workspace) or, if the frame cannot be recorded cheaply, add the kind with a reason to `UNCOVERED_KIND_ALLOWLIST`.
 4. **Keep context budgets bounded:** Verify that generated `CLAUDE.md` boilerplate and Harness-MCP tool schemas stay concise and pass existing budget assertions.
 5. **Gate version bumps on green CI:** Never update a recommended or pinned Claude Code version until all replay and workspace tests pass on both Linux and macOS.
 
