@@ -668,7 +668,7 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                         ]),
                         Line::from(""),
                         Line::from(Span::styled(
-                            " ▎ Private per-job state persisted across runs (Ctrl+J / Shift+Enter newline):",
+                            " ▎ Private per-job state persisted across runs (Shift/Opt+Enter or Ctrl+J newline):",
                             Style::default().fg(t.text_muted),
                         )),
                         Line::from(""),
@@ -2487,7 +2487,7 @@ fn draw_knowledge_modal(
             Line::from(""),
             Line::from(Span::styled(
                 if *field == 1 {
-                    " ▎ Content (Markdown · Shift+Enter / Ctrl+J newline):"
+                    " ▎ Content (Markdown · Shift/Opt+Enter or Ctrl+J newline):"
                 } else {
                     "   Content (Markdown):"
                 },

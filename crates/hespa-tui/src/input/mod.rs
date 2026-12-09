@@ -37,6 +37,17 @@ use crate::app::{
 };
 
 /// Inserts bracketed-paste text cleanly without triggering send.
+/// True for the key chords that insert a newline instead of submitting: Shift+Enter and
+/// Alt/Option+Enter. Shift+Enter only reaches us on terminals that report modifiers on Enter
+/// (keyboard enhancement, see `lib.rs`); Alt+Enter works on nearly every terminal. Ctrl+J is
+/// handled separately because it arrives as `Char('j')` in raw mode.
+pub(crate) fn is_newline_enter(key: &KeyEvent) -> bool {
+    key.code == KeyCode::Enter
+        && key
+            .modifiers
+            .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+}
+
 pub fn handle_paste(text: &str, state: &mut AppState) {
     let single_line = text.replace("\r\n", " ").replace(['\n', '\r'], " ");
     match &mut state.modal {
@@ -1590,7 +1601,7 @@ async fn handle_slash_popup_key(
             }
             true
         }
-        KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+        KeyCode::Enter if !is_newline_enter(&key) => {
             if selected.takes_arg {
                 state.composer_set(&format!("{} ", selected.name));
             } else {
@@ -1636,7 +1647,7 @@ async fn handle_context_ref_popup_key(
             state.context_ref_dismissed = true;
             true
         }
-        KeyCode::Tab | KeyCode::Enter if !key.modifiers.contains(KeyModifiers::SHIFT) => {
+        KeyCode::Tab | KeyCode::Enter if !is_newline_enter(&key) => {
             if let Some((start, end, _)) =
                 extract_at_ref_token(&state.composer, state.composer_cursor)
             {
@@ -1849,7 +1860,12 @@ async fn handle_composer_key(
     }
 
     match key.code {
-        KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+        KeyCode::Enter if is_newline_enter(&key) => {
+            state.composer_insert_char('\n');
+        }
+        // Universal fallback for terminals that send a bare Enter for Shift+Enter: a trailing
+        // backslash right before the cursor turns Enter into a newline.
+        KeyCode::Enter if state.composer_take_backslash_before_cursor() => {
             state.composer_insert_char('\n');
         }
         KeyCode::Enter => {

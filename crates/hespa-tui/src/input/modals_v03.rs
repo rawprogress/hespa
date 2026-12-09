@@ -359,7 +359,7 @@ pub(super) async fn handle_v03_modal_key(
                     KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         content.push('\n');
                     }
-                    KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    KeyCode::Enter if super::is_newline_enter(&key) => {
                         content.push('\n');
                     }
                     KeyCode::Enter => {
@@ -2631,7 +2631,7 @@ async fn handle_knowledge_modal_key(
                 {
                     content.push('\n');
                 }
-                KeyCode::Enter if field == 1 && key.modifiers.contains(KeyModifiers::SHIFT) => {
+                KeyCode::Enter if field == 1 && super::is_newline_enter(&key) => {
                     content.push('\n');
                 }
                 KeyCode::Enter => {

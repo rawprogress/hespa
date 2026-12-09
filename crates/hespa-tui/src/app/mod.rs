@@ -2201,6 +2201,22 @@ impl AppState {
         self.sync_composer_scroll();
     }
 
+    /// Removes a `\` directly before the cursor and returns true, so Enter can insert a newline
+    /// instead of submitting (works on terminals that cannot distinguish Shift+Enter).
+    pub fn composer_take_backslash_before_cursor(&mut self) -> bool {
+        if self.composer_cursor == 0 {
+            return false;
+        }
+        let start = char_to_byte_idx(&self.composer, self.composer_cursor - 1);
+        let end = char_to_byte_idx(&self.composer, self.composer_cursor);
+        if &self.composer[start..end] != "\\" {
+            return false;
+        }
+        self.composer.replace_range(start..end, "");
+        self.composer_cursor -= 1;
+        true
+    }
+
     pub fn composer_backspace(&mut self) {
         if self.composer_cursor == 0 {
             return;

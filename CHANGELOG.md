@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Fixed
+- TUI: `Shift+Enter` inserts a newline instead of sending on terminals that support the kitty keyboard protocol (Ghostty, kitty, WezTerm, iTerm2, Alacritty, foot): the TUI now enables modifier reporting for Enter. `Option/Alt+Enter` and a trailing `\` before `Enter` also insert a newline, alongside `Ctrl+J`, so every terminal has a working chord.
+
 ## [0.4.2] - 2026-12-09
 
 ### Added

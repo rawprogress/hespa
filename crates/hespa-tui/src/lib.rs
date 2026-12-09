@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    EventStream,
+    EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
     BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
@@ -105,6 +106,17 @@ pub async fn run_tui(config: TuiConfig) -> Result<(), TuiError> {
         EnableMouseCapture,
         EnableBracketedPaste
     )?;
+    // Ask terminals that support it (kitty keyboard protocol: kitty, Ghostty, WezTerm, iTerm2,
+    // Alacritty, foot, recent VS Code) to report modifiers on Enter, so Shift+Enter can insert
+    // a newline. Other terminals keep working; Alt+Enter, Ctrl+J and `\`+Enter cover them.
+    let keyboard_enhanced = matches!(
+        crossterm::terminal::supports_keyboard_enhancement(),
+        Ok(true)
+    ) && execute!(
+        stdout,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    )
+    .is_ok();
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -118,6 +130,9 @@ pub async fn run_tui(config: TuiConfig) -> Result<(), TuiError> {
     .await;
 
     let _ = shutdown_tx.send(true);
+    if keyboard_enhanced {
+        let _ = execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags);
+    }
     let _ = disable_raw_mode();
     let _ = execute!(
         terminal.backend_mut(),

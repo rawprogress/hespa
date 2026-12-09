@@ -5064,3 +5064,59 @@ async fn demo_prompts_answer_locally_without_a_daemon() {
     assert!(state.active_pending_permission().is_none());
     assert!(rx.try_recv().is_err(), "demo mode never talks to a daemon");
 }
+
+#[tokio::test]
+async fn composer_newline_chords_do_not_submit_and_backslash_enter_inserts_newline() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    let key = |code, mods| KeyEvent::new(code, mods);
+
+    handle_paste("one", &mut state);
+    // Shift+Enter (keyboard-enhanced terminals) and Alt/Option+Enter (everywhere) insert newlines.
+    handle_key(
+        key(KeyCode::Enter, KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("two", &mut state);
+    handle_key(
+        key(KeyCode::Enter, KeyModifiers::ALT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("three", &mut state);
+    handle_key(
+        key(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    // A trailing backslash turns a bare Enter into a newline (terminals without modifier reporting).
+    handle_paste("four\\", &mut state);
+    handle_key(
+        key(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_paste("five", &mut state);
+    assert!(rx.try_recv().is_err(), "newline chords must not submit");
+    assert_eq!(state.composer, "one\ntwo\nthree\nfour\nfive");
+
+    // A backslash that is not directly before the cursor does not change Enter: it submits.
+    state.composer_set("path C:\\dir and more");
+    handle_key(
+        key(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage { ref text, .. }) if text == "path C:\\dir and more"
+    ));
+}
