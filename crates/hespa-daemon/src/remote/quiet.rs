@@ -2,8 +2,8 @@
 //! delivery decision (priority, silent delivery, desktop suppression).
 
 use chrono::{DateTime, Local, Timelike, Utc};
-use chrono_tz::Tz;
 use hespa_proto::{NotificationConfig, NotifyKind, NotifyPriority};
+use jiff::tz::TimeZone;
 
 /// A daily time window in minutes since midnight; `start > end` wraps past midnight.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,23 +59,27 @@ fn parse_hhmm(raw: &str) -> Result<u16, String> {
 }
 
 /// Parses an IANA time zone name.
-pub fn parse_timezone(raw: &str) -> Result<Tz, String> {
-    raw.trim()
-        .parse::<Tz>()
+pub fn parse_timezone(raw: &str) -> Result<TimeZone, String> {
+    TimeZone::get(raw.trim())
         .map_err(|_| format!("unknown time zone `{raw}` (use an IANA name like \"Europe/Berlin\")"))
 }
 
 /// Minute of the day of `now` in `timezone` (IANA name) or the local time zone.
 pub fn minute_of_day(now: DateTime<Utc>, timezone: Option<&str>) -> u16 {
-    let (h, m) = match timezone
+    let zoned = timezone
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|tz| parse_timezone(tz).ok())
-    {
-        Some(tz) => {
-            let t = now.with_timezone(&tz);
-            (t.hour(), t.minute())
-        }
+        .and_then(|tz| {
+            jiff::Timestamp::from_second(now.timestamp())
+                .ok()
+                .map(|ts| ts.to_zoned_datetime(tz))
+        });
+    let (h, m) = match zoned {
+        Some(t) => (
+            u32::try_from(t.hour()).unwrap_or(0),
+            u32::try_from(t.minute()).unwrap_or(0),
+        ),
         None => {
             let t = now.with_timezone(&Local);
             (t.hour(), t.minute())
