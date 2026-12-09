@@ -123,6 +123,47 @@ pub fn join_answer<S: AsRef<str>>(labels: &[S]) -> String {
         .join(MULTI_SELECT_SEPARATOR)
 }
 
+/// Resolves one answer for `q`: option numbers (`2`, `1,3`) map to labels, an exact
+/// (case-insensitive) option label maps to that label, anything else is free text.
+#[must_use]
+pub fn resolve_answer(q: &QuestionSpec, raw: &str) -> String {
+    let raw = raw.trim();
+    if !q.options.is_empty() {
+        let tokens: Vec<&str> = raw
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let numbers: Option<Vec<usize>> = tokens
+            .iter()
+            .map(|t| {
+                t.parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=q.options.len()).contains(n))
+            })
+            .collect();
+        if let Some(numbers) = numbers.filter(|n| !n.is_empty())
+            && (q.multi_select || numbers.len() == 1)
+        {
+            let mut labels: Vec<&str> = Vec::new();
+            for n in numbers {
+                let label = q.options[n - 1].label.as_str();
+                if !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+            return join_answer(&labels);
+        }
+        if let Some(opt) = q
+            .options
+            .iter()
+            .find(|o| o.label.trim().eq_ignore_ascii_case(raw))
+        {
+            return opt.label.trim().to_owned();
+        }
+    }
+    raw.to_owned()
+}
+
 /// Returns `input` with `answers` (question text -> answer) merged in, the
 /// `updatedInput` shape Claude Code reads back for `AskUserQuestion`.
 pub fn input_with_answers(input: &Value, answers: &BTreeMap<String, String>) -> Value {
@@ -261,6 +302,12 @@ mod tests {
         let merged = input_with_answers(&ask_input(), &answers);
         assert_eq!(merged["answers"]["Which toppings?"], "Cheese, Ham");
         assert_eq!(merged["questions"], ask_input()["questions"]);
+
+        assert_eq!(resolve_answer(&qs[0], "2"), "Blue");
+        assert_eq!(resolve_answer(&qs[0], "red"), "Red");
+        assert_eq!(resolve_answer(&qs[0], "1,2"), "1,2");
+        assert_eq!(resolve_answer(&qs[1], "3 1 3"), "Olives, Cheese");
+        assert_eq!(resolve_answer(&qs[1], "something else"), "something else");
 
         answers.remove("Which color?");
         assert!(validate_answers(&qs, &answers).is_err());

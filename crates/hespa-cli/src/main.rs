@@ -13,6 +13,7 @@ mod commands_v04;
 mod config;
 mod daemon_ctl;
 mod ops;
+mod prompts_cli;
 mod service;
 mod update_cmd;
 
@@ -156,6 +157,31 @@ enum Commands {
         /// Automatically approve interactive tool permission requests during this turn.
         #[arg(long)]
         auto_approve: bool,
+    },
+
+    /// Answer a pending permission prompt, question or plan review of a session.
+    ///
+    /// Questions: pass answers in question order (`2`, `1,3`, a label or free text) or
+    /// as `N=answer`. Permissions and plans: pass `--decision`. Without either, asks
+    /// interactively on a terminal.
+    Answer {
+        /// Session UUID with the pending prompt.
+        session: Uuid,
+
+        /// Answers to the pending question(s).
+        answers: Vec<String>,
+
+        /// Request id when several prompts are pending.
+        #[arg(long)]
+        request: Option<String>,
+
+        /// Decision for a permission prompt or plan review.
+        #[arg(long, value_enum)]
+        decision: Option<prompts_cli::CliDecision>,
+
+        /// Reason for `deny`, or feedback for `keep-planning`.
+        #[arg(long)]
+        reason: Option<String>,
     },
 
     /// Full-text search across persisted session history (SQLite FTS5).
@@ -604,6 +630,13 @@ async fn main() -> Result<()> {
             session,
             auto_approve,
         }) => commands::run_send(&ws_url, &bot, &message, &images, session, auto_approve).await,
+        Some(Commands::Answer {
+            session,
+            answers,
+            request,
+            decision,
+            reason,
+        }) => prompts_cli::run_answer(&ws_url, session, request, &answers, decision, reason).await,
         Some(Commands::Search { query, limit }) => {
             commands::run_search(&ws_url, &query, limit, json_output).await
         }
