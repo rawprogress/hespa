@@ -545,9 +545,8 @@ impl EngineFactory for ClaudeEngineFactory {
         let mut auth_cmd = Command::new(&self.binary);
         auth_cmd.args(["auth", "status", "--json"]);
         crate::env::apply_filtered_env(&mut auth_cmd, EnvProfile::Engine(EngineKind::ClaudeCode));
-        let auth_out = auth_cmd
-            .env("DISABLE_AUTOUPDATER", "1")
-            .output()
+        auth_cmd.env("DISABLE_AUTOUPDATER", "1");
+        let auth_out = crate::util::output_with_busy_retry(&mut auth_cmd)
             .await
             .map_err(|source| EngineError::Spawn {
                 binary: self.binary.clone(),

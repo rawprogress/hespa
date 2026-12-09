@@ -283,10 +283,9 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let exec =
             ShellExec::from_sandbox(docker_spec()).with_runtime(&fake_runtime(tmp.path(), 0));
-        let out = exec
-            .command(tmp.path(), "cargo test", &[])
-            .unwrap()
-            .output()
+        let mut cmd = exec.command(tmp.path(), "cargo test", &[]).unwrap();
+        // The fake runtime was just written: retry on ETXTBSY like production probes do.
+        let out = hespa_engine::output_with_busy_retry(&mut cmd)
             .await
             .unwrap();
         let argv: Vec<String> = String::from_utf8_lossy(&out.stdout)

@@ -18,6 +18,7 @@ pub mod secure_file;
 pub(crate) mod util;
 
 pub use antigravity::AntigravityEngineFactory;
+pub use util::output_with_busy_retry;
 
 use std::path::PathBuf;
 

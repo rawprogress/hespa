@@ -230,7 +230,7 @@ impl EngineFactory for CodexEngineFactory {
         let mut status_cmd = Command::new(&self.binary);
         status_cmd.args(["login", "status"]);
         crate::env::apply_filtered_env(&mut status_cmd, EnvProfile::Engine(EngineKind::Codex));
-        let status_out = status_cmd.output().await;
+        let status_out = crate::util::output_with_busy_retry(&mut status_cmd).await;
 
         let (logged_in, auth_method) = match status_out {
             Ok(out) => {

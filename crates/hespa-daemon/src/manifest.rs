@@ -154,7 +154,12 @@ impl RepoManifest {
                 .command(worktree_dir, trimmed, &setup_env)
                 .map_err(|err| format!(".hespa.toml worktree_setup `{trimmed}` not run: {err}"))?;
 
-            match timeout(SETUP_CMD_TIMEOUT, cmd.output()).await {
+            match timeout(
+                SETUP_CMD_TIMEOUT,
+                hespa_engine::output_with_busy_retry(&mut cmd),
+            )
+            .await
+            {
                 Ok(Ok(out)) if out.status.success() => {
                     info!(cmd = trimmed, worktree = %worktree_dir.display(), ".hespa.toml worktree_setup step passed");
                     notes.push(format!("setup `{trimmed}` ok"));

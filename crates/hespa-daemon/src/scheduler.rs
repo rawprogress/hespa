@@ -70,7 +70,12 @@ pub async fn run_pre_check(exec: &ShellExec, workspace: &Path, cmd: &str) -> Pre
         Err(err) => return PreCheckOutcome::Refused(format!("pre_check_cmd not run: {err}")),
     };
 
-    let output = match timeout(PRE_CHECK_TIMEOUT, command.output()).await {
+    let output = match timeout(
+        PRE_CHECK_TIMEOUT,
+        hespa_engine::output_with_busy_retry(&mut command),
+    )
+    .await
+    {
         Ok(Ok(out)) => out,
         Ok(Err(err)) => {
             return PreCheckOutcome::Trigger(format!("pre_check_cmd failed to launch: {err}"));

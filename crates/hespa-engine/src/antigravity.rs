@@ -284,7 +284,12 @@ async fn discover_agy_models(binary: &str) -> Vec<EngineModelInfo> {
         .kill_on_drop(true);
     AntigravityEngineFactory::configure_env(&mut cmd);
 
-    let Ok(Ok(output)) = tokio::time::timeout(MODEL_LIST_TIMEOUT, cmd.output()).await else {
+    let Ok(Ok(output)) = tokio::time::timeout(
+        MODEL_LIST_TIMEOUT,
+        crate::util::output_with_busy_retry(&mut cmd),
+    )
+    .await
+    else {
         return Vec::new();
     };
     if !output.status.success() {

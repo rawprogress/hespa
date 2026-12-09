@@ -10,7 +10,7 @@ use tokio::process::Command;
 
 use crate::EngineError;
 use crate::env::EnvProfile;
-use crate::util::read_binary_version;
+use crate::util::{output_with_busy_retry, read_binary_version};
 use hespa_proto::EngineKind;
 
 /// Recommended Claude Code CLI version verified against Hespa's golden fixtures.
@@ -83,9 +83,8 @@ pub async fn verify_claude_compatibility(
     let mut help_cmd = Command::new(binary);
     help_cmd.arg("--help");
     crate::env::apply_filtered_env(&mut help_cmd, EnvProfile::Engine(EngineKind::ClaudeCode));
-    let help_out = help_cmd
-        .env("DISABLE_AUTOUPDATER", "1")
-        .output()
+    help_cmd.env("DISABLE_AUTOUPDATER", "1");
+    let help_out = output_with_busy_retry(&mut help_cmd)
         .await
         .map_err(|source| EngineError::Spawn {
             binary: binary.to_owned(),
@@ -119,9 +118,8 @@ pub async fn verify_claude_compatibility(
     let mut auth_cmd = Command::new(binary);
     auth_cmd.args(["auth", "status", "--json"]);
     crate::env::apply_filtered_env(&mut auth_cmd, EnvProfile::Engine(EngineKind::ClaudeCode));
-    let auth_out = auth_cmd
-        .env("DISABLE_AUTOUPDATER", "1")
-        .output()
+    auth_cmd.env("DISABLE_AUTOUPDATER", "1");
+    let auth_out = output_with_busy_retry(&mut auth_cmd)
         .await
         .map_err(|source| EngineError::Spawn {
             binary: binary.to_owned(),

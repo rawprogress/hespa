@@ -670,7 +670,13 @@ impl SessionManager {
         let started = Instant::now();
         let eval_exec = match self.shell_exec_for_bot(campaign.bot_id).await {
             Ok(exec) => match exec.command(&worktree_path, &campaign.eval_cmd, &[]) {
-                Ok(mut cmd) => timeout(EVAL_CMD_TIMEOUT, cmd.output()).await,
+                Ok(mut cmd) => {
+                    timeout(
+                        EVAL_CMD_TIMEOUT,
+                        hespa_engine::output_with_busy_retry(&mut cmd),
+                    )
+                    .await
+                }
                 Err(err) => Ok(Err(std::io::Error::other(err))),
             },
             Err(err) => Ok(Err(std::io::Error::other(format!(

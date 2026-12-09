@@ -77,7 +77,12 @@ pub async fn run_quality_gates(
             }
         };
 
-        match timeout(QUALITY_GATE_TIMEOUT, cmd.output()).await {
+        match timeout(
+            QUALITY_GATE_TIMEOUT,
+            hespa_engine::output_with_busy_retry(&mut cmd),
+        )
+        .await
+        {
             Ok(Ok(out)) if out.status.success() => {
                 passed += 1;
             }

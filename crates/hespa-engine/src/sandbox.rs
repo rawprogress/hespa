@@ -512,7 +512,7 @@ mod tests {
         )
         .unwrap();
 
-        let out = cmd.output().await.unwrap();
+        let out = crate::util::output_with_busy_retry(&mut cmd).await.unwrap();
         assert!(out.status.success());
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains("--cap-drop ALL"));
