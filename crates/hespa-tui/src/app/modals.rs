@@ -20,6 +20,8 @@ pub enum Focus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopNavTab {
     Chat,
+    NeedsYou,
+    Mission,
     Kanban,
     Playbooks,
     Memory,
@@ -35,6 +37,8 @@ pub enum TopNavTab {
 impl TopNavTab {
     pub const ALL: &[Self] = &[
         Self::Chat,
+        Self::NeedsYou,
+        Self::Mission,
         Self::Kanban,
         Self::Playbooks,
         Self::Memory,
@@ -50,6 +54,8 @@ impl TopNavTab {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Chat => "Chat",
+            Self::NeedsYou => "Needs you",
+            Self::Mission => "Running",
             Self::Kanban => "Kanban",
             Self::Playbooks => "Playbooks",
             Self::Memory => "Memory",
@@ -543,6 +549,18 @@ pub enum Modal {
     Postfach {
         selected: usize,
     },
+    /// Cross-bot (and cross-host) queue of everything waiting for a human.
+    NeedsYou {
+        selected: usize,
+        /// `Some` while typing a deny / reject reason or a Kanban reply.
+        input: Option<super::cockpit::NeedsYouInput>,
+    },
+    /// Mission Control: everything running right now, with stop / interrupt.
+    Mission {
+        selected: usize,
+        /// Row awaiting a second `x` to confirm stopping a goal or loop.
+        confirm_stop: Option<super::cockpit::MissionRow>,
+    },
     Jobs {
         selected: usize,
         mode: JobsModalMode,
@@ -676,6 +694,8 @@ impl Modal {
                 | Self::Jobs { .. }
                 | Self::Hooks { .. }
                 | Self::Postfach { .. }
+                | Self::NeedsYou { .. }
+                | Self::Mission { .. }
                 | Self::Audit { .. }
                 | Self::Hosts { .. }
                 | Self::Library { .. }
@@ -729,6 +749,7 @@ impl Modal {
             Self::PlanReview(draft) => draft.feedback.is_some(),
             Self::OutputPager(pager) => pager.search_input.is_some(),
             Self::Jobs { mode, .. } => matches!(mode, JobsModalMode::Scratchpad { .. }),
+            Self::NeedsYou { input, .. } => input.is_some(),
             Self::Library { mode, .. } => matches!(
                 mode,
                 LibraryModalMode::Create { .. } | LibraryModalMode::Install { .. }
@@ -755,6 +776,8 @@ impl Modal {
             Self::Jobs { .. } => Some("Routines & Jobs"),
             Self::Hooks { .. } => Some("Event Hooks"),
             Self::Postfach { .. } => Some("Inbox"),
+            Self::NeedsYou { .. } => Some("Needs You"),
+            Self::Mission { .. } => Some("Mission Control"),
             Self::Audit { .. } => Some("Audit Trail"),
             Self::Hosts { .. } => Some("Remote Hosts"),
             Self::Library { .. } => Some("Skill & MCP Library"),

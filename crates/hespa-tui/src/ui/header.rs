@@ -100,6 +100,7 @@ pub(super) fn draw_header(
         let mut hits = Vec::new();
         for &tab in &[
             TopNavTab::Chat,
+            TopNavTab::NeedsYou,
             TopNavTab::Kanban,
             TopNavTab::Playbooks,
             TopNavTab::Memory,
@@ -107,7 +108,12 @@ pub(super) fn draw_header(
             TopNavTab::Inbox,
         ] {
             let is_active = active_tab == Some(tab);
-            let label = format!(" {} ", tab.label());
+            let waiting = state.needs_you_count();
+            let label = if tab == TopNavTab::NeedsYou && waiting > 0 {
+                format!(" {} {waiting} ", tab.label())
+            } else {
+                format!(" {} ", tab.label())
+            };
             let w = UnicodeWidthStr::width(label.as_str()) as u16;
             if cursor_x.saturating_add(w).saturating_add(16)
                 > top_row.x.saturating_add(top_row.width)

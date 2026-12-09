@@ -42,6 +42,9 @@ pub(super) fn draw_full_canvas_view(frame: &mut Frame<'_>, area: Rect, state: &A
         Modal::Evolution { .. } => {
             draw_evolution_modal(frame, area, state);
         }
+        Modal::NeedsYou { .. } | Modal::Mission { .. } => {
+            super::modals_cockpit::draw_cockpit_view(frame, area, state);
+        }
         Modal::DiffView { .. }
         | Modal::Memory { .. }
         | Modal::Rooms { .. }
@@ -1137,6 +1140,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("Ctrl+L / Ctrl+G", "Model / effort", t),
         help_row("Shift+Tab", "Cycle mode (input)", t),
         help_row("Ctrl+P", "Inbox & proposals", t),
+        help_row("Ctrl+R / Ctrl+X", "Needs you · running (/needs /ps)", t),
         help_row("Ctrl+N / Ctrl+B", "New bot / thread", t),
         help_row("Ctrl+F", "Search history", t),
         help_row("Ctrl+O / Ctrl+E", "All tools / thinking", t),

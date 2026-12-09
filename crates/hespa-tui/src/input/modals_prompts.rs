@@ -6,7 +6,8 @@ use hespa_proto::prompts::PromptKind;
 use hespa_proto::{ClientFrame, PermissionBehavior};
 use tokio::sync::mpsc;
 
-use super::actions::{send_permission_decision, send_question_answers};
+use super::actions::send_permission_decision;
+use super::modals_cockpit::{answer_modal_prompt, decide_modal_prompt};
 use super::rect_contains;
 use crate::app::{
     AppState, Focus, Modal, PermissionRejectDraft, PlanAction, PromptBarAction, PromptModalHit,
@@ -199,8 +200,8 @@ async fn submit_question(state: &mut AppState, client_tx: Option<&mpsc::Sender<C
     };
     let session_id = draft.session_id;
     let request_id = draft.request_id.clone();
-    state.modal = Modal::None;
-    send_question_answers(state, session_id, request_id, answers, client_tx).await;
+    let via = draft.via_needs_you.clone();
+    answer_modal_prompt(state, via, session_id, request_id, answers, client_tx).await;
 }
 
 async fn handle_question_key(
@@ -270,9 +271,10 @@ async fn run_plan_action(
     }
     let session_id = draft.session_id;
     let request_id = draft.request_id.clone();
-    state.modal = Modal::None;
-    send_permission_decision(
+    let via = draft.via_needs_you.clone();
+    decide_modal_prompt(
         state,
+        via,
         session_id,
         request_id,
         plan_behavior(action, ""),
@@ -312,8 +314,8 @@ async fn handle_plan_key(
                 let behavior = plan_behavior(PlanAction::KeepPlanning, feedback);
                 let session_id = draft.session_id;
                 let request_id = draft.request_id.clone();
-                state.modal = Modal::None;
-                send_permission_decision(state, session_id, request_id, behavior, client_tx).await;
+                let via = draft.via_needs_you.clone();
+                decide_modal_prompt(state, via, session_id, request_id, behavior, client_tx).await;
             }
             KeyCode::Backspace => {
                 feedback.pop();
@@ -389,8 +391,8 @@ pub(super) async fn handle_prompt_modal_click(
                 );
                 let session_id = draft.session_id;
                 let request_id = draft.request_id.clone();
-                state.modal = Modal::None;
-                send_permission_decision(state, session_id, request_id, behavior, client_tx).await;
+                let via = draft.via_needs_you.clone();
+                decide_modal_prompt(state, via, session_id, request_id, behavior, client_tx).await;
             } else {
                 draft.feedback = None;
                 run_plan_action(action, state, client_tx).await;

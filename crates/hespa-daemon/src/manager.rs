@@ -83,6 +83,8 @@ pub enum ManagerError {
     Evolution(String),
     #[error("{0}")]
     CommandRefused(String),
+    #[error("{0}")]
+    NeedsYou(String),
 }
 
 impl From<MemoryError> for ManagerError {
@@ -148,6 +150,9 @@ pub enum DaemonBroadcast {
         evolution: bool,
     },
     UpdateStatus(Box<UpdateStatus>),
+    /// The local Needs-You queue changed (only sent to clients advertising
+    /// [`hespa_proto::FEATURE_NEEDS_YOU`]).
+    NeedsYouUpdated(Box<hespa_proto::NeedsYouSnapshot>),
     /// The inbox pump handed `delivery_id` to the engine as a new turn: every later
     /// engine event of the session belongs to it until its `TurnComplete`.
     /// Daemon-internal (used to correlate API requests); never forwarded to clients.
@@ -307,6 +312,8 @@ pub struct SessionManager {
     config_path: std::sync::OnceLock<std::path::PathBuf>,
     /// Inbox items are only dispatched once startup (config + listener bind) completed.
     startup_complete: AtomicBool,
+    /// Needs-You / Mission Control activity tracker and push state.
+    cockpit: cockpit::CockpitState,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -455,6 +462,7 @@ impl SessionManager {
             update_tx: std::sync::OnceLock::new(),
             config_path: std::sync::OnceLock::new(),
             startup_complete: AtomicBool::new(startup_complete),
+            cockpit: cockpit::CockpitState::default(),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned
@@ -507,6 +515,9 @@ impl SessionManager {
                 }
             }
         });
+
+        // Needs-You push + Mission Control activity tracker.
+        cockpit::spawn_watcher(Arc::downgrade(&mgr), mgr.tx.subscribe());
 
         // Background idle reaper: respects active turns and active background tasks!
         let weak = Arc::downgrade(&mgr);
@@ -7018,3 +7029,5 @@ mod race_tests;
 
 #[cfg(test)]
 mod engine_control_tests;
+
+mod cockpit;

@@ -2,6 +2,7 @@ import { Command } from "cmdk";
 import {
   Activity,
   BarChart3,
+  BellDot,
   BookMarked,
   BookOpen,
   Bot as BotIcon,
@@ -20,6 +21,7 @@ import {
   Moon,
   Plus,
   QrCode,
+  Radar,
   Repeat,
   RotateCcw,
   Search,
@@ -109,6 +111,22 @@ export function CommandPalette() {
               heading="Workspace Views"
               className="px-1 py-1 text-[11px] font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
             >
+              <Command.Item
+                value="needs you waiting attention permissions questions plan reviews blocked approvals cockpit"
+                onSelect={() => run(() => setActiveView("needs_you"))}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <BellDot className="h-4 w-4 text-muted-foreground" />
+                Needs You
+              </Command.Item>
+              <Command.Item
+                value="mission control running turns goals loops jobs background tasks stop interrupt cockpit"
+                onSelect={() => run(() => setActiveView("mission_control"))}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Radar className="h-4 w-4 text-muted-foreground" />
+                Mission Control
+              </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setActiveView("kanban"))}
                 className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"

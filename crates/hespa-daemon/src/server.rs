@@ -20,8 +20,8 @@ use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::{
     ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_INTERACTIVE_PROMPTS,
-    FEATURE_UPDATE_STATUS, GoalActionKind, InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION,
-    PROTOCOL_VERSION, ServerFrame,
+    FEATURE_NEEDS_YOU, FEATURE_UPDATE_STATUS, GoalActionKind, InboxMode, LoopActionKind,
+    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -732,6 +732,7 @@ async fn handle_socket(
                                     })
                                     .await;
                             }
+                            let wants_needs_you = features.iter().any(|f| f == FEATURE_NEEDS_YOU);
 
                             // Start broadcast forwarding only after HelloAck is queued so
                             // no live notification can ever race ahead of the handshake.
@@ -740,7 +741,10 @@ async fn handle_socket(
                                 manager.subscribe(),
                                 out_tx.clone(),
                                 Arc::clone(&subscriptions),
-                                wants_update_status,
+                                ClientPushes {
+                                    update_status: wants_update_status,
+                                    needs_you: wants_needs_you,
+                                },
                             ));
                         }
                         _ => {
@@ -846,7 +850,7 @@ fn sessions_frame(manager: &SessionManager, bot_id: Uuid) -> Result<ServerFrame,
 async fn resend_client_state(
     manager: &SessionManager,
     out: &mpsc::Sender<ServerFrame>,
-    wants_update_status: bool,
+    pushes: ClientPushes,
 ) -> bool {
     let bots = match manager.list_bots() {
         Ok(bots) => bots,
@@ -864,10 +868,16 @@ async fn resend_client_state(
             Err(err) => warn!(%bot_id, error = %err, "failed listing sessions for lag resync"),
         }
     }
-    if wants_update_status {
+    if pushes.update_status {
         frames.push(ServerFrame::UpdateStatus {
             status: manager.update_status(),
         });
+    }
+    if pushes.needs_you {
+        match manager.local_needs_you().await {
+            Ok(snapshot) => frames.push(ServerFrame::NeedsYouUpdated { snapshot }),
+            Err(err) => warn!(error = %err, "failed computing Needs-You for lag resync"),
+        }
     }
     for frame in frames {
         if out.send(frame).await.is_err() {
@@ -925,13 +935,21 @@ async fn resync_subscriptions(
     true
 }
 
+/// Unsolicited server pushes a client opted into via `hello.features`.
+#[derive(Debug, Clone, Copy, Default)]
+struct ClientPushes {
+    update_status: bool,
+    needs_you: bool,
+}
+
 fn spawn_broadcast_forwarder(
     manager: Arc<SessionManager>,
     mut bcast_rx: tokio::sync::broadcast::Receiver<DaemonBroadcast>,
     out_bcast: mpsc::Sender<ServerFrame>,
     subs_bcast: Subscriptions,
-    wants_update_status: bool,
+    pushes: ClientPushes,
 ) -> JoinHandle<()> {
+    let wants_update_status = pushes.update_status;
     tokio::spawn(async move {
         loop {
             match bcast_rx.recv().await {
@@ -1257,6 +1275,18 @@ fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
+                Ok(DaemonBroadcast::NeedsYouUpdated(snapshot)) => {
+                    if pushes.needs_you
+                        && out_bcast
+                            .send(ServerFrame::NeedsYouUpdated {
+                                snapshot: *snapshot,
+                            })
+                            .await
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
                 Ok(
                     DaemonBroadcast::TurnDispatched { .. } | DaemonBroadcast::DeliveryFailed { .. },
                 ) => {}
@@ -1267,7 +1297,7 @@ fn spawn_broadcast_forwarder(
                         "slow client lagged broadcast channel; resyncing from store"
                     );
                     if !resync_subscriptions(&manager, &out_bcast, &subs_bcast).await
-                        || !resend_client_state(&manager, &out_bcast, wants_update_status).await
+                        || !resend_client_state(&manager, &out_bcast, pushes).await
                     {
                         break;
                     }
@@ -2688,6 +2718,32 @@ async fn dispatch_frame(
             let channels = manager.send_test_notification().await;
             Ok(Some(ServerFrame::TestNotificationSent { channels }))
         }
+        // "What needs me?" cockpit
+        ClientFrame::ListNeedsYou { include_remote } => manager
+            .needs_you(include_remote)
+            .await
+            .map(|snapshot| Some(ServerFrame::NeedsYou { snapshot }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::NeedsYouAct {
+            item_id,
+            host,
+            action,
+        } => manager
+            .needs_you_act(&item_id, host.as_deref(), action)
+            .await
+            .map(|detail| {
+                Some(ServerFrame::NeedsYouActed {
+                    item_id,
+                    host,
+                    detail,
+                })
+            })
+            .map_err(|e| e.to_string()),
+        ClientFrame::ListRunning => manager
+            .mission_control()
+            .await
+            .map(|snapshot| Some(ServerFrame::MissionControl { snapshot }))
+            .map_err(|e| e.to_string()),
     };
 
     match result {
@@ -3914,7 +3970,13 @@ mod tests {
             DeliveredSeqs::new(already_seen),
         )])));
         let (out_tx, mut out_rx) = mpsc::channel(CLIENT_QUEUE_CAPACITY);
-        let forwarder = spawn_broadcast_forwarder(Arc::clone(&mgr), bcast_rx, out_tx, subs, false);
+        let forwarder = spawn_broadcast_forwarder(
+            Arc::clone(&mgr),
+            bcast_rx,
+            out_tx,
+            subs,
+            ClientPushes::default(),
+        );
 
         let mut seqs = Vec::new();
         let mut state_frames = Vec::new();

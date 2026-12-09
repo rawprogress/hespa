@@ -21,6 +21,7 @@ pub const SIDEBAR_WIDTH: u16 = 30;
 
 /// Two-column grid ordering for the pinned Sidebar Workspace Dock (1:1 with the Web PWA).
 const DOCK_ROWS: &[(TopNavTab, Option<TopNavTab>)] = &[
+    (TopNavTab::NeedsYou, Some(TopNavTab::Mission)),
     (TopNavTab::Chat, Some(TopNavTab::Kanban)),
     (TopNavTab::Playbooks, Some(TopNavTab::Memory)),
     (TopNavTab::Rooms, Some(TopNavTab::Jobs)),
@@ -57,7 +58,7 @@ pub(super) fn draw_sidebar(frame: &mut Frame<'_>, area: Rect, state: &AppState) 
         t.bg,
     );
 
-    let dock_h = if area.height >= 17 { 8 } else { 0 };
+    let dock_h = if area.height >= 18 { 9 } else { 0 };
     let zones = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -586,6 +587,13 @@ fn draw_workspace_dock(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let unread_inbox = state.unread_inbox_count();
     let kanban_open = state.effective_kanban_open_count();
     let evo_pending = state.evolution_summary.pending_candidates as usize;
+    let badges = DockBadges {
+        unread_inbox,
+        kanban_open,
+        evo_pending,
+        needs_you: state.needs_you_count(),
+        running: state.running_count(),
+    };
 
     let col_w = area.width / 2;
     let right_w = area.width.saturating_sub(col_w);
@@ -612,7 +620,7 @@ fn draw_workspace_dock(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             left_rect,
             left_tab,
             active_tab == Some(left_tab),
-            dock_badge(left_tab, unread_inbox, kanban_open, evo_pending),
+            dock_badge(left_tab, &badges),
             t,
         );
         hits.push(NavPillHit {
@@ -632,7 +640,7 @@ fn draw_workspace_dock(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 right_rect,
                 right_tab,
                 active_tab == Some(right_tab),
-                dock_badge(right_tab, unread_inbox, kanban_open, evo_pending),
+                dock_badge(right_tab, &badges),
                 t,
             );
             hits.push(NavPillHit {
@@ -645,18 +653,25 @@ fn draw_workspace_dock(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     *state.last_nav_pills.borrow_mut() = hits;
 }
 
-fn dock_badge(
-    tab: TopNavTab,
+/// Live counts shown next to Workspace Dock entries.
+struct DockBadges {
     unread_inbox: usize,
     kanban_open: usize,
     evo_pending: usize,
-) -> Option<usize> {
-    match tab {
-        TopNavTab::Inbox if unread_inbox > 0 => Some(unread_inbox),
-        TopNavTab::Kanban if kanban_open > 0 => Some(kanban_open),
-        TopNavTab::Evolution if evo_pending > 0 => Some(evo_pending),
-        _ => None,
-    }
+    needs_you: usize,
+    running: usize,
+}
+
+fn dock_badge(tab: TopNavTab, b: &DockBadges) -> Option<usize> {
+    let count = match tab {
+        TopNavTab::Inbox => b.unread_inbox,
+        TopNavTab::Kanban => b.kanban_open,
+        TopNavTab::Evolution => b.evo_pending,
+        TopNavTab::NeedsYou => b.needs_you,
+        TopNavTab::Mission => b.running,
+        _ => 0,
+    };
+    (count > 0).then_some(count)
 }
 
 fn render_dock_cell(

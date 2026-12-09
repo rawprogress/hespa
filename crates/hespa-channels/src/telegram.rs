@@ -43,6 +43,10 @@ use crate::interactive::{
     always_allow_label, compose_message, decode_prompt_action, is_answer_candidate, plan_buttons,
     question_buttons, remote_decision_note, render_plan_text, render_question_text, withdrawn_note,
 };
+use crate::needs::{
+    NEEDS_USAGE, NeedsTokens, ParsedNeedsCmd, decode_needs_button, format_needs_acted,
+    format_needs_list, needs_buttons, parse_needs_arg,
+};
 use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
     RetryOutcome,
@@ -144,6 +148,23 @@ fn telegram_keyboard(groups: Vec<Vec<PromptButton>>) -> InlineKeyboardMarkup {
         })
         .collect();
     InlineKeyboardMarkup { inline_keyboard }
+}
+
+/// Inline keyboard for the `/needs` list: one row per item (its one-tap actions).
+fn needs_keyboard(groups: Vec<Vec<PromptButton>>) -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup {
+        inline_keyboard: groups
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|b| InlineKeyboardButton {
+                        text: b.label,
+                        callback_data: b.data,
+                    })
+                    .collect()
+            })
+            .collect(),
+    }
 }
 
 /// Interactive permission action encoded on Telegram inline buttons.
@@ -259,13 +280,14 @@ pub enum TelegramCommand {
     Bg { prompt: String },
     Kanban { arg: String },
     Save { arg: String },
+    Needs { arg: String },
     Status,
     Help,
 }
 
 /// Parses a built-in bridge command (`/bots`, `/threads`, `/thread <title>`,
 /// `/main`, `/stop`, `/cancel`, `/model`, `/effort`, `/mode`, `/memory`, `/goal`,
-/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/status`, `/help`, `/start`).
+/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/status`, `/help`, `/start`).
 ///
 /// Handles Telegram's optional `@botusername` suffix (e.g. `/bots@hespa_bot`).
 /// Returns `None` for normal text and unrecognized slash commands so engine
@@ -332,6 +354,9 @@ pub fn parse_command(text: &str) -> Option<TelegramCommand> {
             arg: arg.to_owned(),
         }),
         "/save" => Some(TelegramCommand::Save {
+            arg: arg.to_owned(),
+        }),
+        "/needs" => Some(TelegramCommand::Needs {
             arg: arg.to_owned(),
         }),
         "/status" => Some(TelegramCommand::Status),
@@ -1401,6 +1426,9 @@ struct BridgeState {
     pending_kanban_list: Vec<(Instant, i64)>,
     pending_kanban_create: Vec<(Instant, i64)>,
     pending_exports: HashMap<Uuid, Vec<(Instant, i64)>>,
+    pending_needs_list: Vec<(Instant, i64)>,
+    pending_needs_acts: HashMap<String, Vec<(Instant, i64)>>,
+    needs_tokens: NeedsTokens,
     last_request_chat: Option<(Instant, i64)>,
 
     seen_permissions: HashSet<String>,
@@ -1458,6 +1486,9 @@ impl BridgeState {
             pending_kanban_list: Vec::new(),
             pending_kanban_create: Vec::new(),
             pending_exports: HashMap::new(),
+            pending_needs_list: Vec::new(),
+            pending_needs_acts: HashMap::new(),
+            needs_tokens: NeedsTokens::default(),
             last_request_chat: None,
             seen_permissions: HashSet::new(),
             perm_aliases: HashMap::new(),
@@ -1527,6 +1558,26 @@ impl BridgeState {
         self.last_request_chat = Some((Instant::now(), chat_id));
     }
 
+    /// Sends a Needs-You action for a local item; the result is replied to `chat_id`.
+    async fn request_needs_act(
+        &mut self,
+        chat_id: i64,
+        item_id: String,
+        action: hespa_proto::NeedsYouAction,
+    ) {
+        self.note_request_chat(chat_id);
+        self.pending_needs_acts
+            .entry(item_id.clone())
+            .or_default()
+            .push((Instant::now(), chat_id));
+        self.send_ws(ClientFrame::NeedsYouAct {
+            item_id,
+            host: None,
+            action,
+        })
+        .await;
+    }
+
     fn prune_stale_waiters(&mut self) {
         let now = Instant::now();
         prune_waiter_vec(&mut self.pending_bot_dispatches, now);
@@ -1543,6 +1594,8 @@ impl BridgeState {
         prune_waiter_vec(&mut self.pending_kanban_list, now);
         prune_waiter_vec(&mut self.pending_kanban_create, now);
         prune_waiter_map(&mut self.pending_exports, now);
+        prune_waiter_vec(&mut self.pending_needs_list, now);
+        prune_waiter_map(&mut self.pending_needs_acts, now);
         if self
             .last_request_chat
             .as_ref()
@@ -2034,6 +2087,37 @@ impl BridgeState {
                     let rendered = format_loop_updated(session_loop.as_ref(), false);
                     for (_, chat_id) in waiters {
                         self.reply(chat_id, rendered.clone()).await;
+                    }
+                }
+            }
+            ServerFrame::NeedsYou { snapshot } => {
+                if !self.pending_needs_list.is_empty() {
+                    self.needs_tokens.remember(&snapshot.items);
+                    let text = format_needs_list(&snapshot, false);
+                    let groups = needs_buttons(&snapshot, TELEGRAM_BUTTON_LABEL_MAX_CHARS);
+                    let waiters = std::mem::take(&mut self.pending_needs_list);
+                    for (_, chat_id) in waiters {
+                        if groups.is_empty() {
+                            self.reply(chat_id, text.clone()).await;
+                        } else {
+                            self.reply_with_markup(
+                                chat_id,
+                                text.clone(),
+                                needs_keyboard(groups.clone()),
+                                None,
+                            )
+                            .await;
+                        }
+                    }
+                }
+            }
+            ServerFrame::NeedsYouActed {
+                item_id, detail, ..
+            } => {
+                if let Some(waiters) = self.pending_needs_acts.remove(&item_id) {
+                    let text = format_needs_acted(&item_id, &detail);
+                    for (_, chat_id) in waiters {
+                        self.reply(chat_id, text.clone()).await;
                     }
                 }
             }
@@ -2761,6 +2845,21 @@ impl BridgeState {
 
         let msg_id = cb.message.as_ref().and_then(|m| m.message_id);
 
+        if let Some((token, action)) = decode_needs_button(raw_data) {
+            let Some(item_id) = self.needs_tokens.item_id(token).map(str::to_owned) else {
+                self.answer_callback(
+                    cb.id,
+                    Some("This list is outdated; send /needs again.".to_owned()),
+                )
+                .await;
+                return;
+            };
+            let label = action.kind().label();
+            self.request_needs_act(chat_id, item_id, action).await;
+            self.answer_callback(cb.id, Some(format!("{label}…"))).await;
+            return;
+        }
+
         if let Some((token, action)) = decode_prompt_action(raw_data) {
             let token = token.to_owned();
             self.handle_prompt_callback(cb.id, chat_id, msg_id, &token, action)
@@ -3165,7 +3264,7 @@ impl BridgeState {
                          /loop [interval] <prompt> [--times N|--forever] | status|pause|resume|stop\n\
                          /btw <question> · /bg <prompt> · /save [md|json|html]\n\
                          /kanban [list|create <title>|dispatch]\n\
-                         /memory <query> · /status\n\n\
+                         /needs [<action> <id>] · /memory <query> · /status\n\n\
                          Prefix with @bot to target another bot.",
                         self.config.default_bot
                     ),
@@ -3569,6 +3668,30 @@ impl BridgeState {
                     title: None,
                 })
                 .await;
+            }
+            TelegramCommand::Needs { arg } => {
+                if !self.connected {
+                    self.reply(chat_id, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                match parse_needs_arg(&arg) {
+                    Ok(ParsedNeedsCmd::List) => {
+                        self.note_request_chat(chat_id);
+                        self.pending_needs_list.push((now, chat_id));
+                        self.send_ws(ClientFrame::ListNeedsYou {
+                            include_remote: false,
+                        })
+                        .await;
+                    }
+                    Ok(ParsedNeedsCmd::Act { query, action }) => {
+                        match self.needs_tokens.resolve(&query) {
+                            Ok(item_id) => self.request_needs_act(chat_id, item_id, action).await,
+                            Err(err) => self.reply(chat_id, err).await,
+                        }
+                    }
+                    Err(_) => self.reply(chat_id, NEEDS_USAGE).await,
+                }
             }
             TelegramCommand::Kanban { arg } => {
                 if !self.connected {
@@ -6792,5 +6915,151 @@ mod tests {
                 if text.ends_with("Withdrawn (no longer pending).")
         ));
         assert!(!state.try_answer_prompt(42, None, "1: 1").await);
+    }
+
+    #[tokio::test]
+    async fn needs_command_lists_with_buttons_and_acts() {
+        use hespa_proto::{NeedsYouAction, NeedsYouSnapshot};
+
+        assert_eq!(
+            parse_command("/needs"),
+            Some(TelegramCommand::Needs { arg: String::new() })
+        );
+        assert_eq!(
+            parse_command("/needs@hespa_bot deny perm:1 no"),
+            Some(TelegramCommand::Needs {
+                arg: "deny perm:1 no".to_owned()
+            })
+        );
+
+        let api = TelegramApi::new("123456:NEEDS_TEST_TOKEN".to_owned())
+            .expect("TelegramApi should construct");
+        let (ws_out_tx, mut ws_out_rx) = mpsc::channel(32);
+        let (tg_out_tx, mut tg_out_rx) = mpsc::channel(32);
+        let (internal_tx, _internal_rx) = mpsc::channel(4);
+        let cfg = TelegramConfig {
+            bot_token_env: "TG_TOKEN".to_owned(),
+            allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            whisper_cmd: None,
+            push_postfach: false,
+        };
+        let mut state = BridgeState::new(
+            cfg,
+            PathBuf::from("/tmp/hespa-test-media"),
+            api,
+            ws_out_tx,
+            tg_out_tx,
+            internal_tx,
+        );
+        state.handle_ws_event(WsBridgeEvent::Connected).await;
+        while ws_out_rx.try_recv().is_ok() {}
+        while tg_out_rx.try_recv().is_ok() {}
+
+        state
+            .handle_command(42, TelegramCommand::Needs { arg: String::new() })
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::ListNeedsYou {
+                include_remote: false
+            })
+        ));
+
+        let snapshot = crate::needs::sample_needs_snapshot();
+        state
+            .handle_server_frame(ServerFrame::NeedsYou {
+                snapshot: snapshot.clone(),
+            })
+            .await;
+        let Some(TgOutbound::SendMessage {
+            chat_id: 42,
+            text,
+            reply_markup: Some(markup),
+            ..
+        }) = tg_out_rx.try_recv().ok()
+        else {
+            panic!("expected the /needs list with an inline keyboard");
+        };
+        assert!(text.contains("1. ! Permission"));
+        assert!(text.contains("perm:11111111"));
+        assert_eq!(markup.inline_keyboard.len(), 3);
+        let deny = &markup.inline_keyboard[0][2];
+        assert_eq!(deny.text, "1 Deny");
+        assert!(deny.callback_data.len() <= TELEGRAM_CALLBACK_MAX_BYTES);
+
+        // Tapping "1 Deny" answers the permission item through the daemon.
+        let cb = TgCallbackQuery {
+            id: "cb-needs".to_owned(),
+            from: TgUser { id: 42 },
+            message: None,
+            data: Some(deny.callback_data.clone()),
+        };
+        state.handle_callback_query(cb).await;
+        let perm_id = snapshot.items[0].id.clone();
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::NeedsYouAct { ref item_id, host: None, action: NeedsYouAction::Deny { reason: None } })
+                if *item_id == perm_id
+        ));
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::AnswerCallback { ref callback_query_id, .. }) if callback_query_id == "cb-needs"
+        ));
+        state
+            .handle_server_frame(ServerFrame::NeedsYouActed {
+                item_id: perm_id.clone(),
+                host: None,
+                detail: "Denied.".to_owned(),
+            })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { chat_id: 42, ref text, .. }) if text.ends_with("Denied.")
+        ));
+
+        // Text form with a prefix of the listed id.
+        state
+            .handle_command(
+                42,
+                TelegramCommand::Needs {
+                    arg: "reply kanban:2222 go ahead".to_owned(),
+                },
+            )
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::NeedsYouAct { ref item_id, action: NeedsYouAction::Reply { ref message }, .. })
+                if item_id.starts_with("kanban:22222222-") && message == "go ahead"
+        ));
+
+        // Unknown button tokens and an empty queue.
+        let stale = TgCallbackQuery {
+            id: "cb-stale".to_owned(),
+            from: TgUser { id: 42 },
+            message: None,
+            data: Some("ny:0123456789ab:a".to_owned()),
+        };
+        state.handle_callback_query(stale).await;
+        assert!(ws_out_rx.try_recv().is_err());
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::AnswerCallback { text: Some(ref t), .. }) if t.contains("/needs")
+        ));
+        state
+            .handle_command(42, TelegramCommand::Needs { arg: String::new() })
+            .await;
+        let _ = ws_out_rx.try_recv();
+        state
+            .handle_server_frame(ServerFrame::NeedsYou {
+                snapshot: NeedsYouSnapshot::default(),
+            })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { chat_id: 42, ref text, reply_markup: None, .. })
+                if text == "Nothing needs you right now."
+        ));
     }
 }

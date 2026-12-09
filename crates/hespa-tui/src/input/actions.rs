@@ -15,6 +15,7 @@ use hespa_proto::{
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::modals_cockpit::{open_mission, open_needs_you};
 use crate::app::{
     AppState, BtwOverlay, ClipboardPayload, CommandAction, EmptyChatAction, Focus, HooksModalMode,
     HostsModalMode, JobsModalMode, KanbanModalMode, KnowledgeModalMode, LibraryModalMode,
@@ -549,6 +550,8 @@ pub(super) async fn activate_top_nav_tab(
             state.modal = Modal::None;
             state.focus = Focus::Composer;
         }
+        TopNavTab::NeedsYou => open_needs_you(state, client_tx).await,
+        TopNavTab::Mission => open_mission(state, client_tx).await,
         TopNavTab::Kanban => open_kanban(state, client_tx).await,
         TopNavTab::Playbooks => open_playbooks(state, client_tx).await,
         TopNavTab::Memory => open_memory(String::new(), state, client_tx).await,
@@ -903,6 +906,8 @@ pub(super) async fn execute_command_action(
         CommandAction::ToggleSendMode => {
             toggle_inbox_mode(state);
         }
+        CommandAction::OpenNeedsYou => open_needs_you(state, client_tx).await,
+        CommandAction::OpenMission => open_mission(state, client_tx).await,
         CommandAction::NewBot => state.open_create_bot_modal(),
         CommandAction::EditBot => {
             state.open_edit_bot_modal();
@@ -1807,6 +1812,8 @@ pub(super) async fn execute_slash_command(
             state.status_banner = Some("Attachments cleared".to_owned());
         }
         SlashCommand::Inbox => open_postfach(state, client_tx).await,
+        SlashCommand::NeedsYou => open_needs_you(state, client_tx).await,
+        SlashCommand::Mission => open_mission(state, client_tx).await,
         SlashCommand::Pairing => {
             open_postfach(state, client_tx).await;
             let count = state.pairing_codes.len();

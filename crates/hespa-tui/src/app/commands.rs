@@ -239,6 +239,8 @@ impl MenuCategory {
 /// Action triggered from the structured Main Menu (`Ctrl+K` or `/menu`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandAction {
+    OpenNeedsYou,
+    OpenMission,
     SwitchBot,
     SwitchModel,
     SwitchEffort,
@@ -296,6 +298,20 @@ pub struct PaletteCommand {
 /// so pressing `↓` moves linearly down the left column then down the right column without zig-zagging.
 pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     // Workspace (Left Column)
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::OpenNeedsYou,
+        label: "Needs You",
+        shortcut: "Ctrl+R · /needs",
+        keywords: "waiting attention permission question plan review blocked failed approve queue",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::OpenMission,
+        label: "Mission Control",
+        shortcut: "Ctrl+X · /ps",
+        keywords: "running active turns goals loops jobs tasks stop interrupt overview",
+    },
     PaletteCommand {
         category: MenuCategory::Workspace,
         action: CommandAction::SwitchBot,
@@ -735,6 +751,16 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         takes_arg: true,
     },
     SlashCommandDef {
+        name: "/needs",
+        tooltip: "Everything waiting for you",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/ps",
+        tooltip: "Mission Control: everything running",
+        takes_arg: false,
+    },
+    SlashCommandDef {
         name: "/bots",
         tooltip: "Switch bot or thread",
         takes_arg: false,
@@ -1079,6 +1105,8 @@ pub enum SlashCommand {
     Merge,
     Discard,
     Inbox,
+    NeedsYou,
+    Mission,
     Pairing,
     Sandbox(String),
     Jobs,
@@ -1151,6 +1179,8 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/merge" => Some(SlashCommand::Merge),
         "/discard" => Some(SlashCommand::Discard),
         "/inbox" => Some(SlashCommand::Inbox),
+        "/needs" | "/needs-you" => Some(SlashCommand::NeedsYou),
+        "/ps" | "/running" | "/mission" => Some(SlashCommand::Mission),
         "/pairing" => Some(SlashCommand::Pairing),
         "/pair" => Some(SlashCommand::PairDevice),
         "/devices" | "/phone" => Some(SlashCommand::Devices),

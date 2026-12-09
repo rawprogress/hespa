@@ -46,6 +46,10 @@ use crate::interactive::{
     permission_decision_label, plan_buttons, question_buttons, remote_decision_note,
     render_plan_text, render_question_text, withdrawn_note,
 };
+use crate::needs::{
+    NEEDS_USAGE, NeedsTokens, ParsedNeedsCmd, decode_needs_button, format_needs_acted,
+    format_needs_list, needs_buttons, parse_needs_arg,
+};
 use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
     RetryOutcome,
@@ -202,13 +206,14 @@ pub enum DiscordCommand {
     Bg { prompt: String },
     Kanban { arg: String },
     Save { arg: String },
+    Needs { arg: String },
     Status,
     Help,
 }
 
 /// Parses a built-in bridge command (`/bots`, `/threads`, `/thread <title>`,
 /// `/main`, `/stop`, `/cancel`, `/model`, `/effort`, `/mode`, `/memory`, `/goal`,
-/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/status`, `/help`).
+/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/status`, `/help`).
 ///
 /// Returns `None` for normal text and unrecognized slash commands so engine
 /// slash commands can pass through to the bot.
@@ -273,6 +278,9 @@ pub fn parse_command(text: &str) -> Option<DiscordCommand> {
             arg: arg.to_owned(),
         }),
         "/save" => Some(DiscordCommand::Save {
+            arg: arg.to_owned(),
+        }),
+        "/needs" => Some(DiscordCommand::Needs {
             arg: arg.to_owned(),
         }),
         "/status" => Some(DiscordCommand::Status),
@@ -1184,6 +1192,12 @@ enum DiscordOutbound {
         channel_id: String,
         text: String,
     },
+    /// A message with buttons that are not tied to one permission prompt (`/needs`).
+    MessageWithComponents {
+        channel_id: String,
+        text: String,
+        components: Value,
+    },
     PermissionPrompt {
         channel_id: String,
         request_id: String,
@@ -1529,6 +1543,9 @@ struct DiscordBridgeState {
     pending_kanban_list: Vec<(Instant, String)>,
     pending_kanban_create: Vec<(Instant, String)>,
     pending_exports: HashMap<Uuid, Vec<(Instant, String)>>,
+    pending_needs_list: Vec<(Instant, String)>,
+    pending_needs_acts: HashMap<String, Vec<(Instant, String)>>,
+    needs_tokens: NeedsTokens,
     last_request_channel: Option<(Instant, String)>,
 
     seen_permissions: HashSet<String>,
@@ -1585,6 +1602,9 @@ impl DiscordBridgeState {
             pending_kanban_list: Vec::new(),
             pending_kanban_create: Vec::new(),
             pending_exports: HashMap::new(),
+            pending_needs_list: Vec::new(),
+            pending_needs_acts: HashMap::new(),
+            needs_tokens: NeedsTokens::default(),
             last_request_channel: None,
             seen_permissions: HashSet::new(),
             perm_aliases: HashMap::new(),
@@ -1663,6 +1683,26 @@ impl DiscordBridgeState {
         self.last_request_channel = Some((Instant::now(), channel_id.to_owned()));
     }
 
+    /// Sends a Needs-You action for a local item; the result is replied to `channel_id`.
+    async fn request_needs_act(
+        &mut self,
+        channel_id: &str,
+        item_id: String,
+        action: hespa_proto::NeedsYouAction,
+    ) {
+        self.note_request_channel(channel_id);
+        self.pending_needs_acts
+            .entry(item_id.clone())
+            .or_default()
+            .push((Instant::now(), channel_id.to_owned()));
+        self.send_ws(ClientFrame::NeedsYouAct {
+            item_id,
+            host: None,
+            action,
+        })
+        .await;
+    }
+
     fn prune_stale_waiters(&mut self) {
         let now = Instant::now();
         prune_waiter_vec(&mut self.pending_bot_dispatches, now);
@@ -1679,6 +1719,8 @@ impl DiscordBridgeState {
         prune_waiter_vec(&mut self.pending_kanban_list, now);
         prune_waiter_vec(&mut self.pending_kanban_create, now);
         prune_waiter_map(&mut self.pending_exports, now);
+        prune_waiter_vec(&mut self.pending_needs_list, now);
+        prune_waiter_map(&mut self.pending_needs_acts, now);
         if self
             .last_request_channel
             .as_ref()
@@ -2104,6 +2146,38 @@ impl DiscordBridgeState {
                     let rendered = format_loop_updated(session_loop.as_ref(), true);
                     for (_, channel_id) in waiters {
                         self.reply(&channel_id, rendered.clone()).await;
+                    }
+                }
+            }
+            ServerFrame::NeedsYou { snapshot } => {
+                if !self.pending_needs_list.is_empty() {
+                    self.needs_tokens.remember(&snapshot.items);
+                    let text = format_needs_list(&snapshot, true);
+                    let groups = needs_buttons(&snapshot, DISCORD_BUTTON_LABEL_MAX_CHARS);
+                    let waiters = std::mem::take(&mut self.pending_needs_list);
+                    for (_, channel_id) in waiters {
+                        if groups.is_empty() {
+                            self.reply(&channel_id, text.clone()).await;
+                        } else {
+                            let _ = self
+                                .discord_out_tx
+                                .send(DiscordOutbound::MessageWithComponents {
+                                    channel_id,
+                                    text: text.clone(),
+                                    components: discord_components(groups.clone()),
+                                })
+                                .await;
+                        }
+                    }
+                }
+            }
+            ServerFrame::NeedsYouActed {
+                item_id, detail, ..
+            } => {
+                if let Some(waiters) = self.pending_needs_acts.remove(&item_id) {
+                    let text = format_needs_acted(&item_id, &detail);
+                    for (_, channel_id) in waiters {
+                        self.reply(&channel_id, text.clone()).await;
                     }
                 }
             }
@@ -2874,6 +2948,27 @@ impl DiscordBridgeState {
             return;
         };
 
+        if let Some((token, action)) = decode_needs_button(custom_id) {
+            let content = match self.needs_tokens.item_id(token).map(str::to_owned) {
+                Some(item_id) => {
+                    let label = action.kind().label();
+                    let channel_id = channel_id.clone();
+                    self.request_needs_act(&channel_id, item_id, action).await;
+                    format!("{label}…")
+                }
+                None => "This list is outdated; send `/needs` again.".to_owned(),
+            };
+            let _ = self
+                .discord_out_tx
+                .send(DiscordOutbound::InteractionEphemeral {
+                    interaction_id: interaction.id,
+                    interaction_token: interaction.token,
+                    content,
+                })
+                .await;
+            return;
+        }
+
         if let Some((token, action)) = decode_prompt_action(custom_id) {
             let token = token.to_owned();
             let channel_id = channel_id.clone();
@@ -3136,7 +3231,7 @@ impl DiscordBridgeState {
                          `/loop [interval] <prompt> [--times N|--forever]` | `status|pause|resume|stop`\n\
                          `/btw <question>` · `/bg <prompt>` · `/save [md|json|html]`\n\
                          `/kanban [list|create <title>|dispatch]`\n\
-                         `/memory <query>` · `/status`\n\n\
+                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\n\
                          Prefix with `@bot` to target another bot.",
                         self.config.default_bot
                     ),
@@ -3544,6 +3639,32 @@ impl DiscordBridgeState {
                     title: None,
                 })
                 .await;
+            }
+            DiscordCommand::Needs { arg } => {
+                if !self.connected {
+                    self.reply(channel_id, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                match parse_needs_arg(&arg) {
+                    Ok(ParsedNeedsCmd::List) => {
+                        self.note_request_channel(channel_id);
+                        self.pending_needs_list.push((now, channel_id.to_owned()));
+                        self.send_ws(ClientFrame::ListNeedsYou {
+                            include_remote: false,
+                        })
+                        .await;
+                    }
+                    Ok(ParsedNeedsCmd::Act { query, action }) => {
+                        match self.needs_tokens.resolve(&query) {
+                            Ok(item_id) => {
+                                self.request_needs_act(channel_id, item_id, action).await;
+                            }
+                            Err(err) => self.reply(channel_id, err).await,
+                        }
+                    }
+                    Err(_) => self.reply(channel_id, NEEDS_USAGE).await,
+                }
             }
             DiscordCommand::Kanban { arg } => {
                 if !self.connected {
@@ -4523,6 +4644,17 @@ fn spawn_discord_sender(
             match job {
                 DiscordOutbound::Message { channel_id, text } => {
                     let item = OutboundItem::message(channel_id, None, text);
+                    send_or_enqueue_discord(&api, &mut outbound_queue, &internal_tx, item).await;
+                }
+                DiscordOutbound::MessageWithComponents {
+                    channel_id,
+                    text,
+                    components,
+                } => {
+                    let item = OutboundItem {
+                        markup: Some(components),
+                        ..OutboundItem::message(channel_id, None, text)
+                    };
                     send_or_enqueue_discord(&api, &mut outbound_queue, &internal_tx, item).await;
                 }
                 DiscordOutbound::InboxDigest { channel_id, text } => {
@@ -6876,6 +7008,92 @@ mod tests {
             out_rx.try_recv().ok(),
             Some(DiscordOutbound::ClearPermissionButtons { ref message_id, content: Some(ref c), .. })
                 if message_id == "msg-b" && c.ends_with("**Decision:** Allowed once")
+        ));
+    }
+
+    #[tokio::test]
+    async fn discord_needs_lists_with_buttons_and_acts() {
+        use hespa_proto::NeedsYouAction;
+
+        assert_eq!(
+            parse_command("/needs ack inbox:3333"),
+            Some(DiscordCommand::Needs {
+                arg: "ack inbox:3333".to_owned()
+            })
+        );
+        let (mut state, mut ws_out_rx, mut out_rx, _sid) = dc_prompt_state();
+        state.connected = true;
+        state
+            .handle_discord_message(dc_msg("111", "u-ok", "/needs", None))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::ListNeedsYou {
+                include_remote: false
+            })
+        ));
+        let snapshot = crate::needs::sample_needs_snapshot();
+        state
+            .handle_server_frame(ServerFrame::NeedsYou {
+                snapshot: snapshot.clone(),
+            })
+            .await;
+        let Some(DiscordOutbound::MessageWithComponents {
+            channel_id,
+            text,
+            components,
+        }) = out_rx.try_recv().ok()
+        else {
+            panic!("expected the /needs list with buttons");
+        };
+        assert_eq!(channel_id, "111");
+        assert!(text.contains("`perm:11111111`"));
+        let ids = custom_ids(&components);
+        assert_eq!(ids.len(), 5);
+        assert!(
+            ids.iter()
+                .all(|id| id.len() <= DISCORD_CUSTOM_ID_MAX_CHARS && id.starts_with("ny:"))
+        );
+        assert_eq!(components[0]["components"][0]["label"], "1 Allow");
+
+        // A member outside allowed_user_ids cannot press.
+        state
+            .handle_interaction(dc_press("u-bad", &ids[0], "msg-n"))
+            .await;
+        assert!(ws_out_rx.try_recv().is_err());
+
+        state
+            .handle_interaction(dc_press("u-ok", &ids[0], "msg-n"))
+            .await;
+        let perm_id = snapshot.items[0].id.clone();
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::NeedsYouAct { ref item_id, action: NeedsYouAction::Allow, .. })
+                if *item_id == perm_id
+        ));
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::InteractionEphemeral { ref content, .. }) if content.starts_with("Allow")
+        ));
+        state
+            .handle_server_frame(ServerFrame::NeedsYouActed {
+                item_id: perm_id,
+                host: None,
+                detail: "Allowed.".to_owned(),
+            })
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::Message { ref channel_id, ref text })
+                if channel_id == "111" && text.ends_with("Allowed.")
+        ));
+
+        state
+            .handle_discord_message(dc_msg("111", "u-ok", "/needs bogus", None))
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(DiscordOutbound::Message { ref text, .. }) if text.starts_with("Usage: /needs")
         ));
     }
 }

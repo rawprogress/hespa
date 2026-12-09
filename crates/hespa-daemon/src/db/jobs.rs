@@ -18,7 +18,7 @@ const MAX_JOB_RUNS_PER_JOB: i64 = 100;
 
 const JOB_SELECT_COLUMNS: &str = "id, bot_id, name, kind, spec, prompt, target, active_hours, idle_only, pre_check_cmd, quota_policy, action_json, delivery, use_local_tz, enabled, webhook_secret, next_run_at, last_run_at, created_at";
 
-const JOB_RUN_SELECT_COLUMNS: &str = "id, job_id, bot_id, trigger, outcome, session_id, summary, started_at, finished_at, duration_ms";
+pub(super) const JOB_RUN_SELECT_COLUMNS: &str = "id, job_id, bot_id, trigger, outcome, session_id, summary, started_at, finished_at, duration_ms";
 
 impl Store {
     // =========================================================================
@@ -911,7 +911,7 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     })
 }
 
-fn row_to_job_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRun> {
+pub(super) fn row_to_job_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRun> {
     let id_str: String = row.get(0)?;
     let job_id_str: String = row.get(1)?;
     let bot_id_str: String = row.get(2)?;

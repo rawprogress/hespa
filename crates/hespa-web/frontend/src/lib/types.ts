@@ -791,7 +791,9 @@ export type ActiveView =
   | "library"
   | "knowledge"
   | "audit"
-  | "quota";
+  | "quota"
+  | "needs_you"
+  | "mission_control";
 
 export type PlaybookSourceKind =
   | "video"
@@ -1187,7 +1189,10 @@ export type ClientFrame =
   | { type: "create_pairing"; ttl_secs?: number | null }
   | { type: "list_web_sessions" }
   | { type: "revoke_web_session"; id: string }
-  | { type: "send_test_notification" };
+  | { type: "send_test_notification" }
+  | { type: "list_needs_you"; include_remote: boolean }
+  | { type: "needs_you_act"; item_id: string; host?: string | null; action: NeedsYouAction }
+  | { type: "list_running" };
 
 export type ServerFrame =
   | { type: "bot_sandboxes"; sandboxes: BotSandboxConfig[] }
@@ -1225,7 +1230,11 @@ export type ServerFrame =
   | { type: "update_status"; status: UpdateStatus }
   | { type: "pairing_created"; pairing: PairingInfo }
   | { type: "web_sessions"; sessions: WebSessionInfo[]; notify?: RemoteNotifyStatus }
-  | { type: "test_notification_sent"; channels: string[] };
+  | { type: "test_notification_sent"; channels: string[] }
+  | { type: "needs_you"; snapshot: NeedsYouSnapshot }
+  | { type: "needs_you_updated"; snapshot: NeedsYouSnapshot }
+  | { type: "needs_you_acted"; item_id: string; host?: string | null; detail?: string }
+  | { type: "mission_control"; snapshot: MissionSnapshot };
 
 // ---------------------------------------------------------------------------
 // Self-update
@@ -1315,4 +1324,147 @@ export interface AuthStatus {
   authenticated: boolean;
   method: "session" | "token" | "loopback" | null;
   session: { id: string; label: string; expires_at: string } | null;
+}
+
+// ---------------------------------------------------------------------------
+// "What needs me?" cockpit (mirrors `hespa_proto::cockpit`)
+// ---------------------------------------------------------------------------
+
+export type NeedsYouKind =
+  | "permission"
+  | "question"
+  | "plan_review"
+  | "gate_failed"
+  | "kanban_blocked"
+  | "goal_paused"
+  | "job_failed"
+  | "dead_letter"
+  | "kanban_review"
+  | "proposal"
+  | "inbox_item";
+
+export type NeedsYouUrgency = "high" | "normal" | "low";
+
+export type NeedsYouActionKind =
+  | "allow"
+  | "allow_always"
+  | "deny"
+  | "answer"
+  | "approve"
+  | "reject"
+  | "resume"
+  | "reply"
+  | "ack";
+
+export type NeedsYouAction =
+  | { kind: "allow" }
+  | { kind: "allow_always" }
+  | { kind: "deny"; reason?: string }
+  | { kind: "answer"; answers: Record<string, string> }
+  | { kind: "approve"; auto_accept?: boolean }
+  | { kind: "reject"; reason?: string }
+  | { kind: "resume" }
+  | { kind: "reply"; message: string }
+  | { kind: "ack" };
+
+export interface NeedsYouItem {
+  /** Stable key (`perm:<session>:<request>`, `inbox:<id>`, `kanban:<id>`, …). */
+  id: string;
+  kind: NeedsYouKind;
+  urgency: NeedsYouUrgency;
+  /** Peer host the item lives on (absent = this daemon). */
+  host?: string | null;
+  bot_id?: string | null;
+  bot_name: string;
+  session_id?: string | null;
+  session_title?: string | null;
+  title: string;
+  detail: string;
+  /** When the item started waiting. */
+  created_at: string;
+  /** Supported actions, in display order. */
+  actions: NeedsYouActionKind[];
+  /** Full prompt for permission / question / plan items. */
+  permission?: PendingPermission | null;
+  task_id?: string | null;
+  /** Related link (pull request URL). */
+  url?: string | null;
+}
+
+export interface NeedsYouHostStatus {
+  name: string;
+  connected: boolean;
+  count: number;
+  error?: string | null;
+}
+
+export interface NeedsYouSnapshot {
+  items: NeedsYouItem[];
+  hosts: NeedsYouHostStatus[];
+  truncated: number;
+  generated_at: string;
+}
+
+export type MissionOrigin = "chat" | "job" | "kanban" | "goal" | "loop" | "room";
+
+export interface MissionTurn {
+  session_id: string;
+  session_title: string;
+  bot_id: string;
+  bot_name: string;
+  engine: EngineKind;
+  status: SessionStatus;
+  started_at?: string | null;
+  last_tool?: string | null;
+  tool_calls: number;
+  context?: ContextUsage | null;
+  origin: MissionOrigin | string;
+  queued: number;
+}
+
+export interface MissionGoal {
+  goal: SessionGoal;
+  bot_name: string;
+  session_title: string;
+}
+
+export interface MissionLoop {
+  session_loop: SessionLoop;
+  bot_name: string;
+  session_title: string;
+}
+
+export interface MissionJobRun {
+  run_id: string;
+  job_id: string;
+  job_name: string;
+  bot_name: string;
+  session_id?: string | null;
+  started_at: string;
+}
+
+export interface MissionKanbanTask {
+  task_id: string;
+  board: string;
+  title: string;
+  bot_name: string;
+  session_id?: string | null;
+  updated_at: string;
+}
+
+export interface MissionBackgroundTask {
+  session_id: string;
+  session_title: string;
+  bot_name: string;
+  task: BackgroundTaskInfo;
+}
+
+export interface MissionSnapshot {
+  turns: MissionTurn[];
+  goals: MissionGoal[];
+  loops: MissionLoop[];
+  jobs: MissionJobRun[];
+  kanban: MissionKanbanTask[];
+  background: MissionBackgroundTask[];
+  generated_at: string;
 }
