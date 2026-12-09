@@ -36,6 +36,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 
 ### Fixed
+- The self-updater's staged-binary `--version` check retries briefly on Linux `ETXTBSY` ("Text file busy") instead of aborting the update.
 - The Claude model check no longer matches by substring: family aliases (`opus`, `sonnet`, `haiku`, `fable`) match only their family, full ids must match exactly (ignoring the `claude-` prefix, snapshot dates and provider decorations such as `[1m]`, `@date` or `-v1:0`), so `opus-5` no longer passes for `opus-5-5`.
 - **"Always allow" grants exactly what Claude Code suggests** for that call (for example `Bash(npm test:*)`), shown on the button, instead of switching the whole session to `acceptEdits`. When Claude offers no rule, only "Allow once" is offered. Rules Claude saves to `localSettings` persist in the workspace's `.claude/settings.local.json` as usual.
 - `hespa backup` no longer copies live SQLite files: with a running daemon the daemon writes `VACUUM INTO` snapshots of `hespa.db` and `memory.db`, otherwise the CLI takes the data-directory lock and runs `VACUUM INTO` itself. Backup errors are reported instead of being ignored.
