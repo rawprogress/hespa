@@ -31,7 +31,7 @@ import {
   Webhook,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { formatModelOption, modelsForEngine, shortEngine } from "@/lib/format";
+import { botEngineTag, formatModelOption, modelsForEngine } from "@/lib/format";
 import { THEME_MODES, isDarkTheme, useBackgroundTasks, useHespa } from "@/lib/store";
 
 export function CommandPalette() {
@@ -416,7 +416,7 @@ export function CommandPalette() {
                         {b.name} / {s.title || "Main"}
                       </span>
                       <span className="font-mono text-[11px] text-muted-foreground">
-                        {shortEngine(b.engine)}
+                        {botEngineTag(b)}
                       </span>
                     </Command.Item>
                   ))
