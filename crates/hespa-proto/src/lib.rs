@@ -61,6 +61,11 @@ pub struct TelegramConfig {
     /// Strict allowlist of Telegram chat IDs permitted to interact with Hespa.
     #[serde(default)]
     pub allowed_chat_ids: Vec<i64>,
+    /// Optional allowlist of Telegram user IDs allowed to act in allowed *group* chats (send
+    /// prompts, run commands, answer permission buttons). Empty keeps chat-level authorization.
+    /// Private chats are authorized by `allowed_chat_ids` alone.
+    #[serde(default)]
+    pub allowed_user_ids: Vec<i64>,
     /// Default bot name receiving messages when no `@bot` prefix is given.
     pub default_bot: String,
     /// Optional local Whisper CLI command for transcribing voice memos (e.g. `"whisper"`).
@@ -79,6 +84,11 @@ pub struct DiscordConfig {
     /// Strict allowlist of Discord channel/thread IDs permitted to interact with Hespa.
     #[serde(default)]
     pub allowed_channel_ids: Vec<String>,
+    /// Optional allowlist of Discord user IDs allowed to act in allowed shared channels (send
+    /// prompts, run commands, answer permission buttons). Empty keeps channel-level
+    /// authorization. Direct messages are authorized by `allowed_channel_ids` alone.
+    #[serde(default)]
+    pub allowed_user_ids: Vec<String>,
     /// Default bot name when no `@bot` prefix is given.
     pub default_bot: String,
     /// Push Postfach notifications to the first allowed channel automatically.
@@ -96,6 +106,11 @@ pub struct SlackConfig {
     /// Strict allowlist of Slack channel IDs permitted to interact with Hespa.
     #[serde(default)]
     pub allowed_channel_ids: Vec<String>,
+    /// Optional allowlist of Slack user IDs allowed to act in allowed shared channels (send
+    /// prompts, run commands, answer permission buttons). Empty keeps channel-level
+    /// authorization. Direct messages are authorized by `allowed_channel_ids` alone.
+    #[serde(default)]
+    pub allowed_user_ids: Vec<String>,
     /// Default bot name when no `@bot` prefix is given.
     pub default_bot: String,
     /// Push Inbox notifications to the first allowed Slack channel automatically.
