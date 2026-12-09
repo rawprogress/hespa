@@ -432,7 +432,17 @@ pub async fn output_with_busy_retry(
 }
 
 pub(crate) fn spawn_stderr_drain(stderr: Option<ChildStderr>) -> Arc<Mutex<String>> {
+    spawn_stderr_drain_tracked(stderr).0
+}
+
+/// Like [`spawn_stderr_drain`], but also returns a receiver that flips to `true` once the
+/// child's stderr reached EOF, so an exit report can wait for the last lines (a crashing
+/// process often writes its reason right before exiting, after stdout already closed).
+pub(crate) fn spawn_stderr_drain_tracked(
+    stderr: Option<ChildStderr>,
+) -> (Arc<Mutex<String>>, tokio::sync::watch::Receiver<bool>) {
     let stderr_buf = Arc::new(Mutex::new(String::new()));
+    let (done_tx, done_rx) = tokio::sync::watch::channel(stderr.is_none());
     if let Some(err_pipe) = stderr {
         let buf_clone = Arc::clone(&stderr_buf);
         tokio::spawn(async move {
@@ -444,9 +454,10 @@ pub(crate) fn spawn_stderr_drain(stderr: Option<ChildStderr>) -> Arc<Mutex<Strin
                     guard.push('\n');
                 }
             }
+            let _ = done_tx.send(true);
         });
     }
-    stderr_buf
+    (stderr_buf, done_rx)
 }
 
 /// Derives the `0o600` sidecar file path used to persist a native engine thread/session ID
