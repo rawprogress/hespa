@@ -540,6 +540,60 @@ impl Store {
         .ok_or(DbError::JobRunNotFound(run_id))
     }
 
+    /// Fails every job run still `running` from a previous daemon process (it crashed or
+    /// was killed mid-run, so no turn will ever finish it). Call once on boot, before
+    /// any new run starts. Returns the runs that were closed.
+    pub fn fail_orphaned_job_runs(&self, summary: &str) -> Result<Vec<JobRun>, DbError> {
+        let now = Utc::now();
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        let orphaned: Vec<(String, String)> = {
+            let mut stmt =
+                tx.prepare("SELECT id, started_at FROM job_runs WHERE outcome = 'running'")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for (id, started_at) in &orphaned {
+            let duration_ms = DateTime::parse_from_rfc3339(started_at)
+                .map(|started| {
+                    (now - started.with_timezone(&Utc))
+                        .num_milliseconds()
+                        .max(0)
+                })
+                .ok();
+            tx.execute(
+                "UPDATE job_runs
+                 SET outcome = ?1,
+                     summary = CASE WHEN summary = '' THEN ?2 ELSE summary || char(10) || ?2 END,
+                     finished_at = ?3,
+                     duration_ms = ?4
+                 WHERE id = ?5 AND outcome = 'running'",
+                params![
+                    JobRunOutcome::Failed.as_str(),
+                    summary,
+                    now.to_rfc3339(),
+                    duration_ms,
+                    id,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        let mut runs = Vec::with_capacity(orphaned.len());
+        for (id, _) in orphaned {
+            if let Some(run) = conn
+                .query_row(
+                    &format!("SELECT {JOB_RUN_SELECT_COLUMNS} FROM job_runs WHERE id = ?1"),
+                    params![id],
+                    row_to_job_run,
+                )
+                .optional()?
+            {
+                runs.push(run);
+            }
+        }
+        Ok(runs)
+    }
+
     pub fn list_job_runs(
         &self,
         job_id: Option<Uuid>,

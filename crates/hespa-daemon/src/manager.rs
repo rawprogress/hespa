@@ -141,6 +141,20 @@ pub enum DaemonBroadcast {
         evolution: bool,
     },
     UpdateStatus(Box<UpdateStatus>),
+    /// The inbox pump handed `delivery_id` to the engine as a new turn: every later
+    /// engine event of the session belongs to it until its `TurnComplete`.
+    /// Daemon-internal (used to correlate API requests); never forwarded to clients.
+    TurnDispatched {
+        session_id: Uuid,
+        delivery_id: Uuid,
+    },
+    /// The inbox item `delivery_id` failed: before its turn started, or because its
+    /// engine process went away mid-turn. Daemon-internal.
+    DeliveryFailed {
+        session_id: Uuid,
+        delivery_id: Uuid,
+        message: String,
+    },
 }
 
 struct RoomDispatchTarget {
@@ -167,12 +181,23 @@ struct ActiveJobRun {
     thread_done_summary: Option<String>,
 }
 
+impl WarmProcess {
+    /// Inbox rows of the turn in flight (dispatched item plus steered ones).
+    fn take_turn_inbox_ids(&mut self) -> Vec<i64> {
+        let mut ids = std::mem::take(&mut self.steered_inbox_ids);
+        ids.extend(self.active_inbox_id.take());
+        ids
+    }
+}
+
 struct WarmProcess {
     handle: Arc<dyn EngineHandle>,
     last_activity: Instant,
     running: bool,
     background_tasks: u32,
     active_inbox_id: Option<i64>,
+    /// Inbox entries steered into the running turn; they finish with that turn.
+    steered_inbox_ids: Vec<i64>,
     /// Main-thread output (text, thinking, tools) arrived since the current turn began.
     turn_output_seen: bool,
     /// A `TaskFinished` arrived since the current turn began, before any turn output.
@@ -230,6 +255,8 @@ pub struct SessionManager {
     update_tx: std::sync::OnceLock<mpsc::Sender<crate::update::UpdateCommand>>,
     /// `config.toml` the daemon was started with; approved DM pairings are persisted here.
     config_path: std::sync::OnceLock<std::path::PathBuf>,
+    /// Inbox items are only dispatched once startup (config + listener bind) completed.
+    startup_complete: AtomicBool,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -242,11 +269,34 @@ impl std::fmt::Debug for SessionManager {
 }
 
 impl SessionManager {
+    /// Creates a manager that dispatches inbox items immediately (embedders and tests).
     pub fn new(
         store: Arc<Store>,
         engine_factory: Arc<dyn EngineFactory>,
         claude_version: Option<String>,
         host_name: String,
+    ) -> Arc<Self> {
+        Self::build(store, engine_factory, claude_version, host_name, true)
+    }
+
+    /// Creates a manager that keeps queued inbox items (including those persisted before
+    /// a restart) waiting until [`Self::complete_startup`] is called, so no engine is
+    /// spawned before the daemon's config is applied and its MCP listener is bound.
+    pub fn new_awaiting_startup(
+        store: Arc<Store>,
+        engine_factory: Arc<dyn EngineFactory>,
+        claude_version: Option<String>,
+        host_name: String,
+    ) -> Arc<Self> {
+        Self::build(store, engine_factory, claude_version, host_name, false)
+    }
+
+    fn build(
+        store: Arc<Store>,
+        engine_factory: Arc<dyn EngineFactory>,
+        claude_version: Option<String>,
+        host_name: String,
+        startup_complete: bool,
     ) -> Arc<Self> {
         let initial_engines = claude_version
             .as_ref()
@@ -349,6 +399,7 @@ impl SessionManager {
             }),
             update_tx: std::sync::OnceLock::new(),
             config_path: std::sync::OnceLock::new(),
+            startup_complete: AtomicBool::new(startup_complete),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned
@@ -374,6 +425,19 @@ impl SessionManager {
             Err(err) => {
                 warn!(error = %err, "failed recovering interrupted state on boot");
             }
+        }
+        match mgr
+            .store
+            .fail_orphaned_job_runs("Interrupted: the daemon stopped before this run finished.")
+        {
+            Ok(runs) if !runs.is_empty() => {
+                info!(
+                    job_runs = runs.len(),
+                    "failed job runs orphaned by a daemon restart"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => warn!(error = %err, "failed closing orphaned job runs on boot"),
         }
 
         // Dedicated inbox pump worker (breaks async recursion & serializes follow-up dispatch).
@@ -409,10 +473,20 @@ impl SessionManager {
         crate::loops::spawn_loop_ticker(Arc::downgrade(&mgr));
         crate::kanban::spawn_kanban_dispatcher(Arc::downgrade(&mgr));
 
-        // Drain any queued 'pending' inbox rows immediately on boot.
-        mgr.drain_pending_inboxes();
+        // Drain any queued 'pending' inbox rows on boot (deferred until startup completes).
+        if startup_complete {
+            mgr.drain_pending_inboxes();
+        }
 
         mgr
+    }
+
+    /// Marks startup as complete (config applied, listener bound) and drains every inbox
+    /// item that was queued meanwhile. Idempotent.
+    pub fn complete_startup(&self) {
+        if !self.startup_complete.swap(true, Ordering::SeqCst) {
+            self.drain_pending_inboxes();
+        }
     }
 
     /// Triggers inbox pumping for every session with persisted `'pending'` inbox entries.
@@ -2496,29 +2570,55 @@ impl SessionManager {
                 .store
                 .get_bot(session.bot_id)
                 .is_ok_and(|b| b.engine == EngineKind::ClaudeCode);
-            if supports_mid_turn_steer {
-                let steer_handle = {
-                    let mut guard = self.warm.lock().await;
-                    if let Some(proc) = guard.get_mut(&session_id)
-                        && proc.running
-                    {
-                        proc.last_activity = Instant::now();
-                        Some(Arc::clone(&proc.handle))
-                    } else {
-                        None
-                    }
-                };
-                if let Some(handle) = steer_handle {
-                    handle
-                        .send_user_message_with_attachments(delivery_id, &text, &attachments)
-                        .await?;
-                    let _ = self.store.complete_inbox(item.id, true);
-                    return Ok(());
-                }
+            if supports_mid_turn_steer && self.try_steer(session_id, &item).await? {
+                return Ok(());
             }
         }
 
         self.pump_inbox(session_id).await
+    }
+
+    /// Steers `item` into the session's running turn. Returns `false` when no turn is
+    /// running (the caller queues it instead).
+    ///
+    /// The exact inbox row is claimed while the warm-process lock is held, so it is
+    /// delivered at most once: either here or by the inbox pump as its own turn, never
+    /// both. A steered row stays `running` and is finished together with the turn it
+    /// joined (or failed if the engine process exits first).
+    async fn try_steer(
+        self: &Arc<Self>,
+        session_id: Uuid,
+        item: &crate::db::InboxItem,
+    ) -> Result<bool, ManagerError> {
+        let steer_handle = {
+            let mut guard = self.warm.lock().await;
+            match guard.get_mut(&session_id) {
+                Some(proc) if proc.running => {
+                    if !self.store.claim_inbox_item(item.id)? {
+                        // Already claimed (and delivered) by the pump: nothing left to do.
+                        return Ok(true);
+                    }
+                    proc.last_activity = Instant::now();
+                    proc.steered_inbox_ids.push(item.id);
+                    Some(Arc::clone(&proc.handle))
+                }
+                _ => None,
+            }
+        };
+        let Some(handle) = steer_handle else {
+            return Ok(false);
+        };
+        if let Err(err) = handle
+            .send_user_message_with_attachments(item.delivery_id, &item.text, &item.attachments)
+            .await
+        {
+            if let Some(proc) = self.warm.lock().await.get_mut(&session_id) {
+                proc.steered_inbox_ids.retain(|id| *id != item.id);
+            }
+            let _ = self.store.complete_inbox(item.id, false);
+            return Err(ManagerError::Engine(err));
+        }
+        Ok(true)
     }
 
     /// Sends an interrupt control request to an active session, with a 3-second
@@ -2669,6 +2769,10 @@ impl SessionManager {
     /// Pumps the next pending inbox entry if no turn is currently active,
     /// serialized per session so concurrent callers never double-spawn a warm process.
     async fn pump_inbox(self: &Arc<Self>, session_id: Uuid) -> Result<(), ManagerError> {
+        // Items stay durably pending; `complete_startup` drains them.
+        if !self.startup_complete.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         {
             let mut state = self.pump_state.lock().await;
             if let Some(recheck) = state.get_mut(&session_id) {
@@ -2819,6 +2923,13 @@ impl SessionManager {
                 }
                 self.active_turn_text.lock().await.remove(&session_id);
                 let _ = self.store.complete_inbox(item.id, false);
+                let _ = self.tx.send(DaemonBroadcast::DeliveryFailed {
+                    session_id,
+                    delivery_id: item.delivery_id,
+                    message: err.to_string(),
+                });
+                // Only this item failed: keep draining the rest of the session's queue.
+                let _ = self.pump_tx.send(session_id);
                 let session = self.store.get_session(session_id)?;
                 let ev = self.store.append_event(
                     session_id,
@@ -2863,6 +2974,10 @@ impl SessionManager {
             }),
         );
 
+        let _ = self.tx.send(DaemonBroadcast::TurnDispatched {
+            session_id,
+            delivery_id: item.delivery_id,
+        });
         if let Err(err) = handle
             .send_user_message_with_attachments(item.delivery_id, &item.text, &item.attachments)
             .await
@@ -2897,11 +3012,21 @@ impl SessionManager {
             }
             self.active_turn_text.lock().await.remove(&session_id);
             let _ = self.store.complete_inbox(item.id, false);
+            let _ = self.tx.send(DaemonBroadcast::DeliveryFailed {
+                session_id,
+                delivery_id: item.delivery_id,
+                message: err.to_string(),
+            });
+            // Only this item failed: keep draining the rest of the session's queue.
+            let _ = self.pump_tx.send(session_id);
             {
                 let mut guard = self.warm.lock().await;
                 if let Some(proc) = guard.get_mut(&session_id) {
                     proc.running = false;
                     proc.active_inbox_id = None;
+                    for id in std::mem::take(&mut proc.steered_inbox_ids) {
+                        let _ = self.store.complete_inbox(id, false);
+                    }
                 }
             }
             if let Ok(session) = self.store.get_session(session_id)
@@ -2973,14 +3098,28 @@ impl SessionManager {
         let bot = self.store.get_bot(session.bot_id)?;
         let resume = self.store.is_engine_started(session_id)?;
 
-        // Wire per-session Harness-MCP config if the loopback HTTP server is bound.
+        // Identifies this engine process: its MCP token, config file, and task snapshots
+        // belong to it alone, so cleanup of an older process never touches a newer one.
+        let process_token = Uuid::new_v4();
+
+        // Wire per-process Harness-MCP config if the loopback HTTP server is bound.
         let mcp_url = self.mcp_url.read().await.clone();
+        let mut mcp_token: Option<String> = None;
         let mcp_config_path = if let Some(url) = mcp_url {
             let token = self.mcp_registry.issue_token(bot.id, session_id).await;
-            match write_session_mcp_config(&self.store.runtime_dir(), session_id, &url, &token) {
-                Ok(path) => Some(path),
+            match write_session_mcp_config(
+                &self.store.runtime_dir(),
+                session_id,
+                process_token,
+                &url,
+                &token,
+            ) {
+                Ok(path) => {
+                    mcp_token = Some(token);
+                    Some(path)
+                }
                 Err(err) => {
-                    self.mcp_registry.revoke_session(session_id).await;
+                    self.mcp_registry.revoke_token(&token).await;
                     warn!(%session_id, error = %err, "failed writing temp MCP config");
                     None
                 }
@@ -3029,20 +3168,16 @@ impl SessionManager {
         let (boxed_handle, mut rx) = match self.engine_factory.spawn(config).await {
             Ok(pair) => pair,
             Err(err) => {
-                self.mcp_registry.revoke_session(session_id).await;
-                if let Some(ref cfg_path) = mcp_config_path {
-                    let _ = std::fs::remove_file(cfg_path);
-                }
+                self.release_process_mcp(mcp_token.as_deref(), mcp_config_path.as_deref())
+                    .await;
                 return Err(ManagerError::Engine(err));
             }
         };
         let handle: Arc<dyn EngineHandle> = Arc::from(boxed_handle);
         if let Err(err) = self.store.mark_engine_started(session_id) {
             let _ = handle.stop().await;
-            self.mcp_registry.revoke_session(session_id).await;
-            if let Some(ref cfg_path) = mcp_config_path {
-                let _ = std::fs::remove_file(cfg_path);
-            }
+            self.release_process_mcp(mcp_token.as_deref(), mcp_config_path.as_deref())
+                .await;
             return Err(ManagerError::Db(err));
         }
 
@@ -3058,6 +3193,7 @@ impl SessionManager {
                     turn_output_seen: false,
                     turn_saw_task_finish: false,
                     active_inbox_id: None,
+                    steered_inbox_ids: Vec::new(),
                 },
             );
         }
@@ -3067,7 +3203,6 @@ impl SessionManager {
         let bot_id = session.bot_id;
         let handle_for_cleanup = Arc::clone(&handle);
         tokio::spawn(async move {
-            let process_token = Uuid::new_v4();
             let mut tasks = EngineTaskTracker::default();
             while let Some(payload) = rx.recv().await {
                 tasks.observe(&payload);
@@ -3090,25 +3225,34 @@ impl SessionManager {
             // Close tasks this process can no longer finish, before any early return below.
             mgr.finish_orphaned_tasks(session_id, bot_id, process_token, &mut tasks)
                 .await;
+            // This process's MCP token and config file are its own: always release them,
+            // even when a newer process already replaced it (whose token stays valid).
+            mgr.release_process_mcp(mcp_token.as_deref(), mcp_config_path.as_deref())
+                .await;
             // Engine process exited: remove from warm pool & clean pending state,
             // unless a newer warm process has already replaced this session.
             let (replaced, stale_inbox) = {
                 let mut guard = mgr.warm.lock().await;
                 match guard.get(&session_id) {
                     Some(p) if Arc::ptr_eq(&p.handle, &handle_for_cleanup) => {
-                        let inbox = guard.remove(&session_id).and_then(|p| p.active_inbox_id);
+                        let inbox = guard
+                            .remove(&session_id)
+                            .map(|mut p| p.take_turn_inbox_ids())
+                            .unwrap_or_default();
                         (false, inbox)
                     }
-                    Some(_) => (true, None),
-                    None => (false, None),
+                    Some(_) => (true, Vec::new()),
+                    None => (false, Vec::new()),
                 }
             };
             if replaced {
                 return;
             }
-            if let Some(inbox_id) = stale_inbox {
-                let _ = mgr.store.complete_inbox(inbox_id, false);
-            }
+            mgr.fail_turn_deliveries(
+                session_id,
+                &stale_inbox,
+                "engine process exited before completing the turn",
+            );
             {
                 let mut pguard = mgr.pending_perms.lock().await;
                 pguard.remove(&session_id);
@@ -3137,10 +3281,6 @@ impl SessionManager {
             mgr.active_loop_turns.lock().await.remove(&session_id);
             mgr.active_turn_text.lock().await.remove(&session_id);
             mgr.active_turn_errors.lock().await.remove(&session_id);
-            mgr.mcp_registry.revoke_session(session_id).await;
-            if let Some(ref cfg_path) = mcp_config_path {
-                let _ = std::fs::remove_file(cfg_path);
-            }
             let has_warm = mgr.warm.lock().await.contains_key(&session_id);
             if !has_warm {
                 if let Ok(updated) = mgr
@@ -3160,6 +3300,16 @@ impl SessionManager {
         });
 
         Ok(handle)
+    }
+
+    /// Revokes one engine process's Harness-MCP token and deletes its config file.
+    async fn release_process_mcp(&self, token: Option<&str>, config_path: Option<&Path>) {
+        if let Some(token) = token {
+            self.mcp_registry.revoke_token(token).await;
+        }
+        if let Some(path) = config_path {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     async fn handle_engine_event(
@@ -3457,15 +3607,18 @@ impl SessionManager {
                     .notify(&format!("Hespa Turn Error ({bot_name})"), body);
             }
 
-            let inbox_id = {
+            let finished_inbox_ids: Vec<i64> = {
                 let mut guard = self.warm.lock().await;
-                guard.get_mut(&session_id).and_then(|proc| {
-                    proc.running = false;
-                    proc.last_activity = Instant::now();
-                    proc.active_inbox_id.take()
-                })
+                guard
+                    .get_mut(&session_id)
+                    .map(|proc| {
+                        proc.running = false;
+                        proc.last_activity = Instant::now();
+                        proc.take_turn_inbox_ids()
+                    })
+                    .unwrap_or_default()
             };
-            if let Some(id) = inbox_id {
+            for id in finished_inbox_ids {
                 let _ = self.store.complete_inbox(id, !turn_failed);
             }
 
@@ -3717,12 +3870,35 @@ impl SessionManager {
     }
 
     async fn stop_session_process(&self, session_id: Uuid) {
-        let handle = {
+        let removed = {
             let mut guard = self.warm.lock().await;
-            guard.remove(&session_id).map(|p| p.handle)
+            guard
+                .remove(&session_id)
+                .map(|mut p| (p.take_turn_inbox_ids(), p.handle))
         };
-        if let Some(h) = handle {
+        if let Some((turn_inbox_ids, h)) = removed {
             let _ = h.stop().await;
+            // The turn in flight dies with the process: its reader loop no longer owns it.
+            self.fail_turn_deliveries(
+                session_id,
+                &turn_inbox_ids,
+                "engine process was stopped before completing the turn",
+            );
+        }
+    }
+
+    /// Fails the inbox rows of a turn whose engine process is gone and notifies waiters
+    /// (e.g. OpenAI-compatible API requests) right away instead of letting them time out.
+    fn fail_turn_deliveries(&self, session_id: Uuid, inbox_ids: &[i64], message: &str) {
+        for &inbox_id in inbox_ids {
+            let _ = self.store.complete_inbox(inbox_id, false);
+            if let Ok(Some(delivery_id)) = self.store.inbox_delivery_id(inbox_id) {
+                let _ = self.tx.send(DaemonBroadcast::DeliveryFailed {
+                    session_id,
+                    delivery_id,
+                    message: message.to_owned(),
+                });
+            }
         }
     }
 
@@ -4532,9 +4708,16 @@ mod tests {
             .await;
         assert!(res.is_err());
 
-        let leaked_cfg = store.runtime_dir().join(format!("mcp-{}.json", main.id));
+        let prefix = format!("mcp-{}", main.id);
+        let leaked: Vec<_> = std::fs::read_dir(store.runtime_dir())
+            .map(|dir| {
+                dir.filter_map(Result::ok)
+                    .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                    .collect()
+            })
+            .unwrap_or_default();
         assert!(
-            !leaked_cfg.exists(),
+            leaked.is_empty(),
             "temp MCP config file must be deleted on spawn failure"
         );
     }
@@ -5540,6 +5723,7 @@ mod tests {
                 turn_output_seen: false,
                 turn_saw_task_finish: false,
                 active_inbox_id: None,
+                steered_inbox_ids: Vec::new(),
             },
         );
 
@@ -5980,3 +6164,6 @@ mod tests {
         assert!(!mgr.lost_tasks.lock().await.contains_key(&main.id));
     }
 }
+
+#[cfg(test)]
+mod race_tests;

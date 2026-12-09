@@ -19,6 +19,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - Every `hespa.db` and `memory.db` migration step runs in its own transaction and rolls back on error. Before upgrading an existing database, a pre-migration backup is written to `<data_dir>/backups/pre-migrate-v<n>-<timestamp>/` (`pre-migrate-memory-v<n>-…` for `memory.db`); if that backup fails, nothing is migrated: the daemon refuses to start for `hespa.db`, and memory stays disabled (with a logged error) for `memory.db`.
 - **DM pairing approvals survive restarts from every client**: the daemon now writes approved Telegram, Discord and Slack ids into the `config.toml` allowlist itself (format-preserving, rotating the 5-file backup ring), so approvals from the TUI, Web PWA or CLI all persist. `pairing_resolved` gains optional `persisted` / `persist_error` fields, shown in the TUI banner, the Web toast and `hespa pairing approve`. Pending codes keep their 1-hour TTL.
 - **Durable channel outbound queue**: failed sends are retried with exponential backoff plus jitter for up to 24 hours (honoring `retry_after` on HTTP 429) instead of giving up after about a minute. Queue entries track undelivered chunks, so a retry of a long message only sends the missing parts, also after a restart. Permission prompts are retried too and dropped once the permission is resolved elsewhere (buttons of a late prompt are cleared). Messages that still fail after 24 hours are recorded in `outbound-<channel>.dead.jsonl` and reported as an "Undelivered … message" Inbox entry (TUI, Web, `hespa inbox`). Queue files from older versions still load. Applies to Telegram, Discord and Slack.
+- A late cleanup of an old engine process no longer revokes the Harness-MCP token or deletes the MCP config of its replacement: tokens and config files are per engine process.
+- Forked Claude Code sessions keep their context after a restart: the fork is created with `--session-id` so a later `--resume` finds it.
+- Steered messages reach the engine exactly once and finish (or fail) with the turn they joined.
+- A message whose engine spawn fails no longer blocks the rest of its session's queue.
+- Queued messages wait until the daemon has applied its config and bound its listener before any engine starts.
+- Job runs left `running` by a crashed daemon are marked failed on the next start.
+- `/v1/chat/completions` on a busy session returns its own answer instead of the running turn's.
+- `/v1/chat/completions` fails right away when the engine process of its turn exits or is stopped, instead of waiting for the 180 s timeout.
+- WebSocket clients that fall behind get the missed persisted events from the store, plus fresh bot/session lists and update status, instead of silently losing them.
 
 ### Security
 - Mesh: outbound peer connections use only the token configured for that peer (`hespa host auth`); the daemon's own `HESPA_AUTH_TOKEN` is never sent to peers. Without a per-peer token no `Authorization` header is sent and a warning is logged once per host.

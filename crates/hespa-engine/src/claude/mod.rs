@@ -117,9 +117,14 @@ impl ClaudeEngineFactory {
             args.push("--resume".to_owned());
             args.push(config.engine_session_id.to_string());
         } else if let Some(parent_id) = config.fork_from_session_id {
+            // Pin the fork to the persisted engine session id: without `--session-id`
+            // Claude Code picks a random id, and the first later `--resume <id>` would
+            // miss the forked transcript and silently drop its context.
             args.push("--fork-session".to_owned());
             args.push("--resume".to_owned());
             args.push(parent_id.to_string());
+            args.push("--session-id".to_owned());
+            args.push(config.engine_session_id.to_string());
         } else {
             args.push("--session-id".to_owned());
             args.push(config.engine_session_id.to_string());
@@ -1083,7 +1088,11 @@ mod tests {
             args.windows(3)
                 .any(|w| { w == ["--fork-session", "--resume", parent_id.to_string().as_str()] })
         );
-        assert!(!args.iter().any(|a| a == "--session-id"));
+        // The fork must be created under the persisted id so a later resume finds it.
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--session-id", sid.to_string().as_str()])
+        );
 
         // Once the forked session is persisted, `resume: true` resumes `sid` directly.
         cfg.resume = true;
