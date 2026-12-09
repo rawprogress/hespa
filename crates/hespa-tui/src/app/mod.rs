@@ -315,6 +315,14 @@ pub struct AppState {
     pub tick: u64,
     pub motion: MotionState,
     pub status_banner: Option<String>,
+    /// Set by a Ctrl+C that had nothing to clear or interrupt: a second Ctrl+C before this
+    /// instant exits (Claude Code convention). The footer shows the hint while it is armed.
+    pub exit_armed_until: Option<std::time::Instant>,
+    /// Highlighted button on the prompt bar while it has keyboard focus.
+    pub prompt_bar_selected: usize,
+    /// Tool card last clicked or toggled: the target of `o` / Enter in the chat pane and of
+    /// `/output` (opens the full-output pager).
+    pub selected_tool_id: Option<String>,
     pub initial_bots_loaded: bool,
 
     /// Layout metrics updated during rendering for accurate mouse hit-testing and scroll clamping.
@@ -502,6 +510,9 @@ impl AppState {
             tick: 0,
             motion: MotionState::default(),
             status_banner: None,
+            exit_armed_until: None,
+            prompt_bar_selected: 0,
+            selected_tool_id: None,
             initial_bots_loaded: demo_mode,
             last_terminal_size: Cell::new((0, 0)),
             last_header_area: Cell::new(Rect::default()),
@@ -579,6 +590,49 @@ impl AppState {
     pub fn active_pending_permission(&self) -> Option<&PendingPermission> {
         let sid = self.active_session_id()?;
         self.pending_permissions.get(&sid).and_then(|v| v.first())
+    }
+
+    /// `true` while the active session's turn is running (streaming, tools, or waiting
+    /// for a permission answer): Ctrl+C then interrupts instead of arming exit.
+    pub fn active_turn_running(&self) -> bool {
+        let Some(sid) = self.active_session_id() else {
+            return false;
+        };
+        self.active_session().is_some_and(|s| {
+            matches!(
+                s.status,
+                hespa_proto::SessionStatus::Running | hespa_proto::SessionStatus::WaitingPermission
+            )
+        }) || self.stream_buffer.get(&sid).is_some_and(|s| !s.is_empty())
+            || self.thinking_buffer.get(&sid).is_some_and(|s| !s.is_empty())
+    }
+
+    /// Window after a Ctrl+C in which a second Ctrl+C exits.
+    pub const EXIT_CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
+
+    /// Arms "press Ctrl+C again to exit" until `now + EXIT_CONFIRM_WINDOW`.
+    pub fn arm_exit(&mut self, now: std::time::Instant) {
+        self.exit_armed_until = Some(now + Self::EXIT_CONFIRM_WINDOW);
+    }
+
+    /// `true` while a second Ctrl+C would exit.
+    pub fn exit_armed(&self, now: std::time::Instant) -> bool {
+        self.exit_armed_until.is_some_and(|until| now < until)
+    }
+
+    /// Keyboard focus as rendered: `Focus::Prompt` falls back to the composer once the
+    /// prompt it pointed at is gone (answered here or elsewhere, or session switched).
+    pub fn effective_focus(&self) -> Focus {
+        if self.focus == Focus::Prompt && self.active_pending_permission().is_none() {
+            Focus::Composer
+        } else {
+            self.focus
+        }
+    }
+
+    /// Normalizes a stale `Focus::Prompt` (see [`Self::effective_focus`]).
+    pub fn normalize_focus(&mut self) {
+        self.focus = self.effective_focus();
     }
 
     /// Starts (or replays) the 4-phase `HESPA` startup animation.

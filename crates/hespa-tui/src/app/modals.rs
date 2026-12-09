@@ -10,6 +10,10 @@ pub enum Focus {
     Sidebar,
     Chat,
     Composer,
+    /// The prompt bar above the composer (permission / question / plan). Single-letter
+    /// shortcuts (`y` / `a` / `n` / `o`) only act while it has focus, so typing in the
+    /// composer can never answer a prompt by accident.
+    Prompt,
 }
 
 /// Top-bar clickable Quick-Nav destinations.

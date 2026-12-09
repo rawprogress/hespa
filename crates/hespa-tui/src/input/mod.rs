@@ -1299,9 +1299,24 @@ pub async fn handle_key(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) -> bool {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('q' | 'c'))
-    {
-        return true;
+    state.normalize_focus();
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        match key.code {
+            KeyCode::Char('q') => return true,
+            KeyCode::Char('c') => {
+                return handle_ctrl_c(state, client_tx, std::time::Instant::now()).await;
+            }
+            // Ctrl+D on an empty composer exits (shell convention); with text it deletes
+            // the character under the cursor.
+            KeyCode::Char('d')
+                if state.modal == Modal::None
+                    && state.permission_reject.is_none()
+                    && state.composer.is_empty() =>
+            {
+                return true;
+            }
+            _ => {}
+        }
     }
 
     // Any keypress during the startup intro skips smoothly straight into the workspace.
@@ -1541,21 +1556,8 @@ pub async fn handle_key(
             {
                 state.pending_attachments.clear();
                 state.status_banner = Some("Attachments cleared".to_owned());
-            } else if let Some((host_name, _, sid)) = state.active_remote.clone() {
-                if let Some(tx) = client_tx {
-                    let _ = tx
-                        .send(ClientFrame::RemoteInterrupt {
-                            host_name,
-                            session_id: sid,
-                        })
-                        .await;
-                }
-                state.status_banner = Some("Remote interrupt requested".to_owned());
-            } else if let Some(sid) = state.selected_session_id
-                && let Some(tx) = client_tx
-            {
-                let _ = tx.send(ClientFrame::Interrupt { session_id: sid }).await;
-                state.status_banner = Some("Interrupt requested".to_owned());
+            } else {
+                request_interrupt(state, client_tx).await;
             }
         }
         _ => match state.focus {
@@ -1567,6 +1569,71 @@ pub async fn handle_key(
         },
     }
 
+    false
+}
+
+/// Sends an interrupt for the active (local or remote) session's running turn and
+/// returns the status line describing it (`None` when there is no session to interrupt).
+async fn request_interrupt(
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) -> Option<&'static str> {
+    let label = if let Some((host_name, _, sid)) = state.active_remote.clone() {
+        if let Some(tx) = client_tx {
+            let _ = tx
+                .send(ClientFrame::RemoteInterrupt {
+                    host_name,
+                    session_id: sid,
+                })
+                .await;
+        }
+        "Remote interrupt requested"
+    } else if let Some(sid) = state.selected_session_id
+        && let Some(tx) = client_tx
+    {
+        let _ = tx.send(ClientFrame::Interrupt { session_id: sid }).await;
+        "Interrupt requested"
+    } else if state.demo_mode && state.selected_session_id.is_some() {
+        "Interrupt requested"
+    } else {
+        return None;
+    };
+    state.status_banner = Some(label.to_owned());
+    Some(label)
+}
+
+/// Ctrl+C, Claude Code style. In order: a second Ctrl+C inside the confirm window exits;
+/// otherwise cancel an inline reject reason, clear a non-empty composer (the text stays
+/// in ↑ history), or interrupt the running turn; with nothing to do, arm the exit and show
+/// "Press Ctrl+C again to exit". Returns `true` to quit.
+pub(crate) async fn handle_ctrl_c(
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+    now: std::time::Instant,
+) -> bool {
+    if state.exit_armed(now) {
+        return true;
+    }
+    if state.modal == Modal::None {
+        if state.permission_reject.take().is_some() {
+            state.status_banner = Some("Reject cancelled".to_owned());
+            return false;
+        }
+        if !state.composer.is_empty() {
+            let draft = state.composer.trim().to_owned();
+            if !draft.is_empty() {
+                state.composer_push_history(&draft);
+            }
+            state.composer_clear();
+            state.status_banner = Some("Composer cleared · ↑ restores it".to_owned());
+            return false;
+        }
+        if state.active_turn_running() && request_interrupt(state, client_tx).await.is_some() {
+            state.arm_exit(now);
+            return false;
+        }
+    }
+    state.arm_exit(now);
     false
 }
 
@@ -1862,6 +1929,12 @@ async fn handle_composer_key(
                 state.composer_home();
                 return;
             }
+            KeyCode::Char('d') => {
+                state.composer_delete();
+                return;
+            }
+            // Unbound Ctrl+letter chords never insert their letter into the draft.
+            KeyCode::Char(_) if !key.modifiers.contains(KeyModifiers::ALT) => return,
             _ => {}
         }
     }
