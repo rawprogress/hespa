@@ -403,6 +403,19 @@ impl SessionManager {
                 warn!(error = %err, "failed recovering interrupted state on boot");
             }
         }
+        match mgr
+            .store
+            .fail_orphaned_job_runs("Interrupted: the daemon stopped before this run finished.")
+        {
+            Ok(runs) if !runs.is_empty() => {
+                info!(
+                    job_runs = runs.len(),
+                    "failed job runs orphaned by a daemon restart"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => warn!(error = %err, "failed closing orphaned job runs on boot"),
+        }
 
         // Dedicated inbox pump worker (breaks async recursion & serializes follow-up dispatch).
         let weak_pump = Arc::downgrade(&mgr);

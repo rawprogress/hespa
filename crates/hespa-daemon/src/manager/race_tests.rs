@@ -651,3 +651,60 @@ async fn inbox_waits_for_startup_to_complete_before_spawning_engines() {
         "the first spawn must already see the bound MCP endpoint"
     );
 }
+
+#[tokio::test]
+async fn boot_fails_job_runs_left_running_by_a_crashed_daemon() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let (bot, _main) = store.create_bot(&bot_spec(&tmp)).unwrap();
+    let job = store
+        .create_job(&CreateJobSpec {
+            bot_id: bot.id,
+            name: "nightly".to_owned(),
+            kind: hespa_proto::JobKind::Webhook,
+            spec: "nightly".to_owned(),
+            prompt: "Run the nightly check".to_owned(),
+            target: JobTarget::Thread,
+            active_hours: None,
+            idle_only: false,
+            pre_check_cmd: None,
+            quota_policy: hespa_proto::QuotaPolicy::SkipWhenHigh,
+            action: JobAction::default(),
+            delivery: JobDelivery::default(),
+            use_local_tz: true,
+        })
+        .unwrap();
+    let run = |outcome, minutes_ago| JobRun {
+        id: Uuid::new_v4(),
+        job_id: job.id,
+        bot_id: bot.id,
+        trigger: "schedule".to_owned(),
+        outcome,
+        session_id: None,
+        summary: String::new(),
+        started_at: Utc::now() - chrono::Duration::minutes(minutes_ago),
+        finished_at: None,
+        duration_ms: None,
+    };
+    let orphaned = run(JobRunOutcome::Running, 5);
+    let finished = run(JobRunOutcome::Succeeded, 10);
+    store.insert_job_run(&orphaned).unwrap();
+    store.insert_job_run(&finished).unwrap();
+
+    let _mgr = SessionManager::new(
+        Arc::clone(&store),
+        Arc::new(ManualFactory::default()),
+        None,
+        "test-host".to_owned(),
+    );
+
+    let runs = store.list_job_runs(Some(job.id), 10).unwrap();
+    let recovered = runs.iter().find(|r| r.id == orphaned.id).unwrap();
+    assert_eq!(recovered.outcome, JobRunOutcome::Failed);
+    assert!(recovered.summary.contains("Interrupted"));
+    assert!(recovered.finished_at.is_some());
+    assert!(recovered.duration_ms.unwrap() >= 5 * 60 * 1000);
+    let untouched = runs.iter().find(|r| r.id == finished.id).unwrap();
+    assert_eq!(untouched.outcome, JobRunOutcome::Succeeded);
+    assert!(untouched.finished_at.is_none());
+}
