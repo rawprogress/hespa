@@ -44,8 +44,9 @@ pub use goals::{
 };
 pub use hooks::{DEFAULT_HOOK_TIMEOUT_SECS, HookAction, HookConfig, HookEvent};
 pub use kanban::{
-    DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, KanbanComment, KanbanStatus, KanbanTask,
-    KanbanWorkspaceMode,
+    DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, EpicReport, EpicReportItem,
+    KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState, KanbanReviewVerdict,
+    KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask, KanbanWorkspaceMode,
 };
 pub use playbooks::{
     DEFAULT_PLAYBOOK_FRAME_WIDTH, DEFAULT_PLAYBOOK_MAX_FRAMES, PlaybookCapabilities,
@@ -1834,6 +1835,12 @@ pub enum JobAction {
     },
     /// Drains queued sources in the named Playbook.
     PlaybookQueue { playbook: String },
+    /// Morning digest: PRs, CI state, blockers and decisions for one board (or all boards),
+    /// delivered to the Inbox, push notifications and channels (0 LLM tokens).
+    EpicReport {
+        #[serde(default)]
+        board: Option<String>,
+    },
 }
 
 impl JobAction {
@@ -1844,6 +1851,7 @@ impl JobAction {
             Self::EvolveLayerB { .. } => "evolve_layer_b",
             Self::Backup { .. } => "backup",
             Self::PlaybookQueue { .. } => "playbook_queue",
+            Self::EpicReport { .. } => "epic_report",
         }
     }
 
@@ -1857,6 +1865,8 @@ impl JobAction {
             }
             Self::Backup { .. } => "Auto Backup".to_owned(),
             Self::PlaybookQueue { playbook } => format!("Playbook Queue ({playbook})"),
+            Self::EpicReport { board: Some(board) } => format!("Epic Report ({board})"),
+            Self::EpicReport { board: None } => "Epic Report (all boards)".to_owned(),
         }
     }
 }
@@ -2590,6 +2600,38 @@ pub enum ClientFrame {
         #[serde(default)]
         board: Option<String>,
     },
+    /// Operator review verdict on a task in `Review` (same effect as MCP `kanban_review_verdict`).
+    KanbanReviewVerdict {
+        task_id: Uuid,
+        verdict: KanbanReviewVerdict,
+        #[serde(default)]
+        findings: Vec<String>,
+        #[serde(default)]
+        summary: Option<String>,
+    },
+    /// Pushes the task's worktree branch and opens its pull request now (ship pipeline).
+    ShipKanbanTask {
+        task_id: Uuid,
+    },
+    /// Polls the task's pull request checks right away instead of waiting for the next tick.
+    RecheckKanbanCi {
+        task_id: Uuid,
+    },
+    /// Adds a shipped task to the merge queue (merges once CI is green).
+    MergeKanbanTask {
+        task_id: Uuid,
+    },
+    GetKanbanBoardSettings {
+        board: String,
+    },
+    SetKanbanBoardSettings {
+        settings: KanbanBoardSettings,
+    },
+    /// Morning digest for one board/epic (`None` = every board with tasks).
+    GetEpicReport {
+        #[serde(default)]
+        board: Option<String>,
+    },
     // Power-User Session Commands (`/btw`, `/bg`, `/handoff`, `/save`) & `@`-ContextRef
     AskBtw {
         session_id: Uuid,
@@ -2659,6 +2701,12 @@ pub enum ClientFrame {
         #[serde(default)]
         board: Option<String>,
         spec: String,
+        /// Optional per-epic ship override stored as board settings.
+        #[serde(default)]
+        ship: Option<KanbanShipMode>,
+        /// Optional per-epic merge-queue override stored as board settings.
+        #[serde(default)]
+        auto_merge: Option<bool>,
     },
     // Native Multi-Media AI Playbooks
     ListPlaybooks,
@@ -3245,6 +3293,12 @@ pub enum ServerFrame {
     },
     KanbanContracts {
         contracts: Vec<(Uuid, String)>,
+    },
+    KanbanBoardSettings {
+        settings: KanbanBoardSettings,
+    },
+    EpicReport {
+        report: EpicReport,
     },
     /// Reply to `backup_databases`: absolute snapshot directory and the database files in it.
     DatabasesBackedUp {
