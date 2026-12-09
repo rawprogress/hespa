@@ -1078,6 +1078,10 @@ export type ServerFrame =
       approved: boolean;
       channel: ChannelKind;
       external_id: string;
+      /** True when the daemon saved the approved id to the config.toml allowlist. */
+      persisted?: boolean;
+      /** Why the approved id could not be saved to config.toml. */
+      persist_error?: string | null;
     }
   | { type: "library_meta"; items: LibraryItemMeta[] }
   | { type: "job_runs"; job_id?: string | null; runs: JobRun[] }

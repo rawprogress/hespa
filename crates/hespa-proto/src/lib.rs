@@ -2338,6 +2338,22 @@ pub enum ClientFrame {
     RejectPairingCode {
         code: String,
     },
+    /// Sent by a channel bridge when a queued outbound message exhausted its retry window;
+    /// the daemon records it as an Inbox entry so the operator learns about the loss.
+    ReportOutboundDeadLetter {
+        channel: ChannelKind,
+        /// Channel-specific chat/channel id the message was addressed to.
+        target: String,
+        /// Bridge default bot name, used to file the Inbox entry (falls back to any bot).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot: Option<String>,
+        /// Truncated preview of the undelivered text.
+        preview: String,
+        /// Last delivery error.
+        error: String,
+        attempts: u32,
+        first_failed_at: DateTime<Utc>,
+    },
     InstallLibrarySkill {
         source_url: String,
         #[serde(default)]
@@ -2748,6 +2764,13 @@ pub enum ServerFrame {
         approved: bool,
         channel: ChannelKind,
         external_id: String,
+        /// `true` when the daemon saved the approved id into the `config.toml` allowlist.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        persisted: bool,
+        /// Why the approved id could not be saved to `config.toml` (approval still applies
+        /// to running bridges until the next restart).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        persist_error: Option<String>,
     },
     LibraryMeta {
         items: Vec<LibraryItemMeta>,

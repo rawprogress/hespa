@@ -124,6 +124,8 @@ pub enum DaemonBroadcast {
         approved: bool,
         channel: ChannelKind,
         external_id: String,
+        persisted: bool,
+        persist_error: Option<String>,
     },
     LibraryMeta(Vec<LibraryItemMeta>),
     JobScratch {
@@ -226,6 +228,8 @@ pub struct SessionManager {
     allow_cross_bot_history: Arc<AtomicBool>,
     update_status: std::sync::RwLock<UpdateStatus>,
     update_tx: std::sync::OnceLock<mpsc::Sender<crate::update::UpdateCommand>>,
+    /// `config.toml` the daemon was started with; approved DM pairings are persisted here.
+    config_path: std::sync::OnceLock<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -344,6 +348,7 @@ impl SessionManager {
                 ..UpdateStatus::default()
             }),
             update_tx: std::sync::OnceLock::new(),
+            config_path: std::sync::OnceLock::new(),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned
@@ -522,6 +527,18 @@ impl SessionManager {
         let _ = self
             .tx
             .send(DaemonBroadcast::AutoConfirmUpdated { memory, evolution });
+    }
+
+    /// Sets the `config.toml` path used for daemon-owned config writes (first caller wins).
+    ///
+    /// Without it (embedded/test daemons) approved pairings only update running bridges.
+    pub fn set_config_path(&self, path: std::path::PathBuf) {
+        let _ = self.config_path.set(path);
+    }
+
+    /// `config.toml` path set via [`Self::set_config_path`], if any.
+    pub fn config_path(&self) -> Option<&std::path::Path> {
+        self.config_path.get().map(std::path::PathBuf::as_path)
     }
 
     /// Latest self-update status (sent to every client after `hello_ack`).

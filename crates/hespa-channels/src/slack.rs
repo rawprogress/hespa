@@ -35,16 +35,19 @@ use uuid::Uuid;
 
 use crate::common::{
     BotUpdateKind, CollectDebouncer, MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT,
-    OUTBOUND_RETRY_TICK, OutboundQueue, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
-    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE, check_upload_size,
-    clamp_retry_after_secs, connect_daemon_ws, export_mime_type, format_bot_updated,
-    format_btw_reply, format_deliverable_fallback, format_export_caption,
+    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd,
+    SAVE_USAGE, check_upload_size, clamp_retry_after_secs, connect_daemon_ws, export_mime_type,
+    format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
     format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
     format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
     format_permission_prompt, format_recalled_memory, format_task_event, now_epoch_secs,
     parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg, parse_loop_arg,
     parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
     resolve_daemon_auth_token, sanitize_filename,
+};
+use crate::outbound::{
+    ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
+    RetryOutcome,
 };
 use crate::{ChannelError, is_sender_authorized};
 
@@ -143,6 +146,11 @@ pub fn parse_bot_routing<'a>(text: &'a str, default_bot: &'a str) -> (&'a str, &
 #[must_use]
 pub fn split_slack_message(text: &str, max_chars: usize) -> Vec<String> {
     crate::common::split_message(text, max_chars)
+}
+
+/// Outbound queue chunker: Slack-sized chunks of `text`.
+fn slack_chunks(text: &str) -> Vec<String> {
+    split_slack_message(text, SLACK_CHUNK_LIMIT)
 }
 
 /// Interactive permission action encoded in Slack Block Kit button `value`.
@@ -678,8 +686,10 @@ impl SlackApi {
                     tokio::time::sleep(clamp_retry_after_secs(retry_after)).await;
                     continue;
                 }
-                return Err(ChannelError::SlackApi {
-                    description: format!("HTTP 429 rate limited on `{method}` after retries"),
+                return Err(ChannelError::RateLimited {
+                    service: "Slack",
+                    description: format!("HTTP 429 on `{method}` after retries"),
+                    retry_after_secs: retry_after,
                 });
             }
 
@@ -736,45 +746,46 @@ impl SlackApi {
         thread_ts: Option<&str>,
         text: &str,
     ) -> Result<Option<String>, ChannelError> {
-        let chunks = split_slack_message(text, SLACK_CHUNK_LIMIT);
+        self.post_chunks(channel, thread_ts, &slack_chunks(text), None)
+            .await
+            .map_err(|e| e.error)
+    }
+
+    /// Sends pre-split chunks via `chat.postMessage` (Block Kit `blocks` on the last one, with
+    /// that chunk as notification fallback text) and returns the last `ts`. On failure reports
+    /// how many chunks were already delivered.
+    async fn post_chunks(
+        &self,
+        channel: &str,
+        thread_ts: Option<&str>,
+        chunks: &[String],
+        blocks: Option<&Value>,
+    ) -> Result<Option<String>, ChunkSendError> {
+        let last_idx = chunks.len().saturating_sub(1);
         let mut last_ts = None;
-        for chunk in chunks {
-            let mut body = json!({
-                "channel": channel,
-                "text": chunk,
-                "mrkdwn": true,
-            });
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let mut body = match blocks {
+                Some(blocks) if idx == last_idx => json!({
+                    "channel": channel,
+                    "text": chunk,
+                    "blocks": blocks,
+                }),
+                _ => json!({
+                    "channel": channel,
+                    "text": chunk,
+                    "mrkdwn": true,
+                }),
+            };
             if let Some(ts) = thread_ts.filter(|s| !s.is_empty()) {
                 body["thread_ts"] = json!(ts);
             }
             let resp = self
                 .post_json("chat.postMessage", &self.bot_token, &body)
-                .await?;
+                .await
+                .map_err(|error| ChunkSendError::new(idx, error))?;
             last_ts = resp.get("ts").and_then(Value::as_str).map(str::to_owned);
         }
         Ok(last_ts)
-    }
-
-    /// Sends an interactive Block Kit message via `chat.postMessage` and returns its `ts`.
-    async fn post_blocks(
-        &self,
-        channel: &str,
-        thread_ts: Option<&str>,
-        fallback_text: &str,
-        blocks: &Value,
-    ) -> Result<Option<String>, ChannelError> {
-        let mut body = json!({
-            "channel": channel,
-            "text": fallback_text,
-            "blocks": blocks,
-        });
-        if let Some(ts) = thread_ts.filter(|s| !s.is_empty()) {
-            body["thread_ts"] = json!(ts);
-        }
-        let resp = self
-            .post_json("chat.postMessage", &self.bot_token, &body)
-            .await?;
-        Ok(resp.get("ts").and_then(Value::as_str).map(str::to_owned))
     }
 
     /// Updates an existing Slack message via `chat.update` (used to clear permission buttons).
@@ -933,6 +944,10 @@ enum SlackOutbound {
         thread_ts: Option<String>,
         files: Vec<DeliverableFile>,
     },
+    /// Inbox digest push (retried, but never reported back to the Inbox when undeliverable).
+    InboxDigest { channel_id: String, text: String },
+    /// The permission was resolved elsewhere: drop any queued retry of its prompt.
+    DropPermissionPrompt { request_id: String },
 }
 
 #[derive(Debug)]
@@ -943,6 +958,8 @@ enum SlackInternal {
         ts: String,
         prompt_text: String,
     },
+    /// A queued outbound message exhausted its retry window.
+    DeadLetter(Box<DeadLetter>),
 }
 
 #[derive(Debug, Clone)]
@@ -1156,7 +1173,7 @@ impl SlackBridge {
                 }
                 maybe_internal = internal_rx.recv() => {
                     if let Some(ev) = maybe_internal {
-                        state.handle_internal_event(ev);
+                        state.handle_internal_event(ev).await;
                     }
                 }
             }
@@ -1211,6 +1228,8 @@ struct SlackBridgeState {
     seen_permissions: HashSet<String>,
     /// `request_id -> (channel_id, ts, prompt_text)` for clearing buttons on resolve.
     perm_messages: HashMap<String, (String, String, String)>,
+    /// Decision labels of permissions resolved while their prompt was queued or in flight.
+    resolved_permissions: HashMap<String, String>,
 
     debouncer: CollectDebouncer<SlackTarget>,
     pairing_requested_at: HashMap<String, Instant>,
@@ -1254,6 +1273,7 @@ impl SlackBridgeState {
             last_request_target: None,
             seen_permissions: HashSet::new(),
             perm_messages: HashMap::new(),
+            resolved_permissions: HashMap::new(),
             debouncer: CollectDebouncer::new(0),
             pairing_requested_at: HashMap::new(),
             pending_pairing_replies: HashSet::new(),
@@ -1403,7 +1423,7 @@ impl SlackBridgeState {
         }
     }
 
-    fn handle_internal_event(&mut self, ev: SlackInternal) {
+    async fn handle_internal_event(&mut self, ev: SlackInternal) {
         match ev {
             SlackInternal::PermissionMessageSent {
                 request_id,
@@ -1411,11 +1431,37 @@ impl SlackBridgeState {
                 ts,
                 prompt_text,
             } => {
+                if let Some(label) = self.resolved_permissions.remove(&request_id) {
+                    let blocks = build_resolved_permission_blocks(&prompt_text, &label);
+                    let _ = self
+                        .slack_out_tx
+                        .send(SlackOutbound::UpdateMessage {
+                            channel_id,
+                            ts,
+                            text: format!("{prompt_text}\nDecision: {label}"),
+                            blocks,
+                        })
+                        .await;
+                    return;
+                }
                 if self.perm_messages.len() >= MAX_SEEN_PERMISSIONS {
                     self.perm_messages.clear();
                 }
                 self.perm_messages
                     .insert(request_id, (channel_id, ts, prompt_text));
+            }
+            SlackInternal::DeadLetter(dead) => {
+                warn!(
+                    channel_id = %dead.entry.target,
+                    attempts = dead.entry.attempts,
+                    reason = %dead.reason,
+                    "Slack message undeliverable; reporting to the Inbox"
+                );
+                if let Some(frame) =
+                    dead.inbox_report(ChannelKind::Slack, Some(&self.config.default_bot))
+                {
+                    self.send_ws(frame).await;
+                }
             }
         }
     }
@@ -1768,7 +1814,12 @@ impl SlackBridgeState {
                 {
                     let bot_name = self.bot_name_by_id(item.bot_id);
                     let digest = format_postfach_digest(&item, bot_name);
-                    self.reply(&SlackTarget::channel_only(first_channel), digest)
+                    let _ = self
+                        .slack_out_tx
+                        .send(SlackOutbound::InboxDigest {
+                            channel_id: first_channel,
+                            text: digest,
+                        })
                         .await;
                 }
             }
@@ -1868,13 +1919,28 @@ impl SlackBridgeState {
                 request_id,
                 behavior,
             } => {
+                let label = match behavior {
+                    PermissionBehavior::AllowOnce => "Allowed once",
+                    PermissionBehavior::AllowAlways => "Allowed for session",
+                    PermissionBehavior::Reject { .. } => "Denied",
+                };
+                if !self.perm_messages.contains_key(&request_id) {
+                    // Prompt still queued for retry (or in flight): drop it, and clear its
+                    // buttons should it land anyway.
+                    if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
+                        self.resolved_permissions.clear();
+                    }
+                    self.resolved_permissions
+                        .insert(request_id.clone(), label.to_owned());
+                    let _ = self
+                        .slack_out_tx
+                        .send(SlackOutbound::DropPermissionPrompt {
+                            request_id: request_id.clone(),
+                        })
+                        .await;
+                }
                 if let Some((channel_id, ts, prompt_text)) = self.perm_messages.remove(&request_id)
                 {
-                    let label = match behavior {
-                        PermissionBehavior::AllowOnce => "Allowed once",
-                        PermissionBehavior::AllowAlways => "Allowed for session",
-                        PermissionBehavior::Reject { .. } => "Denied",
-                    };
                     let blocks = build_resolved_permission_blocks(&prompt_text, label);
                     let _ = self
                         .slack_out_tx
@@ -2916,6 +2982,126 @@ fn spawn_slack_socket_mode(
     })
 }
 
+/// Notifies the bridge once a permission prompt is on screen so its buttons can be cleared.
+async fn notify_slack_prompt_sent(
+    internal_tx: &mpsc::Sender<SlackInternal>,
+    request_id: Option<String>,
+    channel_id: String,
+    ts: Option<String>,
+    prompt_text: String,
+) {
+    if let (Some(request_id), Some(ts)) = (request_id, ts) {
+        let _ = internal_tx
+            .send(SlackInternal::PermissionMessageSent {
+                request_id,
+                channel_id,
+                ts,
+                prompt_text,
+            })
+            .await;
+    }
+}
+
+/// First delivery attempt; on failure only the undelivered chunks are queued for retry.
+async fn send_or_enqueue_slack(
+    api: &SlackApi,
+    queue: &mut OutboundQueue,
+    internal_tx: &mpsc::Sender<SlackInternal>,
+    item: OutboundItem,
+) {
+    let chunks = slack_chunks(&item.text);
+    match api
+        .post_chunks(
+            &item.target,
+            item.thread_ts.as_deref(),
+            &chunks,
+            item.markup.as_ref(),
+        )
+        .await
+    {
+        Ok(ts) => {
+            notify_slack_prompt_sent(internal_tx, item.request_id, item.target, ts, item.text)
+                .await;
+        }
+        Err(err) => {
+            warn!(
+                channel_id = %item.target,
+                error = %err,
+                "failed to send Slack message; enqueueing for retry"
+            );
+            let remaining = chunks.get(err.delivered..).unwrap_or_default().to_vec();
+            queue.enqueue(
+                item.with_pending_chunks(remaining),
+                now_epoch_secs(),
+                err.retry_after(),
+                &err.error.to_string(),
+            );
+        }
+    }
+}
+
+/// Retries every due queue entry, sending only its still-pending chunks.
+async fn retry_due_slack_entries(
+    api: &SlackApi,
+    queue: &mut OutboundQueue,
+    internal_tx: &mpsc::Sender<SlackInternal>,
+    now: i64,
+) {
+    for entry in queue.due_entries(now) {
+        match api
+            .post_chunks(
+                &entry.target,
+                entry.thread_ts.as_deref(),
+                &entry.pending_chunks,
+                entry.markup.as_ref(),
+            )
+            .await
+        {
+            Ok(ts) => {
+                queue.mark_delivered(entry.id);
+                notify_slack_prompt_sent(
+                    internal_tx,
+                    entry.request_id,
+                    entry.target,
+                    ts,
+                    entry.text,
+                )
+                .await;
+            }
+            Err(err) => {
+                let outcome = queue.mark_failed(
+                    entry.id,
+                    now,
+                    err.delivered,
+                    err.retry_after(),
+                    &err.error.to_string(),
+                );
+                log_slack_retry_failure(&entry, &err, &outcome);
+                if let RetryOutcome::DeadLettered(dead) = outcome {
+                    let _ = internal_tx.send(SlackInternal::DeadLetter(dead)).await;
+                }
+            }
+        }
+    }
+}
+
+fn log_slack_retry_failure(entry: &OutboundEntry, err: &ChunkSendError, outcome: &RetryOutcome) {
+    match outcome {
+        RetryOutcome::DeadLettered(_) => warn!(
+            channel_id = %entry.target,
+            attempts = entry.attempts + 1,
+            error = %err,
+            "Slack outbound message undeliverable after retry window; moved to dead letters"
+        ),
+        _ => warn!(
+            channel_id = %entry.target,
+            attempts = entry.attempts + 1,
+            error = %err,
+            "Slack queued outbound retry failed"
+        ),
+    }
+}
+
 fn spawn_slack_sender(
     api: SlackApi,
     data_dir: PathBuf,
@@ -2923,7 +3109,7 @@ fn spawn_slack_sender(
     internal_tx: mpsc::Sender<SlackInternal>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut outbound_queue = OutboundQueue::open(&data_dir, "slack");
+        let mut outbound_queue = OutboundQueue::open(&data_dir, "slack", slack_chunks);
         let mut retry_ticker = tokio::time::interval(OUTBOUND_RETRY_TICK);
         retry_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -2934,25 +3120,7 @@ fn spawn_slack_sender(
                     None => break,
                 },
                 _ = retry_ticker.tick() => {
-                    let now = now_epoch_secs();
-                    for entry in outbound_queue.due_entries(now) {
-                        match api
-                            .post_message(&entry.target, entry.thread_ts.as_deref(), &entry.text)
-                            .await
-                        {
-                            Ok(_) => outbound_queue.mark_delivered(entry.id),
-                            Err(err) => {
-                                let kept = outbound_queue.mark_failed(entry.id, now_epoch_secs());
-                                warn!(
-                                    channel_id = %entry.target,
-                                    attempts = entry.attempts + 1,
-                                    kept,
-                                    error = %err,
-                                    "Slack queued outbound retry failed"
-                                );
-                            }
-                        }
-                    }
+                    retry_due_slack_entries(&api, &mut outbound_queue, &internal_tx, now_epoch_secs()).await;
                     continue;
                 }
             };
@@ -2963,17 +3131,12 @@ fn spawn_slack_sender(
                     thread_ts,
                     text,
                 } => {
-                    if let Err(err) = api
-                        .post_message(&channel_id, thread_ts.as_deref(), &text)
-                        .await
-                    {
-                        warn!(
-                            %channel_id,
-                            error = %err,
-                            "failed to send Slack message; enqueueing for retry"
-                        );
-                        outbound_queue.enqueue(channel_id, thread_ts, text, now_epoch_secs());
-                    }
+                    let item = OutboundItem::message(channel_id, thread_ts, text);
+                    send_or_enqueue_slack(&api, &mut outbound_queue, &internal_tx, item).await;
+                }
+                SlackOutbound::InboxDigest { channel_id, text } => {
+                    let item = OutboundItem::inbox_digest(channel_id, None, text);
+                    send_or_enqueue_slack(&api, &mut outbound_queue, &internal_tx, item).await;
                 }
                 SlackOutbound::PermissionPrompt {
                     channel_id,
@@ -2982,24 +3145,19 @@ fn spawn_slack_sender(
                     fallback_text,
                     blocks,
                 } => {
-                    match api
-                        .post_blocks(&channel_id, thread_ts.as_deref(), &fallback_text, &blocks)
-                        .await
-                    {
-                        Ok(Some(ts)) => {
-                            let _ = internal_tx
-                                .send(SlackInternal::PermissionMessageSent {
-                                    request_id,
-                                    channel_id,
-                                    ts,
-                                    prompt_text: fallback_text,
-                                })
-                                .await;
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            warn!(%channel_id, error = %err, "failed to send Slack permission prompt");
-                        }
+                    let item = OutboundItem::permission_prompt(
+                        channel_id,
+                        thread_ts,
+                        fallback_text,
+                        request_id,
+                        blocks,
+                    );
+                    send_or_enqueue_slack(&api, &mut outbound_queue, &internal_tx, item).await;
+                }
+                SlackOutbound::DropPermissionPrompt { request_id } => {
+                    let dropped = outbound_queue.drop_permission_prompt(&request_id);
+                    if dropped > 0 {
+                        debug!(%request_id, dropped, "dropped queued Slack permission prompt resolved elsewhere");
                     }
                 }
                 SlackOutbound::UpdateMessage {
@@ -3438,6 +3596,8 @@ mod tests {
                 approved: true,
                 channel: ChannelKind::Slack,
                 external_id: "D999".to_owned(),
+                persisted: true,
+                persist_error: None,
             })
             .await;
         assert!(state.config.allowed_channel_ids.iter().any(|c| c == "D999"));
@@ -3597,5 +3757,143 @@ mod tests {
             }
         }
         assert_eq!(sent, crate::common::SUBAGENT_TASK_TEST_LINES);
+    }
+
+    fn perm_events(sid: Uuid) -> (SessionEvent, SessionEvent) {
+        let request: SessionEvent = serde_json::from_value(json!({
+            "seq": 6,
+            "session_id": sid,
+            "ts": "2026-12-06T00:00:02Z",
+            "payload": {
+                "kind": "permission_request",
+                "request_id": "req-5",
+                "tool_use_id": null,
+                "tool_name": "Bash",
+                "description": "run tests",
+                "input": {"command": "cargo test"}
+            }
+        }))
+        .expect("event");
+        let decision: SessionEvent = serde_json::from_value(json!({
+            "seq": 7,
+            "session_id": sid,
+            "ts": "2026-12-06T00:00:03Z",
+            "payload": {
+                "kind": "permission_decision",
+                "request_id": "req-5",
+                "behavior": {"kind": "reject", "reason": null}
+            }
+        }))
+        .expect("event");
+        (request, decision)
+    }
+
+    fn dead_letter_for(target: &str) -> Box<DeadLetter> {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut queue =
+            OutboundQueue::with_path(tmp.path().join("q.jsonl"), 1, |t| vec![t.to_owned()]);
+        let id = queue
+            .enqueue(
+                OutboundItem::message(target, None, "nightly report"),
+                0,
+                None,
+                "HTTP 502",
+            )
+            .expect("queued");
+        match queue.mark_failed(id, 10, 0, None, "HTTP 502") {
+            RetryOutcome::DeadLettered(dead) => dead,
+            other => panic!("expected dead letter, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn slack_bridge_drops_resolved_prompts_and_surfaces_dead_letters() {
+        let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
+        let (slack_out_tx, mut slack_out_rx) = mpsc::channel(16);
+        let mut state = SlackBridgeState::new(test_config(vec!["C123"]), ws_out_tx, slack_out_tx);
+        let sid = Uuid::new_v4();
+        state
+            .session_origin_target
+            .insert(sid, SlackTarget::channel_only("C123"));
+        let (request, decision) = perm_events(sid);
+
+        state
+            .handle_server_frame(ServerFrame::Event { event: request })
+            .await;
+        assert!(matches!(
+            slack_out_rx.try_recv().ok(),
+            Some(SlackOutbound::PermissionPrompt { ref request_id, .. }) if request_id == "req-5"
+        ));
+        state
+            .handle_server_frame(ServerFrame::Event { event: decision })
+            .await;
+        assert!(matches!(
+            slack_out_rx.try_recv().ok(),
+            Some(SlackOutbound::DropPermissionPrompt { ref request_id }) if request_id == "req-5"
+        ));
+        state
+            .handle_internal_event(SlackInternal::PermissionMessageSent {
+                request_id: "req-5".to_owned(),
+                channel_id: "C123".to_owned(),
+                ts: "17.5".to_owned(),
+                prompt_text: "Allow Bash?".to_owned(),
+            })
+            .await;
+        assert!(matches!(
+            slack_out_rx.try_recv().ok(),
+            Some(SlackOutbound::UpdateMessage { ref ts, ref text, .. })
+                if ts == "17.5" && text.contains("Denied")
+        ));
+
+        state
+            .handle_internal_event(SlackInternal::DeadLetter(dead_letter_for("C123")))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::ReportOutboundDeadLetter { channel: ChannelKind::Slack, ref target, ref bot, .. })
+                if target == "C123" && bot.as_deref() == Some("coder")
+        ));
+    }
+
+    #[tokio::test]
+    async fn slack_post_chunks_reports_delivered_count_on_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let script = [
+                ("HTTP/1.1 200 OK", r#"{"ok":true,"ts":"1.1"}"#),
+                (
+                    "HTTP/1.1 200 OK",
+                    r#"{"ok":false,"error":"channel_not_found"}"#,
+                ),
+            ];
+            for (status, body) in script {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 65_536];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+        });
+        let api = SlackApi::with_base_url(
+            SlackToken("xoxb-test".to_owned()),
+            SlackToken("xapp-test".to_owned()),
+            format!("http://{addr}"),
+        )
+        .expect("api");
+        let chunks = vec!["one".to_owned(), "two".to_owned(), "three".to_owned()];
+        let err = api
+            .post_chunks("C123", None, &chunks, None)
+            .await
+            .expect_err("second chunk fails");
+        assert_eq!(err.delivered, 1);
+        assert!(err.error.to_string().contains("channel_not_found"));
+        server.await.expect("server");
     }
 }

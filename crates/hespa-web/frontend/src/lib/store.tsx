@@ -3045,9 +3045,17 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const approved = Boolean(frame.approved);
           const channel = (frame.channel as ChannelKind) || "telegram";
           setPairingCodes((prev) => prev.filter((c) => c.code !== code));
+          const persistError = frame.persist_error ? String(frame.persist_error) : "";
+          const saved = !approved
+            ? ""
+            : persistError
+              ? ` · not saved to config.toml: ${persistError}`
+              : frame.persisted
+                ? " · saved to config.toml"
+                : "";
           showToast(
-            `Pairing ${code} ${approved ? "approved" : "rejected"} (${channel})`,
-            approved
+            `Pairing ${code} ${approved ? "approved" : "rejected"} (${channel})${saved}`,
+            approved && !persistError
           );
           break;
         }

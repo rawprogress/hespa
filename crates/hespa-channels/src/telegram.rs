@@ -25,17 +25,21 @@ use uuid::Uuid;
 
 use crate::common::{
     BotUpdateKind, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS,
-    MEMORY_RECALL_LIMIT, MultipartBuilder, OUTBOUND_RETRY_TICK, OutboundQueue,
-    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd,
-    SAVE_USAGE, TELEGRAM_MAX_UPLOAD_BYTES, build_attachment_from_download, check_upload_size,
-    clamp_retry_after_secs, connect_daemon_ws, export_mime_type, format_bot_updated,
-    format_btw_reply, format_deliverable_fallback, format_export_caption,
-    format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
-    format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
-    format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
-    now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
-    parse_loop_arg, parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
-    resolve_daemon_auth_token, should_send_telegram_as_photo, truncate_chars,
+    MEMORY_RECALL_LIMIT, MultipartBuilder, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
+    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE, TELEGRAM_MAX_UPLOAD_BYTES,
+    build_attachment_from_download, check_upload_size, clamp_retry_after_secs, connect_daemon_ws,
+    export_mime_type, format_bot_updated, format_btw_reply, format_deliverable_fallback,
+    format_export_caption, format_goal_status_changed, format_goal_updated, format_handoff_result,
+    format_kanban_board, format_kanban_task_updated, format_loop_tick, format_loop_updated,
+    format_pairing_reply, format_permission_prompt, format_recalled_memory, format_task_event,
+    inbound_attachment_dest, now_epoch_secs, parse_effort_arg, parse_export_format_arg,
+    parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg, parse_permission_mode_arg,
+    prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo,
+    truncate_chars,
+};
+use crate::outbound::{
+    ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
+    RetryOutcome,
 };
 use crate::{ChannelError, is_sender_authorized};
 
@@ -102,6 +106,11 @@ pub fn parse_bot_routing<'a>(text: &'a str, default_bot: &'a str) -> (&'a str, &
 #[must_use]
 pub fn split_telegram_message(text: &str, max_chars: usize) -> Vec<String> {
     crate::common::split_message(text, max_chars)
+}
+
+/// Outbound queue chunker: Telegram-sized chunks of `text`.
+fn telegram_chunks(text: &str) -> Vec<String> {
+    split_telegram_message(text, TELEGRAM_CHUNK_LIMIT)
 }
 
 /// Interactive permission action encoded on Telegram inline buttons.
@@ -675,11 +684,19 @@ impl TelegramApi {
 
             let is_rate_limited =
                 status == reqwest::StatusCode::TOO_MANY_REQUESTS || parsed.error_code == Some(429);
-            if is_rate_limited && attempt + 1 < MAX_RATE_LIMIT_ATTEMPTS {
-                let retry_after = parsed
-                    .parameters
-                    .and_then(|p| p.retry_after)
-                    .or(header_retry);
+            let retry_after = parsed
+                .parameters
+                .as_ref()
+                .and_then(|p| p.retry_after)
+                .or(header_retry);
+            if is_rate_limited && attempt + 1 >= MAX_RATE_LIMIT_ATTEMPTS {
+                return Err(ChannelError::RateLimited {
+                    service: "Telegram",
+                    description: format!("{method} still rate-limited after retries"),
+                    retry_after_secs: retry_after,
+                });
+            }
+            if is_rate_limited {
                 let wait = clamp_retry_after_secs(retry_after);
                 warn!(
                     method,
@@ -728,17 +745,25 @@ impl TelegramApi {
         &self,
         chat_id: i64,
         text: &str,
-        reply_markup: Option<&InlineKeyboardMarkup>,
+        reply_markup: Option<&Value>,
     ) -> Result<Option<i64>, ChannelError> {
-        let chunks = split_telegram_message(text, TELEGRAM_CHUNK_LIMIT);
-        if chunks.is_empty() {
-            return Ok(None);
-        }
+        self.send_chunks(chat_id, &telegram_chunks(text), reply_markup)
+            .await
+            .map_err(|e| e.error)
+    }
 
+    /// Sends pre-split chunks in order (markup on the last one) and returns the last
+    /// message id. On failure reports how many chunks were already delivered.
+    async fn send_chunks(
+        &self,
+        chat_id: i64,
+        chunks: &[String],
+        reply_markup: Option<&Value>,
+    ) -> Result<Option<i64>, ChunkSendError> {
         let last_idx = chunks.len().saturating_sub(1);
         let mut last_msg_id: Option<i64> = None;
 
-        for (idx, chunk) in chunks.into_iter().enumerate() {
+        for (idx, chunk) in chunks.iter().enumerate() {
             let trimmed = chunk.trim();
             if trimmed.is_empty() {
                 continue;
@@ -751,13 +776,13 @@ impl TelegramApi {
                 && let Some(markup) = reply_markup
                 && let Some(obj) = body.as_object_mut()
             {
-                obj.insert(
-                    "reply_markup".to_owned(),
-                    serde_json::to_value(markup).unwrap_or(Value::Null),
-                );
+                obj.insert("reply_markup".to_owned(), markup.clone());
             }
 
-            let res: Option<Value> = self.post_json_with_retry("sendMessage", &body).await?;
+            let res: Option<Value> = self
+                .post_json_with_retry("sendMessage", &body)
+                .await
+                .map_err(|error| ChunkSendError::new(idx, error))?;
             if idx == last_idx {
                 last_msg_id = res
                     .as_ref()
@@ -957,11 +982,19 @@ impl TelegramApi {
 
             let is_rate_limited =
                 status == reqwest::StatusCode::TOO_MANY_REQUESTS || parsed.error_code == Some(429);
-            if is_rate_limited && attempt + 1 < MAX_RATE_LIMIT_ATTEMPTS {
-                let retry_after = parsed
-                    .parameters
-                    .and_then(|p| p.retry_after)
-                    .or(header_retry);
+            let retry_after = parsed
+                .parameters
+                .as_ref()
+                .and_then(|p| p.retry_after)
+                .or(header_retry);
+            if is_rate_limited && attempt + 1 >= MAX_RATE_LIMIT_ATTEMPTS {
+                return Err(ChannelError::RateLimited {
+                    service: "Telegram",
+                    description: format!("{method} still rate-limited after retries"),
+                    retry_after_secs: retry_after,
+                });
+            }
+            if is_rate_limited {
                 let wait = clamp_retry_after_secs(retry_after);
                 warn!(
                     method,
@@ -1028,6 +1061,15 @@ enum TgOutbound {
         callback_query_id: String,
         text: Option<String>,
     },
+    /// Inbox digest push (retried, but never reported back to the Inbox when undeliverable).
+    InboxDigest {
+        chat_id: i64,
+        text: String,
+    },
+    /// The permission was resolved elsewhere: drop any queued retry of its prompt.
+    DropPermissionPrompt {
+        request_id: String,
+    },
 }
 
 #[derive(Debug)]
@@ -1047,6 +1089,8 @@ enum BridgeInternal {
         chat_id: i64,
         message_id: i64,
     },
+    /// A queued outbound message exhausted its retry window.
+    DeadLetter(Box<DeadLetter>),
 }
 
 #[derive(Debug, Clone)]
@@ -1295,6 +1339,8 @@ struct BridgeState {
     seen_permissions: HashSet<String>,
     perm_aliases: HashMap<String, (Uuid, String)>,
     perm_messages: HashMap<String, (i64, i64)>,
+    /// Permission requests resolved while their prompt was still queued or in flight.
+    resolved_permissions: HashSet<String>,
 
     debouncer: CollectDebouncer<i64>,
     pairing_requested_at: HashMap<i64, Instant>,
@@ -1345,6 +1391,7 @@ impl BridgeState {
             seen_permissions: HashSet::new(),
             perm_aliases: HashMap::new(),
             perm_messages: HashMap::new(),
+            resolved_permissions: HashSet::new(),
             debouncer: CollectDebouncer::new(0),
             pairing_requested_at: HashMap::new(),
             pending_pairing_replies: HashSet::new(),
@@ -1991,7 +2038,13 @@ impl BridgeState {
                     let digest = format_postfach_digest(&item, bot_name);
                     let targets = self.config.allowed_chat_ids.clone();
                     for chat_id in targets {
-                        self.reply(chat_id, digest.clone()).await;
+                        let _ = self
+                            .tg_out_tx
+                            .send(TgOutbound::InboxDigest {
+                                chat_id,
+                                text: digest.clone(),
+                            })
+                            .await;
                     }
                 }
             }
@@ -2087,6 +2140,17 @@ impl BridgeState {
             EventPayload::PermissionDecision { request_id, .. } => {
                 if let Some((msg_chat_id, message_id)) = self.perm_messages.remove(&request_id) {
                     self.clear_reply_markup(msg_chat_id, message_id).await;
+                } else {
+                    // Prompt still queued for retry (or in flight): drop it, and clear its
+                    // buttons should it land anyway.
+                    if self.resolved_permissions.len() >= MAX_SEEN_PERMISSIONS {
+                        self.resolved_permissions.clear();
+                    }
+                    self.resolved_permissions.insert(request_id.clone());
+                    let _ = self
+                        .tg_out_tx
+                        .send(TgOutbound::DropPermissionPrompt { request_id })
+                        .await;
                 }
             }
             EventPayload::Error { message } => {
@@ -2601,10 +2665,27 @@ impl BridgeState {
                 chat_id,
                 message_id,
             } => {
+                if self.resolved_permissions.remove(&request_id) {
+                    self.clear_reply_markup(chat_id, message_id).await;
+                    return;
+                }
                 if self.perm_messages.len() >= MAX_SEEN_PERMISSIONS {
                     self.perm_messages.clear();
                 }
                 self.perm_messages.insert(request_id, (chat_id, message_id));
+            }
+            BridgeInternal::DeadLetter(dead) => {
+                warn!(
+                    chat_id = %dead.entry.target,
+                    attempts = dead.entry.attempts,
+                    reason = %dead.reason,
+                    "Telegram message undeliverable; reporting to the Inbox"
+                );
+                if let Some(frame) =
+                    dead.inbox_report(ChannelKind::Telegram, Some(&self.config.default_bot))
+                {
+                    self.send_ws(frame).await;
+                }
             }
         }
     }
@@ -3571,6 +3652,110 @@ fn spawn_telegram_poller(
     })
 }
 
+/// Notifies the bridge once a permission prompt is on screen so its buttons can be cleared.
+async fn notify_telegram_prompt_sent(
+    internal_tx: &mpsc::Sender<BridgeInternal>,
+    request_id: Option<String>,
+    chat_id: i64,
+    message_id: Option<i64>,
+) {
+    if let (Some(request_id), Some(message_id)) = (request_id, message_id) {
+        let _ = internal_tx
+            .send(BridgeInternal::PermissionMessageSent {
+                request_id,
+                chat_id,
+                message_id,
+            })
+            .await;
+    }
+}
+
+/// First delivery attempt; on failure only the undelivered chunks are queued for retry.
+async fn send_or_enqueue_telegram(
+    api: &TelegramApi,
+    queue: &mut OutboundQueue,
+    internal_tx: &mpsc::Sender<BridgeInternal>,
+    item: OutboundItem,
+) {
+    let Ok(chat_id) = item.target.parse::<i64>() else {
+        return;
+    };
+    let chunks = telegram_chunks(&item.text);
+    match api
+        .send_chunks(chat_id, &chunks, item.markup.as_ref())
+        .await
+    {
+        Ok(message_id) => {
+            notify_telegram_prompt_sent(internal_tx, item.request_id, chat_id, message_id).await;
+        }
+        Err(err) => {
+            warn!(chat_id, error = %err, "failed to send Telegram message; enqueueing for retry");
+            let remaining = chunks.get(err.delivered..).unwrap_or_default().to_vec();
+            queue.enqueue(
+                item.with_pending_chunks(remaining),
+                now_epoch_secs(),
+                err.retry_after(),
+                &err.error.to_string(),
+            );
+        }
+    }
+}
+
+/// Retries every due queue entry, sending only its still-pending chunks.
+async fn retry_due_telegram_entries(
+    api: &TelegramApi,
+    queue: &mut OutboundQueue,
+    internal_tx: &mpsc::Sender<BridgeInternal>,
+    now: i64,
+) {
+    for entry in queue.due_entries(now) {
+        let Ok(chat_id) = entry.target.parse::<i64>() else {
+            queue.mark_delivered(entry.id);
+            continue;
+        };
+        match api
+            .send_chunks(chat_id, &entry.pending_chunks, entry.markup.as_ref())
+            .await
+        {
+            Ok(message_id) => {
+                queue.mark_delivered(entry.id);
+                notify_telegram_prompt_sent(internal_tx, entry.request_id, chat_id, message_id)
+                    .await;
+            }
+            Err(err) => {
+                let outcome = queue.mark_failed(
+                    entry.id,
+                    now,
+                    err.delivered,
+                    err.retry_after(),
+                    &err.error.to_string(),
+                );
+                log_telegram_retry_failure(&entry, &err, &outcome);
+                if let RetryOutcome::DeadLettered(dead) = outcome {
+                    let _ = internal_tx.send(BridgeInternal::DeadLetter(dead)).await;
+                }
+            }
+        }
+    }
+}
+
+fn log_telegram_retry_failure(entry: &OutboundEntry, err: &ChunkSendError, outcome: &RetryOutcome) {
+    match outcome {
+        RetryOutcome::DeadLettered(_) => warn!(
+            chat_id = %entry.target,
+            attempts = entry.attempts + 1,
+            error = %err,
+            "Telegram outbound message undeliverable after retry window; moved to dead letters"
+        ),
+        _ => warn!(
+            chat_id = %entry.target,
+            attempts = entry.attempts + 1,
+            error = %err,
+            "Telegram queued outbound retry failed"
+        ),
+    }
+}
+
 fn spawn_telegram_sender(
     api: TelegramApi,
     data_dir: PathBuf,
@@ -3578,7 +3763,7 @@ fn spawn_telegram_sender(
     internal_tx: mpsc::Sender<BridgeInternal>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut outbound_queue = OutboundQueue::open(&data_dir, "telegram");
+        let mut outbound_queue = OutboundQueue::open(&data_dir, "telegram", telegram_chunks);
         let mut retry_ticker = tokio::time::interval(OUTBOUND_RETRY_TICK);
         retry_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -3589,26 +3774,7 @@ fn spawn_telegram_sender(
                     None => break,
                 },
                 _ = retry_ticker.tick() => {
-                    let now = now_epoch_secs();
-                    for entry in outbound_queue.due_entries(now) {
-                        let Ok(chat_id) = entry.target.parse::<i64>() else {
-                            outbound_queue.mark_delivered(entry.id);
-                            continue;
-                        };
-                        match api.send_message(chat_id, &entry.text, None).await {
-                            Ok(_) => outbound_queue.mark_delivered(entry.id),
-                            Err(err) => {
-                                let kept = outbound_queue.mark_failed(entry.id, now_epoch_secs());
-                                warn!(
-                                    chat_id,
-                                    attempts = entry.attempts + 1,
-                                    kept,
-                                    error = %err,
-                                    "Telegram queued outbound retry failed"
-                                );
-                            }
-                        }
-                    }
+                    retry_due_telegram_entries(&api, &mut outbound_queue, &internal_tx, now_epoch_secs()).await;
                     continue;
                 }
             };
@@ -3618,34 +3784,35 @@ fn spawn_telegram_sender(
                     text,
                     reply_markup,
                     perm_request_id,
-                } => match api
-                    .send_message(chat_id, &text, reply_markup.as_ref())
-                    .await
-                {
-                    Ok(Some(message_id)) => {
-                        if let Some(request_id) = perm_request_id {
-                            let _ = internal_tx
-                                .send(BridgeInternal::PermissionMessageSent {
-                                    request_id,
-                                    chat_id,
-                                    message_id,
-                                })
-                                .await;
-                        }
+                } => {
+                    let markup = reply_markup
+                        .as_ref()
+                        .and_then(|m| serde_json::to_value(m).ok());
+                    let item = match (perm_request_id, markup) {
+                        (Some(request_id), Some(markup)) => OutboundItem::permission_prompt(
+                            chat_id.to_string(),
+                            None,
+                            text,
+                            request_id,
+                            markup,
+                        ),
+                        (_, markup) => OutboundItem {
+                            markup,
+                            ..OutboundItem::message(chat_id.to_string(), None, text)
+                        },
+                    };
+                    send_or_enqueue_telegram(&api, &mut outbound_queue, &internal_tx, item).await;
+                }
+                TgOutbound::InboxDigest { chat_id, text } => {
+                    let item = OutboundItem::inbox_digest(chat_id.to_string(), None, text);
+                    send_or_enqueue_telegram(&api, &mut outbound_queue, &internal_tx, item).await;
+                }
+                TgOutbound::DropPermissionPrompt { request_id } => {
+                    let dropped = outbound_queue.drop_permission_prompt(&request_id);
+                    if dropped > 0 {
+                        debug!(%request_id, dropped, "dropped queued Telegram permission prompt resolved elsewhere");
                     }
-                    Ok(None) => {}
-                    Err(err) => {
-                        warn!(chat_id, error = %err, "failed to send Telegram message; enqueueing for retry");
-                        if reply_markup.is_none() {
-                            outbound_queue.enqueue(
-                                chat_id.to_string(),
-                                None,
-                                text,
-                                now_epoch_secs(),
-                            );
-                        }
-                    }
-                },
+                }
                 TgOutbound::ClearReplyMarkup {
                     chat_id,
                     message_id,
@@ -5216,6 +5383,8 @@ mod tests {
                 approved: true,
                 channel: ChannelKind::Telegram,
                 external_id: "777".to_owned(),
+                persisted: true,
+                persist_error: None,
             })
             .await;
         assert!(state.config.allowed_chat_ids.contains(&777));
@@ -5402,5 +5571,304 @@ mod tests {
             .map(|l| l.replace('`', ""))
             .collect();
         assert_eq!(sent, expected);
+    }
+
+    /// Minimal scripted HTTP server: answers each connection with the next `(status, body)`
+    /// and records every JSON request body.
+    async fn scripted_http_server(
+        script: Vec<(&'static str, &'static str)>,
+    ) -> (
+        String,
+        std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let addr = listener.local_addr().expect("local addr");
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&bodies);
+        let handle = tokio::spawn(async move {
+            for (status_line, body) in script {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                let header_end = loop {
+                    let n = sock.read(&mut buf).await.expect("read");
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                    assert!(n > 0, "connection closed before headers");
+                };
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+                let content_len: usize = headers
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
+                while raw.len() < header_end + content_len {
+                    let n = sock.read(&mut buf).await.expect("read body");
+                    assert!(n > 0, "connection closed before body");
+                    raw.extend_from_slice(&buf[..n]);
+                }
+                if let Ok(json) = serde_json::from_slice::<Value>(&raw[header_end..]) {
+                    seen.lock().expect("lock").push(json);
+                }
+                let resp = format!(
+                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+        });
+        (format!("http://{addr}"), bodies, handle)
+    }
+
+    const TG_OK: (&str, &str) = (
+        "HTTP/1.1 200 OK",
+        r#"{"ok":true,"result":{"message_id":77}}"#,
+    );
+    const TG_FAIL: (&str, &str) = (
+        "HTTP/1.1 500 Internal Server Error",
+        r#"{"ok":false,"error_code":500,"description":"Internal Server Error"}"#,
+    );
+
+    #[tokio::test]
+    async fn telegram_outbound_retry_resumes_missing_chunks_after_restart() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (base, bodies, server) = scripted_http_server(vec![TG_OK, TG_FAIL, TG_OK, TG_OK]).await;
+        let api = TelegramApi::with_base_url("tok".to_owned(), base).expect("api");
+        let (internal_tx, _internal_rx) = mpsc::channel(8);
+
+        let text = format!(
+            "{}\n{}\n{}",
+            "A".repeat(3_990),
+            "B".repeat(3_990),
+            "C".repeat(50)
+        );
+        assert_eq!(telegram_chunks(&text).len(), 3);
+
+        let mut queue = OutboundQueue::open(tmp.path(), "telegram", telegram_chunks);
+        send_or_enqueue_telegram(
+            &api,
+            &mut queue,
+            &internal_tx,
+            OutboundItem::message("42", None, text.clone()),
+        )
+        .await;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.entries()[0].pending_chunks.len(), 2);
+        assert!(queue.entries()[0].pending_chunks[0].starts_with('B'));
+        drop(queue);
+
+        // Restart: the reloaded queue retries only the two missing chunks.
+        let mut reloaded = OutboundQueue::open(tmp.path(), "telegram", telegram_chunks);
+        assert_eq!(reloaded.len(), 1);
+        retry_due_telegram_entries(&api, &mut reloaded, &internal_tx, now_epoch_secs() + 60).await;
+        assert!(reloaded.is_empty());
+        server.await.expect("server");
+
+        let texts: Vec<String> = bodies
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|b| b["text"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        assert_eq!(texts.len(), 4);
+        assert!(texts[0].starts_with('A'));
+        assert!(texts[1].starts_with('B'));
+        assert!(texts[2].starts_with('B'));
+        assert!(texts[3].starts_with('C'));
+        assert_eq!(texts.iter().filter(|t| t.starts_with('A')).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn telegram_permission_prompt_is_retried_with_its_keyboard() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (base, bodies, server) = scripted_http_server(vec![TG_FAIL, TG_OK]).await;
+        let api = TelegramApi::with_base_url("tok".to_owned(), base).expect("api");
+        let (internal_tx, mut internal_rx) = mpsc::channel(8);
+        let markup =
+            json!({"inline_keyboard": [[{"text": "Allow Once", "callback_data": "perm:once"}]]});
+
+        let mut queue = OutboundQueue::open(tmp.path(), "telegram", telegram_chunks);
+        send_or_enqueue_telegram(
+            &api,
+            &mut queue,
+            &internal_tx,
+            OutboundItem::permission_prompt("42", None, "Allow Bash?", "req-9", markup.clone()),
+        )
+        .await;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(
+            queue.entries()[0].kind,
+            crate::OutboundKind::PermissionPrompt
+        );
+        assert!(internal_rx.try_recv().is_err());
+
+        retry_due_telegram_entries(&api, &mut queue, &internal_tx, now_epoch_secs() + 60).await;
+        assert!(queue.is_empty());
+        server.await.expect("server");
+        assert!(matches!(
+            internal_rx.try_recv().ok(),
+            Some(BridgeInternal::PermissionMessageSent { ref request_id, chat_id: 42, message_id: 77 })
+                if request_id == "req-9"
+        ));
+        let sent = bodies.lock().expect("lock");
+        assert_eq!(sent[1]["reply_markup"], markup);
+        assert_eq!(sent[1]["text"], "Allow Bash?");
+    }
+
+    #[tokio::test]
+    async fn telegram_bridge_drops_resolved_prompts_and_surfaces_dead_letters() {
+        let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
+        let (tg_out_tx, mut tg_out_rx) = mpsc::channel(16);
+        let (internal_tx, _internal_rx) = mpsc::channel(16);
+        let cfg = TelegramConfig {
+            bot_token_env: "TELEGRAM_TOKEN".to_owned(),
+            allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            whisper_cmd: None,
+            push_postfach: true,
+        };
+        let api = TelegramApi::new("tok".to_owned()).expect("api");
+        let mut state = BridgeState::new(
+            cfg,
+            PathBuf::from("/tmp/hespa-tg-test"),
+            api,
+            ws_out_tx,
+            tg_out_tx,
+            internal_tx,
+        );
+        let sid = Uuid::new_v4();
+        state.session_origin_chat.insert(sid, 42);
+        state.session_last_seq.insert(sid, 5);
+
+        let request: SessionEvent = serde_json::from_value(json!({
+            "seq": 6,
+            "session_id": sid,
+            "ts": "2026-12-06T00:00:02Z",
+            "payload": {
+                "kind": "permission_request",
+                "request_id": "req-5",
+                "tool_use_id": null,
+                "tool_name": "Bash",
+                "description": "run tests",
+                "input": {"command": "cargo test"}
+            }
+        }))
+        .expect("event");
+        state
+            .handle_server_frame(ServerFrame::Event { event: request })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { chat_id: 42, reply_markup: Some(_), perm_request_id: Some(ref id), .. })
+                if id == "req-5"
+        ));
+
+        // Resolved elsewhere (TUI/Web) before the prompt was delivered: drop the queued retry.
+        let decision: SessionEvent = serde_json::from_value(json!({
+            "seq": 7,
+            "session_id": sid,
+            "ts": "2026-12-06T00:00:03Z",
+            "payload": {
+                "kind": "permission_decision",
+                "request_id": "req-5",
+                "behavior": {"kind": "allow_once"}
+            }
+        }))
+        .expect("event");
+        state
+            .handle_server_frame(ServerFrame::Event { event: decision })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::DropPermissionPrompt { ref request_id }) if request_id == "req-5"
+        ));
+
+        // A prompt that was in flight and lands anyway gets its buttons cleared at once.
+        state
+            .handle_internal_event(BridgeInternal::PermissionMessageSent {
+                request_id: "req-5".to_owned(),
+                chat_id: 42,
+                message_id: 900,
+            })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::ClearReplyMarkup {
+                chat_id: 42,
+                message_id: 900
+            })
+        ));
+        assert!(!state.perm_messages.contains_key("req-5"));
+
+        // Dead letters are reported to the daemon Inbox; Inbox digests are not.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut queue = OutboundQueue::with_path(tmp.path().join("q.jsonl"), 1, telegram_chunks);
+        let msg = queue
+            .enqueue(
+                OutboundItem::message("42", None, "nightly report"),
+                0,
+                None,
+                "HTTP 502",
+            )
+            .expect("queued");
+        let digest = queue
+            .enqueue(
+                OutboundItem::inbox_digest("42", None, "digest"),
+                0,
+                None,
+                "HTTP 502",
+            )
+            .expect("queued");
+        for id in [digest, msg] {
+            let RetryOutcome::DeadLettered(dead) = queue.mark_failed(id, 10, 0, None, "HTTP 502")
+            else {
+                panic!("expected dead letter");
+            };
+            state
+                .handle_internal_event(BridgeInternal::DeadLetter(dead))
+                .await;
+        }
+        match ws_out_rx.try_recv() {
+            Ok(ClientFrame::ReportOutboundDeadLetter {
+                channel,
+                target,
+                bot,
+                preview,
+                ..
+            }) => {
+                assert_eq!(channel, ChannelKind::Telegram);
+                assert_eq!(target, "42");
+                assert_eq!(bot.as_deref(), Some("coder"));
+                assert_eq!(preview, "nightly report");
+            }
+            other => panic!("expected dead-letter report, got {other:?}"),
+        }
+        assert!(ws_out_rx.try_recv().is_err());
+
+        // Inbox pushes use the dedicated digest outbound kind.
+        let item: hespa_proto::PostfachItem = serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "bot_id": Uuid::new_v4(),
+            "session_id": null,
+            "title": "Undelivered Telegram message",
+            "summary": "nightly report",
+            "read": false,
+            "created_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("postfach item");
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded { item })
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::InboxDigest { chat_id: 42, ref text }) if text.contains("nightly report")
+        ));
     }
 }

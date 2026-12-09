@@ -176,6 +176,7 @@ pub async fn run_daemon(
     let _ = fs::write(&pid_path, std::process::id().to_string());
 
     let manager = SessionManager::new(store, multi_factory, claude_version, host_name());
+    manager.set_config_path(config_path.to_path_buf());
     manager.set_engines(engines).await;
     manager.set_quota_throttle_pct(cfg.quota_throttle_pct).await;
     manager.set_notifications(cfg.notifications.clone()).await;

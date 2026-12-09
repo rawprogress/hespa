@@ -1158,6 +1158,18 @@ fn v04_competitive_upgrade_types_and_frames_roundtrip() {
         "reject_pairing_code",
     );
     assert_client_frame(
+        &ClientFrame::ReportOutboundDeadLetter {
+            channel: ChannelKind::Telegram,
+            target: "123456".to_owned(),
+            bot: Some("default".to_owned()),
+            preview: "Build finished".to_owned(),
+            error: "HTTP 502".to_owned(),
+            attempts: 57,
+            first_failed_at: sample_ts(),
+        },
+        "report_outbound_dead_letter",
+    );
+    assert_client_frame(
         &ClientFrame::InstallLibrarySkill {
             source_url: "https://example.com/SKILL.md".to_owned(),
             pinned_sha: Some("abcdef1".to_owned()),
@@ -1216,9 +1228,28 @@ fn v04_competitive_upgrade_types_and_frames_roundtrip() {
             approved: true,
             channel: ChannelKind::Slack,
             external_id: "U01234567".to_owned(),
+            persisted: true,
+            persist_error: None,
         },
         "pairing_resolved",
     );
+    // Frames from older daemons (no persistence fields) still decode.
+    let legacy: ServerFrame = serde_json::from_value(serde_json::json!({
+        "type": "pairing_resolved",
+        "code": "K7M9P2Q4",
+        "approved": false,
+        "channel": "telegram",
+        "external_id": "42",
+    }))
+    .expect("legacy pairing_resolved");
+    assert!(matches!(
+        legacy,
+        ServerFrame::PairingResolved {
+            persisted: false,
+            persist_error: None,
+            ..
+        }
+    ));
     assert_server_frame(
         &ServerFrame::LibraryMeta {
             items: vec![lib_meta],

@@ -909,11 +909,18 @@ impl AppState {
                 approved,
                 channel,
                 external_id,
+                persisted,
+                persist_error,
             } => {
                 self.pairing_codes.retain(|c| c.code != code);
                 let verb = if approved { "Approved" } else { "Rejected" };
+                let saved = match (approved, persisted, persist_error) {
+                    (true, _, Some(err)) => format!(" · not saved to config.toml: {err}"),
+                    (true, true, None) => " · saved to config.toml".to_owned(),
+                    _ => String::new(),
+                };
                 self.status_banner = Some(format!(
-                    "{verb} {} pairing `{code}` ({external_id})",
+                    "{verb} {} pairing `{code}` ({external_id}){saved}",
                     channel.as_str()
                 ));
             }
