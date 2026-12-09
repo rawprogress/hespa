@@ -192,6 +192,7 @@ pub struct SessionManager {
     auth_token: String,
     auth_token_env_override: bool,
     github_webhook_secret_override: Arc<RwLock<Option<String>>>,
+    github_seen_deliveries: Arc<Mutex<std::collections::VecDeque<String>>>,
     mcp_registry: Arc<McpRegistry>,
     mcp_url: Arc<RwLock<Option<String>>>,
     claude_version: Option<String>,
@@ -296,6 +297,7 @@ impl SessionManager {
             auth_token,
             auth_token_env_override,
             github_webhook_secret_override: Arc::new(RwLock::new(None)),
+            github_seen_deliveries: Arc::new(Mutex::new(std::collections::VecDeque::new())),
             mcp_registry: Arc::new(McpRegistry::default()),
             mcp_url: Arc::new(RwLock::new(None)),
             claude_version,
@@ -411,6 +413,21 @@ impl SessionManager {
         *self.github_webhook_secret_override.write().await = secret
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
+    }
+
+    /// Records a GitHub `X-GitHub-Delivery` id. Returns `false` if it was already seen
+    /// recently (a redelivery or replay), in which case the payload must not be processed.
+    pub async fn record_github_delivery(&self, delivery_id: &str) -> bool {
+        const MAX_REMEMBERED: usize = 2048;
+        let mut seen = self.github_seen_deliveries.lock().await;
+        if seen.iter().any(|d| d == delivery_id) {
+            return false;
+        }
+        if seen.len() >= MAX_REMEMBERED {
+            seen.pop_front();
+        }
+        seen.push_back(delivery_id.to_owned());
+        true
     }
 
     /// Resolves the active GitHub webhook secret (override first, then `HESPA_GITHUB_WEBHOOK_SECRET`).
