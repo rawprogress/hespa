@@ -368,11 +368,29 @@ pub(super) fn draw_header(
     ));
     right_spans.push(Span::raw(" "));
 
-    let right_w: u16 = right_spans
+    let mut right_w: u16 = right_spans
         .iter()
         .map(|s| UnicodeWidthStr::width(s.content.as_ref()) as u16)
         .sum();
     let area_end = top_row.x.saturating_add(top_row.width);
+
+    // Context meter of the active session, shown only when it fits next to the badges.
+    let ctx_spans = context_meter_spans(state, area.width);
+    let ctx_w: u16 = ctx_spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()) as u16)
+        .sum();
+    if ctx_w > 0
+        && cursor_x
+            .saturating_add(right_w)
+            .saturating_add(ctx_w)
+            .saturating_add(1)
+            <= area_end
+    {
+        right_spans.splice(0..0, ctx_spans);
+        right_w = right_w.saturating_add(ctx_w);
+        update_badge_offset = update_badge_offset.map(|o| o.saturating_add(ctx_w));
+    }
 
     if cursor_x.saturating_add(right_w).saturating_add(1) <= area_end {
         let pad = area_end.saturating_sub(cursor_x.saturating_add(right_w));
@@ -443,6 +461,47 @@ pub(super) fn draw_header(
             t.bg,
         );
     }
+}
+
+/// `ctx 42%` (plus a mini gauge and token counts on wide terminals) for the active
+/// session's engine context-window fill; empty when unknown.
+fn context_meter_spans(state: &AppState, width: u16) -> Vec<Span<'static>> {
+    let t = &state.theme;
+    let Some(ctx) = state.active_session().and_then(|s| s.context) else {
+        return Vec::new();
+    };
+    let Some(pct) = ctx.percent() else {
+        return Vec::new();
+    };
+    let color = if pct >= 85 {
+        t.danger
+    } else if pct >= 60 {
+        t.warning
+    } else {
+        t.text_muted
+    };
+    let mut spans = Vec::new();
+    if width >= 150 {
+        spans.extend(render_mini_gauge(
+            f64::from(pct) / 100.0,
+            6,
+            color,
+            t.border,
+        ));
+        spans.push(Span::raw(" "));
+    }
+    let label = if width >= 132 {
+        format!(
+            "ctx {pct}% {}/{}",
+            hespa_proto::compact_token_count(ctx.used_tokens),
+            hespa_proto::compact_token_count(ctx.window_tokens)
+        )
+    } else {
+        format!("ctx {pct}%")
+    };
+    spans.push(Span::styled(label, Style::default().fg(color)));
+    spans.push(Span::raw("  "));
+    spans
 }
 
 fn workspace_sub_breadcrumb(state: &AppState) -> Option<String> {

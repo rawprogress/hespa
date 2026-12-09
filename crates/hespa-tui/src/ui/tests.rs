@@ -1022,6 +1022,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
         created_at: now,
     };
     let echo_main = Session {
+        context: None,
         id: echo_main_id,
         bot_id: echo_id,
         kind: SessionKind::Main,
@@ -1059,6 +1060,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
     let bg_thread_id = Uuid::new_v4();
     state.apply_server_frame(ServerFrame::SessionUpdated {
         session: Session {
+            context: None,
             id: bg_thread_id,
             bot_id: orig_bot_id,
             kind: SessionKind::Thread,
@@ -2157,6 +2159,7 @@ fn sidebar_groups_kanban_and_archive_strips_prefix_and_shows_contextual_footer()
         t.pinned = true;
     }
     sessions.push(Session {
+        context: None,
         id: Uuid::new_v4(),
         bot_id,
         kind: SessionKind::Thread,
@@ -2173,6 +2176,7 @@ fn sidebar_groups_kanban_and_archive_strips_prefix_and_shows_contextual_footer()
         updated_at: now,
     });
     sessions.push(Session {
+        context: None,
         id: Uuid::new_v4(),
         bot_id,
         kind: SessionKind::Thread,

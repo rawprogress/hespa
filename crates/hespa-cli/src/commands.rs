@@ -847,6 +847,9 @@ pub async fn run_session_command(
                             if s.archived {
                                 tags.push_str("  [archived]");
                             }
+                            if let Some(label) = s.context.and_then(|c| c.label()) {
+                                tags.push_str(&format!("  ctx={label}"));
+                            }
                             println!(
                                 "{}  {:<6}  {:<18}  seq={:<4}  {}{}{}",
                                 s.id,
@@ -1211,11 +1214,26 @@ pub async fn run_send(
                 EventPayload::Error { message } => {
                     eprintln!("[error] {message}");
                 }
+                EventPayload::ContextCompacted {
+                    trigger,
+                    pre_tokens,
+                    post_tokens,
+                } => {
+                    eprintln!(
+                        "[{}]",
+                        hespa_proto::context_compacted_label(&trigger, pre_tokens, post_tokens)
+                    );
+                }
                 EventPayload::TurnComplete {
                     usage, is_error, ..
                 } => {
+                    let context = usage
+                        .context
+                        .and_then(|c| c.label())
+                        .map(|label| format!(" · ctx {label}"))
+                        .unwrap_or_default();
                     eprintln!(
-                        "[done] {:.1}s · ${:.4} · {}in/{}out · {} cached",
+                        "[done] {:.1}s · ${:.4} · {}in/{}out · {} cached{context}",
                         usage.duration_ms as f64 / 1000.0,
                         usage.cost_usd,
                         usage.input_tokens,

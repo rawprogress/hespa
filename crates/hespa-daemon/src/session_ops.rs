@@ -442,6 +442,16 @@ fn format_compact_transcript(
             EventPayload::SystemNotice { message } => {
                 lines.push(format!("[Notice] {}", truncate_chars(message.trim(), 300)));
             }
+            EventPayload::ContextCompacted {
+                trigger,
+                pre_tokens,
+                post_tokens,
+            } => {
+                lines.push(format!(
+                    "[Notice] {}",
+                    hespa_proto::context_compacted_label(trigger, *pre_tokens, *post_tokens)
+                ));
+            }
             EventPayload::Error { message } => {
                 lines.push(format!("[Error] {}", truncate_chars(message.trim(), 300)));
             }
@@ -534,6 +544,16 @@ fn render_markdown(bot: &Bot, session: &Session, events: &[SessionEvent]) -> Str
             }
             EventPayload::SystemNotice { message } => {
                 out.push_str(&format!("> **Notice ({ts})**: {message}\n\n"));
+            }
+            EventPayload::ContextCompacted {
+                trigger,
+                pre_tokens,
+                post_tokens,
+            } => {
+                out.push_str(&format!(
+                    "> **{} ({ts})**\n\n",
+                    hespa_proto::context_compacted_label(trigger, *pre_tokens, *post_tokens)
+                ));
             }
             EventPayload::Error { message } => {
                 out.push_str(&format!("> **Error ({ts})**: {message}\n\n"));
@@ -656,6 +676,20 @@ fn render_html(bot: &Bot, session: &Session, events: &[SessionEvent]) -> String 
                 body.push_str(&format!(
                     "<article class=\"msg notice\"><header>Notice · {ts}</header><pre>{}</pre></article>\n",
                     escape_html(message)
+                ));
+            }
+            EventPayload::ContextCompacted {
+                trigger,
+                pre_tokens,
+                post_tokens,
+            } => {
+                body.push_str(&format!(
+                    "<article class=\"msg notice\"><header>{} · {ts}</header></article>\n",
+                    escape_html(&hespa_proto::context_compacted_label(
+                        trigger,
+                        *pre_tokens,
+                        *post_tokens
+                    ))
                 ));
             }
             _ => {}
@@ -933,6 +967,7 @@ mod tests {
             created_at: now,
         };
         let session = Session {
+            context: None,
             id: Uuid::new_v4(),
             bot_id: bot.id,
             kind: SessionKind::Main,
@@ -994,6 +1029,7 @@ mod tests {
             created_at: now,
         };
         let session = Session {
+            context: None,
             id: Uuid::new_v4(),
             bot_id: bot.id,
             kind: SessionKind::Main,

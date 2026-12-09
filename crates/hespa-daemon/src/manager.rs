@@ -13,7 +13,7 @@ use hespa_engine::{EngineError, EngineFactory, EngineHandle, LaunchConfig};
 use hespa_memory::{MemoryError, MemoryStore, RecallQuery, RememberOutcome};
 use hespa_proto::{
     Attachment, AuditEntry, Bot, BotSandboxConfig, ChannelKind, ChannelPairingCode, Checkpoint,
-    ClientFrame, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec, DiscordConfig,
+    ClientFrame, ContextUsage, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec, DiscordConfig,
     EngineAvailability, EngineKind, EventPayload, EvolutionCandidate, EvolutionSummary,
     EvolutionVariant, EvolutionVariantStatus, HookEvent, HostNode, InboxMode, Job, JobAction,
     JobDelivery, JobRun, JobRunOutcome, JobTarget, KanbanTask, KnowledgeDoc, KnowledgeHit,
@@ -3380,6 +3380,39 @@ impl SessionManager {
             self.begin_self_started_turn(session_id, bot_id).await;
         }
 
+        // Context meter: keep the latest context-window fill on the session row.
+        match &payload {
+            EventPayload::ContextUsage { usage } => {
+                self.update_session_context(session_id, *usage);
+                // Ephemeral measurement: clients read it from `Session::context`.
+                return;
+            }
+            EventPayload::TurnComplete { usage, .. } => {
+                if let Some(context) = usage.context {
+                    self.update_session_context(session_id, context);
+                }
+            }
+            EventPayload::ContextCompacted {
+                post_tokens: Some(post),
+                ..
+            } => {
+                let window = self
+                    .store
+                    .get_session(session_id)
+                    .ok()
+                    .and_then(|s| s.context)
+                    .map_or(0, |c| c.window_tokens);
+                self.update_session_context(
+                    session_id,
+                    ContextUsage {
+                        used_tokens: *post,
+                        window_tokens: window,
+                    },
+                );
+            }
+            _ => {}
+        }
+
         // Subagent steps keep their audit/hook side effects, but never count as reply text.
         let step = match &payload {
             EventPayload::SubagentActivity { event, .. } => event.as_ref(),
@@ -3833,6 +3866,31 @@ impl SessionManager {
         for (id, handle) in expired {
             info!(%id, "reaping idle warm engine process (resumable on next turn)");
             let _ = handle.stop().await;
+        }
+    }
+
+    /// Stores a context-window measurement and broadcasts the session when it changed.
+    /// A measurement with an unknown window keeps the last known window size.
+    fn update_session_context(&self, session_id: Uuid, mut context: ContextUsage) {
+        let previous = self
+            .store
+            .get_session(session_id)
+            .ok()
+            .and_then(|s| s.context);
+        if context.window_tokens == 0 {
+            match previous {
+                Some(prev) if prev.window_tokens > 0 => context.window_tokens = prev.window_tokens,
+                _ => {}
+            }
+        }
+        if previous == Some(context) {
+            return;
+        }
+        match self.store.update_session_context(session_id, Some(context)) {
+            Ok(updated) => {
+                let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
+            }
+            Err(err) => debug!(%session_id, error = %err, "failed storing session context usage"),
         }
     }
 

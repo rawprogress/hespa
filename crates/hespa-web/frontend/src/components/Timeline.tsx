@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import {
   copyToClipboard,
   engineDisplayName,
+  contextCompactedLabel,
   fileKindBadge,
   formatBytes,
   formatDuration,
@@ -1192,6 +1193,17 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
                         loop · tick {item.tick}/{item.max_ticks > 0 ? item.max_ticks : "∞"}
                         {item.detail ? ` · ${item.detail}` : ""}
                       </Badge>
+                      <div className="h-px flex-1 bg-border" />
+                    </div>
+                  );
+                }
+                if (item.kind === "compact_divider") {
+                  return (
+                    <div key={item.id} className="flex items-center gap-3 py-1">
+                      <div className="h-px flex-1 bg-border" />
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {contextCompactedLabel(item.trigger, item.pre_tokens, item.post_tokens)}
+                      </span>
                       <div className="h-px flex-1 bg-border" />
                     </div>
                   );

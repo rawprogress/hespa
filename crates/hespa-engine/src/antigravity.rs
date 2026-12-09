@@ -855,6 +855,7 @@ impl AgyStreamParser {
 
         events.push(EventPayload::TurnComplete {
             usage: TurnUsage {
+                context: None,
                 input_tokens,
                 output_tokens,
                 cache_read_tokens,

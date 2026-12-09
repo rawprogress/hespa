@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 14;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 15;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -641,6 +641,19 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             ",
         );
         apply_step(conn, 14, &sql)?;
+    }
+
+    if user_version < 15 {
+        // Latest engine context-window fill per session (context meter); NULL = unknown.
+        let session_cols = table_columns(conn, "sessions")?;
+        let mut sql = String::new();
+        if !session_cols.contains("context_used_tokens") {
+            sql.push_str("ALTER TABLE sessions ADD COLUMN context_used_tokens INTEGER;\n");
+        }
+        if !session_cols.contains("context_window_tokens") {
+            sql.push_str("ALTER TABLE sessions ADD COLUMN context_window_tokens INTEGER;\n");
+        }
+        apply_step(conn, 15, &sql)?;
     }
 
     Ok(())

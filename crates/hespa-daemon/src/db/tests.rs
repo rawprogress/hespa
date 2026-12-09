@@ -889,6 +889,7 @@ fn fork_session_worktree_attachments_and_quota_stats() {
             bot.id,
             EventPayload::TurnComplete {
                 usage: TurnUsage {
+                    context: None,
                     input_tokens: 100,
                     output_tokens: 50,
                     cache_read_tokens: 400,
@@ -908,6 +909,7 @@ fn fork_session_worktree_attachments_and_quota_stats() {
             bot.id,
             EventPayload::TurnComplete {
                 usage: TurnUsage {
+                    context: None,
                     input_tokens: 100,
                     output_tokens: 25,
                     cache_read_tokens: 400,

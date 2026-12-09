@@ -1,4 +1,4 @@
-import type { EngineAvailability, EngineKind, EngineModelInfo } from "./types";
+import type { ContextUsage, EngineAvailability, EngineKind, EngineModelInfo } from "./types";
 
 export function uuidv4(): string {
   if (typeof window !== "undefined" && window.crypto?.randomUUID) {
@@ -28,6 +28,34 @@ export function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
+}
+
+/** Token count as `950`, `4.6k`, `84k` or `1.2M` (same wording as TUI and CLI). */
+export function compactTokenCount(n: number): string {
+  if (n < 1_000) return String(n);
+  if (n < 10_000) return `${(n / 1_000).toFixed(1)}k`;
+  if (n < 1_000_000) return `${Math.floor((n + 500) / 1_000)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+
+/** Context-window fill in percent (0–100), or `null` when the window is unknown. */
+export function contextPercent(ctx: ContextUsage | null | undefined): number | null {
+  if (!ctx || !ctx.window_tokens) return null;
+  return Math.min(100, Math.round((ctx.used_tokens * 100) / ctx.window_tokens));
+}
+
+/** Marker text for a `context_compacted` event (same wording as TUI and CLI). */
+export function contextCompactedLabel(
+  trigger: string,
+  pre: number | null | undefined,
+  post: number | null | undefined
+): string {
+  const t = trigger.trim() || "auto";
+  if (pre != null && post != null) {
+    return `Context compacted (${t}, ${compactTokenCount(pre)} → ${compactTokenCount(post)} tokens)`;
+  }
+  if (pre != null) return `Context compacted (${t}, ${compactTokenCount(pre)} tokens before)`;
+  return `Context compacted (${t})`;
 }
 
 export function formatDuration(ms: number): string {

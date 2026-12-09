@@ -3,8 +3,8 @@
 
 use chrono::Utc;
 use hespa_proto::{
-    Attachment, Checkpoint, EventPayload, InboxMode, SearchHit, Session, SessionEvent, SessionKind,
-    SessionStatus,
+    Attachment, Checkpoint, ContextUsage, EventPayload, InboxMode, SearchHit, Session,
+    SessionEvent, SessionKind, SessionStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -15,7 +15,7 @@ impl Store {
     pub fn list_sessions(&self, bot_id: Uuid) -> Result<Vec<Session>, DbError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at
+            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at, context_used_tokens, context_window_tokens
              FROM sessions WHERE bot_id = ?1
              ORDER BY
                CASE WHEN kind = 'main' THEN 0 ELSE 1 END,
@@ -36,7 +36,7 @@ impl Store {
     pub fn get_session(&self, session_id: Uuid) -> Result<Session, DbError> {
         let conn = self.lock_conn();
         conn.query_row(
-            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at
+            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at, context_used_tokens, context_window_tokens
              FROM sessions WHERE id = ?1",
             params![session_id.to_string()],
             row_to_session,
@@ -170,6 +170,7 @@ impl Store {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
         let thread = Session {
+            context: None,
             id,
             bot_id,
             kind: SessionKind::Thread,
@@ -219,6 +220,7 @@ impl Store {
         };
 
         let forked = Session {
+            context: None,
             id: Uuid::new_v4(),
             bot_id: parent.bot_id,
             kind: SessionKind::Thread,
@@ -301,11 +303,38 @@ impl Store {
                  SET engine_session_id = ?1,
                      engine_started = 0,
                      fork_from_engine_session_id = NULL,
+                     context_used_tokens = NULL,
+                     context_window_tokens = NULL,
                      updated_at = ?2
                  WHERE id = ?3",
                 params![
                     new_engine_session_id.to_string(),
                     now,
+                    session_id.to_string()
+                ],
+            )?
+        };
+        if affected == 0 {
+            return Err(DbError::SessionNotFound(session_id));
+        }
+        self.get_session(session_id)
+    }
+
+    /// Stores the latest context-window fill of a session (`None` clears it). Leaves
+    /// `updated_at` untouched so the meter never reorders the sidebar.
+    pub fn update_session_context(
+        &self,
+        session_id: Uuid,
+        context: Option<ContextUsage>,
+    ) -> Result<Session, DbError> {
+        let to_i64 = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+        let affected = {
+            let conn = self.lock_conn();
+            conn.execute(
+                "UPDATE sessions SET context_used_tokens = ?1, context_window_tokens = ?2 WHERE id = ?3",
+                params![
+                    context.map(|c| to_i64(c.used_tokens)),
+                    context.map(|c| to_i64(c.window_tokens)),
                     session_id.to_string()
                 ],
             )?
@@ -804,6 +833,8 @@ fn event_payload_kind(payload: &EventPayload) -> &'static str {
         EventPayload::GoalStatusChanged { .. } => "goal_status_changed",
         EventPayload::LoopTick { .. } => "loop_tick",
         EventPayload::Deliverables { .. } => "deliverables",
+        EventPayload::ContextUsage { .. } => "context_usage",
+        EventPayload::ContextCompacted { .. } => "context_compacted",
     }
 }
 
@@ -865,6 +896,15 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let archived_i64: i64 = row.get(11)?;
     let created_str: String = row.get(12)?;
     let updated_str: String = row.get(13)?;
+    let context_used: Option<i64> = row.get(14)?;
+    let context_window: Option<i64> = row.get(15)?;
+    let context = match (context_used, context_window) {
+        (Some(used), Some(window)) => Some(ContextUsage {
+            used_tokens: u64::try_from(used.max(0)).unwrap_or(0),
+            window_tokens: u64::try_from(window.max(0)).unwrap_or(0),
+        }),
+        _ => None,
+    };
 
     let kind = if kind_str == "thread" {
         SessionKind::Thread
@@ -880,6 +920,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     };
 
     Ok(Session {
+        context,
         id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),
         bot_id: Uuid::parse_str(&bot_id_str).unwrap_or_else(|_| Uuid::nil()),
         kind,
