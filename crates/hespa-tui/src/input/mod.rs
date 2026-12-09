@@ -1,6 +1,10 @@
 //! Keyboard, mouse, and bracketed-paste input handlers with 100% macOS-native ergonomics.
 
 mod actions;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod cockpit_tests;
+mod modals_cockpit;
 mod modals_core;
 mod modals_devices;
 mod modals_evo;
@@ -371,6 +375,10 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
                 feedback.push_str(&single_line);
             }
         }
+        Modal::NeedsYou {
+            input: Some(draft), ..
+        } => draft.text.push_str(&single_line),
+        Modal::NeedsYou { input: None, .. } | Modal::Mission { .. } => {}
         Modal::Question(_)
         | Modal::Evolution { .. }
         | Modal::Onboarding { .. }
@@ -991,6 +999,37 @@ fn handle_mouse_wheel(col: u16, row: u16, scroll_up: bool, state: &mut AppState)
                 };
             }
         }
+        Modal::NeedsYou { .. } => {
+            let len = state.needs_you.items.len();
+            if let Modal::NeedsYou {
+                selected,
+                input: None,
+            } = &mut state.modal
+                && len > 0
+            {
+                *selected = if scroll_up {
+                    selected.saturating_sub(1)
+                } else {
+                    (*selected + 1).min(len - 1)
+                };
+            }
+        }
+        Modal::Mission { .. } => {
+            let len = state.mission_rows().len();
+            if let Modal::Mission {
+                selected,
+                confirm_stop,
+            } = &mut state.modal
+                && len > 0
+            {
+                *confirm_stop = None;
+                *selected = if scroll_up {
+                    selected.saturating_sub(1)
+                } else {
+                    (*selected + 1).min(len - 1)
+                };
+            }
+        }
         Modal::Postfach { .. } => {
             let len = state.inbox_entries().len();
             if let Modal::Postfach { selected } = &mut state.modal
@@ -1402,6 +1441,16 @@ pub async fn handle_key(
                     state.trigger_view_sweep();
                     return false;
                 }
+                KeyCode::Char('r') => {
+                    modals_cockpit::open_needs_you(state, client_tx).await;
+                    state.trigger_view_sweep();
+                    return false;
+                }
+                KeyCode::Char('x') => {
+                    modals_cockpit::open_mission(state, client_tx).await;
+                    state.trigger_view_sweep();
+                    return false;
+                }
                 KeyCode::Char('\\') => {
                     toggle_sidebar(state);
                     return false;
@@ -1451,6 +1500,16 @@ pub async fn handle_key(
             }
             KeyCode::Char('p') => {
                 open_postfach(state, client_tx).await;
+                return false;
+            }
+            KeyCode::Char('r') => {
+                modals_cockpit::open_needs_you(state, client_tx).await;
+                state.trigger_view_sweep();
+                return false;
+            }
+            KeyCode::Char('x') => {
+                modals_cockpit::open_mission(state, client_tx).await;
+                state.trigger_view_sweep();
                 return false;
             }
             KeyCode::Char('o') => {

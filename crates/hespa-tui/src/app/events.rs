@@ -1016,6 +1016,23 @@ impl AppState {
             ServerFrame::TestNotificationSent { channels } => {
                 self.apply_test_notification_sent(&channels);
             }
+            ServerFrame::NeedsYou { snapshot } => {
+                self.apply_needs_you_snapshot(snapshot, true);
+            }
+            ServerFrame::NeedsYouUpdated { snapshot } => {
+                self.apply_needs_you_snapshot(snapshot, false);
+            }
+            ServerFrame::NeedsYouActed {
+                item_id,
+                host,
+                detail,
+            } => {
+                self.apply_needs_you_acted(&item_id, host.as_deref(), &detail);
+            }
+            ServerFrame::MissionControl { snapshot } => {
+                self.mission = snapshot;
+                self.mission_loaded = true;
+            }
             ServerFrame::DatabasesBackedUp { dir, files } => {
                 self.status_banner = Some(format!(
                     "Database snapshot ({}) written to {dir}",

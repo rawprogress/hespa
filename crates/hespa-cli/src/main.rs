@@ -7,6 +7,7 @@
 mod acp;
 mod backup;
 mod client;
+mod cockpit_cli;
 mod commands;
 mod commands_evo;
 mod commands_session;
@@ -30,6 +31,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
+use crate::cockpit_cli::{NeedsAction, PsAction};
 use crate::commands::{
     BotAction, HostAction, InboxAction, JobAction, KnowledgeAction, LibraryAction, MemoryAction,
     RoomAction, SessionAction,
@@ -300,6 +302,25 @@ enum Commands {
     Job {
         #[command(subcommand)]
         action: JobAction,
+    },
+
+    /// "What needs me?": everything waiting for you across bots and mesh hosts
+    /// (permission prompts, questions, plans, failed gates, blocked cards, paused goals,
+    /// failed jobs, proposals, Inbox), answerable in place (`hespa needs allow <id>`).
+    Needs {
+        /// Only this daemon (skip registered mesh hosts).
+        #[arg(long, global = true)]
+        local: bool,
+
+        #[command(subcommand)]
+        action: Option<NeedsAction>,
+    },
+
+    /// Mission Control: running turns, goals, loops, job runs, Kanban cards and
+    /// background tasks (`hespa ps stop <session>` interrupts a turn).
+    Ps {
+        #[command(subcommand)]
+        action: Option<PsAction>,
     },
 
     /// View and manage Inbox digests and pending `shared/USER.md` proposals.
@@ -836,6 +857,19 @@ async fn main() -> Result<()> {
             let resolved = action.unwrap_or(InboxAction::List { unread });
             commands::run_inbox_command(&ws_url, resolved, json_output).await
         }
+        Some(Commands::Needs { local, action }) => {
+            cockpit_cli::run_needs_command(
+                &ws_url,
+                action.unwrap_or(NeedsAction::List),
+                local,
+                json_output,
+            )
+            .await
+        }
+        Some(Commands::Ps { action }) => {
+            cockpit_cli::run_ps_command(&ws_url, action.unwrap_or(PsAction::List), json_output)
+                .await
+        }
         Some(Commands::Knowledge { action }) => {
             commands::run_knowledge_command(&ws_url, action).await
         }
@@ -1026,6 +1060,84 @@ mod tests {
         assert!(matches!(
             cli.command,
             Some(Commands::Send { steer: false, .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_needs_and_ps_subcommands() -> Result<()> {
+        let cli = Cli::try_parse_from(["hespa", "needs", "--json"])?;
+        assert!(cli.json);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Needs {
+                local: false,
+                action: None
+            })
+        ));
+        let cli = Cli::try_parse_from(["hespa", "needs", "--local"])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Needs { local: true, .. })
+        ));
+        let cli = Cli::try_parse_from([
+            "hespa",
+            "needs",
+            "deny",
+            "perm:1a2b",
+            "--reason",
+            "no",
+            "--host",
+            "laptop",
+            "--local",
+        ])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Needs {
+                local: true,
+                action: Some(NeedsAction::Deny { ref target, ref reason })
+            }) if target.id == "perm:1a2b"
+                && target.host.as_deref() == Some("laptop")
+                && reason.as_deref() == Some("no")
+        ));
+        let cli = Cli::try_parse_from(["hespa", "needs", "reply", "kanban:9f8e", "ship", "it"])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Needs {
+                action: Some(NeedsAction::Reply { ref target, ref message }),
+                ..
+            }) if target.id == "kanban:9f8e" && message.join(" ") == "ship it"
+        ));
+        let cli = Cli::try_parse_from(["hespa", "needs", "answer", "perm:1a", "2", "3=yes"])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Needs {
+                action: Some(NeedsAction::Answer { ref answers, .. }),
+                ..
+            }) if answers == &["2".to_owned(), "3=yes".to_owned()]
+        ));
+        let cli = Cli::try_parse_from(["hespa", "needs", "approve", "plan1", "--auto-accept"])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Needs {
+                action: Some(NeedsAction::Approve {
+                    auto_accept: true,
+                    ..
+                }),
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["hespa", "needs", "reply", "kanban:9f8e"]).is_err());
+
+        let cli = Cli::try_parse_from(["hespa", "ps", "--json"])?;
+        assert!(cli.json);
+        assert!(matches!(cli.command, Some(Commands::Ps { action: None })));
+        let cli = Cli::try_parse_from(["hespa", "ps", "stop", "aaaa1111"])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Ps {
+                action: Some(PsAction::Stop { ref session })
+            }) if session == "aaaa1111"
         ));
         Ok(())
     }

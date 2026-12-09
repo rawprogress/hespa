@@ -1597,6 +1597,7 @@ impl AppState {
             },
         ];
         self.recompute_evolution_summary();
+        self.populate_demo_cockpit();
     }
 }
 

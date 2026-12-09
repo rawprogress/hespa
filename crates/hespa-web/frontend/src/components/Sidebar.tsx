@@ -5,6 +5,7 @@ import {
   Archive,
   ArchiveRestore,
   BarChart3,
+  BellDot,
   BookMarked,
   BookOpen,
   Bot as BotIcon,
@@ -27,6 +28,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Radar,
   RefreshCw,
   Search,
   Server,
@@ -40,6 +42,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UpdateFooter } from "@/components/UpdateUI";
 import { botEngineTag } from "@/lib/format";
+import { missionTotal, useCockpit } from "@/lib/cockpit";
 import {
   THEME_MODES,
   isDarkTheme,
@@ -93,6 +96,87 @@ const WORKSPACE_NAV: { id: ActiveView; label: string; icon: typeof Kanban; exper
   { id: "audit", label: "Audit", icon: Activity },
   { id: "quota", label: "Quota", icon: BarChart3 },
 ];
+
+const NAV_BUTTON =
+  "flex min-h-9 items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer sm:min-h-0";
+
+/** "Needs you" + "Running" entries with live counts (own component: the cockpit context
+ * updates often while Mission Control polls, the rest of the sidebar should not re-render). */
+function CockpitNav() {
+  const { activeView, setActiveView, sessionsByBot } = useHespa();
+  const { needsYou, mission } = useCockpit();
+  const waiting = needsYou?.items.length ?? 0;
+  const urgent = needsYou?.items.filter((i) => i.urgency === "high").length ?? 0;
+  // Mission Control is only polled while visible; fall back to live session statuses.
+  const running =
+    activeView === "mission_control" && mission
+    ? missionTotal(mission)
+    : Object.values(sessionsByBot)
+        .flat()
+        .filter((s) => s.status === "running" || s.status === "waiting_permission").length;
+
+  const entries = [
+    {
+      id: "needs_you" as const,
+      label: "Needs you",
+      icon: BellDot,
+      count: waiting,
+      highlight: urgent > 0,
+      title:
+        waiting > 0
+          ? `${waiting} waiting${urgent > 0 ? ` · ${urgent} blocking an agent` : ""}`
+          : "Nothing needs you",
+    },
+    {
+      id: "mission_control" as const,
+      label: "Running",
+      icon: Radar,
+      count: running,
+      highlight: false,
+      title: "Mission Control: everything running right now",
+    },
+  ];
+
+  return (
+    <>
+      {entries.map((item) => {
+        const Icon = item.icon;
+        const isActive = activeView === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setActiveView(item.id)}
+            title={item.title}
+            className={cn(
+              NAV_BUTTON,
+              isActive
+                ? "bg-sidebar-accent text-sidebar-accent-foreground"
+                : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
+            )}
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{item.label}</span>
+            </span>
+            {item.count > 0 && (
+              <span
+                className={cn(
+                  "rounded-full px-1.5 font-mono text-[10px] font-semibold tabular-nums",
+                  item.highlight
+                    ? "bg-amber-500/20 text-amber-700 dark:text-amber-400"
+                    : "bg-primary/15 text-foreground"
+                )}
+              >
+                {item.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </>
+  );
+}
 
 export function SidebarContent() {
   const {
@@ -929,6 +1013,7 @@ export function SidebarContent() {
         aria-label="Workspace views"
         className="grid shrink-0 grid-cols-2 gap-1 border-t border-sidebar-border p-2"
       >
+        <CockpitNav />
         {WORKSPACE_NAV.map((item) => {
           const Icon = item.icon;
           const isActive = activeView === item.id;

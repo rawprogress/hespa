@@ -4,6 +4,7 @@
 mod attendance;
 mod audit;
 mod bots;
+mod cockpit;
 mod evolution;
 mod goals;
 mod hooks;

@@ -11,7 +11,7 @@
 //! - Interactive Block Kit permission buttons (`block_actions` -> `RespondPermission` + `chat.update` clearing buttons)
 //! - Strict `allowed_channel_ids` allowlist + fail-closed DM pairing UX
 //! - Full Hespa slash commands (`/bots`, `/threads`, `/thread`, `/main`, `/stop`, `/model`,
-//!   `/effort`, `/mode`, `/memory`, `/goal`, `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/status`, `/help`)
+//!   `/effort`, `/mode`, `/memory`, `/goal`, `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/status`, `/help`)
 //! - HTTP 429 `Retry-After` retry loop, durable disk-backed `OutboundQueue`, `CollectDebouncer`,
 //!   deliverable uploads, `ServerFrame::Replay` missed-reply delivery, and Bearer daemon WS auth.
 
@@ -52,6 +52,10 @@ use crate::interactive::{
     PromptUpdate, TextStyle, always_allow_label, compose_message, decode_prompt_action,
     is_answer_candidate, permission_decision_label, plan_buttons, question_buttons,
     remote_decision_note, render_plan_text, render_question_text, withdrawn_note,
+};
+use crate::needs::{
+    NEEDS_USAGE, NeedsTokens, ParsedNeedsCmd, decode_needs_button, format_needs_acted,
+    format_needs_list, needs_buttons, parse_needs_arg,
 };
 use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
@@ -438,6 +442,7 @@ pub enum SlackCommand {
     Bg { prompt: String },
     Kanban { arg: String },
     Save { arg: String },
+    Needs { arg: String },
     Status,
     Help,
 }
@@ -504,6 +509,9 @@ pub fn parse_command(text: &str) -> Option<SlackCommand> {
             arg: arg.to_owned(),
         }),
         "/save" => Some(SlackCommand::Save {
+            arg: arg.to_owned(),
+        }),
+        "/needs" => Some(SlackCommand::Needs {
             arg: arg.to_owned(),
         }),
         "/status" => Some(SlackCommand::Status),
@@ -1059,6 +1067,13 @@ enum SlackOutbound {
         thread_ts: Option<String>,
         files: Vec<DeliverableFile>,
     },
+    /// A message with buttons that are not tied to one permission prompt (`/needs`).
+    BlocksMessage {
+        channel_id: String,
+        thread_ts: Option<String>,
+        fallback_text: String,
+        blocks: Value,
+    },
     /// Inbox digest push (retried, but never reported back to the Inbox when undeliverable).
     InboxDigest { channel_id: String, text: String },
     /// The permission was resolved elsewhere: drop any queued retry of its prompt.
@@ -1338,6 +1353,9 @@ struct SlackBridgeState {
     pending_kanban_list: Vec<(Instant, SlackTarget)>,
     pending_kanban_create: Vec<(Instant, SlackTarget)>,
     pending_exports: HashMap<Uuid, Vec<(Instant, SlackTarget)>>,
+    pending_needs_list: Vec<(Instant, SlackTarget)>,
+    pending_needs_acts: HashMap<String, Vec<(Instant, SlackTarget)>>,
+    needs_tokens: NeedsTokens,
     last_request_target: Option<(Instant, SlackTarget)>,
 
     seen_permissions: HashSet<String>,
@@ -1387,6 +1405,9 @@ impl SlackBridgeState {
             pending_kanban_list: Vec::new(),
             pending_kanban_create: Vec::new(),
             pending_exports: HashMap::new(),
+            pending_needs_list: Vec::new(),
+            pending_needs_acts: HashMap::new(),
+            needs_tokens: NeedsTokens::default(),
             last_request_target: None,
             seen_permissions: HashSet::new(),
             perm_messages: HashMap::new(),
@@ -1407,6 +1428,26 @@ impl SlackBridgeState {
         self.last_request_target = Some((Instant::now(), target.clone()));
     }
 
+    /// Sends a Needs-You action for a local item; the result is replied to `target`.
+    async fn request_needs_act(
+        &mut self,
+        target: &SlackTarget,
+        item_id: String,
+        action: hespa_proto::NeedsYouAction,
+    ) {
+        self.note_request_target(target);
+        self.pending_needs_acts
+            .entry(item_id.clone())
+            .or_default()
+            .push((Instant::now(), target.clone()));
+        self.send_ws(ClientFrame::NeedsYouAct {
+            item_id,
+            host: None,
+            action,
+        })
+        .await;
+    }
+
     fn prune_stale_waiters(&mut self) {
         let now = Instant::now();
         prune_waiter_vec(&mut self.pending_bot_dispatches, now);
@@ -1423,6 +1464,8 @@ impl SlackBridgeState {
         prune_waiter_vec(&mut self.pending_kanban_list, now);
         prune_waiter_vec(&mut self.pending_kanban_create, now);
         prune_waiter_map(&mut self.pending_exports, now);
+        prune_waiter_vec(&mut self.pending_needs_list, now);
+        prune_waiter_map(&mut self.pending_needs_acts, now);
         if self
             .last_request_target
             .as_ref()
@@ -1851,6 +1894,39 @@ impl SlackBridgeState {
                     let msg = format_loop_updated(session_loop.as_ref(), true);
                     for (_, target) in waiters {
                         self.reply(&target, msg.clone()).await;
+                    }
+                }
+            }
+            ServerFrame::NeedsYou { snapshot } => {
+                let waiters = std::mem::take(&mut self.pending_needs_list);
+                if !waiters.is_empty() {
+                    self.needs_tokens.remember(&snapshot.items);
+                    let text = format_needs_list(&snapshot, true);
+                    let groups = needs_buttons(&snapshot, SLACK_BUTTON_LABEL_MAX_CHARS);
+                    for (_, target) in waiters {
+                        if groups.is_empty() {
+                            self.reply(&target, text.clone()).await;
+                        } else {
+                            let _ = self
+                                .slack_out_tx
+                                .send(SlackOutbound::BlocksMessage {
+                                    channel_id: target.channel_id,
+                                    thread_ts: target.thread_ts,
+                                    fallback_text: text.clone(),
+                                    blocks: build_prompt_blocks(&text, "needs", &groups),
+                                })
+                                .await;
+                        }
+                    }
+                }
+            }
+            ServerFrame::NeedsYouActed {
+                item_id, detail, ..
+            } => {
+                if let Some(waiters) = self.pending_needs_acts.remove(&item_id) {
+                    let text = format_needs_acted(&item_id, &detail);
+                    for (_, target) in waiters {
+                        self.reply(&target, text.clone()).await;
                     }
                 }
             }
@@ -2489,6 +2565,19 @@ impl SlackBridgeState {
             warn!(channel_id = %action.channel_id, "rejected Slack action from a user not in allowed_user_ids");
             return;
         }
+        if let Some((token, needs_action)) = decode_needs_button(&action.value) {
+            let target = SlackTarget::channel_only(action.channel_id.clone());
+            match self.needs_tokens.item_id(token).map(str::to_owned) {
+                Some(item_id) => {
+                    self.request_needs_act(&target, item_id, needs_action).await;
+                }
+                None => {
+                    self.reply(&target, "This list is outdated; send `/needs` again.")
+                        .await;
+                }
+            }
+            return;
+        }
         if let Some((token, prompt_action)) = decode_prompt_action(&action.value) {
             let token = token.to_owned();
             self.handle_prompt_action(action, &token, prompt_action)
@@ -2690,7 +2779,7 @@ impl SlackBridgeState {
                          `/loop [interval] <prompt> [--times N|--forever] | status|pause|resume|stop`\n\
                          `/btw <question>` · `/bg <prompt>` · `/save [md|json|html]`\n\
                          `/kanban [list|create <title>|dispatch]`\n\
-                         `/memory <query>` · `/status`\n\n\
+                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\n\
                          Prefix with `@bot` to target another bot.",
                         self.config.default_bot
                     ),
@@ -2992,6 +3081,30 @@ impl SlackBridgeState {
                     title: None,
                 })
                 .await;
+            }
+            SlackCommand::Needs { arg } => {
+                if !self.connected {
+                    self.reply(target, "Hespa daemon is currently disconnected.")
+                        .await;
+                    return;
+                }
+                match parse_needs_arg(&arg) {
+                    Ok(ParsedNeedsCmd::List) => {
+                        self.note_request_target(target);
+                        self.pending_needs_list.push((now, target.clone()));
+                        self.send_ws(ClientFrame::ListNeedsYou {
+                            include_remote: false,
+                        })
+                        .await;
+                    }
+                    Ok(ParsedNeedsCmd::Act { query, action }) => {
+                        match self.needs_tokens.resolve(&query) {
+                            Ok(item_id) => self.request_needs_act(target, item_id, action).await,
+                            Err(err) => self.reply(target, err).await,
+                        }
+                    }
+                    Err(_) => self.reply(target, NEEDS_USAGE).await,
+                }
             }
             SlackCommand::Kanban { arg } => {
                 if !self.connected {
@@ -3571,6 +3684,18 @@ fn spawn_slack_sender(
                 }
                 SlackOutbound::InboxDigest { channel_id, text } => {
                     let item = OutboundItem::inbox_digest(channel_id, None, text);
+                    send_or_enqueue_slack(&api, &mut outbound_queue, &internal_tx, item).await;
+                }
+                SlackOutbound::BlocksMessage {
+                    channel_id,
+                    thread_ts,
+                    fallback_text,
+                    blocks,
+                } => {
+                    let item = OutboundItem {
+                        markup: Some(blocks),
+                        ..OutboundItem::message(channel_id, thread_ts, fallback_text)
+                    };
                     send_or_enqueue_slack(&api, &mut outbound_queue, &internal_tx, item).await;
                 }
                 SlackOutbound::PermissionPrompt {
@@ -4556,5 +4681,72 @@ mod tests {
             blocks[1]["elements"][1]["text"]["text"],
             "Always allow Bash(npm test:*)"
         );
+    }
+
+    #[tokio::test]
+    async fn slack_needs_lists_with_blocks_and_acts() {
+        use hespa_proto::NeedsYouAction;
+
+        assert_eq!(
+            parse_command("/needs"),
+            Some(SlackCommand::Needs { arg: String::new() })
+        );
+        let (mut state, mut ws_out_rx, mut out_rx, _sid) = slack_prompt_state();
+        state.connected = true;
+        state
+            .handle_slack_message(slack_msg("/needs", "1700.010", None))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::ListNeedsYou {
+                include_remote: false
+            })
+        ));
+        let snapshot = crate::needs::sample_needs_snapshot();
+        state
+            .handle_server_frame(ServerFrame::NeedsYou {
+                snapshot: snapshot.clone(),
+            })
+            .await;
+        let Some(SlackOutbound::BlocksMessage {
+            channel_id,
+            fallback_text,
+            blocks,
+            ..
+        }) = out_rx.try_recv().ok()
+        else {
+            panic!("expected the /needs list with Block Kit buttons");
+        };
+        assert_eq!(channel_id, "C123");
+        assert!(fallback_text.contains("`perm:11111111`"));
+        let blocks = blocks.as_array().cloned().unwrap_or_default();
+        assert_eq!(blocks.len(), 4, "section + one actions block per item");
+        let ack = blocks[2]["elements"][0]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        assert_eq!(blocks[2]["elements"][0]["text"]["text"], "2 Ack");
+
+        state
+            .handle_block_action(slack_press(&ack, "1700.011"))
+            .await;
+        let kanban_id = snapshot.items[1].id.clone();
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::NeedsYouAct { ref item_id, action: NeedsYouAction::Ack, .. })
+                if *item_id == kanban_id
+        ));
+        state
+            .handle_server_frame(ServerFrame::NeedsYouActed {
+                item_id: kanban_id,
+                host: None,
+                detail: "Acknowledged.".to_owned(),
+            })
+            .await;
+        assert!(matches!(
+            out_rx.try_recv().ok(),
+            Some(SlackOutbound::Message { ref channel_id, ref text, .. })
+                if channel_id == "C123" && text.ends_with("Acknowledged.")
+        ));
     }
 }

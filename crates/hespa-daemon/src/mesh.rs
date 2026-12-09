@@ -351,6 +351,38 @@ pub async fn list_remote_sessions_with_auth(
     }
 }
 
+/// Fetches a peer daemon's local Needs-You queue (`list_needs_you` without remote hosts,
+/// so meshes with cycles never recurse).
+pub async fn fetch_needs_you_with_auth(
+    ws_url: &str,
+    auth_token: Option<&str>,
+) -> Result<hespa_proto::NeedsYouSnapshot, String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+    send_frame(
+        &mut ws,
+        &ClientFrame::ListNeedsYou {
+            include_remote: false,
+        },
+    )
+    .await?;
+    let reply = recv_matching(&mut ws, |frame| {
+        matches!(
+            frame,
+            ServerFrame::NeedsYou { .. } | ServerFrame::Error { .. }
+        )
+    })
+    .await?;
+    let _ = ws.close(None).await;
+    match reply {
+        ServerFrame::NeedsYou { snapshot } => Ok(snapshot),
+        ServerFrame::Error { code, .. } if code == "invalid_frame" => {
+            Err("peer does not support Needs-You yet (update Hespa there)".to_owned())
+        }
+        ServerFrame::Error { message, .. } => Err(format!("peer error: {message}")),
+        _ => Err(format!("unexpected reply to ListNeedsYou from `{ws_url}`")),
+    }
+}
+
 /// Sends a single `ClientFrame` to a remote peer daemon and confirms acceptance via Ping/Pong.
 pub async fn send_remote_frame_with_auth(
     ws_url: &str,

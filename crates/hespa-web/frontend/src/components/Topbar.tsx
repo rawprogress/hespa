@@ -37,6 +37,8 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   knowledge: "Shared Knowledge Docs",
   audit: "Live Audit Trail",
   quota: "Quota & Spend",
+  needs_you: "Needs You",
+  mission_control: "Mission Control",
 };
 
 export function Topbar() {

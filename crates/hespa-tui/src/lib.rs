@@ -195,6 +195,14 @@ async fn event_loop(
             Duration::from_millis(120) // calm idle cadence (~0% CPU)
         };
 
+        // Mission Control polls while visible (checked every loop so a busy event
+        // stream cannot starve it).
+        if let Some(tx) = client_tx
+            && state.take_mission_refresh_due(Instant::now())
+        {
+            let _ = tx.send(ClientFrame::ListRunning).await;
+        }
+
         tokio::select! {
             _ = tokio::time::sleep(frame_interval) => {
                 let dt_ms = last_frame.elapsed().as_millis().min(250) as u64;

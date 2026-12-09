@@ -50,6 +50,12 @@ pub(super) async fn handle_modal_key(
         return false;
     }
 
+    // The cockpit views own their keys (including Esc, which first cancels an input).
+    if matches!(state.modal, Modal::NeedsYou { .. } | Modal::Mission { .. }) {
+        super::modals_cockpit::handle_cockpit_key(key, state, client_tx).await;
+        return false;
+    }
+
     // Sub-views step back cleanly on Esc before closing the modal.
     if key.code == KeyCode::Esc {
         match &mut state.modal {

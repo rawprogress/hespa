@@ -5,8 +5,12 @@
 
 mod chat;
 mod chat_tasks;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod cockpit_tests;
 mod composer;
 mod header;
+mod modals_cockpit;
 mod modals_core;
 mod modals_devices;
 mod modals_evo;

@@ -99,6 +99,7 @@ import {
 } from "./tasks";
 import { type RemoteAccessState, fetchAuthStatus, useRemoteAccess } from "./remote";
 import { type SelfUpdateState, useSelfUpdate } from "./update";
+import { CockpitProvider, FEATURE_NEEDS_YOU, useCockpitController } from "./cockpit";
 
 export interface BuiltinSlashCommand {
   name: string;
@@ -1097,6 +1098,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const { handleUpdateFrame, noteDaemonVersion } = selfUpdate;
   const remote = useRemoteAccess(sendFrame, showToast);
   const { handleRemoteFrame } = remote;
+
+  const cockpit = useCockpitController(sendFrame, showToast, activeView, connected);
+  const {
+    handleFrame: handleCockpitFrame,
+    onHello: onCockpitHello,
+    onError: onCockpitError,
+  } = cockpit;
 
   const confirmAction = useCallback((cfg: ConfirmActionState) => {
     setConfirmDialog(cfg);
@@ -2468,6 +2476,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           sendFrame({ type: "list_kanban_contracts" }, { silent: true });
           sendFrame({ type: "list_evolution" }, { silent: true });
           sendFrame({ type: "get_auto_confirm" }, { silent: true });
+          onCockpitHello();
 
           // Re-subscribe active local session, remote stream, or War-Room on reconnect!
           if (activeSessionRef.current) {
@@ -3446,6 +3455,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           handleRemoteFrame(msg);
           break;
         }
+        case "needs_you":
+        case "needs_you_updated":
+        case "needs_you_acted":
+        case "mission_control": {
+          handleCockpitFrame(msg);
+          break;
+        }
         case "auto_confirm_settings": {
           const frame = msg as unknown as Extract<
             ServerFrame,
@@ -3471,6 +3487,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           );
           setPlaybookConsultLoading(false);
           setSearchLoading(false);
+          onCockpitError();
           showToast(errMsg, false);
           break;
         }
@@ -3496,7 +3513,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             protocol_version: 5,
             client_name: "hespa-web",
             client_version: "0.4.0",
-            features: ["update_status", "interactive_prompts"],
+            features: ["update_status", "interactive_prompts", FEATURE_NEEDS_YOU],
           })
         );
         if (pingTimer) window.clearInterval(pingTimer);
@@ -3555,6 +3572,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     handleUpdateFrame,
     noteDaemonVersion,
     handleRemoteFrame,
+    handleCockpitFrame,
+    onCockpitHello,
+    onCockpitError,
   ]);
 
   // Notification clicks on an already open app: the service worker posts the target URL.
@@ -3977,7 +3997,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   return (
     <HespaContext.Provider value={value}>
       <StreamingContext.Provider value={streamingValue}>
-        <TasksContext.Provider value={tasksValue}>{children}</TasksContext.Provider>
+        <TasksContext.Provider value={tasksValue}>
+          <CockpitProvider value={cockpit.value}>{children}</CockpitProvider>
+        </TasksContext.Provider>
       </StreamingContext.Provider>
     </HespaContext.Provider>
   );

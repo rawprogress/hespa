@@ -275,7 +275,7 @@ impl Store {
     }
 }
 
-fn row_to_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionGoal> {
+pub(super) fn row_to_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionGoal> {
     let id_str: String = row.get(0)?;
     let sid_str: String = row.get(1)?;
     let objective: String = row.get(2)?;

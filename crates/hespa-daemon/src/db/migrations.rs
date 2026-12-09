@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 17;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 18;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -676,6 +676,30 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             sql.push_str("ALTER TABLE bots ADD COLUMN acp_json TEXT;\n");
         }
         apply_step(conn, 17, &sql)?;
+    }
+
+    if user_version < 18 {
+        // Needs-You cockpit: acknowledged items (resurface when their stamp changes) and
+        // the indexes its narrow per-kind queries use instead of full-history scans.
+        apply_step(
+            conn,
+            18,
+            "
+            CREATE TABLE IF NOT EXISTS needs_you_dismissals (
+                item_key TEXT PRIMARY KEY,
+                stamp TEXT NOT NULL,
+                dismissed_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_job_runs_outcome_started
+                ON job_runs(outcome, started_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_kanban_tasks_status
+                ON kanban_tasks(status, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_session_goals_status
+                ON session_goals(status, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_postfach_unread
+                ON postfach(read, created_at DESC);
+            ",
+        )?;
     }
 
     Ok(())

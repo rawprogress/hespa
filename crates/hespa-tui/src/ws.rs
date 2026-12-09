@@ -78,9 +78,13 @@ pub(crate) fn spawn_ws_supervisor(
                         features: vec![
                             hespa_proto::FEATURE_UPDATE_STATUS.to_owned(),
                             hespa_proto::FEATURE_INTERACTIVE_PROMPTS.to_owned(),
+                            hespa_proto::FEATURE_NEEDS_YOU.to_owned(),
                         ],
                     },
                     ClientFrame::ListBots,
+                    ClientFrame::ListNeedsYou {
+                        include_remote: false,
+                    },
                     ClientFrame::ListPostfach { unread_only: false },
                     ClientFrame::ListProposals,
                     ClientFrame::ListJobs { bot_id: None },

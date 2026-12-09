@@ -16,7 +16,7 @@ import {
   type QuestionSpec,
 } from "@/lib/prompts";
 import { useHespa } from "@/lib/store";
-import type { PendingPermission, WithdrawnPermission } from "@/lib/types";
+import type { PendingPermission, PermissionBehavior, WithdrawnPermission } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 /** Withdrawn prompts fade out on their own after this long. */
@@ -45,17 +45,48 @@ export function PromptStack() {
   );
 }
 
-function PromptCard({ perm }: { perm: PendingPermission }) {
+/**
+ * Where a prompt card sends its answer. Defaults to the active session
+ * (`respond_permission` / `answer_question`); the Needs-You cockpit routes answers
+ * through `needs_you_act` instead.
+ */
+export interface PromptResponder {
+  respond: (behavior: PermissionBehavior) => void;
+  answer: (answers: Record<string, string>) => void;
+}
+
+function useResponder(perm: PendingPermission, override?: PromptResponder): PromptResponder {
+  const { respondPermission, answerQuestion } = useHespa();
+  if (override) return override;
+  return {
+    respond: (behavior) => respondPermission(perm.request_id, behavior),
+    answer: (answers) => answerQuestion(perm.request_id, answers),
+  };
+}
+
+export function PromptCard({
+  perm,
+  responder,
+}: {
+  perm: PendingPermission;
+  responder?: PromptResponder;
+}) {
   const kind = promptKindOf(perm.tool_name, perm.input);
-  if (kind === "question") return <QuestionCard perm={perm} />;
-  if (kind === "plan") return <PlanCard perm={perm} />;
-  return <PermissionCard perm={perm} />;
+  if (kind === "question") return <QuestionCard perm={perm} responder={responder} />;
+  if (kind === "plan") return <PlanCard perm={perm} responder={responder} />;
+  return <PermissionCard perm={perm} responder={responder} />;
 }
 
 // ── Regular permission ─────────────────────────────────────────────────────────
 
-function PermissionCard({ perm }: { perm: PendingPermission }) {
-  const { respondPermission } = useHespa();
+function PermissionCard({
+  perm,
+  responder,
+}: {
+  perm: PendingPermission;
+  responder?: PromptResponder;
+}) {
+  const { respond } = useResponder(perm, responder);
   const [reason, setReason] = useState("");
   const always = useMemo(() => describeSuggestions(perm.suggestions), [perm.suggestions]);
   const edit = isEditTool(perm.tool_name, perm.input);
@@ -63,8 +94,7 @@ function PermissionCard({ perm }: { perm: PendingPermission }) {
     perm.input && typeof perm.input === "object"
       ? (perm.input as Record<string, unknown>)
       : null;
-  const deny = () =>
-    respondPermission(perm.request_id, { kind: "reject", reason: reason.trim() || null });
+  const deny = () => respond({ kind: "reject", reason: reason.trim() || null });
 
   return (
     <section
@@ -92,7 +122,7 @@ function PermissionCard({ perm }: { perm: PendingPermission }) {
         <Button
           variant="success"
           size="sm"
-          onClick={() => respondPermission(perm.request_id, { kind: "allow_once" })}
+          onClick={() => respond({ kind: "allow_once" })}
           className={ACTION}
         >
           Allow once
@@ -101,7 +131,7 @@ function PermissionCard({ perm }: { perm: PendingPermission }) {
           <Button
             variant="default"
             size="sm"
-            onClick={() => respondPermission(perm.request_id, { kind: "allow_always" })}
+            onClick={() => respond({ kind: "allow_always" })}
             title={`Always allow: ${always}`}
             aria-label={`Always allow ${always}`}
             className={cn(ACTION, "max-w-full")}
@@ -155,8 +185,14 @@ function draftAnswer(q: QuestionSpec, d: QuestionDraft): string {
   return joinAnswer(d.other ? [...labels, otherText] : labels);
 }
 
-function QuestionCard({ perm }: { perm: PendingPermission }) {
-  const { answerQuestion, respondPermission } = useHespa();
+function QuestionCard({
+  perm,
+  responder,
+}: {
+  perm: PendingPermission;
+  responder?: PromptResponder;
+}) {
+  const { respond, answer } = useResponder(perm, responder);
   const questions = useMemo(() => parseQuestions(perm.input), [perm.input]);
   const [drafts, setDrafts] = useState<QuestionDraft[]>(() => questions.map(() => EMPTY_DRAFT));
   const answers = questions.map((q, i) => draftAnswer(q, drafts[i] ?? EMPTY_DRAFT));
@@ -177,7 +213,7 @@ function QuestionCard({ perm }: { perm: PendingPermission }) {
     questions.forEach((q, i) => {
       map[q.question] = answers[i];
     });
-    answerQuestion(perm.request_id, map);
+    answer(map);
   };
 
   return (
@@ -223,7 +259,7 @@ function QuestionCard({ perm }: { perm: PendingPermission }) {
             variant="ghost"
             size="sm"
             onClick={() =>
-              respondPermission(perm.request_id, {
+              respond({
                 kind: "reject",
                 reason: "The user declined to answer.",
               })
@@ -379,8 +415,14 @@ function QuestionField({
 
 // ── ExitPlanMode ───────────────────────────────────────────────────────────────
 
-function PlanCard({ perm }: { perm: PendingPermission }) {
-  const { respondPermission } = useHespa();
+function PlanCard({
+  perm,
+  responder,
+}: {
+  perm: PendingPermission;
+  responder?: PromptResponder;
+}) {
+  const { respond } = useResponder(perm, responder);
   const plan = useMemo(() => planMarkdown(perm.input), [perm.input]);
   const planHtml = useMemo(() => (plan ? renderMarkdown(plan) : ""), [plan]);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
@@ -392,7 +434,7 @@ function PlanCard({ perm }: { perm: PendingPermission }) {
   }, [feedbackOpen]);
 
   const keepPlanning = () =>
-    respondPermission(perm.request_id, {
+    respond({
       kind: "reject",
       reason: feedback.trim() || DEFAULT_PLAN_FEEDBACK,
     });
@@ -455,7 +497,7 @@ function PlanCard({ perm }: { perm: PendingPermission }) {
           <Button
             variant="default"
             size="sm"
-            onClick={() => respondPermission(perm.request_id, { kind: "allow_always" })}
+            onClick={() => respond({ kind: "allow_always" })}
             className={ACTION}
           >
             Approve &amp; auto-accept edits
@@ -463,7 +505,7 @@ function PlanCard({ perm }: { perm: PendingPermission }) {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => respondPermission(perm.request_id, { kind: "allow_once" })}
+            onClick={() => respond({ kind: "allow_once" })}
             className={ACTION}
           >
             Approve, review edits manually

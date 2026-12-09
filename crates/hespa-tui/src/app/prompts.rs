@@ -124,6 +124,9 @@ pub struct QuestionDraft {
     pub editing: bool,
     /// Inline validation hint.
     pub error: Option<String>,
+    /// Set when opened from the Needs-You view: answers route through `needs_you_act`
+    /// and closing returns to that view.
+    pub via_needs_you: Option<super::cockpit::NeedsYouReturn>,
 }
 
 impl QuestionDraft {
@@ -148,6 +151,7 @@ impl QuestionDraft {
             custom,
             editing: false,
             error: None,
+            via_needs_you: None,
         })
     }
 
@@ -362,6 +366,8 @@ pub struct PlanDraft {
     pub selected: usize,
     /// `Some` while typing "Keep planning" feedback.
     pub feedback: Option<String>,
+    /// Set when opened from the Needs-You view (see [`QuestionDraft::via_needs_you`]).
+    pub via_needs_you: Option<super::cockpit::NeedsYouReturn>,
 }
 
 impl PlanDraft {
@@ -375,6 +381,7 @@ impl PlanDraft {
             scroll: 0,
             selected: 0,
             feedback: None,
+            via_needs_you: None,
         }
     }
 
@@ -495,6 +502,18 @@ impl AppState {
     /// Closes an open question / plan modal without answering; the prompt stays pending
     /// and the question draft is kept so reopening resumes where the user left off.
     pub fn dismiss_prompt_modal(&mut self) {
+        let back = match &self.modal {
+            Modal::Question(d) => d.via_needs_you.clone(),
+            Modal::PlanReview(d) => d.via_needs_you.clone(),
+            _ => None,
+        };
+        if let Some(ret) = back {
+            self.modal = Modal::NeedsYou {
+                selected: ret.selected,
+                input: None,
+            };
+            return;
+        }
         match std::mem::replace(&mut self.modal, Modal::None) {
             Modal::Question(mut draft) => {
                 draft.editing = false;
@@ -513,8 +532,16 @@ impl AppState {
     /// another client, withdrawn by the engine, or dropped by a replay). `withdrawn` is
     /// the engine's reason when this follows a `PermissionCancelled` event.
     pub fn reconcile_prompt_ui(&mut self, withdrawn: Option<&str>) {
+        // Prompts opened from the Needs-You view may belong to sessions this client
+        // does not follow; they are reconciled against the Needs-You queue instead.
+        let via_needs_you = match &self.modal {
+            Modal::Question(d) => d.via_needs_you.is_some(),
+            Modal::PlanReview(d) => d.via_needs_you.is_some(),
+            _ => false,
+        };
         let open = self
             .open_prompt_request()
+            .filter(|_| !via_needs_you)
             .map(|(sid, rid)| (sid, rid.to_owned()));
         let mut closed = false;
         if let Some((sid, rid)) = open

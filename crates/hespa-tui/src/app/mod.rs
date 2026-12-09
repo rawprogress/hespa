@@ -2,6 +2,7 @@
 //! unit-tested deterministically with `ratatui::backend::TestBackend`).
 
 pub mod clipboard;
+pub mod cockpit;
 pub mod commands;
 pub mod composer;
 mod demo;
@@ -47,6 +48,10 @@ use crate::theme::Theme;
 pub use clipboard::{
     ClipboardPayload, attachment_from_disk_path, expand_single_path, parse_pasted_file_paths,
     read_system_clipboard,
+};
+pub use cockpit::{
+    MISSION_REFRESH_INTERVAL, MissionRow, NeedsYouInput, NeedsYouReturn, mission_rows,
+    needs_you_action_for_key, needs_you_action_key,
 };
 pub use commands::{
     CommandAction, ENGINE_CHOICES, JOB_ACTION_CHOICES, JOB_DELIVERY_CHOICES, JOB_KIND_CHOICES,
@@ -197,6 +202,13 @@ pub struct AppState {
     pub search_hits: Vec<SearchHit>,
 
     pub postfach: Vec<PostfachItem>,
+    /// Latest Needs-You queue (local pushes merged with remote items of the last full list).
+    pub needs_you: hespa_proto::NeedsYouSnapshot,
+    pub needs_you_loaded: bool,
+    /// Latest Mission Control snapshot (polled while the view is open).
+    pub mission: hespa_proto::MissionSnapshot,
+    pub mission_loaded: bool,
+    pub mission_refreshed_at: Option<std::time::Instant>,
     pub proposals: Vec<UserCoreProposal>,
     pub jobs: Vec<Job>,
     pub job_runs: Vec<JobRun>,
@@ -448,6 +460,11 @@ impl AppState {
             engine_slash_commands: Vec::new(),
             search_hits: Vec::new(),
             postfach: Vec::new(),
+            needs_you: hespa_proto::NeedsYouSnapshot::default(),
+            needs_you_loaded: false,
+            mission: hespa_proto::MissionSnapshot::default(),
+            mission_loaded: false,
+            mission_refreshed_at: None,
             proposals: Vec::new(),
             jobs: Vec::new(),
             job_runs: Vec::new(),
@@ -896,6 +913,8 @@ impl AppState {
             Modal::Rooms { .. } => Some(TopNavTab::Rooms),
             Modal::Jobs { .. } | Modal::CreateJob { .. } => Some(TopNavTab::Jobs),
             Modal::Postfach { .. } => Some(TopNavTab::Inbox),
+            Modal::NeedsYou { .. } => Some(TopNavTab::NeedsYou),
+            Modal::Mission { .. } => Some(TopNavTab::Mission),
             Modal::Audit { .. } => Some(TopNavTab::Audit),
             Modal::Hooks { .. } => Some(TopNavTab::Hooks),
             Modal::Hosts { .. } => Some(TopNavTab::Hosts),

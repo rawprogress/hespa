@@ -9,6 +9,7 @@
 //! outbound webhooks.
 
 pub mod acp;
+pub mod cockpit;
 pub mod evolution;
 pub mod goals;
 pub mod hooks;
@@ -20,6 +21,12 @@ pub mod session_ops;
 pub mod update;
 
 pub use acp::{AcpAgentConfig, AcpPresetInfo, acp_config_from_command_line, split_command_line};
+pub use cockpit::{
+    FEATURE_NEEDS_YOU, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask,
+    MissionLoop, MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind,
+    NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot, NeedsYouUrgency, compact_age,
+    compact_duration, sort_needs_you,
+};
 pub use evolution::{
     CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,
     EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus,
@@ -2857,6 +2864,24 @@ pub enum ClientFrame {
     /// Send a test notification through every configured channel (replies with
     /// `test_notification_sent`).
     SendTestNotification,
+    // "What needs me?" cockpit
+    /// Lists everything waiting for a human (replies with `needs_you`). With
+    /// `include_remote`, registered mesh hosts are queried too (best effort).
+    ListNeedsYou {
+        #[serde(default)]
+        include_remote: bool,
+    },
+    /// Answers or acknowledges one Needs-You item (replies with `needs_you_acted`).
+    /// `host` routes the action to the mesh peer that owns the item.
+    NeedsYouAct {
+        item_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        action: NeedsYouAction,
+    },
+    /// Live overview of running turns, goals, loops, jobs, Kanban cards and background
+    /// tasks (replies with `mission_control`).
+    ListRunning,
 }
 
 const fn default_playbook_search_limit() -> u32 {
@@ -3251,6 +3276,28 @@ pub enum ServerFrame {
     /// Reply to `send_test_notification`: channels the test was handed to.
     TestNotificationSent {
         channels: Vec<String>,
+    },
+    /// Reply to `list_needs_you`.
+    NeedsYou {
+        snapshot: NeedsYouSnapshot,
+    },
+    /// Fresh local Needs-You queue, pushed whenever it changes. Only sent to clients
+    /// advertising [`FEATURE_NEEDS_YOU`]; it never carries remote items (merge with
+    /// [`NeedsYouSnapshot::merge_local`]).
+    NeedsYouUpdated {
+        snapshot: NeedsYouSnapshot,
+    },
+    /// Reply to `needs_you_act`.
+    NeedsYouActed {
+        item_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
+        #[serde(default)]
+        detail: String,
+    },
+    /// Reply to `list_running`.
+    MissionControl {
+        snapshot: MissionSnapshot,
     },
     Error {
         code: String,

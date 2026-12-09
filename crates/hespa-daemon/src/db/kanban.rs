@@ -576,7 +576,7 @@ fn get_kanban_task_inner(conn: &Connection, task_id: Uuid) -> Result<KanbanTask,
     Ok(task)
 }
 
-fn row_to_kanban_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<KanbanTask> {
+pub(super) fn row_to_kanban_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<KanbanTask> {
     let id_str: String = row.get(0)?;
     let board: String = row.get(1)?;
     let title: String = row.get(2)?;
