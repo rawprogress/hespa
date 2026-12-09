@@ -325,6 +325,10 @@ pub struct AppState {
     /// Request id of the prompt that received `Focus::Prompt`: focus never carries over
     /// to a different (newly arrived) prompt.
     pub focused_prompt_id: Option<String>,
+    /// Time of the last key press or paste (auto-focus guard for new prompts).
+    pub last_key_at: Option<std::time::Instant>,
+    /// Request id of the last prompt considered for auto-focus (each prompt only once).
+    pub auto_focus_checked_id: Option<String>,
     /// Tool card last clicked or toggled: the target of `o` / Enter in the chat pane and of
     /// `/output` (opens the full-output pager).
     pub selected_tool_id: Option<String>,
@@ -522,6 +526,8 @@ impl AppState {
             exit_armed_until: None,
             prompt_bar_selected: 0,
             focused_prompt_id: None,
+            last_key_at: None,
+            auto_focus_checked_id: None,
             selected_tool_id: None,
             initial_bots_loaded: demo_mode,
             last_terminal_size: Cell::new((0, 0)),
@@ -647,6 +653,40 @@ impl AppState {
         } else {
             self.focus
         }
+    }
+
+    /// Typing pause required before a newly arrived prompt grabs keyboard focus.
+    pub const PROMPT_AUTOFOCUS_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
+
+    /// Gives a newly arrived prompt keyboard focus, once per prompt, but only when it is
+    /// safe: no dialog is open, the composer (and attachment strip) is empty and no key
+    /// was pressed in the last [`Self::PROMPT_AUTOFOCUS_QUIET`]. Otherwise the bar stays
+    /// unfocused with its "Tab to focus" hint, so text being typed ("yes, but…") can
+    /// never answer it. Called by the event loop before every frame.
+    pub fn auto_focus_new_prompt(&mut self, now: std::time::Instant) -> bool {
+        let Some(id) = self
+            .active_pending_permission()
+            .map(|p| p.request_id.clone())
+        else {
+            return false;
+        };
+        if self.auto_focus_checked_id.as_deref() == Some(id.as_str()) {
+            return false;
+        }
+        self.auto_focus_checked_id = Some(id);
+        let quiet = self
+            .last_key_at
+            .is_none_or(|t| now.saturating_duration_since(t) >= Self::PROMPT_AUTOFOCUS_QUIET);
+        if quiet
+            && self.modal == Modal::None
+            && self.composer.is_empty()
+            && self.pending_attachments.is_empty()
+            && self.permission_reject.is_none()
+            && self.effective_focus() != Focus::Prompt
+        {
+            return self.focus_prompt();
+        }
+        false
     }
 
     /// Moves keyboard focus onto the active prompt bar (no-op without a pending prompt).

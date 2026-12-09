@@ -50,6 +50,7 @@ pub(crate) fn is_newline_enter(key: &KeyEvent) -> bool {
 }
 
 pub fn handle_paste(text: &str, state: &mut AppState) {
+    state.last_key_at = Some(std::time::Instant::now());
     let single_line = text.replace("\r\n", " ").replace(['\n', '\r'], " ");
     match &mut state.modal {
         Modal::None => {
@@ -1326,6 +1327,7 @@ pub async fn handle_key(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) -> bool {
+    state.last_key_at = Some(std::time::Instant::now());
     state.normalize_focus();
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {

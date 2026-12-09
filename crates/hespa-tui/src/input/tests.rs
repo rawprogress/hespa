@@ -5584,3 +5584,63 @@ async fn chat_keys_select_tool_cards_and_slash_output_opens_the_pager() {
     press_key(&mut state, &tx, KeyCode::Enter).await;
     assert!(matches!(state.modal, Modal::OutputPager(_)));
 }
+
+#[tokio::test]
+async fn new_prompt_auto_focuses_only_when_the_user_is_not_typing() {
+    let nil = Uuid::nil();
+    let perm = |rid: &str| {
+        prompt_perm(
+            nil,
+            rid,
+            "Bash",
+            serde_json::json!({"command": "cargo test"}),
+            Vec::new(),
+        )
+    };
+    let quiet = AppState::PROMPT_AUTOFOCUS_QUIET;
+
+    // Idle user, empty composer: the new prompt takes focus, exactly once.
+    let (mut state, sid) = live_prompt_state(vec![perm("p-idle")]);
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    let t0 = std::time::Instant::now();
+    state.last_key_at = Some(t0);
+    assert!(state.auto_focus_new_prompt(t0 + quiet));
+    assert_eq!(state.focus, Focus::Prompt);
+    press_key(&mut state, &tx, KeyCode::Esc).await;
+    assert_eq!(state.focus, Focus::Composer);
+    assert!(
+        !state.auto_focus_new_prompt(std::time::Instant::now() + quiet),
+        "a prompt is considered only once"
+    );
+    assert_eq!(state.focus, Focus::Composer);
+    assert!(rx.try_recv().is_err());
+
+    // A key 500 ms before the prompt arrived: it stays unfocused (even later on), and
+    // the typed text lands in the composer.
+    state
+        .pending_permissions
+        .insert(sid, vec![perm("p-typing")]);
+    let t1 = std::time::Instant::now();
+    state.last_key_at = Some(t1);
+    assert!(!state.auto_focus_new_prompt(t1 + std::time::Duration::from_millis(500)));
+    assert!(!state.auto_focus_new_prompt(t1 + quiet * 2));
+    assert_eq!(state.effective_focus(), Focus::Composer);
+    let out = draw_frame(140, 40, &state);
+    assert!(out.contains("Tab to focus"));
+    type_text(&mut state, &tx, "yes, but").await;
+    assert_eq!(state.composer, "yes, but");
+    assert!(rx.try_recv().is_err());
+
+    // A non-empty composer blocks auto-focus even after a long pause.
+    state.pending_permissions.insert(sid, vec![perm("p-draft")]);
+    let t2 = std::time::Instant::now();
+    assert!(!state.auto_focus_new_prompt(t2 + quiet * 3));
+    assert_eq!(state.effective_focus(), Focus::Composer);
+
+    // Never typed at all (fresh start), composer empty: focuses.
+    state.composer_clear();
+    state.pending_permissions.insert(sid, vec![perm("p-fresh")]);
+    state.last_key_at = None;
+    assert!(state.auto_focus_new_prompt(std::time::Instant::now()));
+    assert_eq!(state.focus, Focus::Prompt);
+}
