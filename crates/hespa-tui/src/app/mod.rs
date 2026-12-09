@@ -20,8 +20,8 @@ use hespa_proto::{
     ContextRefSuggestion, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec,
     DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind, EventPayload, EvolutionCampaign,
     EvolutionCandidate, EvolutionCandidateStatus, EvolutionSummary, EvolutionVariant,
-    EvolutionVariantStatus, FrictionEpisode, HookConfig, HostNode, Job, JobAction, JobDelivery,
-    JobKind, JobRun, JobTarget, KanbanComment, KanbanStatus, KanbanTask, KnowledgeDoc,
+    EvolutionVariantStatus, FrictionEpisode, HookConfig, HostNode, InboxMode, Job, JobAction,
+    JobDelivery, JobKind, JobRun, JobTarget, KanbanComment, KanbanStatus, KanbanTask, KnowledgeDoc,
     KnowledgeHit, LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats,
     PendingPermission, PermissionMode, PlaybookCapabilities, PlaybookGuideSummary,
     PlaybookIngestProgress, PlaybookObservationSummary, PlaybookSearchHit, PlaybookSummary,
@@ -194,6 +194,7 @@ pub struct AppState {
     pub bot_library: HashMap<Uuid, Vec<Uuid>>,
     pub quota_stats: Option<QuotaStats>,
     pub pending_attachments: Vec<Attachment>,
+    pub inbox_mode: InboxMode,
     pub permission_reject: Option<PermissionRejectDraft>,
     pub mouse_capture_enabled: bool,
     /// Recently copied fenced code block `(session_id, block_idx, tick)` for inline `[copied ✓]` feedback.
@@ -308,8 +309,8 @@ pub struct AppState {
     pub last_rooms_rail_hits: RefCell<Vec<(Rect, usize)>>,
     pub last_knowledge_preview_area: Cell<Rect>,
     pub last_status_strip_area: Cell<Rect>,
-    /// Exact `(x_start, x_end)` ranges inside `last_status_strip_area` for `[model, effort, mode]`.
-    pub last_status_pill_bounds: Cell<[(u16, u16); 3]>,
+    /// Exact `(x_start, x_end)` ranges inside `last_status_strip_area` for `[model, effort, mode, inbox_mode]`.
+    pub last_status_pill_bounds: Cell<[(u16, u16); 4]>,
     pub last_attachment_strip_area: Cell<Rect>,
     /// Clickable `(x_start, x_end, attachment_index)` ranges for `[×]` buttons on attachment chips.
     pub last_attachment_remove_bounds: RefCell<Vec<(u16, u16, usize)>>,
@@ -371,6 +372,7 @@ impl AppState {
             bot_library: HashMap::new(),
             quota_stats: None,
             pending_attachments: Vec::new(),
+            inbox_mode: InboxMode::Queue,
             permission_reject: None,
             mouse_capture_enabled: true,
             copied_code_block: None,
@@ -465,7 +467,7 @@ impl AppState {
             last_rooms_rail_hits: RefCell::new(Vec::new()),
             last_knowledge_preview_area: Cell::new(Rect::default()),
             last_status_strip_area: Cell::new(Rect::default()),
-            last_status_pill_bounds: Cell::new([(0, 0); 3]),
+            last_status_pill_bounds: Cell::new([(0, 0); 4]),
             last_attachment_strip_area: Cell::new(Rect::default()),
             last_attachment_remove_bounds: RefCell::new(Vec::new()),
             last_composer_inner_width: Cell::new(80),

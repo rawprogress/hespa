@@ -2208,3 +2208,44 @@ fn sidebar_groups_kanban_and_archive_strips_prefix_and_shows_contextual_footer()
     assert!(expanded.contains("▪ Security audit"));
     assert!(!expanded.contains("kanban: Security"));
 }
+
+#[test]
+fn composer_status_strip_renders_queue_and_steer_pills_with_running_indicator() {
+    use hespa_proto::{InboxMode, SessionStatus};
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    let sid = state.selected_session_id.unwrap();
+
+    // Default InboxMode::Queue renders the 4th `queue` pill cleanly.
+    let queue_out = render_to_string(120, 32, &state);
+    assert!(queue_out.contains(" queue "));
+    let [(_, m_e), (_, e_e), (_, p_e), (i_s, i_e)] = state.last_status_pill_bounds.get();
+    assert!(m_e < e_e && e_e < p_e && p_e < i_s && i_s < i_e);
+    assert_clean_macos_ui(&queue_out);
+
+    // Switching to InboxMode::Steer renders the highlighted `steer` pill.
+    state.inbox_mode = InboxMode::Steer;
+    let steer_out = render_to_string(120, 32, &state);
+    assert!(steer_out.contains(" steer "));
+    assert!(!steer_out.contains(" queue "));
+    assert_clean_macos_ui(&steer_out);
+
+    // Active Running session keeps both the `steer` pill and `Esc stop` aligned on wide & narrow widths.
+    for sessions in state.sessions_by_bot.values_mut() {
+        for s in sessions {
+            if s.id == sid {
+                s.status = SessionStatus::Running;
+            }
+        }
+    }
+    let running_wide = render_to_string(120, 32, &state);
+    assert!(running_wide.contains(" steer "));
+    assert!(running_wide.contains("running"));
+    assert!(running_wide.contains("Esc stop"));
+    assert_clean_macos_ui(&running_wide);
+
+    let running_narrow = render_to_string(74, 32, &state);
+    assert!(running_narrow.contains(" steer "));
+    assert!(running_narrow.contains("Esc"));
+    assert_clean_macos_ui(&running_narrow);
+}
