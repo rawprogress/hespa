@@ -21,7 +21,6 @@ hespa-web.workspace = true
 hespa-daemon.workspace = true
 hespa-tui.workspace = true
 anyhow.workspace = true
-chrono.workspace = true
 async-trait.workspace = true
 chrono.workspace = true
 clap.workspace = true

@@ -399,7 +399,7 @@ hespa needs reply kanban:9f8e7d6c "Use the v2 endpoint"
 hespa needs deny perm:1a2b3c4d --host mini   # --host picks the mesh peer when an id is ambiguous
 hespa ps                                     # running turns (bot, engine, origin, runtime, last tool, context, queued), goals, loops, job runs, Kanban, background tasks
 hespa ps --json
-hespa ps stop <session-id-or-prefix>         # interrupts the turn (same as `hespa session interrupt`)
+hespa ps stop <session>                      # interrupts the turn (same session refs as `hespa session interrupt`)
 
 # Coding Autopilot: Epic DAG Planner & Multi-Agent Kanban Board
 hespa epic --bot architect --coder coder --reviewer reviewer --board v1 "Add OAuth2 PKCE login flow"

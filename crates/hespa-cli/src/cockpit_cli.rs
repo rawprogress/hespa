@@ -106,7 +106,7 @@ pub enum NeedsAction {
 pub enum PsAction {
     /// Show the Mission Control overview (the default).
     List,
-    /// Interrupt the running turn of a session (UUID or a unique prefix of a running turn).
+    /// Interrupt the running turn of a session (UUID, id prefix, title, `bot/title` or bot name).
     Stop { session: String },
 }
 
@@ -695,32 +695,6 @@ pub async fn run_needs_command(
     }
 }
 
-/// Resolves `hespa ps stop <session>` against the running turns (full UUID or prefix).
-fn resolve_running_session(snapshot: &MissionSnapshot, query: &str) -> Result<Uuid> {
-    let query = query.trim();
-    if let Ok(id) = Uuid::parse_str(query) {
-        return Ok(id);
-    }
-    let needle = query.replace('-', "").to_ascii_lowercase();
-    if needle.is_empty() {
-        bail!("missing session id");
-    }
-    let matches: Vec<Uuid> = snapshot
-        .turns
-        .iter()
-        .map(|t| t.session_id)
-        .filter(|id| id.simple().to_string().starts_with(&needle))
-        .collect();
-    match matches.as_slice() {
-        [one] => Ok(*one),
-        [] => bail!("no running turn matches `{query}` (see `hespa ps`)"),
-        many => bail!(
-            "`{query}` matches {} running turns; use more characters",
-            many.len()
-        ),
-    }
-}
-
 /// `hespa ps [stop <session>]`.
 pub async fn run_ps_command(url: &str, action: PsAction, json_output: bool) -> Result<()> {
     match action {
@@ -734,16 +708,10 @@ pub async fn run_ps_command(url: &str, action: PsAction, json_output: bool) -> R
             }
             Ok(())
         }
+        // Session references resolve like every other CLI session argument (UUID, id
+        // prefix, title, `bot/title` or bot name for its Main session).
         PsAction::Stop { session } => {
-            let session_id = match Uuid::parse_str(session.trim()) {
-                Ok(id) => id,
-                Err(_) => {
-                    let mut ws = connect_and_hello(url).await?;
-                    let snapshot = fetch_running(&mut ws).await?;
-                    resolve_running_session(&snapshot, &session)?
-                }
-            };
-            commands::run_session_command(url, SessionAction::Interrupt { session_id }, json_output)
+            commands::run_session_command(url, SessionAction::Interrupt { session }, json_output)
                 .await
         }
     }
@@ -1097,17 +1065,6 @@ mod tests {
         assert_eq!(value["turns"][0]["bot_name"], "coder");
         assert_eq!(value["turns"][0]["origin"], "chat");
         assert_eq!(value["jobs"][0]["job_name"], "nightly-backup");
-        Ok(())
-    }
-
-    #[test]
-    fn ps_stop_resolves_running_session_prefixes() -> Result<()> {
-        let snapshot = sample_mission();
-        let id = snapshot.turns[0].session_id;
-        assert_eq!(resolve_running_session(&snapshot, "aaaaaaaa")?, id);
-        assert_eq!(resolve_running_session(&snapshot, &id.to_string())?, id);
-        assert!(resolve_running_session(&snapshot, "bbbb").is_err());
-        assert!(resolve_running_session(&snapshot, "").is_err());
         Ok(())
     }
 }
