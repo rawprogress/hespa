@@ -7,7 +7,15 @@ use hespa_proto::{
     DeliverableKind, EngineAvailability, EngineKind, EngineModelInfo, EpistemicState, EventPayload,
     EvolutionArtifactKind, EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate,
     EvolutionCandidateStatus, EvolutionVariant, EvolutionVariantStatus, FrictionEpisode,
-    FrictionKind, GateStage, GoalContract, GoalStatus, HookAction, HookConfig, HookEvent, HostNode, Job, JobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget, KanbanComment, KanbanStatus, KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission, PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session, SessionEvent, SessionGoal, SessionKind, SessionPark, SessionStatus, TaskListItem, TaskListStatus, TaskUsage, TurnUsage, UserCoreProposal, KanbanBoardSettings, KanbanCiState, KanbanMergeState, KanbanShipMode, KanbanShipState,
+    FrictionKind, GateStage, GoalContract, GoalStatus, HookAction, HookConfig, HookEvent, HostNode,
+    Job, JobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget, KanbanBoardSettings,
+    KanbanCiState, KanbanComment, KanbanMergeState, KanbanShipMode, KanbanShipState, KanbanStatus,
+    KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, LibraryItem, LibraryItemKind, LibraryItemMeta,
+    MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission, PermissionMode,
+    PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaStats, RateLimitStatus,
+    ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session, SessionEvent,
+    SessionGoal, SessionKind, SessionPark, SessionStatus, TaskListItem, TaskListStatus, TaskUsage,
+    TurnUsage, UserCoreProposal,
 };
 use serde_json::json;
 use uuid::Uuid;

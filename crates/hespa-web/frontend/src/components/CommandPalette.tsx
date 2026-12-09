@@ -7,12 +7,14 @@ import {
   BookMarked,
   BookOpen,
   Bot as BotIcon,
+  ClipboardList,
   Brain,
   CircleArrowUp,
   Clock,
   Dna,
   GitBranch,
   GitFork,
+  GitPullRequest,
   Hash,
   History,
   Inbox,
@@ -76,6 +78,7 @@ export function CommandPalette() {
     setUpdatesOpen,
     setShortcutsOpen,
     remote,
+    openKanbanShipDialog,
   } = useHespa();
 
   const { setTasksDialogOpen } = useBackgroundTasks();
@@ -135,6 +138,32 @@ export function CommandPalette() {
               >
                 <Kanban className="h-4 w-4 text-muted-foreground" />
                 Kanban Board
+              </Command.Item>
+              <Command.Item
+                value="epic report digest morning summary pr ci merge blockers kanban"
+                onSelect={() =>
+                  run(() => {
+                    setActiveView("kanban");
+                    openKanbanShipDialog("report");
+                  })
+                }
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <ClipboardList className="h-4 w-4 text-muted-foreground" />
+                Epic Report
+              </Command.Item>
+              <Command.Item
+                value="board ship settings pr pull request auto-merge draft labels review rounds ci kanban"
+                onSelect={() =>
+                  run(() => {
+                    setActiveView("kanban");
+                    openKanbanShipDialog("settings");
+                  })
+                }
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <GitPullRequest className="h-4 w-4 text-muted-foreground" />
+                Board Ship Settings
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setActiveView("playbooks"))}
