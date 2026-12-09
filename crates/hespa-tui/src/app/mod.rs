@@ -8,6 +8,7 @@ mod demo;
 mod events;
 pub(crate) use events::steer_outcome_toast;
 pub mod modals;
+pub mod pager;
 pub mod prompts;
 pub mod tasks;
 #[cfg(test)]
@@ -66,6 +67,7 @@ pub use modals::{
     PermissionRejectDraft, PlaybookModalMode, PlaybookModalTab, RoomsModalMode, SidebarEntry,
     TopNavTab,
 };
+pub use pager::{OutputPager, PagerLine, PagerLineKind};
 pub use prompts::{
     PLAN_ACTIONS, PLAN_REJECT_DEFAULT_REASON, PlanAction, PlanDraft, PromptBarAction,
     PromptModalHit, QuestionDraft, always_allow_label, decision_banner, plan_behavior,
@@ -355,6 +357,8 @@ pub struct AppState {
     /// Clickable prompt bar actions (`[y] Allow once`, `[a] Always: …`, `[n] Reject`,
     /// `[o] Answer` / `[o] Review plan`).
     pub last_permission_action_hits: RefCell<Vec<(Rect, PromptBarAction)>>,
+    /// Visible body rows of the full-output pager in the last frame (PgUp / PgDn step).
+    pub last_pager_height: Cell<u16>,
     /// Prompt bar area of the last frame (click focuses the bar).
     pub last_prompt_bar_area: Cell<Rect>,
     /// Clickable rows / tabs / buttons inside the question modal and plan review card.
@@ -540,6 +544,7 @@ impl AppState {
             last_chat_hit_rows: RefCell::new(Vec::new()),
             last_permission_action_hits: RefCell::new(Vec::new()),
             last_prompt_bar_area: Cell::new(Rect::default()),
+            last_pager_height: Cell::new(0),
             last_prompt_modal_hits: RefCell::new(Vec::new()),
             last_plan_max_scroll: Cell::new(0),
             last_floating_modal_rect: Cell::new(Rect::default()),

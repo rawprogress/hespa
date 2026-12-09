@@ -5300,13 +5300,17 @@ async fn typing_in_the_composer_never_answers_a_pending_prompt() {
         assert!(rx.try_recv().is_err(), "{tool}: no frame may be sent");
         assert!(state.active_pending_permission().is_some(), "{tool}");
 
-        // Chat focus does not answer either.
+        // Chat focus does not answer either (`o` there opens the tool output pager).
         state.composer_clear();
         state.focus = Focus::Chat;
         for c in ['y', 'a', 'n', 'o'] {
             press_key(&mut state, &tx, KeyCode::Char(c)).await;
         }
-        assert_eq!(state.modal, Modal::None, "{tool}");
+        assert!(
+            !matches!(state.modal, Modal::Question(_) | Modal::PlanReview(_)),
+            "{tool}"
+        );
+        state.modal = Modal::None;
         assert!(state.permission_reject.is_none(), "{tool}");
         assert!(rx.try_recv().is_err(), "{tool}");
     }
@@ -5471,4 +5475,112 @@ async fn ctrl_d_exits_only_on_an_empty_composer() {
     let (mut state, _sid) = live_prompt_state(Vec::new());
     assert!(!ctrl(&mut state, &tx, 'c').await);
     assert!(ctrl(&mut state, &tx, 'c').await);
+}
+
+#[tokio::test]
+async fn truncated_tool_card_shows_more_lines_and_opens_a_searchable_pager() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.expand_tools = true;
+    let (tx, _rx) = mpsc::channel::<ClientFrame>(16);
+    let rendered = draw_frame(140, 70, &state);
+    // 27-line cargo test result previews 10 lines, then "+17 more lines".
+    assert!(rendered.contains("… +17 more lines"), "{rendered}");
+    assert!(!rendered.contains("finished in 0.42s"));
+
+    // Clicking the "+N more lines" row opens the pager on that tool.
+    let chat_area = state.last_chat_area.get();
+    let row = state
+        .last_chat_hit_rows
+        .borrow()
+        .iter()
+        .position(|hit| hit.as_ref() == Some(&ChatRowTarget::ToolOutput("toolu_demo_1".to_owned())))
+        .unwrap();
+    handle_mouse(
+        left_click(chat_area.x + 8, chat_area.y + row as u16),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    let Modal::OutputPager(pager) = &state.modal else {
+        panic!("pager did not open: {:?}", state.modal);
+    };
+    assert!(pager.title.starts_with("Bash"));
+    assert!(
+        pager
+            .lines
+            .iter()
+            .any(|l| l.text.contains("finished in 0.42s"))
+    );
+
+    // G jumps to the end: the last line is visible.
+    press_key(&mut state, &tx, KeyCode::Char('G')).await;
+    let out = draw_frame(140, 40, &state);
+    assert!(out.contains("finished in 0.42s"));
+    assert!(out.contains("Full output"));
+
+    // `/` + query + Enter searches (case-insensitive); n / N wrap through matches.
+    press_key(&mut state, &tx, KeyCode::Char('g')).await;
+    press_key(&mut state, &tx, KeyCode::Char('/')).await;
+    assert!(state.modal.is_text_input_submode());
+    type_text(&mut state, &tx, "WORKTREE").await;
+    press_key(&mut state, &tx, KeyCode::Enter).await;
+    let Modal::OutputPager(pager) = &state.modal else {
+        panic!("pager closed");
+    };
+    assert_eq!(pager.matches.len(), 2);
+    let first = pager.scroll;
+    assert!(pager.lines[first].text.contains("worktree::tests::creates"));
+    press_key(&mut state, &tx, KeyCode::Char('n')).await;
+    press_key(&mut state, &tx, KeyCode::Char('n')).await;
+    let Modal::OutputPager(pager) = &state.modal else {
+        panic!("pager closed");
+    };
+    assert_eq!(pager.scroll, first, "n wraps around");
+    press_key(&mut state, &tx, KeyCode::Char('N')).await;
+    let out = draw_frame(140, 40, &state);
+    assert!(out.contains("\"WORKTREE\" 2/2"), "{out}");
+    assert_clean_ui_labels(&out);
+
+    // Esc while typing a search cancels only the search; the next Esc closes.
+    press_key(&mut state, &tx, KeyCode::Char('/')).await;
+    press_key(&mut state, &tx, KeyCode::Esc).await;
+    assert!(matches!(state.modal, Modal::OutputPager(_)));
+    press_key(&mut state, &tx, KeyCode::Esc).await;
+    assert_eq!(state.modal, Modal::None);
+}
+
+fn assert_clean_ui_labels(rendered: &str) {
+    let forbidden = ["Al", "t+"].concat();
+    assert!(!rendered.contains(&forbidden));
+}
+
+#[tokio::test]
+async fn chat_keys_select_tool_cards_and_slash_output_opens_the_pager() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let (tx, _rx) = mpsc::channel::<ClientFrame>(16);
+    let ids = state.tool_use_ids();
+    assert!(ids.len() >= 2, "{ids:?}");
+
+    // `[` from nothing selects the latest card, `[` again the previous one.
+    state.focus = Focus::Chat;
+    press_key(&mut state, &tx, KeyCode::Char('[')).await;
+    assert_eq!(state.selected_tool_id.as_ref(), ids.last());
+    press_key(&mut state, &tx, KeyCode::Char('[')).await;
+    assert_eq!(state.selected_tool_id.as_ref(), ids.get(ids.len() - 2));
+    let rendered = draw_frame(140, 60, &state);
+    assert!(rendered.contains("▶"), "selected card is marked");
+    press_key(&mut state, &tx, KeyCode::Char(']')).await;
+    assert_eq!(state.selected_tool_id.as_ref(), ids.last());
+
+    // `o` opens the selected card.
+    press_key(&mut state, &tx, KeyCode::Char('o')).await;
+    assert!(matches!(state.modal, Modal::OutputPager(_)));
+    press_key(&mut state, &tx, KeyCode::Char('q')).await;
+    assert_eq!(state.modal, Modal::None);
+
+    // `/output` from the composer opens it too.
+    state.focus = Focus::Composer;
+    state.composer_set("/output");
+    press_key(&mut state, &tx, KeyCode::Enter).await;
+    assert!(matches!(state.modal, Modal::OutputPager(_)));
 }

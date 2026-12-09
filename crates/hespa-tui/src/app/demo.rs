@@ -389,7 +389,7 @@ impl AppState {
                     ts: now,
                     payload: EventPayload::ToolResult {
                         tool_use_id: "toolu_demo_1".to_owned(),
-                        content: "running 24 tests ... ok. 24 passed; 0 failed".to_owned(),
+                        content: demo_cargo_test_output(),
                         is_error: false,
                     },
                 },
@@ -2051,4 +2051,43 @@ impl AppState {
             },
         );
     }
+}
+
+/// Realistic multi-line `cargo test` output for the demo thread (long enough that the
+/// tool card shows "+N more lines" and the full-output pager has something to page).
+fn demo_cargo_test_output() -> String {
+    const TESTS: [&str; 24] = [
+        "config::tests::defaults_round_trip",
+        "config::tests::env_overrides_data_dir",
+        "db::tests::wal_mode_is_enabled",
+        "db::tests::migrations_are_idempotent",
+        "db::tests::single_writer_lock",
+        "events::tests::seq_is_monotonic",
+        "events::tests::replay_from_cursor",
+        "mcp::tests::loopback_route_registered",
+        "mcp::tests::rejects_non_loopback_peer",
+        "mcp::tests::lists_workspace_tools",
+        "memory::tests::fts_search_ranks_recent_first",
+        "memory::tests::remember_dedupes_facts",
+        "permissions::tests::allow_always_persists_rule",
+        "permissions::tests::reject_reason_forwarded",
+        "server::tests::health_reports_version",
+        "server::tests::websocket_handshake",
+        "server::tests::serves_embedded_pwa",
+        "sessions::tests::fork_copies_history",
+        "sessions::tests::rename_and_pin",
+        "sessions::tests::archive_hides_from_sidebar",
+        "tasks::tests::unified_task_list_merges_sources",
+        "webhooks::tests::hmac_signature_verified",
+        "worktree::tests::creates_isolated_branch",
+        "worktree::tests::merge_fast_forwards",
+    ];
+    let mut out = format!("running {} tests\n", TESTS.len());
+    for name in TESTS {
+        out.push_str("test ");
+        out.push_str(name);
+        out.push_str(" ... ok\n");
+    }
+    out.push_str("\ntest result: ok. 24 passed; 0 failed; 0 ignored; finished in 0.42s");
+    out
 }

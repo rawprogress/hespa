@@ -9,6 +9,7 @@ mod composer;
 mod header;
 mod modals_core;
 mod modals_evo;
+mod modals_pager;
 mod modals_playbooks;
 mod modals_prompts;
 mod modals_tasks;

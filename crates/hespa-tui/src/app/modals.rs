@@ -103,7 +103,11 @@ pub enum EmptyChatAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatRowTarget {
     ToolCard(String),
+    /// "+N more lines" row under a truncated tool card: opens the full-output pager.
+    ToolOutput(String),
     ThoughtBlock(i64),
+    /// "+N more lines" row under a truncated thought: opens it in the pager.
+    ThoughtOutput(i64),
     EmptyAction(EmptyChatAction),
     Deliverable(String),
     CodeBlock(usize),
@@ -647,6 +651,8 @@ pub enum Modal {
     Question(super::prompts::QuestionDraft),
     /// Engine `ExitPlanMode` plan review: approve (auto-accept / manual) or keep planning.
     PlanReview(super::prompts::PlanDraft),
+    /// Full output of one tool call or thought block: scroll, `/` search, copy.
+    OutputPager(Box<super::pager::OutputPager>),
 }
 
 impl Modal {
@@ -716,6 +722,7 @@ impl Modal {
             Self::Evolution { creating, .. } => *creating,
             Self::Question(draft) => draft.editing,
             Self::PlanReview(draft) => draft.feedback.is_some(),
+            Self::OutputPager(pager) => pager.search_input.is_some(),
             Self::Jobs { mode, .. } => matches!(mode, JobsModalMode::Scratchpad { .. }),
             Self::Library { mode, .. } => matches!(
                 mode,

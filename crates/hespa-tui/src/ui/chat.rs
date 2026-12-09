@@ -31,6 +31,31 @@ pub fn build_chat_lines(state: &AppState) -> Vec<Line<'static>> {
         .collect()
 }
 
+/// Clickable "… +N more lines" row shown under a preview that hides `hidden` lines.
+fn more_lines_entry(
+    hidden: usize,
+    rail: &'static str,
+    target: ChatRowTarget,
+    state: &AppState,
+) -> (Line<'static>, Option<ChatRowTarget>) {
+    let t = &state.theme;
+    let noun = if hidden == 1 { "line" } else { "lines" };
+    (
+        Line::from(vec![
+            Span::styled(rail, Style::default().fg(t.border)),
+            Span::styled(
+                format!("… +{hidden} more {noun}"),
+                Style::default().fg(t.accent_secondary),
+            ),
+            Span::styled(
+                "  · click or o for full output",
+                Style::default().fg(t.text_muted),
+            ),
+        ]),
+        Some(target),
+    )
+}
+
 /// Builds logical chat lines paired with optional click hit-test targets.
 pub(super) fn build_chat_entries(state: &AppState) -> Vec<(Line<'static>, Option<ChatRowTarget>)> {
     let (mut entries, hist_blocks) = build_history_entries(state, None);
@@ -219,6 +244,7 @@ fn build_history_entries(
                         hit,
                     ));
                     if expanded {
+                        let total = text.lines().count();
                         for l in text.lines().take(24) {
                             entries.push((
                                 Line::from(vec![
@@ -231,6 +257,14 @@ fn build_history_entries(
                                     ),
                                 ]),
                                 None,
+                            ));
+                        }
+                        if total > 24 {
+                            entries.push(more_lines_entry(
+                                total - 24,
+                                "    │   ▎ ",
+                                ChatRowTarget::ThoughtOutput(ev.seq),
+                                state,
                             ));
                         }
                     }
@@ -269,10 +303,21 @@ fn build_history_entries(
                     };
 
                     let hit = Some(ChatRowTarget::ToolCard(tool_use_id.clone()));
-                    let row_bg = t.surface;
+                    let selected = state.selected_tool_id.as_deref() == Some(tool_use_id.as_str());
+                    let row_bg = if selected {
+                        t.surface_active
+                    } else {
+                        t.surface
+                    };
+                    let more_target = ChatRowTarget::ToolOutput(tool_use_id.clone());
                     entries.push((
                         Line::from(vec![
-                            Span::styled("    │ ", Style::default().fg(t.border).bg(t.bg)),
+                            Span::styled(
+                                if selected { "    ▶ " } else { "    │ " },
+                                Style::default()
+                                    .fg(if selected { t.accent } else { t.border })
+                                    .bg(t.bg),
+                            ),
                             Span::styled(
                                 format!("{chevron} "),
                                 Style::default().fg(t.text_muted).bg(row_bg),
@@ -308,6 +353,7 @@ fn build_history_entries(
                             )
                         {
                             let diff = TextDiff::from_lines(old_s, new_s);
+                            let total = diff.iter_all_changes().count();
                             for change in diff.iter_all_changes().take(24) {
                                 let (sign, fg, bg) = match change.tag() {
                                     ChangeTag::Delete => ("-", t.danger, t.diff_del_bg),
@@ -326,8 +372,17 @@ fn build_history_entries(
                                     None,
                                 ));
                             }
+                            if total > 24 {
+                                entries.push(more_lines_entry(
+                                    total - 24,
+                                    "    │   ▎ ",
+                                    more_target.clone(),
+                                    state,
+                                ));
+                            }
                         } else {
                             let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
+                            let total = pretty.lines().count();
                             for l in pretty.lines().take(12) {
                                 entries.push((
                                     Line::from(vec![
@@ -340,10 +395,19 @@ fn build_history_entries(
                                     None,
                                 ));
                             }
+                            if total > 12 {
+                                entries.push(more_lines_entry(
+                                    total - 12,
+                                    "    │   ▎ ",
+                                    more_target.clone(),
+                                    state,
+                                ));
+                            }
                         }
                         if let Some((content, false)) = result
                             && !content.trim().is_empty()
                         {
+                            let total = content.lines().count();
                             for l in content.lines().take(10) {
                                 entries.push((
                                     Line::from(vec![
@@ -356,11 +420,20 @@ fn build_history_entries(
                                     None,
                                 ));
                             }
+                            if total > 10 {
+                                entries.push(more_lines_entry(
+                                    total - 10,
+                                    "    │   │ ",
+                                    more_target.clone(),
+                                    state,
+                                ));
+                            }
                         }
                     }
 
                     // Always show error output lines even when collapsed.
                     if let Some((content, true)) = result {
+                        let total = content.lines().count();
                         for l in content.lines().take(10) {
                             entries.push((
                                 Line::from(vec![
@@ -368,6 +441,14 @@ fn build_history_entries(
                                     Span::styled(l.to_owned(), Style::default().fg(t.danger)),
                                 ]),
                                 None,
+                            ));
+                        }
+                        if total > 10 {
+                            entries.push(more_lines_entry(
+                                total - 10,
+                                "    │   ▎ ",
+                                more_target,
+                                state,
                             ));
                         }
                     }
@@ -382,6 +463,7 @@ fn build_history_entries(
                     }
                     if state.is_tool_expanded(tool_use_id) || *is_error {
                         let color = if *is_error { t.danger } else { t.text_muted };
+                        let total = content.lines().count();
                         for l in content.lines().take(8) {
                             entries.push((
                                 Line::from(vec![
@@ -389,6 +471,14 @@ fn build_history_entries(
                                     Span::styled(l.to_owned(), Style::default().fg(color)),
                                 ]),
                                 None,
+                            ));
+                        }
+                        if total > 8 {
+                            entries.push(more_lines_entry(
+                                total - 8,
+                                "    │   ▎ ",
+                                ChatRowTarget::ToolOutput(tool_use_id.clone()),
+                                state,
                             ));
                         }
                     }

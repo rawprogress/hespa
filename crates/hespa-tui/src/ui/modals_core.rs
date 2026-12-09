@@ -725,6 +725,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Modal::PlanReview(draft) => {
             draw_plan_modal(frame, area, state, draft);
         }
+        Modal::OutputPager(pager) => {
+            super::modals_pager::draw_output_pager(frame, area, state, pager);
+        }
         Modal::Kanban { .. } | Modal::Hooks { .. } => {
             draw_v04_modal(frame, area, state);
         }

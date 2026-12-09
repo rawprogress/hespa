@@ -929,6 +929,9 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenHooks => open_hooks(state, client_tx).await,
         CommandAction::OpenQuota => open_quota(state, client_tx).await,
         CommandAction::OpenTasks => state.open_tasks_modal(),
+        CommandAction::OpenToolOutput => {
+            state.open_tool_output(None);
+        }
         CommandAction::OpenHosts => open_hosts(state, client_tx).await,
         CommandAction::CopyLastReply => copy_last_reply(state),
         CommandAction::ToggleTools => state.toggle_all_tools(),
@@ -1882,6 +1885,9 @@ pub(super) async fn execute_slash_command(
         SlashCommand::Hosts => open_hosts(state, client_tx).await,
         SlashCommand::Quota => open_quota(state, client_tx).await,
         SlashCommand::Tasks => state.open_tasks_modal(),
+        SlashCommand::ToolOutput => {
+            state.open_tool_output(None);
+        }
         SlashCommand::OpenImage => match latest_tool_image_path(state) {
             Some(path) => open_deliverable_path(&path, state),
             None => state.status_banner = Some("No tool images in this thread".to_owned()),

@@ -3,6 +3,7 @@
 mod actions;
 mod modals_core;
 mod modals_evo;
+mod modals_pager;
 mod modals_playbooks;
 mod modals_prompts;
 mod modals_update;
@@ -358,6 +359,11 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
             _ => protected_paths.push_str(&single_line),
         },
         Modal::Question(draft) if draft.editing => draft.push_str(&single_line),
+        Modal::OutputPager(pager) => {
+            if let Some(query) = &mut pager.search_input {
+                query.push_str(&single_line);
+            }
+        }
         Modal::PlanReview(draft) => {
             if let Some(feedback) = &mut draft.feedback {
                 feedback.push_str(&single_line);
@@ -675,12 +681,24 @@ pub async fn handle_mouse(
                 if let Some(hit) = target {
                     match hit {
                         ChatRowTarget::ToolCard(tool_use_id) => {
+                            state.selected_tool_id = Some(tool_use_id.clone());
                             let expanded = state.toggle_tool_card(&tool_use_id);
                             state.status_banner = Some(if expanded {
                                 "Tool card expanded".to_owned()
                             } else {
                                 "Tool card collapsed".to_owned()
                             });
+                        }
+                        ChatRowTarget::ToolOutput(tool_use_id) => {
+                            if state.open_tool_output(Some(&tool_use_id)) {
+                                state.trigger_modal_scrim();
+                            }
+                        }
+                        ChatRowTarget::ThoughtOutput(seq) => {
+                            if let Some(pager) = state.thought_pager(seq) {
+                                state.modal = Modal::OutputPager(Box::new(pager));
+                                state.trigger_modal_scrim();
+                            }
                         }
                         ChatRowTarget::ThoughtBlock(seq) => {
                             let expanded = state.toggle_thought_block(seq);
@@ -735,6 +753,10 @@ fn handle_mouse_wheel(col: u16, row: u16, scroll_up: bool, state: &mut AppState)
     }
     if matches!(state.modal, Modal::PlanReview(_)) {
         modals_prompts::scroll_plan_wheel(state, scroll_up);
+        return;
+    }
+    if let Modal::OutputPager(pager) = &mut state.modal {
+        pager.scroll_by(if scroll_up { -3 } else { 3 });
         return;
     }
 
@@ -1909,6 +1931,13 @@ fn handle_chat_key(key: KeyEvent, state: &mut AppState) {
         }
         KeyCode::End | KeyCode::Char('G') => {
             state.scroll_offset = 0;
+        }
+        // `[` / `]` select the previous / next tool card, `o` / Enter open the selected
+        // (or latest) one in the full-output pager.
+        KeyCode::Char('[') => state.step_selected_tool(false),
+        KeyCode::Char(']') => state.step_selected_tool(true),
+        KeyCode::Char('o') | KeyCode::Enter if state.open_tool_output(None) => {
+            state.trigger_modal_scrim();
         }
         _ => {}
     }
