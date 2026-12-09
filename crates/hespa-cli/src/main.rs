@@ -17,6 +17,8 @@ mod ops;
 mod prompts_cli;
 mod resolve;
 mod service;
+#[cfg(test)]
+mod session_cmd_tests;
 mod update_cmd;
 
 use std::io::IsTerminal;
