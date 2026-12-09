@@ -189,16 +189,28 @@ mod tests {
         // 21:30 UTC is 23:30 in Berlin (summer, UTC+2) and 14:30 in Los Angeles (UTC-7).
         let now = Utc.with_ymd_and_hms(2026, 7, 1, 21, 30, 0).unwrap();
         assert!(is_quiet(&cfg("22:00-07:00", Some("Europe/Berlin")), now));
-        assert!(!is_quiet(&cfg("22:00-07:00", Some("America/Los_Angeles")), now));
+        assert!(!is_quiet(
+            &cfg("22:00-07:00", Some("America/Los_Angeles")),
+            now
+        ));
         assert!(!is_quiet(&cfg("22:00-07:00", Some("UTC")), now));
 
         // Winter: Berlin is UTC+1, so 21:30 UTC is 22:30 — still quiet; 05:59 UTC is 06:59.
         let winter_late = Utc.with_ymd_and_hms(2026, 1, 15, 21, 30, 0).unwrap();
-        assert!(is_quiet(&cfg("22:00-07:00", Some("Europe/Berlin")), winter_late));
+        assert!(is_quiet(
+            &cfg("22:00-07:00", Some("Europe/Berlin")),
+            winter_late
+        ));
         let winter_morning = Utc.with_ymd_and_hms(2026, 1, 15, 5, 59, 0).unwrap();
-        assert!(is_quiet(&cfg("22:00-07:00", Some("Europe/Berlin")), winter_morning));
+        assert!(is_quiet(
+            &cfg("22:00-07:00", Some("Europe/Berlin")),
+            winter_morning
+        ));
         let winter_wake = Utc.with_ymd_and_hms(2026, 1, 15, 6, 0, 0).unwrap();
-        assert!(!is_quiet(&cfg("22:00-07:00", Some("Europe/Berlin")), winter_wake));
+        assert!(!is_quiet(
+            &cfg("22:00-07:00", Some("Europe/Berlin")),
+            winter_wake
+        ));
 
         // Invalid settings never silence notifications.
         assert!(!is_quiet(&cfg("nonsense", Some("UTC")), now));

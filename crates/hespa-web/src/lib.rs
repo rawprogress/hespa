@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
+use axum::Extension;
 use axum::Router;
 use axum::body::Bytes;
-use axum::Extension;
 use axum::extract::{DefaultBodyLimit, RawQuery};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -29,6 +29,35 @@ pub const MANIFEST_JSON: &str = include_str!("../assets/manifest.webmanifest");
 
 /// Embedded lightweight Service Worker (`sw.js`) for fast shell reloads & PWA installability.
 pub const SW_JS: &str = include_str!("../assets/sw.js");
+
+/// Embedded PNG app icons (`/icons/<name>`): home-screen, maskable, Apple touch and the
+/// monochrome notification badge.
+pub const ICONS: &[(&str, &[u8])] = &[
+    (
+        "icon-192.png",
+        include_bytes!("../assets/icons/icon-192.png"),
+    ),
+    (
+        "icon-512.png",
+        include_bytes!("../assets/icons/icon-512.png"),
+    ),
+    (
+        "icon-maskable-512.png",
+        include_bytes!("../assets/icons/icon-maskable-512.png"),
+    ),
+    (
+        "apple-touch-icon.png",
+        include_bytes!("../assets/icons/apple-touch-icon.png"),
+    ),
+    (
+        "badge-96.png",
+        include_bytes!("../assets/icons/badge-96.png"),
+    ),
+    (
+        "favicon-32.png",
+        include_bytes!("../assets/icons/favicon-32.png"),
+    ),
+];
 
 /// Maximum allowed size for an uploaded media or document attachment (50 MiB).
 pub const MAX_UPLOAD_BYTES: usize = 50 * 1024 * 1024;
@@ -55,6 +84,7 @@ where
         .route("/app.js", get(js_handler))
         .route("/manifest.webmanifest", get(manifest_handler))
         .route("/sw.js", get(sw_handler))
+        .route("/icons/{name}", get(icon_handler))
         .route(
             "/upload",
             post(upload_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
@@ -179,6 +209,47 @@ async fn manifest_handler() -> impl IntoResponse {
         ],
         MANIFEST_JSON,
     )
+}
+
+fn icon_etags() -> &'static [String] {
+    static ETAGS: OnceLock<Vec<String>> = OnceLock::new();
+    ETAGS.get_or_init(|| {
+        ICONS
+            .iter()
+            .map(|(_, bytes)| compute_strong_etag(bytes))
+            .collect()
+    })
+}
+
+async fn icon_handler(
+    axum::extract::Path(name): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(idx) = ICONS.iter().position(|(n, _)| *n == name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let bytes = ICONS[idx].1;
+    let Some(etag) = icon_etags().get(idx) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut resp_headers = HeaderMap::new();
+    if let Ok(val) = HeaderValue::from_str(etag) {
+        resp_headers.insert(header::ETAG, val);
+    }
+    // Icons change only with a new binary; revalidate daily via the ETag.
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=86400"),
+    );
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if if_none_match_matches(&headers, etag) {
+        return (StatusCode::NOT_MODIFIED, resp_headers).into_response();
+    }
+    resp_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    (StatusCode::OK, resp_headers, bytes).into_response()
 }
 
 async fn sw_handler() -> impl IntoResponse {
@@ -784,7 +855,8 @@ mod tests {
         stream.read_to_end(&mut raw).await?;
         server.abort();
 
-        let text = String::from_utf8(raw)?;
+        // Lossy: binary bodies (icons) only need their headers checked.
+        let text = String::from_utf8_lossy(&raw).into_owned();
         let (head, body) = text
             .split_once("\r\n\r\n")
             .ok_or("missing HTTP header/body separator")?;
@@ -839,6 +911,57 @@ mod tests {
         assert!(
             !res.body.contains("Alt+"),
             "index.html must not contain Alt+"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn every_manifest_icon_is_served_as_png() -> Result<(), Box<dyn Error>> {
+        let manifest: serde_json::Value = serde_json::from_str(MANIFEST_JSON)?;
+        let icons = manifest["icons"]
+            .as_array()
+            .ok_or("manifest has no icons")?;
+        let mut png_paths: Vec<String> = icons
+            .iter()
+            .filter_map(|i| i["src"].as_str())
+            .filter(|src| src.starts_with("/icons/"))
+            .map(str::to_owned)
+            .collect();
+        assert!(png_paths.len() >= 3, "manifest should list PNG icons");
+        assert!(
+            icons
+                .iter()
+                .any(|i| i["purpose"].as_str() == Some("maskable")),
+            "manifest needs a maskable icon"
+        );
+        // Icons referenced from index.html too.
+        png_paths.push("/icons/apple-touch-icon.png".to_owned());
+        png_paths.push("/icons/badge-96.png".to_owned());
+        for path in png_paths {
+            let res = http_get(web_router(), &path).await?;
+            assert!(
+                res.status_line.contains("200 OK"),
+                "{path}: {}",
+                res.status_line
+            );
+            assert!(
+                res.headers.contains("content-type: image/png"),
+                "{path}: {}",
+                res.headers
+            );
+            assert!(res.headers.contains("etag:"), "{path}: {}", res.headers);
+        }
+        for (name, bytes) in ICONS {
+            assert!(
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "{name} is not a PNG"
+            );
+        }
+        let missing = http_get(web_router(), "/icons/nope.png").await?;
+        assert!(
+            missing.status_line.contains("404"),
+            "{}",
+            missing.status_line
         );
         Ok(())
     }
@@ -1280,7 +1403,9 @@ mod tests {
         // Auth verification: HESPA_AUTH_TOKEN enforces auth even on loopback.
         let mut loopback_hdrs = HeaderMap::new();
         loopback_hdrs.insert(header::HOST, HeaderValue::from_static("127.0.0.1:7420"));
-        assert!(verify_upload_auth_with(&loopback_hdrs, None, Some("secret123"), None, None).is_err());
+        assert!(
+            verify_upload_auth_with(&loopback_hdrs, None, Some("secret123"), None, None).is_err()
+        );
 
         let mut bearer_hdrs = loopback_hdrs.clone();
         bearer_hdrs.insert(
@@ -1334,7 +1459,9 @@ mod tests {
             header::HOST,
             HeaderValue::from_static("mac-studio.ts.net:7420"),
         );
-        assert!(verify_upload_auth_with(&tailscale_hdrs, None, None, Some("disktok"), None).is_err());
+        assert!(
+            verify_upload_auth_with(&tailscale_hdrs, None, None, Some("disktok"), None).is_err()
+        );
         assert!(
             verify_upload_auth_with(
                 &tailscale_hdrs,

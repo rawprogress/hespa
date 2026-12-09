@@ -44,6 +44,8 @@ impl AppState {
     pub(super) fn populate_demo(&mut self) {
         self.claude_version = Some("2.1.336".to_owned());
         self.update_status = Some(Self::demo_update_status());
+        self.web_sessions = Self::demo_web_sessions();
+        self.remote_notify = Some(Self::demo_remote_notify());
         self.host_name = "macbook-pro".to_owned();
         self.active_model = Some("claude-opus-5-5".to_owned());
         self.engines = vec![

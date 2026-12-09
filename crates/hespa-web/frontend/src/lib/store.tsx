@@ -10,7 +10,6 @@ import React, {
 import {
   copyToClipboard,
   formatModelOption,
-  getAuthToken,
   modelsForEngine,
   steerOutcomeToast,
   uuidv4,
@@ -98,6 +97,7 @@ import {
   reduceTaskState,
   type SessionTasksState,
 } from "./tasks";
+import { type RemoteAccessState, fetchAuthStatus, useRemoteAccess } from "./remote";
 import { type SelfUpdateState, useSelfUpdate } from "./update";
 
 export interface BuiltinSlashCommand {
@@ -482,7 +482,37 @@ export interface HespaStore extends SelfUpdateState {
   setKanbanContract: (taskId: string, completionContract: string | null) => boolean;
   openRewindModal: () => void;
   refreshView: (view: ActiveView) => void;
+  /** Devices & notifications (Web PWA sessions, pairing, push). */
+  remote: RemoteAccessState;
 }
+
+function readDeepLinkSession(): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get("session")?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Removes a query parameter from the address bar without reloading. */
+export function stripUrlParam(...names: string[]): void {
+  try {
+    const url = new URL(window.location.href);
+    let changed = false;
+    for (const name of names) {
+      if (url.searchParams.has(name)) {
+        url.searchParams.delete(name);
+        changed = true;
+      }
+    }
+    if (changed) window.history.replaceState(window.history.state, "", url.toString());
+  } catch {
+    // ignore
+  }
+}
+
+/** Dispatched on `window` when the daemon no longer accepts this browser's session. */
+export const AUTH_LOST_EVENT = "hespa:auth-lost";
 
 const HespaContext = createContext<HespaStore | null>(null);
 const StreamingContext = createContext<StreamingState>({ liveText: "", liveThinking: "" });
@@ -941,6 +971,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const kanbanBoardRef = useRef<string>("");
   const kanbanTasksRef = useRef<KanbanTask[]>([]);
   const sessionsByBotRef = useRef<Record<string, Session[]>>({});
+  /** Session to open from a notification deep link (`/?session=<id>`). */
+  const deepLinkSessionRef = useRef<string | null>(readDeepLinkSession());
   const botsRef = useRef<Bot[]>([]);
   /** Steer-mode deliveries sent during a running turn, waiting for the daemon's
    * `user_message` event to say whether they were steered or queued. */
@@ -1063,6 +1095,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
 
   const selfUpdate = useSelfUpdate(sendFrame);
   const { handleUpdateFrame, noteDaemonVersion } = selfUpdate;
+  const remote = useRemoteAccess(sendFrame, showToast);
+  const { handleRemoteFrame } = remote;
 
   const confirmAction = useCallback((cfg: ConfirmActionState) => {
     setConfirmDialog(cfg);
@@ -2555,6 +2589,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const bid = String(msg.bot_id);
           const list = sortSessions((msg.sessions as Session[]) || []);
           setSessionsByBot((prev) => ({ ...prev, [bid]: list }));
+          const linked = deepLinkSessionRef.current;
+          if (linked && list.some((s) => s.id === linked)) {
+            deepLinkSessionRef.current = null;
+            stripUrlParam("session");
+            selectSession(bid, linked);
+            break;
+          }
           if (!activeSessionRef.current && !activeRoomRef.current && !activeRemoteRef.current) {
             const firstBot = botsRef.current[0];
             if ((!firstBot || firstBot.id === bid) && list.length > 0) {
@@ -3399,6 +3440,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           handleUpdateFrame(msg);
           break;
         }
+        case "pairing_created":
+        case "web_sessions":
+        case "test_notification_sent": {
+          handleRemoteFrame(msg);
+          break;
+        }
         case "auto_confirm_settings": {
           const frame = msg as unknown as Extract<
             ServerFrame,
@@ -3435,10 +3482,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     const connect = () => {
       if (closed) return;
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const tok = getAuthToken();
-      const wsUrl = tok
-        ? `${proto}//${window.location.host}/ws?token=${encodeURIComponent(tok)}`
-        : `${proto}//${window.location.host}/ws`;
+      // Authenticated by the `hespa_session` cookie; the URL never carries the token.
+      const wsUrl = `${proto}//${window.location.host}/ws`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
@@ -3474,10 +3519,19 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       ws.onclose = () => {
         setConnected(false);
         if (pingTimer) window.clearInterval(pingTimer);
-        if (!closed) {
+        if (closed) return;
+        // A rejected upgrade (401) or a revoked device looks like a plain close: ask the
+        // daemon whether this browser is still signed in before reconnecting.
+        void fetchAuthStatus().then((status) => {
+          if (closed) return;
+          if (status && status.auth_required && !status.authenticated) {
+            closed = true;
+            window.dispatchEvent(new CustomEvent(AUTH_LOST_EVENT));
+            return;
+          }
           reconnectTimer = window.setTimeout(connect, backoff);
           backoff = Math.min(backoff * 1.6, 8000);
-        }
+        });
       };
 
       ws.onerror = () => {
@@ -3500,7 +3554,31 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     showToast,
     handleUpdateFrame,
     noteDaemonVersion,
+    handleRemoteFrame,
   ]);
+
+  // Notification clicks on an already open app: the service worker posts the target URL.
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (e: MessageEvent) => {
+      const data = e.data as { type?: string; url?: string } | null;
+      if (data?.type !== "hespa:navigate" || typeof data.url !== "string") return;
+      let sid: string | null = null;
+      try {
+        sid = new URL(data.url, window.location.origin).searchParams.get("session");
+      } catch {
+        sid = null;
+      }
+      if (!sid) return;
+      const owner = Object.entries(sessionsByBotRef.current).find(([, list]) =>
+        list.some((x) => x.id === sid)
+      );
+      if (owner) selectSession(owner[0], sid);
+      else deepLinkSessionRef.current = sid;
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, [selectSession]);
 
   // Global Cmd+K / Ctrl+K shortcut
   useEffect(() => {
@@ -3724,6 +3802,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       applyUpdate: selfUpdate.applyUpdate,
       setAutoUpdate: selfUpdate.setAutoUpdate,
       ackUpdateNotes: selfUpdate.ackUpdateNotes,
+      remote,
       reloadForUpdate: selfUpdate.reloadForUpdate,
     }),
     [
@@ -3891,6 +3970,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       selfUpdate.setAutoUpdate,
       selfUpdate.ackUpdateNotes,
       selfUpdate.reloadForUpdate,
+      remote,
     ]
   );
 

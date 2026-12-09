@@ -69,13 +69,18 @@ fn is_https(manager: &SessionManager, headers: &HeaderMap) -> bool {
 }
 
 fn user_agent(headers: &HeaderMap) -> Option<&str> {
-    headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok())
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
 }
 
 fn no_store(mut resp: Response) -> Response {
     let h = resp.headers_mut();
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     resp
 }
 
@@ -177,7 +182,10 @@ pub(crate) async fn token_exchange_middleware(
         None,
         None,
         "web_login",
-        &format!("{} signed in with the daemon token (session {})", session.label, session.id),
+        &format!(
+            "{} signed in with the daemon token (session {})",
+            session.label, session.id
+        ),
     );
     let location = if rest.is_empty() {
         "/".to_owned()
@@ -223,7 +231,10 @@ pub(crate) async fn auth_status_handler(
     let mut resp = no_store(Json(body).into_response());
     if let (Some(cookie), Some(_)) = (session_cookie_value(&headers), session.as_ref()) {
         let secure = is_https(&manager, &headers);
-        resp = with_cookie(resp, &session_cookie(&cookie, secure, remote.session_ttl_days()));
+        resp = with_cookie(
+            resp,
+            &session_cookie(&cookie, secure, remote.session_ttl_days()),
+        );
     } else if session_cookie_value(&headers).is_some() {
         // Stale cookie (expired or revoked): delete it.
         resp = with_cookie(resp, &clear_session_cookie(is_https(&manager, &headers)));
@@ -261,7 +272,10 @@ pub(crate) async fn pair_handler(
         None,
         None,
         "web_pair",
-        &format!("{} paired with a one-time code (session {})", session.label, session.id),
+        &format!(
+            "{} paired with a one-time code (session {})",
+            session.label, session.id
+        ),
     );
     let resp = no_store(
         Json(json!({
@@ -271,7 +285,10 @@ pub(crate) async fn pair_handler(
         .into_response(),
     );
     let secure = is_https(&manager, &headers);
-    with_cookie(resp, &session_cookie(&cookie, secure, remote.session_ttl_days()))
+    with_cookie(
+        resp,
+        &session_cookie(&cookie, secure, remote.session_ttl_days()),
+    )
 }
 
 /// `POST /auth/logout`: signs this browser out (revokes its session).
@@ -359,7 +376,11 @@ pub(crate) async fn push_subscribe_handler(
             manager.record_audit(None, None, "push_subscribe", "a browser enabled Web Push");
             no_store(Json(json!({ "ok": true })).into_response())
         }
-        Err(err) => json_error(StatusCode::BAD_REQUEST, "invalid_subscription", &err.to_string()),
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_subscription",
+            &err.to_string(),
+        ),
     }
 }
 
@@ -471,13 +492,25 @@ mod tests {
         assert!(request_is_https(&h, None));
 
         let mut h = HeaderMap::new();
-        h.insert(header::HOST, HeaderValue::from_static("box.example-tailnet.ts.net"));
-        assert!(request_is_https(&h, Some("https://box.example-tailnet.ts.net")));
+        h.insert(
+            header::HOST,
+            HeaderValue::from_static("box.example-tailnet.ts.net"),
+        );
+        assert!(request_is_https(
+            &h,
+            Some("https://box.example-tailnet.ts.net")
+        ));
         assert!(!request_is_https(&h, Some("https://other.example")));
-        assert!(!request_is_https(&h, Some("http://box.example-tailnet.ts.net")));
+        assert!(!request_is_https(
+            &h,
+            Some("http://box.example-tailnet.ts.net")
+        ));
 
         let mut h = HeaderMap::new();
-        h.insert(header::ORIGIN, HeaderValue::from_static("https://box.example"));
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://box.example"),
+        );
         assert!(request_is_https(&h, None));
     }
 }

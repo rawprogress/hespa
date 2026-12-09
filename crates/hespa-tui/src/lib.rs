@@ -205,6 +205,11 @@ async fn event_loop(
                     state.tick = state.tick.wrapping_add(1);
                     spinner_accum_ms %= 90;
                 }
+                if state.devices_poll_due(Instant::now())
+                    && let Some(tx) = client_tx
+                {
+                    let _ = tx.send(ClientFrame::ListWebSessions).await;
+                }
             }
             maybe_ev = term_events.next() => {
                 let dt_ms = last_frame.elapsed().as_millis().min(250) as u64;

@@ -67,7 +67,9 @@ impl Notification {
 
     /// Allow/Deny actions apply to permission prompts with a known request id.
     fn has_actions(&self) -> bool {
-        self.kind == NotifyKind::Permission && self.session_id.is_some() && self.request_id.is_some()
+        self.kind == NotifyKind::Permission
+            && self.session_id.is_some()
+            && self.request_id.is_some()
     }
 }
 
@@ -162,13 +164,14 @@ impl Notifier {
         }
 
         let tokens = match (&self.remote, n.has_actions()) {
-            (Some(remote), true) => n
-                .session_id
-                .zip(n.request_id.as_deref())
-                .map(|(sid, rid)| ActionTokens {
-                    allow: remote.issue_action(sid, rid, ActionDecision::Allow),
-                    deny: remote.issue_action(sid, rid, ActionDecision::Deny),
-                }),
+            (Some(remote), true) => {
+                n.session_id
+                    .zip(n.request_id.as_deref())
+                    .map(|(sid, rid)| ActionTokens {
+                        allow: remote.issue_action(sid, rid, ActionDecision::Allow),
+                        deny: remote.issue_action(sid, rid, ActionDecision::Deny),
+                    })
+            }
             _ => None,
         };
         let base_url = self.remote.as_ref().and_then(|r| r.cached_base_url());
@@ -200,7 +203,9 @@ impl Notifier {
         if cfg.web_push
             && let Some(remote) = &self.remote
         {
-            let sent = self.send_web_push(remote, &cfg, n, delivery, tokens.as_ref()).await;
+            let sent = self
+                .send_web_push(remote, &cfg, n, delivery, tokens.as_ref())
+                .await;
             if sent > 0 {
                 channels.push(format!("web_push:{sent}"));
             }
@@ -623,8 +628,12 @@ mod event_tests {
     #[test]
     fn ntfy_headers_carry_priority_click_and_action_buttons() {
         let sid = Uuid::nil();
-        let n = Notification::new(NotifyKind::Permission, "Hespa Permission (coder)", "Bash: ls")
-            .prompt(sid, "req-1");
+        let n = Notification::new(
+            NotifyKind::Permission,
+            "Hespa Permission (coder)",
+            "Bash: ls",
+        )
+        .prompt(sid, "req-1");
         let tokens = ActionTokens {
             allow: "a1.allow.sig".to_owned(),
             deny: "a1.deny.sig".to_owned(),
@@ -679,7 +688,11 @@ mod event_tests {
         let n = Notification::new(NotifyKind::Question, "Q", "Which?").session(Uuid::nil());
         let headers = build_ntfy_headers(&n, loud(), Some("http://10.0.0.2:7420"), None);
         let actions = headers.iter().find(|(k, _)| *k == "Actions").unwrap();
-        assert!(actions.1.starts_with("view, Open, http://10.0.0.2:7420/?session="));
+        assert!(
+            actions
+                .1
+                .starts_with("view, Open, http://10.0.0.2:7420/?session=")
+        );
     }
 
     #[test]

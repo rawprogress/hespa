@@ -643,6 +643,11 @@ pub enum Modal {
         selected: usize,
         scroll: u16,
     },
+    /// Signed-in Web PWA devices, QR pairing for a new device, and phone notification
+    /// status (`/devices`, `/pair`).
+    Devices {
+        selected: usize,
+    },
     /// One-time "Hespa updated vX → vY" notice; dismissing sends `AckUpdateNotes`.
     WhatsNew {
         scroll: u16,

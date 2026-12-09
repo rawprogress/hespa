@@ -145,9 +145,9 @@ impl WebSessionStore {
         let before = sessions.len();
         sessions.retain(|s| s.expires_at > now);
         let mut changed = sessions.len() != before;
-        let found = sessions.iter_mut().find(|s| {
-            crate::server::constant_time_eq(s.secret_sha256.as_bytes(), hash.as_bytes())
-        });
+        let found = sessions
+            .iter_mut()
+            .find(|s| crate::server::constant_time_eq(s.secret_sha256.as_bytes(), hash.as_bytes()));
         let result = found.map(|record| {
             if (now - record.last_seen_at).num_seconds() >= TOUCH_INTERVAL_SECS {
                 record.last_seen_at = now;
@@ -309,7 +309,11 @@ mod tests {
         assert_eq!(slid.expires_at, day20 + Duration::days(30));
 
         // Still valid on day 45 (would have expired on day 30 without sliding).
-        assert!(store.validate(&cookie, 30, start + Duration::days(45)).is_some());
+        assert!(
+            store
+                .validate(&cookie, 30, start + Duration::days(45))
+                .is_some()
+        );
 
         // Unused for longer than the TTL: gone, and pruned from the list.
         let late = start + Duration::days(45) + Duration::days(31);

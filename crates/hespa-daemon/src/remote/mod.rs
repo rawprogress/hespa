@@ -93,7 +93,9 @@ pub fn qr_rows(text: &str) -> Vec<String> {
 pub fn session_cookie(value: &str, secure: bool, max_age_days: u32) -> String {
     let max_age = u64::from(max_age_days.clamp(1, 365)) * 86_400;
     let secure = if secure { "; Secure" } else { "" };
-    format!("{SESSION_COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict{secure}")
+    format!(
+        "{SESSION_COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict{secure}"
+    )
 }
 
 /// `Set-Cookie` value that deletes the session cookie.
@@ -175,10 +177,7 @@ impl RemoteAccess {
     }
 
     pub fn config(&self) -> RemoteConfig {
-        self.config
-            .read()
-            .map(|c| c.clone())
-            .unwrap_or_default()
+        self.config.read().map(|c| c.clone()).unwrap_or_default()
     }
 
     pub fn set_listen_addr(&self, addr: SocketAddr) {
@@ -272,7 +271,12 @@ impl RemoteAccess {
     /// Cached base URL for links in notifications (never blocks on detection).
     pub fn cached_base_url(&self) -> Option<String> {
         let cfg = self.config();
-        if let Some(url) = cfg.public_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(url) = cfg
+            .public_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return Some(url.trim_end_matches('/').to_owned());
         }
         self.reach_cache
@@ -340,7 +344,12 @@ impl RemoteAccess {
 
     // -- notification actions ---------------------------------------------------
 
-    pub fn issue_action(&self, session_id: Uuid, request_id: &str, decision: ActionDecision) -> String {
+    pub fn issue_action(
+        &self,
+        session_id: Uuid,
+        request_id: &str,
+        decision: ActionDecision,
+    ) -> String {
         self.actions
             .issue(session_id, request_id, decision, Utc::now())
     }
@@ -350,7 +359,11 @@ impl RemoteAccess {
     }
 
     /// Notification status for device settings.
-    pub fn notify_status(&self, cfg: &NotificationConfig, now: DateTime<Utc>) -> RemoteNotifyStatus {
+    pub fn notify_status(
+        &self,
+        cfg: &NotificationConfig,
+        now: DateTime<Utc>,
+    ) -> RemoteNotifyStatus {
         RemoteNotifyStatus {
             web_push: cfg.web_push && self.vapid.is_some(),
             push_subscriptions: u32::try_from(self.subscriptions.len()).unwrap_or(u32::MAX),

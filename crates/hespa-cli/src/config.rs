@@ -280,6 +280,14 @@ pub fn config_summary_json(
                 .ntfy_url
                 .as_deref()
                 .map(hespa_daemon::notify::redact_ntfy_url),
+            "web_push": cfg.notifications.web_push,
+            "quiet_hours": cfg.notifications.quiet_hours,
+            "timezone": cfg.notifications.timezone,
+            "long_turn_secs": cfg.notifications.long_turn_secs,
+        },
+        "remote": {
+            "public_url": cfg.remote.public_url,
+            "session_days": cfg.remote.session_days,
         },
         "telegram_configured": cfg.telegram.is_some(),
         "discord_configured": cfg.discord.is_some(),
@@ -342,6 +350,12 @@ pub fn print_config(
             .ntfy_url
             .as_deref()
             .map_or_else(|| "off".to_owned(), hespa_daemon::notify::redact_ntfy_url)
+    );
+    println!(
+        "Phone access   : web_push={}, quiet_hours={}, public_url={}",
+        cfg.notifications.web_push,
+        cfg.notifications.quiet_hours.as_deref().unwrap_or("off"),
+        cfg.remote.public_url.as_deref().unwrap_or("auto")
     );
     println!(
         "Telegram       : {}",

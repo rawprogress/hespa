@@ -969,6 +969,9 @@ pub(super) async fn handle_modal_key(
         Modal::Updates { .. } => {
             handle_updates_modal_key(key, state, client_tx).await;
         }
+        Modal::Devices { .. } => {
+            super::modals_devices::handle_devices_modal_key(key, state, client_tx).await;
+        }
         Modal::Help => {
             if matches!(
                 key.code,

@@ -526,6 +526,9 @@ fn v04_server_frames_and_slash_commands_sync_app_state() {
         Some(SlashCommand::Sandbox("docker net:off".to_owned()))
     );
     assert_eq!(parse_slash_command("/pairing"), Some(SlashCommand::Pairing));
+    assert_eq!(parse_slash_command("/pair"), Some(SlashCommand::PairDevice));
+    assert_eq!(parse_slash_command("/devices"), Some(SlashCommand::Devices));
+    assert_eq!(parse_slash_command("/phone"), Some(SlashCommand::Devices));
 
     let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/hespa/bots"));
     let bot_id = Uuid::new_v4();

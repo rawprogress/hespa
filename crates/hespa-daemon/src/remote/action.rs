@@ -136,17 +136,17 @@ impl ActionSigner {
     }
 
     /// Verifies signature and expiry without consuming the token.
-    pub fn verify(&self, token: &str, now: DateTime<Utc>) -> Result<ActionClaims, ActionTokenError> {
+    pub fn verify(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<ActionClaims, ActionTokenError> {
         let token = token.trim();
         if token.len() > 1024 {
             return Err(ActionTokenError::Malformed);
         }
-        let (signed, sig) = token
-            .rsplit_once('.')
-            .ok_or(ActionTokenError::Malformed)?;
-        let (prefix, payload) = signed
-            .split_once('.')
-            .ok_or(ActionTokenError::Malformed)?;
+        let (signed, sig) = token.rsplit_once('.').ok_or(ActionTokenError::Malformed)?;
+        let (prefix, payload) = signed.split_once('.').ok_or(ActionTokenError::Malformed)?;
         if prefix != TOKEN_PREFIX {
             return Err(ActionTokenError::Malformed);
         }
@@ -163,7 +163,11 @@ impl ActionSigner {
     }
 
     /// Verifies and consumes the token: a second call with the same token fails.
-    pub fn redeem(&self, token: &str, now: DateTime<Utc>) -> Result<ActionClaims, ActionTokenError> {
+    pub fn redeem(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<ActionClaims, ActionTokenError> {
         let claims = self.verify(token, now)?;
         let mut used = self
             .used
@@ -209,7 +213,10 @@ mod tests {
         let token = signer.issue(Uuid::new_v4(), "req-1", ActionDecision::Deny, now);
 
         // Signed by a different key.
-        assert_eq!(other.verify(&token, now), Err(ActionTokenError::BadSignature));
+        assert_eq!(
+            other.verify(&token, now),
+            Err(ActionTokenError::BadSignature)
+        );
 
         // Payload swapped for one that allows instead of denies.
         let (_, rest) = token.split_once('.').unwrap();
@@ -225,9 +232,15 @@ mod tests {
             "a1.{}.{sig}",
             b64url(&serde_json::to_vec(&forged_claims).unwrap())
         );
-        assert_eq!(signer.verify(&forged, now), Err(ActionTokenError::BadSignature));
+        assert_eq!(
+            signer.verify(&forged, now),
+            Err(ActionTokenError::BadSignature)
+        );
 
-        assert_eq!(signer.verify("garbage", now), Err(ActionTokenError::Malformed));
+        assert_eq!(
+            signer.verify("garbage", now),
+            Err(ActionTokenError::Malformed)
+        );
         assert_eq!(
             signer.verify(&token, now + Duration::seconds(ACTION_TOKEN_TTL_SECS + 1)),
             Err(ActionTokenError::Expired)

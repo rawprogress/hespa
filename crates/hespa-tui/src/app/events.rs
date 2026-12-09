@@ -1007,6 +1007,15 @@ impl AppState {
             ServerFrame::UpdateStatus { status } => {
                 self.apply_update_status(status);
             }
+            ServerFrame::PairingCreated { pairing } => {
+                self.apply_pairing_created(pairing);
+            }
+            ServerFrame::WebSessions { sessions, notify } => {
+                self.apply_web_sessions(sessions, notify);
+            }
+            ServerFrame::TestNotificationSent { channels } => {
+                self.apply_test_notification_sent(&channels);
+            }
             ServerFrame::DatabasesBackedUp { dir, files } => {
                 self.status_banner = Some(format!(
                     "Database snapshot ({}) written to {dir}",

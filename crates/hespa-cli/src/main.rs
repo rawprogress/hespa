@@ -929,9 +929,7 @@ async fn main() -> Result<()> {
         Some(Commands::Pair { ttl, no_wait }) => {
             remote_cmd::run_pair(&ws_url, ttl, no_wait, json_output).await
         }
-        Some(Commands::Auth { action }) => {
-            remote_cmd::run_auth(&ws_url, action, json_output).await
-        }
+        Some(Commands::Auth { action }) => remote_cmd::run_auth(&ws_url, action, json_output).await,
         Some(Commands::Notify { action }) => {
             remote_cmd::run_notify(&ws_url, action, json_output).await
         }

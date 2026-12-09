@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   Activity,
   Archive,
@@ -49,6 +50,9 @@ import {
 } from "@/lib/store";
 import type { ActiveView, Session, SessionStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+const ROW_MENU_ITEM =
+  "flex min-h-10 items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] outline-none hover:bg-accent focus:bg-accent cursor-pointer sm:min-h-8 sm:text-xs";
 
 function StatusDot({ status }: { status: SessionStatus }) {
   if (status === "running") {
@@ -140,6 +144,49 @@ export function SidebarContent() {
   const [expandedArchive, setExpandedArchive] = useState<Record<string, boolean>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  /** Session whose row-actions menu is open (long-press on touch, right-click on desktop). */
+  const [rowMenuId, setRowMenuId] = useState<string | null>(null);
+  const longPressRef = useRef<{ timer: number; x: number; y: number; fired: boolean } | null>(
+    null
+  );
+
+  const cancelLongPress = () => {
+    if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
+  };
+
+  const longPressHandlers = (sessionId: string) => ({
+    onTouchStart: (e: React.TouchEvent) => {
+      const t = e.touches[0];
+      cancelLongPress();
+      const state = { timer: 0, x: t.clientX, y: t.clientY, fired: false };
+      state.timer = window.setTimeout(() => {
+        state.fired = true;
+        navigator.vibrate?.(10);
+        setRowMenuId(sessionId);
+      }, 500);
+      longPressRef.current = state;
+    },
+    onTouchMove: (e: React.TouchEvent) => {
+      const st = longPressRef.current;
+      const t = e.touches[0];
+      if (st && (Math.abs(t.clientX - st.x) > 10 || Math.abs(t.clientY - st.y) > 10)) {
+        cancelLongPress();
+      }
+    },
+    onTouchEnd: (e: React.TouchEvent) => {
+      cancelLongPress();
+      // The finger lifting after a long-press must not also select the row.
+      if (longPressRef.current?.fired) {
+        e.preventDefault();
+        longPressRef.current = null;
+      }
+    },
+    onTouchCancel: cancelLongPress,
+    onContextMenu: (e: React.MouseEvent) => {
+      e.preventDefault();
+      setRowMenuId(sessionId);
+    },
+  });
 
   const startRename = (sess: Session) => {
     setRenamingId(sess.id);
@@ -237,7 +284,8 @@ export function SidebarContent() {
           type="button"
           onClick={() => selectSession(botId, sess.id)}
           title={rawTitle}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+          className="touch-longpress flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
+          {...longPressHandlers(sess.id)}
         >
           <StatusDot status={sess.status} />
           {sess.pinned && <Pin className="h-3 w-3 shrink-0 text-amber-400" />}
@@ -318,6 +366,70 @@ export function SidebarContent() {
             )}
           </div>
         </div>
+
+        <DropdownMenu.Root
+          open={rowMenuId === sess.id}
+          onOpenChange={(open) => setRowMenuId(open ? sess.id : null)}
+        >
+          <DropdownMenu.Trigger asChild>
+            <span aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 h-0 w-0" />
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              align="end"
+              sideOffset={6}
+              collisionPadding={8}
+              className="z-50 min-w-[180px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-xl"
+            >
+              <DropdownMenu.Label className="truncate px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                {rawTitle}
+              </DropdownMenu.Label>
+              {!sess.archived && (
+                <DropdownMenu.Item
+                  onSelect={() => pinSession(sess.id, !sess.pinned)}
+                  className={ROW_MENU_ITEM}
+                >
+                  {sess.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                  {sess.pinned ? "Unpin" : "Pin"}
+                </DropdownMenu.Item>
+              )}
+              <DropdownMenu.Item onSelect={() => startRename(sess)} className={ROW_MENU_ITEM}>
+                <Pencil className="h-3.5 w-3.5" />
+                Rename
+              </DropdownMenu.Item>
+              {!isMain && (
+                <DropdownMenu.Item
+                  onSelect={() => archiveSession(sess.id, !sess.archived)}
+                  className={ROW_MENU_ITEM}
+                >
+                  {sess.archived ? (
+                    <ArchiveRestore className="h-3.5 w-3.5" />
+                  ) : (
+                    <Archive className="h-3.5 w-3.5" />
+                  )}
+                  {sess.archived ? "Restore" : "Archive"}
+                </DropdownMenu.Item>
+              )}
+              {!isMain && (
+                <DropdownMenu.Item
+                  onSelect={() =>
+                    confirmAction({
+                      title: `Delete Thread "${rawTitle}"`,
+                      description: "Delete this thread and its stored message history?",
+                      confirmLabel: "Delete Thread",
+                      destructive: true,
+                      onConfirm: () => deleteSession(sess.id),
+                    })
+                  }
+                  className={cn(ROW_MENU_ITEM, "text-destructive hover:bg-destructive/10")}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete
+                </DropdownMenu.Item>
+              )}
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       </div>
     );
   };

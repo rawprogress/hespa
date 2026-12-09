@@ -105,22 +105,26 @@ pub fn build_router(manager: Arc<SessionManager>) -> Router {
             post(crate::openai_api::chat_completions_handler),
         )
         .route("/v1/runs", post(crate::openai_api::create_run_handler))
-        .route("/auth/status", get(crate::remote::http::auth_status_handler))
+        .route(
+            "/auth/status",
+            get(crate::remote::http::auth_status_handler),
+        )
         .route(
             "/auth/pair",
             post(crate::remote::http::pair_handler).layer(DefaultBodyLimit::max(4096)),
         )
         .route("/auth/logout", post(crate::remote::http::logout_handler))
-        .route("/push/config", get(crate::remote::http::push_config_handler))
+        .route(
+            "/push/config",
+            get(crate::remote::http::push_config_handler),
+        )
         .route(
             "/push/subscribe",
-            post(crate::remote::http::push_subscribe_handler)
-                .layer(DefaultBodyLimit::max(8192)),
+            post(crate::remote::http::push_subscribe_handler).layer(DefaultBodyLimit::max(8192)),
         )
         .route(
             "/push/unsubscribe",
-            post(crate::remote::http::push_unsubscribe_handler)
-                .layer(DefaultBodyLimit::max(8192)),
+            post(crate::remote::http::push_unsubscribe_handler).layer(DefaultBodyLimit::max(8192)),
         )
         .route(
             "/push/action/{token}",

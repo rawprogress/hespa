@@ -69,9 +69,8 @@ impl VapidKey {
     /// Generates a fresh key pair; returns it with its PKCS#8 encoding.
     pub fn generate() -> Result<(Self, Vec<u8>), PushError> {
         let rng = SystemRandom::new();
-        let pkcs8 =
-            EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-                .map_err(|_| PushError::Crypto("VAPID key generation failed"))?;
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+            .map_err(|_| PushError::Crypto("VAPID key generation failed"))?;
         let bytes = pkcs8.as_ref().to_vec();
         Ok((Self::from_pkcs8(&bytes)?, bytes))
     }
@@ -214,10 +213,14 @@ pub fn encrypt_payload(
         return Err(PushError::PayloadTooLarge(plaintext.len()));
     }
     if ua_public.len() != 65 || ua_public.first() != Some(&0x04) {
-        return Err(PushError::InvalidSubscription("p256dh must be an uncompressed P-256 point"));
+        return Err(PushError::InvalidSubscription(
+            "p256dh must be an uncompressed P-256 point",
+        ));
     }
     if auth_secret.len() != 16 {
-        return Err(PushError::InvalidSubscription("auth secret must be 16 bytes"));
+        return Err(PushError::InvalidSubscription(
+            "auth secret must be 16 bytes",
+        ));
     }
     let rng = SystemRandom::new();
     let as_private = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng)
@@ -279,10 +282,14 @@ impl StoredSubscription {
         let url = reqwest::Url::parse(endpoint)
             .map_err(|_| PushError::InvalidSubscription("endpoint is not a URL"))?;
         if url.scheme() != "https" || url.host_str().is_none() {
-            return Err(PushError::InvalidSubscription("endpoint must be an https URL"));
+            return Err(PushError::InvalidSubscription(
+                "endpoint must be an https URL",
+            ));
         }
         if !url.username().is_empty() || url.password().is_some() {
-            return Err(PushError::InvalidSubscription("endpoint must not embed credentials"));
+            return Err(PushError::InvalidSubscription(
+                "endpoint must not embed credentials",
+            ));
         }
         let key = b64url_decode(p256dh.trim())
             .ok_or(PushError::InvalidSubscription("p256dh is not base64url"))?;
@@ -294,7 +301,9 @@ impl StoredSubscription {
         let secret = b64url_decode(auth.trim())
             .ok_or(PushError::InvalidSubscription("auth is not base64url"))?;
         if secret.len() != 16 {
-            return Err(PushError::InvalidSubscription("auth secret must be 16 bytes"));
+            return Err(PushError::InvalidSubscription(
+                "auth secret must be 16 bytes",
+            ));
         }
         Ok(Self {
             endpoint: endpoint.to_owned(),
@@ -448,11 +457,14 @@ pub fn build_request(
 ) -> Result<PushRequest, PushError> {
     let ua_public = b64url_decode(&sub.p256dh)
         .ok_or(PushError::InvalidSubscription("p256dh is not base64url"))?;
-    let auth = b64url_decode(&sub.auth)
-        .ok_or(PushError::InvalidSubscription("auth is not base64url"))?;
+    let auth =
+        b64url_decode(&sub.auth).ok_or(PushError::InvalidSubscription("auth is not base64url"))?;
     let body = encrypt_payload(&ua_public, &auth, payload)?;
     let mut headers = vec![
-        ("Authorization", vapid.authorization(&sub.endpoint, subject, now)?),
+        (
+            "Authorization",
+            vapid.authorization(&sub.endpoint, subject, now)?,
+        ),
         ("Content-Encoding", "aes128gcm".to_owned()),
         ("Content-Type", "application/octet-stream".to_owned()),
         ("TTL", opts.ttl_secs.to_string()),
@@ -514,7 +526,8 @@ mod tests {
 
     fn browser_keys() -> (agreement::EphemeralPrivateKey, Vec<u8>, Vec<u8>) {
         let rng = SystemRandom::new();
-        let private = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+        let private =
+            agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
         let public = private.compute_public_key().unwrap().as_ref().to_vec();
         (private, public, random_bytes::<16>().to_vec())
     }
@@ -586,9 +599,7 @@ mod tests {
         );
         let sig = b64url_decode(s).unwrap();
         assert_eq!(sig.len(), 64);
-        public
-            .verify(format!("{h}.{c}").as_bytes(), &sig)
-            .unwrap();
+        public.verify(format!("{h}.{c}").as_bytes(), &sig).unwrap();
     }
 
     #[test]

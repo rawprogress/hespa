@@ -954,6 +954,12 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenUpdates => {
             super::modals_update::open_updates(state, client_tx).await;
         }
+        CommandAction::PairDevice => {
+            super::modals_devices::open_pairing(state, client_tx).await;
+        }
+        CommandAction::OpenDevices => {
+            super::modals_devices::open_devices(state, client_tx).await;
+        }
         CommandAction::ShowShortcuts => {
             state.modal = Modal::Help;
             state.trigger_modal_scrim();
@@ -1914,6 +1920,12 @@ pub(super) async fn execute_slash_command(
         }
         SlashCommand::Update(arg) => {
             super::modals_update::run_update_slash(&arg, state, client_tx).await;
+        }
+        SlashCommand::PairDevice => {
+            super::modals_devices::open_pairing(state, client_tx).await;
+        }
+        SlashCommand::Devices => {
+            super::modals_devices::open_devices(state, client_tx).await;
         }
         SlashCommand::Menu => {
             open_menu(state);

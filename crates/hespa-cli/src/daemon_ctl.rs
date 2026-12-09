@@ -185,6 +185,7 @@ pub async fn run_daemon(
     manager.set_engines(engines).await;
     manager.set_quota_throttle_pct(cfg.quota_throttle_pct).await;
     manager.set_notifications(cfg.notifications.clone()).await;
+    manager.set_remote_config(cfg.remote.clone());
     manager
         .set_channel_configs(cfg.telegram.clone(), cfg.discord.clone())
         .await;

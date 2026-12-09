@@ -5694,3 +5694,151 @@ async fn chained_prompts_auto_focus_one_after_another_but_composer_typing_blocks
     assert!(!state.auto_focus_new_prompt(std::time::Instant::now()));
     assert!(rx.try_recv().is_err());
 }
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn pair_and_devices_commands_open_the_modal_and_send_frames() {
+    use hespa_proto::{RemoteNotifyStatus, WebSessionInfo, WebSessionOrigin};
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.web_sessions.clear();
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    assert_eq!(
+        crate::app::fuzzy_filter_commands("pair a phone")
+            .first()
+            .map(|c| c.action),
+        Some(crate::app::CommandAction::PairDevice)
+    );
+
+    state.composer_set("/pair");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::Devices { selected: 0 });
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListWebSessions)));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::CreatePairing { ttl_secs: None })
+    ));
+
+    let now = chrono::Utc::now();
+    let device = |id: &str, label: &str| WebSessionInfo {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        origin: WebSessionOrigin::Pairing,
+        created_at: now,
+        last_seen_at: now,
+        expires_at: now + chrono::Duration::days(30),
+        push_subscriptions: 0,
+    };
+    state.apply_server_frame(ServerFrame::WebSessions {
+        sessions: vec![device("old1", "Mac · Firefox")],
+        notify: RemoteNotifyStatus::default(),
+    });
+    let mut pairing = AppState::demo_pairing();
+    pairing.code = "ABCDEFGH".to_owned();
+    state.apply_server_frame(ServerFrame::PairingCreated { pairing });
+    assert!(state.active_pairing().is_some());
+    assert!(state.devices_poll_due(std::time::Instant::now() + std::time::Duration::from_secs(4)));
+
+    // Same devices: the pairing code stays up. A new device clears it.
+    state.apply_server_frame(ServerFrame::WebSessions {
+        sessions: vec![device("old1", "Mac · Firefox")],
+        notify: RemoteNotifyStatus::default(),
+    });
+    assert!(state.pairing.is_some());
+    state.apply_server_frame(ServerFrame::WebSessions {
+        sessions: vec![
+            device("old1", "Mac · Firefox"),
+            device("new2", "iPhone · Safari"),
+        ],
+        notify: RemoteNotifyStatus::default(),
+    });
+    assert!(state.pairing.is_none());
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Paired: iPhone · Safari")
+    );
+
+    // Select the second device and sign it out.
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    handle_key(
+        KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RevokeWebSession { id }) if id == "new2"
+    ));
+
+    // `A` needs a second press before signing out everything.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(rx.try_recv().is_err());
+    handle_key(
+        KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RevokeWebSession { id }) if id == "all"
+    ));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendTestNotification)
+    ));
+    state.apply_server_frame(ServerFrame::TestNotificationSent {
+        channels: vec!["ntfy".to_owned()],
+    });
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Test notification sent via ntfy")
+    );
+
+    // Mouse: clicking the "Refresh" action row re-lists devices.
+    draw_frame(124, 44, &state);
+    let refresh = state
+        .last_devices_action_hits
+        .borrow()
+        .iter()
+        .find(|(_, a)| *a == crate::app::DevicesAction::Refresh)
+        .map(|(r, _)| *r)
+        .unwrap();
+    handle_mouse(left_click(refresh.x + 1, refresh.y), &mut state, Some(&tx)).await;
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListWebSessions)));
+
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+}

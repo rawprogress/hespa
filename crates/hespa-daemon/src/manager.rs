@@ -4281,8 +4281,13 @@ impl SessionManager {
                     .session(session_id),
                 );
             } else {
-                self.notify_long_turn(session_id, bot_id, turn_duration_ms, turn_result_text.as_deref())
-                    .await;
+                self.notify_long_turn(
+                    session_id,
+                    bot_id,
+                    turn_duration_ms,
+                    turn_result_text.as_deref(),
+                )
+                .await;
             }
 
             let finished_inbox_ids: Vec<i64> = {

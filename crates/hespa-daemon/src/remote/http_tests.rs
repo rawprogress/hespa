@@ -41,7 +41,9 @@ fn get_req(uri: &str) -> axum::http::request::Builder {
 }
 
 async fn body_json(resp: axum::response::Response) -> Value {
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
@@ -104,7 +106,10 @@ async fn token_in_url_is_exchanged_for_an_http_only_cookie_and_removed() {
     assert!(!cookie.contains("Secure"), "plain http must not set Secure");
     let value = cookie_value(&cookie);
     assert!(value.starts_with("hs1."));
-    assert!(!value.contains(&token), "cookie must not carry the auth token");
+    assert!(
+        !value.contains(&token),
+        "cookie must not carry the auth token"
+    );
 
     // Behind a TLS proxy the cookie is Secure.
     let tls = app
@@ -336,11 +341,7 @@ async fn action_tokens_are_checked_before_any_prompt_is_touched() {
     assert_eq!(garbage.status(), StatusCode::UNAUTHORIZED);
 
     // The daemon auth token is not an action token.
-    let not_action = app
-        .clone()
-        .oneshot(post(&mgr.auth_token()))
-        .await
-        .unwrap();
+    let not_action = app.clone().oneshot(post(&mgr.auth_token())).await.unwrap();
     assert_eq!(not_action.status(), StatusCode::UNAUTHORIZED);
 
     // A valid token for a prompt that is not pending: 404, and the token is spent.

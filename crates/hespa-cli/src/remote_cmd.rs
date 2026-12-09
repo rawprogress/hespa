@@ -120,9 +120,7 @@ pub async fn run_pair(
     println!("\nWaiting for the device to sign in (Ctrl+C to stop)…");
     loop {
         if Utc::now() >= pairing.expires_at {
-            bail!(
-                "the pairing code expired before a device used it; run `hespa pair` again"
-            );
+            bail!("the pairing code expired before a device used it; run `hespa pair` again");
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
         let (sessions, _) = list_sessions(&mut ws).await?;
@@ -152,15 +150,27 @@ fn print_sessions(sessions: &[WebSessionInfo], notify: &RemoteNotifyStatus) {
                 s.origin.as_str(),
                 s.last_seen_at.format("%Y-%m-%d %H:%M"),
                 s.expires_at.format("%Y-%m-%d %H:%M"),
-                if s.push_subscriptions > 0 { "on" } else { "off" },
+                if s.push_subscriptions > 0 {
+                    "on"
+                } else {
+                    "off"
+                },
             );
         }
     }
     println!(
         "\nNotifications: web push {} ({} subscription{}), ntfy {}{}",
-        if notify.web_push { "enabled" } else { "disabled" },
+        if notify.web_push {
+            "enabled"
+        } else {
+            "disabled"
+        },
         notify.push_subscriptions,
-        if notify.push_subscriptions == 1 { "" } else { "s" },
+        if notify.push_subscriptions == 1 {
+            ""
+        } else {
+            "s"
+        },
         if notify.ntfy { "on" } else { "off" },
         notify
             .quiet_hours

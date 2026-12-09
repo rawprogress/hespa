@@ -48,8 +48,8 @@ pub fn parse_tailscale_status(json: &[u8]) -> Option<TailscaleSelf> {
         return None;
     }
     let node = status.self_node?;
-    let dns_name = Some(node.dns_name.trim().trim_end_matches('.').to_owned())
-        .filter(|s| !s.is_empty());
+    let dns_name =
+        Some(node.dns_name.trim().trim_end_matches('.').to_owned()).filter(|s| !s.is_empty());
     let ips = node
         .tailscale_ips
         .iter()
@@ -225,7 +225,12 @@ mod tests {
     #[test]
     fn wildcard_bind_prefers_magicdns_then_lan_then_loopback() {
         let any: SocketAddr = "0.0.0.0:7420".parse().unwrap();
-        let r = choose(None, Some(any), Some(&ts()), Some("192.168.1.20".parse().unwrap()));
+        let r = choose(
+            None,
+            Some(any),
+            Some(&ts()),
+            Some("192.168.1.20".parse().unwrap()),
+        );
         assert_eq!(r.base_url, "http://box.example-tailnet.ts.net:7420");
         assert_eq!(r.source, ReachableUrlSource::Tailscale);
 
@@ -247,7 +252,12 @@ mod tests {
 
     #[test]
     fn loopback_bind_warns_and_suggests_tailscale_serve() {
-        let r = choose(None, Some("127.0.0.1:7420".parse().unwrap()), Some(&ts()), None);
+        let r = choose(
+            None,
+            Some("127.0.0.1:7420".parse().unwrap()),
+            Some(&ts()),
+            None,
+        );
         assert_eq!(r.base_url, "http://127.0.0.1:7420");
         assert_eq!(r.source, ReachableUrlSource::Loopback);
         assert!(r.warnings[0].contains("tailscale serve --bg 7420"));
@@ -262,7 +272,12 @@ mod tests {
             None,
         );
         assert_eq!(r.base_url, "http://box.example-tailnet.ts.net:7420");
-        let r = choose(None, Some("10.1.2.3:8000".parse().unwrap()), Some(&ts()), None);
+        let r = choose(
+            None,
+            Some("10.1.2.3:8000".parse().unwrap()),
+            Some(&ts()),
+            None,
+        );
         assert_eq!(r.base_url, "http://10.1.2.3:8000");
         assert_eq!(r.source, ReachableUrlSource::Bind);
         let r = choose(None, Some("[fd7a::1]:7420".parse().unwrap()), None, None);
@@ -273,7 +288,10 @@ mod tests {
     fn parses_tailscale_status_json() {
         let json = br#"{"BackendState":"Running","Self":{"DNSName":"box.example-tailnet.ts.net.","TailscaleIPs":["100.101.102.103","fd7a:115c:a1e0::1"]}}"#;
         let parsed = parse_tailscale_status(json).unwrap();
-        assert_eq!(parsed.dns_name.as_deref(), Some("box.example-tailnet.ts.net"));
+        assert_eq!(
+            parsed.dns_name.as_deref(),
+            Some("box.example-tailnet.ts.net")
+        );
         assert_eq!(parsed.ips.len(), 2);
         let stopped = br#"{"BackendState":"Stopped","Self":{"DNSName":"x.","TailscaleIPs":[]}}"#;
         assert!(parse_tailscale_status(stopped).is_none());
