@@ -1582,3 +1582,15 @@ fn hello_features_are_optional_and_omitted_when_empty() {
     assert_eq!(json["features"][0], "update_status");
     assert_client_frame(&modern, "hello");
 }
+
+#[test]
+fn roundtrip_database_backup_frames() {
+    assert_client_frame(&ClientFrame::BackupDatabases, "backup_databases");
+    assert_server_frame(
+        &ServerFrame::DatabasesBackedUp {
+            dir: "/data/backups/online-20261209T120000Z".to_owned(),
+            files: vec!["hespa.db".to_owned(), "memory.db".to_owned()],
+        },
+        "databases_backed_up",
+    );
+}

@@ -1,6 +1,7 @@
 //! Hespa daemon: single-owner SQLite store, durable session inbox, warm engine
 //! process manager, and Axum WebSocket server.
 
+pub mod backup;
 pub mod context_refs;
 pub mod db;
 pub mod deliverables;

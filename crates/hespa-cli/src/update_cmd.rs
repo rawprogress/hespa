@@ -309,8 +309,8 @@ impl UpdateHost for CliHost {
     }
 
     async fn pre_update_backup(&self, dir: std::path::PathBuf) -> Result<(), String> {
-        // No daemon owns the databases right now, so a file copy is consistent.
-        crate::ops::snapshot_to_dir(&self.data_dir, &self.config_path, &dir)
+        // No daemon owns the databases right now; snapshot them via `VACUUM INTO`.
+        crate::backup::snapshot_to_dir(&self.data_dir, &self.config_path, &dir)
             .map(|_| ())
             .map_err(|e| e.to_string())
     }

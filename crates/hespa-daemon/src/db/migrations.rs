@@ -1,10 +1,15 @@
-//! Forward-only SQLite schema migrations with pre-upgrade timestamped backups.
+//! Forward-only SQLite schema migrations.
+//!
+//! Every step runs in its own `BEGIN IMMEDIATE` transaction together with its
+//! `PRAGMA user_version` bump and is rolled back on any error, so a failing step leaves
+//! the database exactly at the previous version. Before an existing database is
+//! upgraded, a consistent `VACUUM INTO` snapshot is written to
+//! `<data_dir>/backups/pre-migrate-v<from>-<timestamp>/hespa.db`; if that snapshot
+//! fails, the migration (and daemon startup) is aborted instead of risking the data.
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use chrono::Utc;
 use rusqlite::Connection;
 
 use super::DbError;
@@ -21,24 +26,23 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
         });
     }
 
-    // Create a consistent online backup before applying any schema upgrade.
-    if user_version > 0 && user_version < CURRENT_SCHEMA_VERSION && db_path.exists() {
-        let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
-        let backup_path = db_path.with_extension(format!("db.bak.{ts}"));
-        let vacuum_ok = backup_path
-            .to_str()
-            .is_some_and(|p| conn.execute("VACUUM INTO ?1", rusqlite::params![p]).is_ok());
-        if !vacuum_ok {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
-            let _ = fs::copy(db_path, backup_path);
-        }
+    // A fresh database (version 0) has nothing to protect; an existing one is
+    // snapshotted before the first schema change touches it.
+    if user_version > 0 && user_version < CURRENT_SCHEMA_VERSION {
+        let dir = pre_migration_backup(conn, db_path, user_version)?;
+        tracing::info!(
+            from = user_version,
+            to = CURRENT_SCHEMA_VERSION,
+            backup = %dir.display(),
+            "migrating hespa.db schema after pre-migration backup"
+        );
     }
 
     if user_version < 1 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            1,
             "
-            BEGIN IMMEDIATE;
-
             CREATE TABLE IF NOT EXISTS bots (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL UNIQUE,
@@ -99,19 +103,16 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             );
 
             CREATE INDEX IF NOT EXISTS idx_inbox_pending ON inbox(session_id, status, id);
-
-            PRAGMA user_version = 1;
-            COMMIT;
             ",
         )?;
         user_version = 1;
     }
 
     if user_version < 2 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            2,
             "
-            BEGIN IMMEDIATE;
-
             CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY,
                 bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -180,37 +181,31 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
                 tailscale_name TEXT,
                 created_at TEXT NOT NULL
             );
-
-            PRAGMA user_version = 2;
-            COMMIT;
             ",
         )?;
         user_version = 2;
     }
 
     if user_version < 3 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            3,
             "
-            BEGIN IMMEDIATE;
-
             ALTER TABLE sessions ADD COLUMN worktree_path TEXT;
             ALTER TABLE sessions ADD COLUMN fork_from_engine_session_id TEXT;
             ALTER TABLE jobs ADD COLUMN pre_check_cmd TEXT;
             ALTER TABLE jobs ADD COLUMN quota_policy TEXT NOT NULL DEFAULT 'skip_when_high';
             ALTER TABLE inbox ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]';
-
-            PRAGMA user_version = 3;
-            COMMIT;
             ",
         )?;
         user_version = 3;
     }
 
     if user_version < 4 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            4,
             "
-            BEGIN IMMEDIATE;
-
             CREATE TABLE IF NOT EXISTS rooms (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL UNIQUE,
@@ -255,33 +250,27 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
 
             CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_log(ts DESC);
             CREATE INDEX IF NOT EXISTS idx_audit_bot_ts ON audit_log(bot_id, ts DESC);
-
-            PRAGMA user_version = 4;
-            COMMIT;
             ",
         )?;
         user_version = 4;
     }
 
     if user_version < 5 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            5,
             "
-            BEGIN IMMEDIATE;
-
             ALTER TABLE bots ADD COLUMN effort TEXT NOT NULL DEFAULT 'default';
-
-            PRAGMA user_version = 5;
-            COMMIT;
             ",
         )?;
         user_version = 5;
     }
 
     if user_version < 6 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            6,
             "
-            BEGIN IMMEDIATE;
-
             CREATE TABLE IF NOT EXISTS session_goals (
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
@@ -383,52 +372,43 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
 
             CREATE INDEX IF NOT EXISTS idx_deliverables_session
                 ON deliverables(session_id, created_at DESC);
-
-            PRAGMA user_version = 6;
-            COMMIT;
             ",
         )?;
         user_version = 6;
     }
 
     if user_version < 7 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            7,
             "
-            BEGIN IMMEDIATE;
-
             ALTER TABLE kanban_tasks ADD COLUMN reviewer_bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL;
             ALTER TABLE kanban_tasks ADD COLUMN pr_url TEXT;
-
-            PRAGMA user_version = 7;
-            COMMIT;
             ",
         )?;
         user_version = 7;
     }
 
     if user_version < 8 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            8,
             "
-            BEGIN IMMEDIATE;
-
             ALTER TABLE events ADD COLUMN event_kind TEXT NOT NULL DEFAULT '';
             UPDATE events
                SET event_kind = COALESCE(json_extract(payload_json, '$.kind'), '')
              WHERE event_kind = '';
             CREATE INDEX IF NOT EXISTS idx_events_kind ON events(event_kind);
-
-            PRAGMA user_version = 8;
-            COMMIT;
             ",
         )?;
         user_version = 8;
     }
 
     if user_version < 9 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            9,
             "
-            BEGIN IMMEDIATE;
-
             ALTER TABLE hosts ADD COLUMN auth_token_env TEXT;
             ALTER TABLE bots ADD COLUMN sandbox_mode TEXT NOT NULL DEFAULT 'off';
             ALTER TABLE bots ADD COLUMN sandbox_image TEXT;
@@ -460,19 +440,16 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
 
             CREATE INDEX IF NOT EXISTS idx_pairing_expires
                 ON channel_pairing_codes(expires_at);
-
-            PRAGMA user_version = 9;
-            COMMIT;
             ",
         )?;
         user_version = 9;
     }
 
     if user_version < 10 {
-        conn.execute_batch(
+        apply_step(
+            conn,
+            10,
             "
-            BEGIN IMMEDIATE;
-
             CREATE TABLE IF NOT EXISTS evolution_episodes (
                 id TEXT PRIMARY KEY,
                 bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -555,9 +532,6 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
 
             CREATE INDEX IF NOT EXISTS idx_evolution_variants_campaign_gen
                 ON evolution_variants(campaign_id, generation DESC, created_at DESC);
-
-            PRAGMA user_version = 10;
-            COMMIT;
             ",
         )?;
         user_version = 10;
@@ -565,7 +539,7 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
 
     if user_version < 11 {
         let existing_cols = table_columns(conn, "jobs")?;
-        let mut sql = String::from("BEGIN IMMEDIATE;\n");
+        let mut sql = String::new();
         if !existing_cols.contains("action_json") {
             sql.push_str(
                 "ALTER TABLE jobs ADD COLUMN action_json TEXT NOT NULL DEFAULT '{\"kind\":\"bot_prompt\"}';\n",
@@ -596,31 +570,22 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
 
             CREATE INDEX IF NOT EXISTS idx_job_runs_job_started
                 ON job_runs(job_id, started_at DESC);
-
-            PRAGMA user_version = 11;
-            COMMIT;
             ",
         );
-        conn.execute_batch(&sql)?;
+        apply_step(conn, 11, &sql)?;
         user_version = 11;
     }
 
     if user_version < 12 {
         let existing_cols = table_columns(conn, "sessions")?;
-        let mut sql = String::from("BEGIN IMMEDIATE;\n");
+        let mut sql = String::new();
         if !existing_cols.contains("pinned") {
             sql.push_str("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;\n");
         }
         if !existing_cols.contains("archived") {
             sql.push_str("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;\n");
         }
-        sql.push_str(
-            "
-            PRAGMA user_version = 12;
-            COMMIT;
-            ",
-        );
-        conn.execute_batch(&sql)?;
+        apply_step(conn, 12, &sql)?;
     }
 
     if user_version < 13 {
@@ -628,7 +593,7 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
         // (webhook / GitHub) content it stays restricted across daemon restarts.
         let session_cols = table_columns(conn, "sessions")?;
         let task_cols = table_columns(conn, "kanban_tasks")?;
-        let mut sql = String::from("BEGIN IMMEDIATE;\n");
+        let mut sql = String::new();
         if !session_cols.contains("untrusted") {
             sql.push_str("ALTER TABLE sessions ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0;\n");
         }
@@ -637,15 +602,49 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
                 "ALTER TABLE kanban_tasks ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0;\n",
             );
         }
-        sql.push_str(
-            "
-            PRAGMA user_version = 13;
-            COMMIT;
-            ",
-        );
-        conn.execute_batch(&sql)?;
+        apply_step(conn, 13, &sql)?;
     }
 
+    Ok(())
+}
+
+/// Writes a consistent snapshot of the database to
+/// `<data_dir>/backups/pre-migrate-v<from>-<timestamp>/<db file name>`.
+pub(super) fn pre_migration_backup(
+    conn: &Connection,
+    db_path: &Path,
+    from_version: i64,
+) -> Result<PathBuf, DbError> {
+    let data_dir = db_path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = db_path
+        .file_name()
+        .map_or_else(|| "hespa.db".into(), |n| n.to_string_lossy().into_owned());
+    let root = data_dir.join(crate::backup::BACKUPS_DIR_NAME);
+    let dir = crate::backup::unique_timestamped_dir(&root, &format!("pre-migrate-v{from_version}"));
+    crate::backup::vacuum_into(conn, &dir.join(&file_name)).map_err(|message| {
+        DbError::PreMigrationBackup {
+            version: from_version,
+            message,
+        }
+    })?;
+    Ok(dir)
+}
+
+/// Applies one migration step atomically: `sql` and the `user_version` bump commit
+/// together or not at all.
+pub(super) fn apply_step(conn: &Connection, version: i64, sql: &str) -> Result<(), DbError> {
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|source| DbError::Migration { version, source })?;
+    let result = conn
+        .execute_batch(sql)
+        .and_then(|()| conn.execute_batch(&format!("PRAGMA user_version = {version};")))
+        .and_then(|()| conn.execute_batch("COMMIT;"));
+    if let Err(source) = result {
+        if !conn.is_autocommit() {
+            let _ = conn.execute_batch("ROLLBACK;");
+        }
+        return Err(DbError::Migration { version, source });
+    }
     Ok(())
 }
 

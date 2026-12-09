@@ -2245,6 +2245,14 @@ async fn dispatch_frame(
             manager.set_auto_confirm(memory, evolution);
             Ok(Some(ServerFrame::AutoConfirmSettings { memory, evolution }))
         }
+        ClientFrame::BackupDatabases => {
+            manager.backup_databases_online().await.map(|(dir, files)| {
+                Some(ServerFrame::DatabasesBackedUp {
+                    dir: dir.display().to_string(),
+                    files,
+                })
+            })
+        }
         // Self-update requests reply via an `update_status` broadcast from the updater.
         ClientFrame::CheckForUpdate => Ok(update_reply(manager, UpdateCommand::Check).await),
         ClientFrame::ApplyUpdate => Ok(update_reply(manager, UpdateCommand::Apply).await),

@@ -406,13 +406,14 @@ fn core_tool_definitions() -> Value {
         },
         {
             "name": "memory_remember",
-            "description": "Proactively save a durable long-term memory fact as a concise (subject, predicate, object) triple whenever the user states preferences, personal facts, workflow conventions, architectural or project decisions, or corrections (never store transient chatter or secrets). Automatically supersedes contradicting active facts with bi-temporal provenance. Blocked during untrusted webhook turns.",
+            "description": "Proactively save a durable long-term memory fact as a concise (subject, predicate, object) triple whenever the user states preferences, personal facts, workflow conventions, architectural or project decisions, or corrections (never store transient chatter or secrets). Supersedes contradicting active facts with bi-temporal provenance for single-valued predicates; multi-valued ones (likes, knows, uses, member_of, ...) accumulate. Blocked during untrusted webhook turns.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "subject": { "type": "string", "description": "Entity or topic the fact is about (e.g. user, project, service name)" },
                     "predicate": { "type": "string", "description": "Attribute or relationship name (e.g. prefers_language, workflow_convention, architecture_decision)" },
                     "object": { "type": "string", "description": "Concise durable value or target entity" },
+                    "cardinality": { "type": "string", "enum": ["one", "many"], "description": "Optional: `one` = new object replaces the current one, `many` = objects accumulate. Persisted for the predicate; omit to use the stored/default rule" },
                     "confidence": { "type": "number", "description": "Optional confidence/salience weight in 0.0..=1.0 (default 0.5)" },
                     "valid_from": { "type": "string", "description": "Optional RFC3339 world-validity start timestamp (defaults to now)" }
                 },
@@ -1247,6 +1248,18 @@ async fn execute_tool(
             let subject = req_str(args, "subject")?;
             let predicate = req_str(args, "predicate")?;
             let object = req_str(args, "object")?;
+            let cardinality = match args
+                .get("cardinality")
+                .and_then(Value::as_str)
+                .map(str::trim)
+            {
+                Some(raw) if !raw.is_empty() => {
+                    Some(hespa_memory::Cardinality::parse(raw).ok_or_else(|| {
+                        format!("invalid `cardinality` `{raw}` (expected one|many)")
+                    })?)
+                }
+                _ => None,
+            };
 
             let valid_from = match args
                 .get("valid_from")
@@ -1289,7 +1302,9 @@ async fn execute_tool(
                 base_salience,
             };
 
-            let outcome = manager.remember_memory(&spec).map_err(|e| e.to_string())?;
+            let outcome = manager
+                .remember_memory_with_cardinality(&spec, cardinality)
+                .map_err(|e| e.to_string())?;
 
             if outcome.deduplicated {
                 Ok(format!(
@@ -1303,12 +1318,13 @@ async fn execute_tool(
                 ))
             } else if outcome.superseded_ids.is_empty() {
                 Ok(format!(
-                    "Remembered fact id={} (`{}` `{}` `{}` | epistemic={}, valid_from={}).",
+                    "Remembered fact id={} (`{}` `{}` `{}` | epistemic={}, cardinality={}, valid_from={}).",
                     outcome.fact.id,
                     outcome.fact.subject,
                     outcome.fact.predicate,
                     outcome.fact.object,
                     outcome.fact.epistemic.as_str(),
+                    outcome.cardinality.as_str(),
                     outcome.fact.valid_from.to_rfc3339(),
                 ))
             } else {
@@ -3083,6 +3099,108 @@ mod tests {
             .list_audit(Some(bot.id), Some("memory_invalidate"), 10)
             .unwrap();
         assert_eq!(invalidations.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mcp_memory_remember_honours_predicate_cardinality() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "card".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: tmp.path().join("card").to_string_lossy().into_owned(),
+                persona: "Memory".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let ctx = McpSessionContext {
+            bot_id: bot.id,
+            session_id: main.id,
+        };
+        let remember = |predicate: &str, object: &str, cardinality: Option<&str>| {
+            let mut args = json!({ "subject": "user", "predicate": predicate, "object": object });
+            if let Some(c) = cardinality {
+                args["cardinality"] = json!(c);
+            }
+            args
+        };
+
+        // Multi-valued by default: both stay active.
+        execute_tool(
+            &mgr,
+            &ctx,
+            "memory_remember",
+            &remember("likes", "tea", None),
+        )
+        .await
+        .unwrap();
+        let out = execute_tool(
+            &mgr,
+            &ctx,
+            "memory_remember",
+            &remember("likes", "coffee", None),
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("cardinality=many"), "{out}");
+        assert!(!out.contains("Superseded"), "{out}");
+
+        // Explicit `many` turns a single-valued-by-default predicate into an accumulating one.
+        execute_tool(
+            &mgr,
+            &ctx,
+            "memory_remember",
+            &remember("runs_on", "linux", Some("many")),
+        )
+        .await
+        .unwrap();
+        let out = execute_tool(
+            &mgr,
+            &ctx,
+            "memory_remember",
+            &remember("runs_on", "macos", None),
+        )
+        .await
+        .unwrap();
+        assert!(!out.contains("Superseded"), "{out}");
+
+        // Unknown predicates keep superseding.
+        execute_tool(
+            &mgr,
+            &ctx,
+            "memory_remember",
+            &remember("editor", "vim", None),
+        )
+        .await
+        .unwrap();
+        let out = execute_tool(
+            &mgr,
+            &ctx,
+            "memory_remember",
+            &remember("editor", "helix", None),
+        )
+        .await
+        .unwrap();
+        assert!(out.contains("Superseded contradicting fact IDs"), "{out}");
+
+        let err = execute_tool(
+            &mgr,
+            &ctx,
+            "memory_remember",
+            &remember("x", "y", Some("several")),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("cardinality"), "{err}");
+
+        let (active, _) = mgr.list_memory(Some(bot.id), false, 20).unwrap();
+        assert_eq!(active.len(), 5);
     }
 
     #[tokio::test]

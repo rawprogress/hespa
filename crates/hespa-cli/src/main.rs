@@ -5,6 +5,7 @@
 //! & Discord bridges, Ratatui TUI, OS service installer, and CLI commands.
 
 mod acp;
+mod backup;
 mod client;
 mod commands;
 mod commands_evo;
@@ -343,15 +344,24 @@ enum Commands {
     },
 
     /// Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, and `playbooks/` to a directory or `.tar.gz`.
+    ///
+    /// Databases are captured with SQLite `VACUUM INTO`: by the running daemon when there
+    /// is one, otherwise directly while holding the data-directory lock.
     Backup {
         /// Destination directory or `.tar.gz` archive path.
         dest: PathBuf,
     },
 
     /// Restore a Hespa backup snapshot (creates an automatic pre-restore undo point first).
+    ///
+    /// Refuses to run while the daemon is running unless `--stop-daemon` is given.
     Restore {
         /// Source backup directory or `.tar.gz` archive path.
         src: PathBuf,
+
+        /// Stop the running daemon (SIGTERM via its PID file) before restoring.
+        #[arg(long)]
+        stop_daemon: bool,
     },
 
     /// Show Hespa config, data directory, Web UI URL, and shared paths.
@@ -695,10 +705,12 @@ async fn main() -> Result<()> {
             ops::run_pairing_command(&ws_url, &config_path, action, json_output).await
         }
         Some(Commands::Backup { dest }) => {
-            ops::run_backup(&data_dir, &config_path, &dest, json_output)
+            backup::run_backup(&ws_url, &data_dir, &config_path, &dest, json_output).await
         }
-        Some(Commands::Restore { src }) => {
-            ops::run_restore(&data_dir, &config_path, &src, json_output).map(|_| ())
+        Some(Commands::Restore { src, stop_daemon }) => {
+            backup::run_restore(&data_dir, &config_path, &src, stop_daemon, json_output)
+                .await
+                .map(|_| ())
         }
         Some(Commands::Config) => {
             config::print_config(&config_path, &data_dir, &bots_dir, &cfg, json_output)
@@ -1660,7 +1672,22 @@ mod tests {
         assert!(matches!(bak.command, Some(Commands::Backup { .. })));
 
         let rest = Cli::try_parse_from(["hespa", "restore", "/tmp/hespa.tar.gz"])?;
-        assert!(matches!(rest.command, Some(Commands::Restore { .. })));
+        assert!(matches!(
+            rest.command,
+            Some(Commands::Restore {
+                stop_daemon: false,
+                ..
+            })
+        ));
+        let rest_stop =
+            Cli::try_parse_from(["hespa", "restore", "/tmp/hespa.tar.gz", "--stop-daemon"])?;
+        assert!(matches!(
+            rest_stop.command,
+            Some(Commands::Restore {
+                stop_daemon: true,
+                ..
+            })
+        ));
 
         let sandbox = Cli::try_parse_from([
             "hespa",

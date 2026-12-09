@@ -105,6 +105,16 @@ pub enum DbError {
     RateLimited(String),
     #[error("database schema version {found} is newer than supported version {supported}")]
     SchemaTooNew { found: i64, supported: i64 },
+    #[error("schema migration to version {version} failed and was rolled back: {source}")]
+    Migration {
+        version: i64,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error(
+        "pre-migration backup of schema version {version} failed, refusing to migrate (free disk space or fix permissions of `<data_dir>/backups`): {message}"
+    )]
+    PreMigrationBackup { version: i64, message: String },
 }
 
 /// Durable inbox entry stored before engine dispatch.
