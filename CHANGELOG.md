@@ -5,6 +5,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Fixed
+- ACP engine: when an agent crashes, the error now reliably includes the last stderr lines (the reason) instead of sometimes only "exited"; the exit report waits briefly for stderr to reach EOF.
+
 ## [0.4.3] - 2026-12-09
 
 ### Added

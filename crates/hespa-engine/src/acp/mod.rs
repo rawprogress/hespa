@@ -63,7 +63,7 @@ use crate::util::{
     MAX_INLINE_BINARY_BYTES, build_prompt_with_attachments, compute_loopback_no_proxy,
     configure_loopback_no_proxy, is_inline_raster_image_mime, load_native_session_id,
     native_session_sidecar_path, persist_native_session_id, prepend_first_turn_context,
-    read_hespa_mcp_config, spawn_stderr_drain,
+    read_hespa_mcp_config, spawn_stderr_drain_tracked,
 };
 use crate::{
     EngineCapabilities, EngineError, EngineFactory, EngineHandle, EngineHealth, LaunchConfig,
@@ -295,7 +295,7 @@ impl AcpEngineFactory {
             .stdout
             .take()
             .ok_or_else(|| EngineError::HealthCheck("missing stdout pipe".to_owned()))?;
-        let stderr = spawn_stderr_drain(child.stderr.take());
+        let (stderr, stderr_done) = spawn_stderr_drain_tracked(child.stderr.take());
 
         let (tx, rx) = mpsc::channel(EVENT_CHANNEL);
         let shared = Arc::new(Shared {
@@ -311,6 +311,7 @@ impl AcpEngineFactory {
             workspace: config.workspace_path.clone(),
             fs_enabled: config.sandbox == SandboxMode::Off,
             stderr,
+            stderr_done,
             closed: AtomicBool::new(false),
         });
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -476,6 +477,8 @@ struct Shared {
     workspace: PathBuf,
     fs_enabled: bool,
     stderr: Arc<Mutex<String>>,
+    /// Becomes `true` once the agent's stderr hit EOF (see `exit_detail`).
+    stderr_done: watch::Receiver<bool>,
     closed: AtomicBool,
 }
 
@@ -543,6 +546,10 @@ impl Shared {
     }
 
     async fn exit_detail(&self) -> String {
+        // The agent usually prints its crash reason right before exiting; give the stderr
+        // drain a moment to reach EOF so that reason is part of the report.
+        let mut done = self.stderr_done.clone();
+        let _ = tokio::time::timeout(Duration::from_secs(1), done.wait_for(|d| *d)).await;
         let stderr = self.stderr.lock().await.trim().to_owned();
         let tail: String = stderr
             .lines()
