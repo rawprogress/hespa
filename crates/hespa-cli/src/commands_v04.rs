@@ -17,6 +17,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::client::{connect_and_hello, find_bot_by_name_or_id, recv_frame, send_frame};
+use crate::resolve::{SESSION_REF_HELP, resolve_session};
 
 #[derive(Debug, Subcommand)]
 pub enum KanbanAction {
@@ -287,7 +288,8 @@ pub enum HookActionCmd {
 pub enum GoalActionCmd {
     /// Attach or replace a Ralph-loop goal on a session.
     Set {
-        session_id: Uuid,
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
         objective: String,
 
         /// Verification criteria for the goal contract.
@@ -314,22 +316,39 @@ pub enum GoalActionCmd {
         max_turns: u32,
     },
     /// Show the current goal state for a session.
-    Status { session_id: Uuid },
+    Status {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
     /// Pause autonomous goal continuation.
-    Pause { session_id: Uuid },
+    Pause {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
     /// Resume a paused goal.
-    Resume { session_id: Uuid },
+    Resume {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
     /// Clear/cancel the session goal.
-    Clear { session_id: Uuid },
+    Clear {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
     /// Add a shell quality gate command to the active session goal.
-    GateAdd { session_id: Uuid, cmd: String },
+    GateAdd {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+        cmd: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
 pub enum LoopActionCmd {
     /// Start a recurring session loop (fixed interval or self-paced adaptive backoff).
     Set {
-        session_id: Uuid,
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
         prompt: String,
 
         /// Fixed interval in seconds (omit for adaptive backoff).
@@ -345,13 +364,25 @@ pub enum LoopActionCmd {
         forever: bool,
     },
     /// Show the current loop state for a session.
-    Status { session_id: Uuid },
+    Status {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
     /// Pause a running loop.
-    Pause { session_id: Uuid },
+    Pause {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
     /// Resume a paused loop.
-    Resume { session_id: Uuid },
+    Resume {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
     /// Stop a session loop permanently.
-    Stop { session_id: Uuid },
+    Stop {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -992,11 +1023,29 @@ fn print_goal(session_id: Uuid, goal: Option<SessionGoal>) {
     }
 }
 
+impl GoalActionCmd {
+    /// Session reference the action targets.
+    fn session_ref(&self) -> &str {
+        match self {
+            Self::Set { session, .. }
+            | Self::Status { session }
+            | Self::Pause { session }
+            | Self::Resume { session }
+            | Self::Clear { session }
+            | Self::GateAdd { session, .. } => session,
+        }
+    }
+}
+
 pub async fn run_goal_command(url: &str, action: GoalActionCmd) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
+    let session_id = resolve_session(&mut ws, action.session_ref())
+        .await?
+        .session
+        .id;
     let frame = match action {
         GoalActionCmd::Set {
-            session_id,
+            session: _,
             objective,
             verify,
             constraints,
@@ -1017,35 +1066,40 @@ pub async fn run_goal_command(url: &str, action: GoalActionCmd) -> Result<()> {
             quality_gates: gates,
             max_turns,
         },
-        GoalActionCmd::Status { session_id } => ClientFrame::GoalAction {
+        GoalActionCmd::Status { .. } => ClientFrame::GoalAction {
             session_id,
             action: GoalActionKind::Status,
         },
-        GoalActionCmd::Pause { session_id } => ClientFrame::GoalAction {
+        GoalActionCmd::Pause { .. } => ClientFrame::GoalAction {
             session_id,
             action: GoalActionKind::Pause,
         },
-        GoalActionCmd::Resume { session_id } => ClientFrame::GoalAction {
+        GoalActionCmd::Resume { .. } => ClientFrame::GoalAction {
             session_id,
             action: GoalActionKind::Resume,
         },
-        GoalActionCmd::Clear { session_id } => ClientFrame::GoalAction {
+        GoalActionCmd::Clear { .. } => ClientFrame::GoalAction {
             session_id,
             action: GoalActionKind::Clear,
         },
-        GoalActionCmd::GateAdd { session_id, cmd } => ClientFrame::GoalAction {
+        GoalActionCmd::GateAdd { cmd, .. } => ClientFrame::GoalAction {
             session_id,
             action: GoalActionKind::AddGate { command: cmd },
         },
     };
     send_frame(&mut ws, &frame).await?;
-    match recv_frame(&mut ws).await? {
-        ServerFrame::GoalUpdated { session_id, goal } => {
-            print_goal(session_id, goal);
-            Ok(())
+    loop {
+        match recv_frame(&mut ws).await? {
+            ServerFrame::GoalUpdated {
+                session_id: updated,
+                goal,
+            } if updated == session_id => {
+                print_goal(session_id, goal);
+                return Ok(());
+            }
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
         }
-        ServerFrame::Error { message, .. } => bail!("{message}"),
-        other => bail!("unexpected reply: {other:?}"),
     }
 }
 
@@ -1071,11 +1125,28 @@ fn print_loop(session_id: Uuid, session_loop: Option<SessionLoop>) {
     );
 }
 
+impl LoopActionCmd {
+    /// Session reference the action targets.
+    fn session_ref(&self) -> &str {
+        match self {
+            Self::Set { session, .. }
+            | Self::Status { session }
+            | Self::Pause { session }
+            | Self::Resume { session }
+            | Self::Stop { session } => session,
+        }
+    }
+}
+
 pub async fn run_loop_command(url: &str, action: LoopActionCmd) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
+    let session_id = resolve_session(&mut ws, action.session_ref())
+        .await?
+        .session
+        .id;
     let frame = match action {
         LoopActionCmd::Set {
-            session_id,
+            session: _,
             prompt,
             every,
             times,
@@ -1093,45 +1164,48 @@ pub async fn run_loop_command(url: &str, action: LoopActionCmd) -> Result<()> {
                 max_ticks,
             }
         }
-        LoopActionCmd::Status { session_id } => ClientFrame::LoopAction {
+        LoopActionCmd::Status { .. } => ClientFrame::LoopAction {
             session_id,
             action: LoopActionKind::Status,
         },
-        LoopActionCmd::Pause { session_id } => ClientFrame::LoopAction {
+        LoopActionCmd::Pause { .. } => ClientFrame::LoopAction {
             session_id,
             action: LoopActionKind::Pause,
         },
-        LoopActionCmd::Resume { session_id } => ClientFrame::LoopAction {
+        LoopActionCmd::Resume { .. } => ClientFrame::LoopAction {
             session_id,
             action: LoopActionKind::Resume,
         },
-        LoopActionCmd::Stop { session_id } => ClientFrame::LoopAction {
+        LoopActionCmd::Stop { .. } => ClientFrame::LoopAction {
             session_id,
             action: LoopActionKind::Stop,
         },
     };
     send_frame(&mut ws, &frame).await?;
-    match recv_frame(&mut ws).await? {
-        ServerFrame::LoopUpdated {
-            session_id,
-            session_loop,
-        } => {
-            print_loop(session_id, session_loop);
-            Ok(())
+    loop {
+        match recv_frame(&mut ws).await? {
+            ServerFrame::LoopUpdated {
+                session_id: updated,
+                session_loop,
+            } if updated == session_id => {
+                print_loop(session_id, session_loop);
+                return Ok(());
+            }
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
         }
-        ServerFrame::Error { message, .. } => bail!("{message}"),
-        other => bail!("unexpected reply: {other:?}"),
     }
 }
 
 pub async fn run_export_command(
     url: &str,
-    session_id: Uuid,
+    session: &str,
     format: CliExportFormat,
     out: Option<PathBuf>,
     no_redact: bool,
 ) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
+    let session_id = resolve_session(&mut ws, session).await?.session.id;
     send_frame(
         &mut ws,
         &ClientFrame::ExportSession {
@@ -1176,8 +1250,9 @@ pub async fn run_export_command(
     }
 }
 
-pub async fn run_btw_command(url: &str, session_id: Uuid, question: String) -> Result<()> {
+pub async fn run_btw_command(url: &str, session: &str, question: String) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
+    let session_id = resolve_session(&mut ws, session).await?.session.id;
     send_frame(
         &mut ws,
         &ClientFrame::AskBtw {
@@ -1201,11 +1276,12 @@ pub async fn run_btw_command(url: &str, session_id: Uuid, question: String) -> R
 
 pub async fn run_handoff_command(
     url: &str,
-    session_id: Uuid,
+    session: &str,
     target: CliHandoffTarget,
     chat_id: Option<String>,
 ) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
+    let session_id = resolve_session(&mut ws, session).await?.session.id;
     send_frame(
         &mut ws,
         &ClientFrame::HandoffSession {

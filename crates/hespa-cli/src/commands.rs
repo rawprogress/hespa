@@ -13,7 +13,7 @@ use hespa_proto::{
     CreateLibraryItemSpec, EngineKind, EpistemicState, EventPayload, InboxMode,
     JobAction as ProtoJobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget,
     LibraryItemKind, PermissionMode, QuotaPolicy, ReasoningEffort, RememberFactSpec, SandboxMode,
-    ServerFrame, SessionKind, UpdateBotSpec, UpdateJobSpec, acp_config_from_command_line,
+    ServerFrame, UpdateBotSpec, UpdateJobSpec, acp_config_from_command_line,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -21,6 +21,7 @@ use uuid::Uuid;
 use crate::client::{
     connect_and_hello, find_bot_by_name, find_bot_by_name_or_id, recv_frame, send_frame,
 };
+use crate::resolve::{SESSION_REF_HELP, resolve_bot_session, resolve_session};
 
 #[derive(Debug, Subcommand)]
 pub enum BotAction {
@@ -124,25 +125,41 @@ pub enum SessionAction {
         worktree: bool,
     },
     /// Fork an existing session into a new thread.
-    Fork { session_id: Uuid, title: String },
+    Fork {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+        title: String,
+    },
     /// Rename a session/thread.
-    Rename { session_id: Uuid, title: String },
+    Rename {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+        title: String,
+    },
     /// Pin or unpin a thread at the top of its bot's sidebar.
     Pin {
-        session_id: Uuid,
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
         #[arg(long)]
         unpin: bool,
     },
     /// Archive or unarchive a non-main thread.
     Archive {
-        session_id: Uuid,
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
         #[arg(long)]
         unarchive: bool,
     },
     /// Permanently delete a non-main thread and its transcript.
-    Delete { session_id: Uuid },
+    Delete {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
     /// Interrupt an active turn running in a session.
-    Interrupt { session_id: Uuid },
+    Interrupt {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1026,7 +1043,8 @@ pub async fn run_session_command(
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
-        SessionAction::Fork { session_id, title } => {
+        SessionAction::Fork { session, title } => {
+            let session_id = resolve_session(&mut ws, &session).await?.session.id;
             send_frame(&mut ws, &ClientFrame::ForkSession { session_id, title }).await?;
             match recv_frame(&mut ws).await? {
                 ServerFrame::SessionUpdated { session } => {
@@ -1043,7 +1061,8 @@ pub async fn run_session_command(
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
-        SessionAction::Rename { session_id, title } => {
+        SessionAction::Rename { session, title } => {
+            let session_id = resolve_session(&mut ws, &session).await?.session.id;
             send_frame(&mut ws, &ClientFrame::RenameSession { session_id, title }).await?;
             match recv_frame(&mut ws).await? {
                 ServerFrame::SessionUpdated { session } => {
@@ -1057,7 +1076,8 @@ pub async fn run_session_command(
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
-        SessionAction::Pin { session_id, unpin } => {
+        SessionAction::Pin { session, unpin } => {
+            let session_id = resolve_session(&mut ws, &session).await?.session.id;
             send_frame(
                 &mut ws,
                 &ClientFrame::PinSession {
@@ -1080,10 +1100,8 @@ pub async fn run_session_command(
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
-        SessionAction::Archive {
-            session_id,
-            unarchive,
-        } => {
+        SessionAction::Archive { session, unarchive } => {
+            let session_id = resolve_session(&mut ws, &session).await?.session.id;
             send_frame(
                 &mut ws,
                 &ClientFrame::ArchiveSession {
@@ -1109,7 +1127,8 @@ pub async fn run_session_command(
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
-        SessionAction::Delete { session_id } => {
+        SessionAction::Delete { session } => {
+            let session_id = resolve_session(&mut ws, &session).await?.session.id;
             send_frame(&mut ws, &ClientFrame::DeleteSession { session_id }).await?;
             match recv_frame(&mut ws).await? {
                 ServerFrame::SessionDeleted { session_id, .. } => {
@@ -1126,7 +1145,8 @@ pub async fn run_session_command(
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
-        SessionAction::Interrupt { session_id } => {
+        SessionAction::Interrupt { session } => {
+            let session_id = resolve_session(&mut ws, &session).await?.session.id;
             send_frame(&mut ws, &ClientFrame::Interrupt { session_id }).await?;
             send_frame(&mut ws, &ClientFrame::Ping).await?;
             loop {
@@ -1167,24 +1187,144 @@ fn steer_outcome_line(steered: bool) -> &'static str {
     }
 }
 
-fn select_target_session(
-    sessions: &[hespa_proto::Session],
-    explicit_session: Option<Uuid>,
-    bot_name: &str,
-) -> Result<hespa_proto::Session> {
-    if let Some(sid) = explicit_session {
-        return sessions
-            .iter()
-            .find(|s| s.id == sid)
-            .cloned()
-            .with_context(|| format!("session `{sid}` not found on bot `{bot_name}`"));
+/// What the caller of [`EventPrinter::print`] should do next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Printed {
+    /// The event was printed (or deliberately skipped).
+    Continue,
+    /// A turn finished; `is_error` mirrors the engine result.
+    TurnComplete { is_error: bool },
+}
+
+/// Prints a session's event stream for the CLI: assistant text on stdout, tool calls,
+/// tasks, goals, loops, deliverables and turn summaries as compact lines on stderr.
+/// Shared by `hespa send` and `hespa follow`; user messages and interactive prompts are
+/// left to the caller because the two commands treat them differently.
+#[derive(Debug, Default)]
+pub(crate) struct EventPrinter {
+    streamed_any: bool,
+}
+
+impl EventPrinter {
+    pub(crate) fn print(&mut self, payload: &EventPayload) -> Printed {
+        match payload {
+            EventPayload::TextDelta { text } => {
+                self.streamed_any = true;
+                print!("{text}");
+                let _ = io::stdout().flush();
+            }
+            EventPayload::AssistantText { text, .. } => {
+                if self.streamed_any {
+                    println!();
+                } else {
+                    println!("{text}");
+                }
+                self.streamed_any = false;
+            }
+            EventPayload::ToolCall { tool_name, .. } => {
+                eprintln!("[tool] {tool_name}");
+            }
+            EventPayload::SubagentActivity { .. }
+            | EventPayload::TaskStarted { .. }
+            | EventPayload::TaskFinished { .. } => {
+                if let Some(line) = task_event_line(payload) {
+                    eprintln!("{line}");
+                }
+            }
+            EventPayload::PermissionCancelled { reason, .. } => {
+                eprintln!("[prompt withdrawn] {reason}");
+            }
+            EventPayload::GoalStatusChanged {
+                status,
+                turns_used,
+                max_turns,
+                detail,
+            } => {
+                eprintln!(
+                    "[goal:{status} {turns_used}/{max_turns}] {detail}",
+                    status = status.as_str()
+                );
+            }
+            EventPayload::LoopTick {
+                tick,
+                max_ticks,
+                detail,
+            } => {
+                eprintln!("[loop {tick}/{max_ticks}] {detail}");
+            }
+            EventPayload::Deliverables { files } => {
+                for f in files {
+                    eprintln!(
+                        "[deliverable] {} ({}, {} bytes) -> {}",
+                        f.filename,
+                        f.kind.as_str(),
+                        f.size_bytes,
+                        f.path
+                    );
+                }
+            }
+            EventPayload::TaskListUpdated { items } if !items.is_empty() => {
+                for line in task_list_lines(items) {
+                    eprintln!("{line}");
+                }
+            }
+            EventPayload::ToolImage {
+                file: Some(file),
+                width,
+                height,
+                ..
+            } => {
+                eprintln!("{}", tool_image_line(file, *width, *height));
+            }
+            EventPayload::Error { message } => {
+                eprintln!("[error] {message}");
+            }
+            EventPayload::SystemNotice { message } => {
+                eprintln!("[notice] {message}");
+            }
+            EventPayload::ContextCompacted {
+                trigger,
+                pre_tokens,
+                post_tokens,
+            } => {
+                eprintln!(
+                    "[{}]",
+                    hespa_proto::context_compacted_label(trigger, *pre_tokens, *post_tokens)
+                );
+            }
+            EventPayload::TurnComplete {
+                usage, is_error, ..
+            } => {
+                if self.streamed_any {
+                    println!();
+                    self.streamed_any = false;
+                }
+                eprintln!("{}", turn_summary_line(usage));
+                return Printed::TurnComplete {
+                    is_error: *is_error,
+                };
+            }
+            _ => {}
+        }
+        Printed::Continue
     }
-    sessions
-        .iter()
-        .find(|s| s.kind == SessionKind::Main)
-        .or_else(|| sessions.first())
-        .cloned()
-        .with_context(|| format!("bot `{bot_name}` has no sessions"))
+}
+
+/// `[done] 1.2s · $0.0100 · 10in/20out · 5 cached · ctx …` line after a turn.
+fn turn_summary_line(usage: &hespa_proto::TurnUsage) -> String {
+    let context = usage
+        .context
+        .and_then(|c| c.label())
+        .map(|label| format!(" · ctx {label}"))
+        .unwrap_or_default();
+    format!(
+        "[done] {:.1}s · ${:.4} · {}in/{}out · {} cached{context}",
+        usage.duration_ms as f64 / 1000.0,
+        usage.cost_usd,
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens
+    )
 }
 
 pub async fn run_send(
@@ -1192,7 +1332,7 @@ pub async fn run_send(
     bot_name: &str,
     message: &str,
     images: &[PathBuf],
-    explicit_session: Option<Uuid>,
+    explicit_session: Option<&str>,
     auto_approve: bool,
     mode: InboxMode,
 ) -> Result<()> {
@@ -1204,14 +1344,10 @@ pub async fn run_send(
 
     let mut ws = connect_and_hello(url).await?;
     let bot = find_bot_by_name_or_id(&mut ws, bot_name).await?;
-
-    send_frame(&mut ws, &ClientFrame::ListSessions { bot_id: bot.id }).await?;
-    let sessions = match recv_frame(&mut ws).await? {
-        ServerFrame::Sessions { sessions, .. } => sessions,
-        ServerFrame::Error { message, .. } => bail!("{message}"),
-        other => bail!("unexpected reply: {other:?}"),
-    };
-    let target = select_target_session(&sessions, explicit_session, &bot.name)?;
+    // Without `--session` the bot name itself resolves to its Main session.
+    let target = resolve_bot_session(&mut ws, &bot, explicit_session.unwrap_or(&bot.name))
+        .await?
+        .session;
 
     send_frame(
         &mut ws,
@@ -1236,7 +1372,7 @@ pub async fn run_send(
     )
     .await?;
 
-    let mut streamed_any = false;
+    let mut printer = EventPrinter::default();
     loop {
         match recv_frame(&mut ws).await? {
             ServerFrame::Event { event } if event.session_id == target.id => match event.payload {
@@ -1246,29 +1382,6 @@ pub async fn run_send(
                     ..
                 } if recorded == delivery_id && mode == InboxMode::Steer => {
                     eprintln!("{}", steer_outcome_line(steered));
-                }
-                EventPayload::TextDelta { text } => {
-                    streamed_any = true;
-                    print!("{text}");
-                    let _ = io::stdout().flush();
-                }
-                EventPayload::AssistantText { text, .. } => {
-                    if !streamed_any {
-                        println!("{text}");
-                    } else {
-                        println!();
-                    }
-                    streamed_any = false;
-                }
-                EventPayload::ToolCall { tool_name, .. } => {
-                    eprintln!("[tool] {tool_name}");
-                }
-                ref payload @ (EventPayload::SubagentActivity { .. }
-                | EventPayload::TaskStarted { .. }
-                | EventPayload::TaskFinished { .. }) => {
-                    if let Some(line) = task_event_line(payload) {
-                        eprintln!("{line}");
-                    }
                 }
                 EventPayload::PermissionRequest {
                     request_id,
@@ -1305,86 +1418,14 @@ pub async fn run_send(
                     };
                     send_frame(&mut ws, &reply.into_frame(target.id, request_id)).await?;
                 }
-                EventPayload::PermissionCancelled { reason, .. } => {
-                    eprintln!("[prompt withdrawn] {reason}");
-                }
-                EventPayload::GoalStatusChanged {
-                    status,
-                    turns_used,
-                    max_turns,
-                    detail,
-                } => {
-                    eprintln!(
-                        "[goal:{status} {turns_used}/{max_turns}] {detail}",
-                        status = status.as_str()
-                    );
-                }
-                EventPayload::LoopTick {
-                    tick,
-                    max_ticks,
-                    detail,
-                } => {
-                    eprintln!("[loop {tick}/{max_ticks}] {detail}");
-                }
-                EventPayload::Deliverables { files } => {
-                    for f in files {
-                        eprintln!(
-                            "[deliverable] {} ({}, {} bytes) -> {}",
-                            f.filename,
-                            f.kind.as_str(),
-                            f.size_bytes,
-                            f.path
-                        );
+                payload => {
+                    if let Printed::TurnComplete { is_error } = printer.print(&payload) {
+                        if is_error {
+                            bail!("turn ended with error");
+                        }
+                        break;
                     }
                 }
-                EventPayload::TaskListUpdated { items } if !items.is_empty() => {
-                    for line in task_list_lines(&items) {
-                        eprintln!("{line}");
-                    }
-                }
-                EventPayload::ToolImage {
-                    file: Some(file),
-                    width,
-                    height,
-                    ..
-                } => {
-                    eprintln!("{}", tool_image_line(&file, width, height));
-                }
-                EventPayload::Error { message } => {
-                    eprintln!("[error] {message}");
-                }
-                EventPayload::ContextCompacted {
-                    trigger,
-                    pre_tokens,
-                    post_tokens,
-                } => {
-                    eprintln!(
-                        "[{}]",
-                        hespa_proto::context_compacted_label(&trigger, pre_tokens, post_tokens)
-                    );
-                }
-                EventPayload::TurnComplete {
-                    usage, is_error, ..
-                } => {
-                    let context = usage
-                        .context
-                        .and_then(|c| c.label())
-                        .map(|label| format!(" · ctx {label}"))
-                        .unwrap_or_default();
-                    eprintln!(
-                        "[done] {:.1}s · ${:.4} · {}in/{}out · {} cached{context}",
-                        usage.duration_ms as f64 / 1000.0,
-                        usage.cost_usd,
-                        usage.input_tokens,
-                        usage.output_tokens,
-                        usage.cache_read_tokens
-                    );
-                    if is_error {
-                        bail!("turn ended with error");
-                    }
-                    break;
-                }
-                _ => {}
             },
             ServerFrame::Error { message, .. } => bail!("{message}"),
             _ => {}

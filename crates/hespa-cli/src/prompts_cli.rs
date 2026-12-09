@@ -326,16 +326,20 @@ pub async fn ask_interactively(
     }
 }
 
-/// `hespa answer`: resolves a pending prompt of `session_id`.
+/// `hespa answer`: resolves a pending prompt of the referenced session.
 pub async fn run_answer(
     url: &str,
-    session_id: Uuid,
+    session: &str,
     request: Option<String>,
     answers: &[String],
     decision: Option<CliDecision>,
     reason: Option<String>,
 ) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
+    let session_id = crate::resolve::resolve_session(&mut ws, session)
+        .await?
+        .session
+        .id;
     // Subscribing past the end replays no history, only the pending prompts.
     send_frame(
         &mut ws,

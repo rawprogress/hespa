@@ -14,6 +14,7 @@ mod config;
 mod daemon_ctl;
 mod ops;
 mod prompts_cli;
+mod resolve;
 mod service;
 mod update_cmd;
 
@@ -24,7 +25,6 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
-use uuid::Uuid;
 
 use crate::commands::{
     BotAction, HostAction, InboxAction, JobAction, KnowledgeAction, LibraryAction, MemoryAction,
@@ -35,6 +35,7 @@ use crate::commands_v04::{
     CliExportFormat, CliHandoffTarget, GoalActionCmd, HookActionCmd, KanbanAction, LoopActionCmd,
     PlaybookAction,
 };
+use crate::resolve::SESSION_REF_HELP;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -150,9 +151,10 @@ enum Commands {
         #[arg(long = "image", short = 'i', visible_alias = "attach")]
         images: Vec<PathBuf>,
 
-        /// Target a specific session UUID instead of the bot's Main session.
+        /// Target a session of this bot instead of its Main session: session UUID,
+        /// unique id prefix or title.
         #[arg(long)]
-        session: Option<Uuid>,
+        session: Option<String>,
 
         /// Automatically approve interactive tool permission requests during this turn.
         #[arg(long)]
@@ -171,8 +173,8 @@ enum Commands {
     /// as `N=answer`. Permissions and plans: pass `--decision`. Without either, asks
     /// interactively on a terminal.
     Answer {
-        /// Session UUID with the pending prompt.
-        session: Uuid,
+        /// Session with the pending prompt: session UUID, unique id prefix, title or bot name.
+        session: String,
 
         /// Answers to the pending question(s).
         answers: Vec<String>,
@@ -292,7 +294,8 @@ enum Commands {
 
     /// Export a session transcript (`md`, `json`, or `html`) with automatic secret redaction.
     Export {
-        session_id: Uuid,
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
 
         #[arg(long, value_enum, default_value_t = CliExportFormat::Md)]
         format: CliExportFormat,
@@ -307,11 +310,16 @@ enum Commands {
     },
 
     /// Ask an ephemeral read-only side question against a session without interrupting it.
-    Btw { session_id: Uuid, question: String },
+    Btw {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+        question: String,
+    },
 
     /// Hand off a session summary directly to Telegram or Discord.
     Handoff {
-        session_id: Uuid,
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
 
         #[arg(value_enum)]
         target: CliHandoffTarget,
@@ -647,7 +655,7 @@ async fn main() -> Result<()> {
                 &bot,
                 &message,
                 &images,
-                session,
+                session.as_deref(),
                 auto_approve,
                 mode,
             )
@@ -659,7 +667,7 @@ async fn main() -> Result<()> {
             request,
             decision,
             reason,
-        }) => prompts_cli::run_answer(&ws_url, session, request, &answers, decision, reason).await,
+        }) => prompts_cli::run_answer(&ws_url, &session, request, &answers, decision, reason).await,
         Some(Commands::Search { query, limit }) => {
             commands::run_search(&ws_url, &query, limit, json_output).await
         }
@@ -697,20 +705,19 @@ async fn main() -> Result<()> {
         Some(Commands::Goal { action }) => commands_v04::run_goal_command(&ws_url, action).await,
         Some(Commands::Loop { action }) => commands_v04::run_loop_command(&ws_url, action).await,
         Some(Commands::Export {
-            session_id,
+            session,
             format,
             out,
             no_redact,
-        }) => commands_v04::run_export_command(&ws_url, session_id, format, out, no_redact).await,
-        Some(Commands::Btw {
-            session_id,
-            question,
-        }) => commands_v04::run_btw_command(&ws_url, session_id, question).await,
+        }) => commands_v04::run_export_command(&ws_url, &session, format, out, no_redact).await,
+        Some(Commands::Btw { session, question }) => {
+            commands_v04::run_btw_command(&ws_url, &session, question).await
+        }
         Some(Commands::Handoff {
-            session_id,
+            session,
             target,
             chat_id,
-        }) => commands_v04::run_handoff_command(&ws_url, session_id, target, chat_id).await,
+        }) => commands_v04::run_handoff_command(&ws_url, &session, target, chat_id).await,
         Some(Commands::Audit { kind, limit }) => {
             commands::run_audit_command(&ws_url, kind, limit, json_output).await
         }
@@ -811,6 +818,8 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use uuid::Uuid;
+
     use super::*;
 
     #[test]
@@ -1216,7 +1225,7 @@ mod tests {
             Some(Commands::Goal {
                 action:
                     GoalActionCmd::Set {
-                        session_id,
+                        session,
                         gates,
                         max_turns,
                         verify,
@@ -1224,7 +1233,7 @@ mod tests {
                     },
                 ..
             }) => {
-                assert_eq!(session_id, sid);
+                assert_eq!(session, sid.to_string());
                 assert_eq!(gates.len(), 2);
                 assert_eq!(max_turns, 12);
                 assert_eq!(verify.as_deref(), Some("cargo test --workspace"));
@@ -1316,18 +1325,18 @@ mod tests {
         assert!(matches!(
             exp.command,
             Some(Commands::Export {
-                session_id,
+                ref session,
                 format: CliExportFormat::Html,
                 out: Some(_),
                 no_redact: true,
                 ..
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let btw = Cli::try_parse_from(["hespa", "btw", &sid_str, "Which file defines Store?"])?;
         assert!(matches!(
             btw.command,
-            Some(Commands::Btw { session_id, .. }) if session_id == sid
+            Some(Commands::Btw { ref session, .. }) if *session == sid_str
         ));
 
         let handoff = Cli::try_parse_from([
@@ -1341,11 +1350,11 @@ mod tests {
         assert!(matches!(
             handoff.command,
             Some(Commands::Handoff {
-                session_id,
+                ref session,
                 target: CliHandoffTarget::Telegram,
                 chat_id: Some(_),
                 ..
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let send = Cli::try_parse_from([
@@ -1580,16 +1589,16 @@ mod tests {
         assert!(matches!(
             sfork.command,
             Some(Commands::Session {
-                action: SessionAction::Fork { session_id, .. }
-            }) if session_id == sid
+                action: SessionAction::Fork { ref session, .. }
+            }) if *session == sid_str
         ));
 
         let sint = Cli::try_parse_from(["hespa", "session", "interrupt", &sid_str])?;
         assert!(matches!(
             sint.command,
             Some(Commands::Session {
-                action: SessionAction::Interrupt { session_id }
-            }) if session_id == sid
+                action: SessionAction::Interrupt { ref session }
+            }) if *session == sid_str
         ));
 
         // Bot update & bot create --base-url.
@@ -1699,7 +1708,7 @@ mod tests {
                 session: Some(s),
                 auto_approve: true,
                 ..
-            }) if s == sid
+            }) if s == sid_str
         ));
         Ok(())
     }
@@ -2462,10 +2471,10 @@ mod tests {
             ren.command,
             Some(Commands::Session {
                 action: SessionAction::Rename {
-                    session_id,
+                    ref session,
                     ref title,
                 }
-            }) if session_id == sid && title == "Release prep"
+            }) if *session == sid_str && title == "Release prep"
         ));
 
         let pin = Cli::try_parse_from(["hespa", "session", "pin", &sid_str])?;
@@ -2473,10 +2482,10 @@ mod tests {
             pin.command,
             Some(Commands::Session {
                 action: SessionAction::Pin {
-                    session_id,
+                    ref session,
                     unpin: false,
                 }
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let unpin = Cli::try_parse_from(["hespa", "session", "pin", &sid_str, "--unpin"])?;
@@ -2484,10 +2493,10 @@ mod tests {
             unpin.command,
             Some(Commands::Session {
                 action: SessionAction::Pin {
-                    session_id,
+                    ref session,
                     unpin: true,
                 }
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let arch = Cli::try_parse_from(["hespa", "session", "archive", &sid_str])?;
@@ -2495,10 +2504,10 @@ mod tests {
             arch.command,
             Some(Commands::Session {
                 action: SessionAction::Archive {
-                    session_id,
+                    ref session,
                     unarchive: false,
                 }
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let unarch = Cli::try_parse_from(["hespa", "session", "archive", &sid_str, "--unarchive"])?;
@@ -2506,20 +2515,66 @@ mod tests {
             unarch.command,
             Some(Commands::Session {
                 action: SessionAction::Archive {
-                    session_id,
+                    ref session,
                     unarchive: true,
                 }
-            }) if session_id == sid
+            }) if *session == sid_str
         ));
 
         let del = Cli::try_parse_from(["hespa", "session", "delete", &sid_str])?;
         assert!(matches!(
             del.command,
             Some(Commands::Session {
-                action: SessionAction::Delete { session_id }
-            }) if session_id == sid
+                action: SessionAction::Delete { ref session }
+            }) if *session == sid_str
         ));
 
+        Ok(())
+    }
+
+    #[test]
+    fn session_arguments_accept_references_not_only_uuids() -> Result<()> {
+        let fork = Cli::try_parse_from(["hespa", "session", "fork", "coder/Refactor", "B"])?;
+        assert!(matches!(
+            fork.command,
+            Some(Commands::Session {
+                action: SessionAction::Fork { ref session, .. }
+            }) if session == "coder/Refactor"
+        ));
+        let answer = Cli::try_parse_from(["hespa", "answer", "1a2b", "2"])?;
+        assert!(matches!(
+            answer.command,
+            Some(Commands::Answer { ref session, .. }) if session == "1a2b"
+        ));
+        let send = Cli::try_parse_from([
+            "hespa",
+            "send",
+            "coder",
+            "more",
+            "--session",
+            "Release prep",
+            "--steer",
+        ])?;
+        assert!(matches!(
+            send.command,
+            Some(Commands::Send {
+                session: Some(ref s),
+                steer: true,
+                ..
+            }) if s == "Release prep"
+        ));
+        let goal = Cli::try_parse_from(["hespa", "goal", "status", "coder"])?;
+        assert!(matches!(
+            goal.command,
+            Some(Commands::Goal {
+                action: GoalActionCmd::Status { ref session }
+            }) if session == "coder"
+        ));
+        let help = Cli::try_parse_from(["hespa", "export", "--help"])
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(help.contains(SESSION_REF_HELP), "{help}");
         Ok(())
     }
 }
