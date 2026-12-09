@@ -916,8 +916,64 @@ pub enum EventPayload {
     RateLimit {
         info: RateLimitStatus,
     },
+    /// Snapshot of the engine's currently running background tasks (ephemeral).
     BackgroundTasksChanged {
         active_count: u32,
+        /// Running tasks, when the engine reports them (Claude Code >= 2.1.340).
+        #[serde(default)]
+        tasks: Vec<BackgroundTaskInfo>,
+    },
+    /// One step performed *inside* a subagent (Claude Code `Agent` tool), nested under the
+    /// `Agent` tool call `parent_tool_use_id`. `event` is one of `AssistantText`,
+    /// `AssistantThinking`, `ToolCall` or `ToolResult`. Subagent output is never part of the
+    /// main reply text (War-Room answers, goals, loops, deliverables, channel replies).
+    SubagentActivity {
+        parent_tool_use_id: String,
+        event: Box<EventPayload>,
+    },
+    /// An engine task started: a subagent (`task_type = "local_agent"`), a background shell
+    /// command or monitor (`"local_bash"`), or another engine-defined kind (kept verbatim).
+    TaskStarted {
+        task_id: String,
+        /// The tool call that started the task (`Agent`, `Bash`, `Monitor`, …).
+        #[serde(default)]
+        tool_use_id: Option<String>,
+        task_type: String,
+        #[serde(default)]
+        description: String,
+        /// Subagent type such as `Explore` or `general-purpose` (agents only).
+        #[serde(default)]
+        subagent_type: Option<String>,
+        /// `true` when the task keeps running after its tool call returned.
+        #[serde(default)]
+        is_backgrounded: bool,
+    },
+    /// Live progress of a running task (ephemeral, not persisted).
+    TaskProgress {
+        task_id: String,
+        #[serde(default)]
+        tool_use_id: Option<String>,
+        #[serde(default)]
+        description: String,
+        #[serde(default)]
+        last_tool_name: Option<String>,
+        #[serde(default)]
+        usage: TaskUsage,
+    },
+    /// A task finished. Emitted once per `task_id`.
+    TaskFinished {
+        task_id: String,
+        #[serde(default)]
+        tool_use_id: Option<String>,
+        /// Engine status, e.g. `completed`, `failed`, `killed` (kept verbatim).
+        status: String,
+        #[serde(default)]
+        summary: String,
+        /// Engine-local file holding the task's full output, if any.
+        #[serde(default)]
+        output_file: Option<String>,
+        #[serde(default)]
+        usage: TaskUsage,
     },
     TurnComplete {
         usage: TurnUsage,
@@ -949,6 +1005,31 @@ pub enum EventPayload {
     },
 }
 
+/// A running engine background task as reported in `BackgroundTasksChanged`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundTaskInfo {
+    pub task_id: String,
+    pub task_type: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub subagent_type: Option<String>,
+    /// Start time in Unix milliseconds, if reported.
+    #[serde(default)]
+    pub start_time_ms: Option<u64>,
+}
+
+/// Resource usage of an engine task, as far as the engine reports it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskUsage {
+    #[serde(default)]
+    pub total_tokens: Option<u64>,
+    #[serde(default)]
+    pub tool_uses: Option<u32>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+}
+
 impl EventPayload {
     pub const fn is_durable(&self) -> bool {
         !matches!(
@@ -957,6 +1038,7 @@ impl EventPayload {
                 | Self::ThinkingDelta { .. }
                 | Self::RateLimit { .. }
                 | Self::BackgroundTasksChanged { .. }
+                | Self::TaskProgress { .. }
         )
     }
 
@@ -967,6 +1049,11 @@ impl EventPayload {
                 tool_name, input, ..
             } => Some(format!("{tool_name} {input}")),
             Self::ToolResult { content, .. } => Some(content.clone()),
+            Self::SubagentActivity { event, .. } => event.searchable_text(),
+            Self::TaskStarted { description, .. } => {
+                (!description.is_empty()).then(|| description.clone())
+            }
+            Self::TaskFinished { summary, .. } => (!summary.is_empty()).then(|| summary.clone()),
             Self::Error { message } | Self::SystemNotice { message } => Some(message.clone()),
             Self::GoalStatusChanged { detail, .. } | Self::LoopTick { detail, .. } => {
                 (!detail.is_empty()).then(|| detail.clone())

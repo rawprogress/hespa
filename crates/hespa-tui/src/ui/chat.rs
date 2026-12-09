@@ -567,7 +567,12 @@ fn build_history_entries(
                 | EventPayload::PermissionDecision { .. }
                 | EventPayload::SessionInit { .. }
                 | EventPayload::RateLimit { .. }
-                | EventPayload::BackgroundTasksChanged { .. } => {}
+                | EventPayload::BackgroundTasksChanged { .. }
+                // TODO(subagents): render nested subagent steps and task lifecycle.
+                | EventPayload::SubagentActivity { .. }
+                | EventPayload::TaskStarted { .. }
+                | EventPayload::TaskProgress { .. }
+                | EventPayload::TaskFinished { .. } => {}
             }
         }
     }

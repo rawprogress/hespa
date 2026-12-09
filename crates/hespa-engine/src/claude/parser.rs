@@ -258,7 +258,10 @@ fn parse_system(val: &Value) -> Vec<EventPayload> {
                         .and_then(|a| u32::try_from(a.len()).ok())
                 })
                 .unwrap_or(0);
-            vec![EventPayload::BackgroundTasksChanged { active_count }]
+            vec![EventPayload::BackgroundTasksChanged {
+                active_count,
+                tasks: Vec::new(),
+            }]
         }
         _ => Vec::new(),
     }

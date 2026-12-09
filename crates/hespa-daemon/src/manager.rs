@@ -2870,7 +2870,7 @@ impl SessionManager {
             let mut guard = self.warm.lock().await;
             if let Some(proc) = guard.get_mut(&session_id) {
                 proc.last_activity = Instant::now();
-                if let EventPayload::BackgroundTasksChanged { active_count } = payload {
+                if let EventPayload::BackgroundTasksChanged { active_count, .. } = payload {
                     proc.background_tasks = active_count;
                 }
             }

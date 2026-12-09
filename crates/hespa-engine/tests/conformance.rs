@@ -426,13 +426,19 @@ fn parser_handles_malformed_unknown_and_hardened_events_without_panicking() {
     let bg_count = r#"{"type":"system","subtype":"background_tasks_changed","activeCount":3}"#;
     assert_eq!(
         parse_stream_line(bg_count).unwrap(),
-        vec![EventPayload::BackgroundTasksChanged { active_count: 3 }]
+        vec![EventPayload::BackgroundTasksChanged {
+            active_count: 3,
+            tasks: Vec::new()
+        }]
     );
     let bg_tasks =
         r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"id":"a"},{"id":"b"}]}"#;
     assert_eq!(
         parse_stream_line(bg_tasks).unwrap(),
-        vec![EventPayload::BackgroundTasksChanged { active_count: 2 }]
+        vec![EventPayload::BackgroundTasksChanged {
+            active_count: 2,
+            tasks: Vec::new()
+        }]
     );
 
     // result error subtypes preserve error text cleanly
