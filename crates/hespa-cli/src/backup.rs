@@ -23,14 +23,16 @@ use hespa_daemon::backup::{
     BACKUPS_DIR_NAME, DATABASE_FILES, snapshot_databases_offline, try_lock_data_dir,
     verify_database,
 };
+use hespa_daemon::tool_images::TOOL_IMAGES_DIR;
 use hespa_proto::{ClientFrame, HespaConfig, ServerFrame};
 use serde_json::json;
 
 use crate::client::{WsStream, connect_and_hello, recv_frame, send_frame};
 use crate::config::save_last_good_backup;
 
-/// Plain (non-database) directories that are part of a snapshot.
-const BACKUP_DIRS: &[&str] = &["shared", "playbooks"];
+/// Plain (non-database) directories that are part of a snapshot. `tool-images/` holds
+/// the files behind Image deliverables in `hespa.db`, so restored history keeps them.
+const BACKUP_DIRS: &[&str] = &["shared", "playbooks", TOOL_IMAGES_DIR];
 
 /// Upper bound for a daemon-side snapshot of large databases.
 const DAEMON_BACKUP_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -104,7 +106,8 @@ fn remove_if_exists(path: &Path) -> Result<()> {
     }
 }
 
-/// Copies `config.toml`, `shared/`, and `playbooks/` (no databases) into `dest_dir`.
+/// Copies `config.toml`, `shared/`, `playbooks/` and `tool-images/` (no databases) into
+/// `dest_dir`.
 fn copy_plain_files(data_dir: &Path, config_path: &Path, dest_dir: &Path) -> Result<usize> {
     let mut copied = 0usize;
     if config_path.is_file() {
@@ -141,7 +144,8 @@ fn write_manifest(
     Ok(())
 }
 
-/// Offline snapshot: databases via `VACUUM INTO`, plus config, `shared/`, `playbooks/`.
+/// Offline snapshot: databases via `VACUUM INTO`, plus config, `shared/`, `playbooks/`,
+/// `tool-images/`.
 ///
 /// Callers must make sure no daemon owns `data_dir` (hold [`try_lock_data_dir`]).
 pub(crate) fn snapshot_to_dir(
@@ -272,7 +276,8 @@ async fn snapshot_via_daemon(
     result
 }
 
-/// Snapshots `hespa.db`, `memory.db`, `config.toml`, `shared/`, and `playbooks/` into a
+/// Snapshots `hespa.db`, `memory.db`, `config.toml`, `shared/`, `playbooks/` and
+/// `tool-images/` into a
 /// directory or `.tar.gz` archive. Uses the running daemon when there is one.
 pub async fn run_backup(
     ws_url: &str,
@@ -644,7 +649,7 @@ fn restore_from_dir(data_dir: &Path, config_path: &Path, source_dir: &Path) -> R
         .any(|name| source_dir.join(name).exists());
     if !has_any {
         bail!(
-            "{} does not look like a Hespa backup (no databases, config.toml, shared/ or playbooks/)",
+            "{} does not look like a Hespa backup (no databases, config.toml, shared/, playbooks/ or tool-images/)",
             source_dir.display()
         );
     }
@@ -772,6 +777,9 @@ mod tests {
         make_db(&data_dir.join("memory.db"), "mem-v1");
         fs::write(data_dir.join("shared/USER.md"), "user-v1").unwrap();
         fs::write(data_dir.join("playbooks/rust/PLAYBOOK.md"), "pb-v1").unwrap();
+        let image_rel = Path::new(TOOL_IMAGES_DIR).join("session-1/shot.png");
+        fs::create_dir_all(data_dir.join(&image_rel).parent().unwrap()).unwrap();
+        fs::write(data_dir.join(&image_rel), b"png-v1").unwrap();
         cfg_with_theme(&cfg_path, "neutral");
 
         // No daemon: the URL is never contacted.
@@ -789,9 +797,11 @@ mod tests {
         assert!(!backup_dir.join("hespa.db-wal").exists());
         assert!(!backup_dir.join("hespa.db-shm").exists());
         assert_eq!(read_db(&backup_dir.join("hespa.db")), "db-v1");
+        assert_eq!(fs::read(backup_dir.join(&image_rel)).unwrap(), b"png-v1");
 
         // Mutate live state before restoring (and corrupt the main DB outright).
         fs::write(data_dir.join("hespa.db"), b"db-v2-corrupt").unwrap();
+        fs::remove_dir_all(data_dir.join(TOOL_IMAGES_DIR)).unwrap();
         make_db(&data_dir.join("memory.db"), "mem-v2");
         fs::write(data_dir.join("shared/USER.md"), "user-v2").unwrap();
         cfg_with_theme(&cfg_path, "light");
@@ -813,6 +823,8 @@ mod tests {
             "user-v1"
         );
         assert_eq!(load_config_readonly(&cfg_path).unwrap().theme, "neutral");
+        // Image deliverables recorded in the restored `hespa.db` point at their files again.
+        assert_eq!(fs::read(data_dir.join(&image_rel)).unwrap(), b"png-v1");
     }
 
     #[tokio::test]
@@ -1055,6 +1067,20 @@ mod tests {
         assert!(dir.starts_with(&data_dir));
         assert!(files.contains(&"hespa.db".to_owned()));
         verify_database(&dir.join("hespa.db")).unwrap();
+        drop(ws);
+
+        // A full backup through the daemon also carries the stored tool images.
+        let image_rel = Path::new(TOOL_IMAGES_DIR).join("session-1/shot.png");
+        fs::create_dir_all(data_dir.join(&image_rel).parent().unwrap()).unwrap();
+        fs::write(data_dir.join(&image_rel), b"png-live").unwrap();
+        let dest = root.path().join("via-daemon");
+        run_backup(&ws_url, &data_dir, &cfg_path, &dest, false)
+            .await
+            .unwrap();
+        let manifest = fs::read_to_string(dest.join("backup-manifest.json")).unwrap();
+        assert!(manifest.contains("daemon-vacuum-into"), "{manifest}");
+        verify_database(&dest.join("hespa.db")).unwrap();
+        assert_eq!(fs::read(dest.join(&image_rel)).unwrap(), b"png-live");
         server.abort();
     }
 }
