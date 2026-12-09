@@ -192,7 +192,7 @@ enum Commands {
         action: MemoryAction,
     },
 
-    /// Manage multi-bot War-Rooms.
+    /// Manage multi-bot War-Rooms (experimental).
     Room {
         #[command(subcommand)]
         action: RoomAction,
@@ -204,13 +204,13 @@ enum Commands {
         action: KanbanAction,
     },
 
-    /// Manage multi-media domain AI Playbooks (ingest, chapter FTS5 search, synthesize, consult).
+    /// Manage multi-media domain AI Playbooks (experimental): ingest, chapter FTS5 search, synthesize, consult.
     Playbook {
         #[command(subcommand)]
         action: PlaybookAction,
     },
 
-    /// Recursive Self-Improvement (Layer A: ACE/GEPA skills & friction + Layer B: DGM/HGM code archive).
+    /// Recursive Self-Improvement (experimental): Layer A ACE/GEPA skills & friction, Layer B DGM/HGM code archive.
     Evolve {
         #[command(subcommand)]
         action: EvolveAction,

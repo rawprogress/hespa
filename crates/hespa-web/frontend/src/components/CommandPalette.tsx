@@ -405,7 +405,7 @@ export function CommandPalette() {
 
             {rooms.length > 0 && (
               <Command.Group
-                heading="War-Rooms"
+                heading="War-Rooms (experimental)"
                 className="px-1 py-1 text-[11px] font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
               >
                 {rooms.map((r) => (
