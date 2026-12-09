@@ -306,8 +306,9 @@ pub struct AppState {
     pub pairing: Option<hespa_proto::PairingInfo>,
     /// Device ids known when `pairing` was created (a new id means "paired").
     pub pairing_known_sessions: HashSet<String>,
-    /// `A` was pressed once in `Modal::Devices`; the next `A` signs out every device.
-    pub devices_revoke_all_armed: bool,
+    /// Sign-out target armed by a first `d` (device id) or `A` (`"all"`) press in
+    /// `Modal::Devices`; pressing the same key again for the same target confirms.
+    pub devices_revoke_armed: Option<String>,
     /// Last device-list refresh while the Devices dialog shows a pairing code.
     pub devices_last_poll: Option<std::time::Instant>,
 
@@ -529,7 +530,7 @@ impl AppState {
             remote_notify: None,
             pairing: None,
             pairing_known_sessions: HashSet::new(),
-            devices_revoke_all_armed: false,
+            devices_revoke_armed: None,
             devices_last_poll: None,
             composer: String::new(),
             composer_cursor: 0,

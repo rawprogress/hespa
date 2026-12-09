@@ -5767,7 +5767,7 @@ async fn pair_and_devices_commands_open_the_modal_and_send_frames() {
         Some("Paired: iPhone · Safari")
     );
 
-    // Select the second device and sign it out.
+    // Select the second device and sign it out: `d` needs a second press too.
     handle_key(
         KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
         &mut state,
@@ -5780,6 +5780,30 @@ async fn pair_and_devices_commands_open_the_modal_and_send_frames() {
         Some(&tx),
     )
     .await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(state.devices_revoke_armed.as_deref(), Some("new2"));
+    // Moving the selection disarms the confirmation.
+    handle_key(
+        KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(state.devices_revoke_armed.is_none());
+    handle_key(
+        KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    for _ in 0..2 {
+        handle_key(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
     assert!(matches!(
         rx.try_recv(),
         Ok(ClientFrame::RevokeWebSession { id }) if id == "new2"

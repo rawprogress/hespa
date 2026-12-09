@@ -331,7 +331,13 @@ pub(super) fn draw_devices_modal(
         let mut x = left;
         let max_x = left + content_w;
         for action in DevicesAction::ALL {
-            let armed = action == DevicesAction::RevokeAll && state.devices_revoke_all_armed;
+            let armed = match action {
+                DevicesAction::RevokeAll => state.devices_revoke_armed.as_deref() == Some("all"),
+                DevicesAction::Revoke => state
+                    .selected_web_session()
+                    .is_some_and(|d| state.devices_revoke_armed.as_deref() == Some(d.id.as_str())),
+                _ => false,
+            };
             let text = format!(" {} {} ", action.shortcut(), action.label());
             let w = UnicodeWidthStr::width(text.as_str()) as u16;
             if x + w > max_x {

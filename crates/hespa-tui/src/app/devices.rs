@@ -94,7 +94,7 @@ impl AppState {
     /// Opens the Devices dialog (keeps the current selection in range).
     pub fn open_devices_modal(&mut self) {
         self.modal = Modal::Devices { selected: 0 };
-        self.devices_revoke_all_armed = false;
+        self.devices_revoke_armed = None;
         self.devices_last_poll = Some(Instant::now());
         self.trigger_modal_scrim();
     }

@@ -35,23 +35,43 @@ pub(super) async fn run_devices_action(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
-    if action != DevicesAction::RevokeAll {
-        state.devices_revoke_all_armed = false;
-    }
-    if action == DevicesAction::RevokeAll && !state.devices_revoke_all_armed {
-        if state.web_sessions.is_empty() {
-            state.status_banner = Some("No signed-in devices".to_owned());
-        } else {
-            state.devices_revoke_all_armed = true;
-            state.status_banner = Some(format!(
-                "Press A again to sign out all {} device(s)",
-                state.web_sessions.len()
-            ));
+    // Signing out asks for a second press of the same key for the same target.
+    let target = match action {
+        DevicesAction::Revoke => state.selected_web_session().map(|d| d.id.clone()),
+        DevicesAction::RevokeAll => (!state.web_sessions.is_empty()).then(|| "all".to_owned()),
+        _ => None,
+    };
+    let armed = state.devices_revoke_armed.take();
+    match (action, target) {
+        (DevicesAction::Revoke, None) => {
+            state.status_banner = Some("No device selected".to_owned());
+            return;
         }
-        return;
+        (DevicesAction::RevokeAll, None) => {
+            state.status_banner = Some("No signed-in devices".to_owned());
+            return;
+        }
+        (DevicesAction::Revoke | DevicesAction::RevokeAll, Some(target))
+            if armed.as_deref() != Some(target.as_str()) =>
+        {
+            state.status_banner = Some(if action == DevicesAction::RevokeAll {
+                format!(
+                    "Press A again to sign out all {} device(s)",
+                    state.web_sessions.len()
+                )
+            } else {
+                let label = state
+                    .selected_web_session()
+                    .map(|d| d.label.clone())
+                    .unwrap_or_default();
+                format!("Press d again to sign out {label}")
+            });
+            state.devices_revoke_armed = Some(target);
+            return;
+        }
+        _ => {}
     }
     if state.demo_mode {
-        state.devices_revoke_all_armed = false;
         state.apply_demo_devices_action(action);
         return;
     }
@@ -72,7 +92,6 @@ pub(super) async fn run_devices_action(
             ClientFrame::RevokeWebSession { id }
         }
         DevicesAction::RevokeAll => {
-            state.devices_revoke_all_armed = false;
             state.status_banner = Some("Signing out every device…".to_owned());
             ClientFrame::RevokeWebSession {
                 id: "all".to_owned(),
@@ -98,11 +117,13 @@ pub(super) async fn handle_devices_modal_key(
     let len = state.web_sessions.len();
     match key.code {
         KeyCode::Up | KeyCode::Char('k') => {
+            state.devices_revoke_armed = None;
             if let Modal::Devices { selected } = &mut state.modal {
                 *selected = selected.saturating_sub(1);
             }
         }
         KeyCode::Down | KeyCode::Char('j') => {
+            state.devices_revoke_armed = None;
             if let Modal::Devices { selected } = &mut state.modal {
                 *selected = (*selected + 1).min(len.saturating_sub(1));
             }
