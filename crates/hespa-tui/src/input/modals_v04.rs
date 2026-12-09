@@ -1257,7 +1257,7 @@ async fn handle_hooks_modal_key(
                             events: vec![HookEvent::TurnEnd],
                             event_cursor: 0,
                             field: 0,
-                            fail_closed: false,
+                            fail_open: false,
                         },
                     };
                 }
@@ -1326,7 +1326,7 @@ async fn handle_hooks_modal_key(
                         events,
                         event_cursor,
                         field,
-                        fail_closed,
+                        fail_open,
                     },
                 ..
             } = &mut state.modal
@@ -1341,7 +1341,7 @@ async fn handle_hooks_modal_key(
                     }
                     KeyCode::Left => match *field {
                         1 => *is_webhook = !*is_webhook,
-                        3 if !*is_webhook => *fail_closed = !*fail_closed,
+                        3 if !*is_webhook => *fail_open = !*fail_open,
                         4 => {
                             *event_cursor =
                                 (*event_cursor + HookEvent::ALL.len() - 1) % HookEvent::ALL.len();
@@ -1350,7 +1350,7 @@ async fn handle_hooks_modal_key(
                     },
                     KeyCode::Right => match *field {
                         1 => *is_webhook = !*is_webhook,
-                        3 if !*is_webhook => *fail_closed = !*fail_closed,
+                        3 if !*is_webhook => *fail_open = !*fail_open,
                         4 => *event_cursor = (*event_cursor + 1) % HookEvent::ALL.len(),
                         _ => {}
                     },
@@ -1358,7 +1358,7 @@ async fn handle_hooks_modal_key(
                         *is_webhook = !*is_webhook;
                     }
                     KeyCode::Char(' ') if *field == 3 && !*is_webhook => {
-                        *fail_closed = !*fail_closed;
+                        *fail_open = !*fail_open;
                     }
                     KeyCode::Char(' ') if *field == 4 => {
                         if let Some(&ev) = HookEvent::ALL.get(*event_cursor) {
@@ -1390,7 +1390,7 @@ async fn handle_hooks_modal_key(
                                 }
                             } else {
                                 HookAction::Shell {
-                                    fail_closed: *fail_closed,
+                                    fail_open: *fail_open,
                                     command: target,
                                     timeout_secs: DEFAULT_HOOK_TIMEOUT_SECS,
                                 }

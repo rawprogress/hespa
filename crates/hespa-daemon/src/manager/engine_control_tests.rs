@@ -366,7 +366,7 @@ async fn context_meter_tracks_turns_refinements_compaction_and_clear() {
     assert_eq!(cleared.context, None);
 }
 
-fn shell_hook(id: &str, command: &str, fail_closed: bool) -> HookConfig {
+fn shell_hook(id: &str, command: &str, fail_open: bool) -> HookConfig {
     HookConfig {
         id: id.to_owned(),
         name: id.to_owned(),
@@ -375,7 +375,7 @@ fn shell_hook(id: &str, command: &str, fail_closed: bool) -> HookConfig {
         action: HookAction::Shell {
             command: command.to_owned(),
             timeout_secs: 5,
-            fail_closed,
+            fail_open,
         },
     }
 }
@@ -405,7 +405,7 @@ async fn tool_pre_hooks_register_engine_callbacks_only_when_configured() {
         ))
         .unwrap();
     h.store
-        .upsert_hook(&shell_hook("broken", "exit 7", false))
+        .upsert_hook(&shell_hook("broken", "exit 7", true))
         .unwrap();
     h.store
         .upsert_hook(&shell_hook(
@@ -419,15 +419,16 @@ async fn tool_pre_hooks_register_engine_callbacks_only_when_configured() {
     h.mgr.stop_session_process(h.session.id).await;
     run_turn(&mut h, "with hooks").await;
     let hooks = h.factory.state.lock().await.hooks[1].clone().unwrap();
-    // Budget: three 5s hooks plus margin.
+    // Budget: three 5s hooks plus margin; a missed answer denies (not all hooks fail-open).
     assert_eq!(hooks.timeout, Duration::from_secs(20));
+    assert!(!hooks.fail_open);
     assert!(
         h.mgr
             .warm
             .lock()
             .await
             .get(&h.session.id)
-            .is_some_and(|p| p.tool_hooks_registered)
+            .is_some_and(|p| p.tool_hooks.is_some())
     );
 
     let denied = hooks.handler.on_tool_hook(bash_call("rm -rf build")).await;
@@ -445,11 +446,93 @@ async fn tool_pre_hooks_register_engine_callbacks_only_when_configured() {
     assert!(audit.iter().any(|a| a.kind == "hook_block"));
     assert!(audit.iter().any(|a| a.kind == "hook_error"));
 
-    // The same failing hook configured fail-closed denies the call.
+    // By default (no `fail_open`) a failing hook denies the call.
     h.store
-        .upsert_hook(&shell_hook("broken", "exit 7", true))
+        .upsert_hook(&shell_hook("broken", "exit 7", false))
         .unwrap();
     let closed = hooks.handler.on_tool_hook(bash_call("ls")).await;
     assert_eq!(closed.verdict, Some(ToolHookVerdict::Deny));
-    assert!(closed.reason.unwrap_or_default().contains("fail-closed"));
+    assert!(
+        closed
+            .reason
+            .unwrap_or_default()
+            .contains("ToolPre hook `broken` failed")
+    );
+}
+
+fn hook_notices(h: &Harness) -> Vec<String> {
+    h.store
+        .replay_events(h.session.id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            EventPayload::SystemNotice { message } if message.starts_with("Tool hooks changed") => {
+                Some(message)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn tool_pre_hook_changes_restart_warm_processes_at_next_idle_point() {
+    let mut h = harness();
+    run_turn(&mut h, "no hooks yet").await;
+    assert_eq!(h.factory.state.lock().await.launches.len(), 1);
+
+    // Adding a hook stops the idle process; the next message starts one with callbacks.
+    h.mgr
+        .upsert_hook(&shell_hook("guard", "exit 0", false))
+        .await
+        .unwrap();
+    assert!(!h.mgr.warm.lock().await.contains_key(&h.session.id));
+    assert_eq!(h.factory.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        hook_notices(&h),
+        vec!["Tool hooks changed: the engine restarts with them on the next message."]
+    );
+    run_turn(&mut h, "with hook").await;
+    {
+        let state = h.factory.state.lock().await;
+        assert_eq!(state.launches.len(), 2);
+        assert!(state.hooks[1].is_some());
+    }
+
+    // A new command with the same timeout is evaluated live: no restart.
+    h.mgr
+        .upsert_hook(&shell_hook("guard", "exit 2", false))
+        .await
+        .unwrap();
+    assert!(h.mgr.warm.lock().await.contains_key(&h.session.id));
+    assert_eq!(h.factory.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(hook_notices(&h).len(), 1);
+
+    // Removing the hook during a turn marks the process; the turn is not interrupted.
+    if let Some(p) = h.mgr.warm.lock().await.get_mut(&h.session.id) {
+        p.running = true;
+    }
+    h.mgr.delete_hook("guard").await.unwrap();
+    assert!(
+        h.mgr
+            .warm
+            .lock()
+            .await
+            .get(&h.session.id)
+            .is_some_and(|p| p.restart_when_idle)
+    );
+    assert_eq!(h.factory.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        hook_notices(&h).last().map(String::as_str),
+        Some("Tool hooks changed: the engine restarts with them after the current turn.")
+    );
+
+    // Once idle, the next message restarts the process without callbacks.
+    if let Some(p) = h.mgr.warm.lock().await.get_mut(&h.session.id) {
+        p.running = false;
+    }
+    run_turn(&mut h, "after removal").await;
+    assert_eq!(h.factory.stops.load(Ordering::SeqCst), 2);
+    let state = h.factory.state.lock().await;
+    assert_eq!(state.launches.len(), 3);
+    assert!(state.hooks[2].is_none());
 }

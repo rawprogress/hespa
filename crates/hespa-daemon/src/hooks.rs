@@ -7,8 +7,8 @@
 //!   `{"decision": "deny", "reason": "..."}` (legacy: `{"block": true}`) rejects the call,
 //!   `{"decision": "allow"}` approves it without a prompt, `{"decision": "ask"}` forces an
 //!   interactive prompt, and `{"additional_context": "..."}` annotates it for the model.
-//!   A hook that *fails* (spawn error, timeout, any other non-zero exit) lets the tool
-//!   continue unless the hook is configured `fail_closed`.
+//!   A hook that *fails* (spawn error, timeout, any other non-zero exit) denies the call
+//!   too, unless the hook is configured `fail_open`.
 //! - Outbound webhooks run asynchronously without blocking engine turns and sign payloads with
 //!   `X-Hespa-Signature-256: sha256=<hex>` using an env-var secret (never stored in SQLite).
 

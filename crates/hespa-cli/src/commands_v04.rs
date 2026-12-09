@@ -245,10 +245,10 @@ pub enum HookActionCmd {
         #[arg(long, default_value_t = DEFAULT_HOOK_TIMEOUT_SECS)]
         timeout: u64,
 
-        /// `tool_pre` only: deny the tool call when the hook itself fails (spawn error,
-        /// timeout, non-zero exit other than 2). Default: the call continues.
+        /// `tool_pre` only: let the tool call continue when the hook itself fails (spawn
+        /// error, timeout, non-zero exit other than 2). Default: the call is denied.
         #[arg(long)]
-        fail_closed: bool,
+        fail_open: bool,
     },
     /// Add an outbound HTTP(S) webhook hook.
     AddWebhook {
@@ -787,9 +787,9 @@ fn print_hooks(hooks: &[HookConfig]) {
             HookAction::Shell {
                 command,
                 timeout_secs,
-                fail_closed,
+                fail_open,
             } => {
-                let policy = if *fail_closed { ", fail-closed" } else { "" };
+                let policy = if *fail_open { ", fail-open" } else { "" };
                 format!("shell({timeout_secs}s{policy}): {command}")
             }
             HookAction::Webhook {
@@ -812,12 +812,28 @@ fn print_hooks(hooks: &[HookConfig]) {
     }
 }
 
+/// Next reply to a hook request. Session notices broadcast while the daemon applies a
+/// hook change (e.g. "Tool hooks changed") may arrive first and are skipped.
+async fn recv_hook_reply(ws: &mut crate::client::WsStream) -> Result<ServerFrame> {
+    loop {
+        let frame = recv_frame(ws).await?;
+        if matches!(
+            frame,
+            ServerFrame::HooksList { .. }
+                | ServerFrame::HookTested { .. }
+                | ServerFrame::Error { .. }
+        ) {
+            return Ok(frame);
+        }
+    }
+}
+
 pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
     match action {
         HookActionCmd::List => {
             send_frame(&mut ws, &ClientFrame::ListHooks).await?;
-            match recv_frame(&mut ws).await? {
+            match recv_hook_reply(&mut ws).await? {
                 ServerFrame::HooksList { hooks } => print_hooks(&hooks),
                 ServerFrame::Error { message, .. } => bail!("{message}"),
                 other => bail!("unexpected reply: {other:?}"),
@@ -828,7 +844,7 @@ pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
             events,
             cmd,
             timeout,
-            fail_closed,
+            fail_open,
         } => {
             let parsed_events = parse_hook_events_csv(&events)?;
             let id = format!("hook-{}", &Uuid::new_v4().simple().to_string()[..8]);
@@ -840,11 +856,11 @@ pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
                 action: HookAction::Shell {
                     command: cmd,
                     timeout_secs: timeout,
-                    fail_closed,
+                    fail_open,
                 },
             };
             send_frame(&mut ws, &ClientFrame::UpsertHook { hook }).await?;
-            match recv_frame(&mut ws).await? {
+            match recv_hook_reply(&mut ws).await? {
                 ServerFrame::HooksList { hooks } => {
                     println!(
                         "Saved shell hook `{name}` (id={id}, {} total hooks).",
@@ -876,7 +892,7 @@ pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
                 },
             };
             send_frame(&mut ws, &ClientFrame::UpsertHook { hook }).await?;
-            match recv_frame(&mut ws).await? {
+            match recv_hook_reply(&mut ws).await? {
                 ServerFrame::HooksList { hooks } => {
                     println!(
                         "Saved webhook hook `{name}` (id={id}, {} total hooks).",
@@ -889,7 +905,7 @@ pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
         }
         HookActionCmd::Toggle { id, enabled } => {
             send_frame(&mut ws, &ClientFrame::ListHooks).await?;
-            let hooks = match recv_frame(&mut ws).await? {
+            let hooks = match recv_hook_reply(&mut ws).await? {
                 ServerFrame::HooksList { hooks } => hooks,
                 ServerFrame::Error { message, .. } => bail!("{message}"),
                 other => bail!("unexpected reply: {other:?}"),
@@ -902,7 +918,7 @@ pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
             let hook_name = hook.name.clone();
             let hook_id = hook.id.clone();
             send_frame(&mut ws, &ClientFrame::UpsertHook { hook }).await?;
-            match recv_frame(&mut ws).await? {
+            match recv_hook_reply(&mut ws).await? {
                 ServerFrame::HooksList { .. } => {
                     println!(
                         "Hook `{hook_name}` ({hook_id}) is now {}.",
@@ -915,7 +931,7 @@ pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
         }
         HookActionCmd::Test { id } => {
             send_frame(&mut ws, &ClientFrame::TestHook { id }).await?;
-            match recv_frame(&mut ws).await? {
+            match recv_hook_reply(&mut ws).await? {
                 ServerFrame::HookTested { id, ok, detail } => {
                     if ok {
                         println!("Hook `{id}` test PASSED: {detail}");
@@ -929,7 +945,7 @@ pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
         }
         HookActionCmd::Delete { id } => {
             send_frame(&mut ws, &ClientFrame::DeleteHook { id: id.clone() }).await?;
-            match recv_frame(&mut ws).await? {
+            match recv_hook_reply(&mut ws).await? {
                 ServerFrame::HooksList { hooks } => {
                     println!("Deleted hook `{id}` ({} remaining).", hooks.len());
                 }

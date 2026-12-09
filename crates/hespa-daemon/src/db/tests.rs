@@ -1629,7 +1629,7 @@ fn migrate_v5_to_v6_creates_backup_and_supports_v6_tables() {
             enabled: true,
             events: vec![HookEvent::GoalAchieved],
             action: HookAction::Shell {
-                fail_closed: false,
+                fail_open: false,
                 command: "echo ok".to_owned(),
                 timeout_secs: 5,
             },

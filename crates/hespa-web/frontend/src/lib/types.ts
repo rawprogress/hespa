@@ -583,8 +583,8 @@ export type HookAction =
       kind: "shell";
       command: string;
       timeout_secs: number;
-      /** `tool_pre` only: deny the tool call when the hook itself fails. */
-      fail_closed?: boolean;
+      /** `tool_pre` only: let the tool call continue when the hook itself fails (default: deny). */
+      fail_open?: boolean;
     }
   | { kind: "webhook"; url: string; secret_env?: string | null; timeout_secs: number };
 

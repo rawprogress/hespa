@@ -1468,12 +1468,21 @@ impl SessionManager {
         Ok(self.store.count_hooks()?)
     }
 
-    pub fn upsert_hook(&self, hook: &HookConfig) -> Result<HookConfig, ManagerError> {
-        Ok(self.store.upsert_hook(hook)?)
+    /// Stores a hook; warm engine processes pick up changed `tool_pre` hook
+    /// registrations at their next idle point.
+    pub async fn upsert_hook(
+        self: &Arc<Self>,
+        hook: &HookConfig,
+    ) -> Result<HookConfig, ManagerError> {
+        let saved = self.store.upsert_hook(hook)?;
+        self.refresh_tool_hook_registrations().await;
+        Ok(saved)
     }
 
-    pub fn delete_hook(&self, id: &str) -> Result<(), ManagerError> {
-        Ok(self.store.delete_hook(id)?)
+    pub async fn delete_hook(self: &Arc<Self>, id: &str) -> Result<(), ManagerError> {
+        self.store.delete_hook(id)?;
+        self.refresh_tool_hook_registrations().await;
+        Ok(())
     }
 
     pub async fn test_hook(&self, id: &str) -> Result<(bool, String), ManagerError> {
@@ -1564,8 +1573,8 @@ impl SessionManager {
     /// Evaluates all enabled `tool_pre` shell hooks for one tool call, in order.
     ///
     /// - An explicit deny (`exit 2`, JSON `deny`/`block`) stops evaluation and denies.
-    /// - A hook *failure* (spawn error, timeout, other non-zero exit) is recorded in the
-    ///   audit log and lets the call continue, unless that hook is `fail_closed`.
+    /// - A hook *failure* (spawn error, timeout, other non-zero exit) denies the call,
+    ///   unless that hook is `fail_open`: then it is recorded in the audit log and skipped.
     /// - `ask` outranks `allow`; `additional_context` of all hooks is joined.
     pub async fn evaluate_tool_pre_decision(
         &self,
@@ -1603,7 +1612,7 @@ impl SessionManager {
             let HookAction::Shell {
                 command,
                 timeout_secs,
-                fail_closed,
+                fail_open,
             } = hook.action
             else {
                 continue;
@@ -1625,11 +1634,8 @@ impl SessionManager {
                 return deny(reason);
             }
             if res.failed {
-                if fail_closed {
-                    let reason = format!(
-                        "ToolPre hook `{}` failed (fail-closed): {}",
-                        hook.name, res.detail
-                    );
+                if !fail_open {
+                    let reason = format!("ToolPre hook `{}` failed: {}", hook.name, res.detail);
                     self.record_audit(Some(bot_id), Some(session_id), "hook_block", &reason);
                     return deny(reason);
                 }
@@ -1696,19 +1702,31 @@ impl SessionManager {
         if !self.engine_factory.supports_tool_hooks(engine) {
             return None;
         }
-        let budget_secs: u64 = match self.tool_pre_shell_hooks() {
+        let (budget_secs, fail_open): (u64, bool) = match self.tool_pre_shell_hooks() {
             Ok(hooks) if hooks.is_empty() => return None,
-            Ok(hooks) => hooks
-                .iter()
-                .map(|h| match h.action {
-                    HookAction::Shell { timeout_secs, .. } => {
-                        timeout_secs.clamp(1, crate::hooks::MAX_HOOK_TIMEOUT_SECS)
-                    }
-                    HookAction::Webhook { .. } => 0,
-                })
-                .sum(),
-            // Register anyway: the evaluation itself then fails closed on the DB error.
-            Err(_) => DEFAULT_HOOK_TIMEOUT_SECS,
+            Ok(hooks) => (
+                hooks
+                    .iter()
+                    .map(|h| match h.action {
+                        HookAction::Shell { timeout_secs, .. } => {
+                            timeout_secs.clamp(1, crate::hooks::MAX_HOOK_TIMEOUT_SECS)
+                        }
+                        HookAction::Webhook { .. } => 0,
+                    })
+                    .sum(),
+                // A missed answer only continues when every hook tolerates failures.
+                hooks.iter().all(|h| {
+                    matches!(
+                        h.action,
+                        HookAction::Shell {
+                            fail_open: true,
+                            ..
+                        }
+                    )
+                }),
+            ),
+            // Register anyway: the evaluation itself then denies on the DB error.
+            Err(_) => (DEFAULT_HOOK_TIMEOUT_SECS, false),
         };
         Some(ToolHooks {
             handler: Arc::new(DaemonToolHooks {
@@ -1719,6 +1737,7 @@ impl SessionManager {
             timeout: Duration::from_secs(
                 budget_secs.saturating_add(5).min(MAX_TOOL_HOOK_BUDGET_SECS),
             ),
+            fail_open,
         })
     }
 

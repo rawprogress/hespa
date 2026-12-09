@@ -873,7 +873,7 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
             events: vec![HookEvent::TurnEnd],
             event_cursor: 0,
             field: 3,
-            fail_closed: false,
+            fail_open: false,
         },
     };
     let hooks_create = render_to_string(124, 34, &state);
@@ -2849,7 +2849,7 @@ fn updates_modal_shows_disabled_reason_without_error_styling() {
 }
 
 #[test]
-fn demo_renders_context_meter_compaction_marker_and_fail_closed_hook() {
+fn demo_renders_context_meter_compaction_marker_and_fail_open_hook() {
     let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
     // Header context meter of the active session (29.5k of 200k): token counts and a
     // mini gauge on wide terminals, the percentage alone on narrower ones.
@@ -2866,7 +2866,7 @@ fn demo_renders_context_meter_compaction_marker_and_fail_closed_hook() {
         mode: crate::app::HooksModalMode::Browse,
     };
     let hooks = render_to_string(140, 40, &state);
-    assert!(hooks.contains("fail-closed"));
+    assert!(hooks.contains("fail-open"));
 
     state.modal = Modal::Hooks {
         selected: 0,
@@ -2878,10 +2878,18 @@ fn demo_renders_context_meter_compaction_marker_and_fail_closed_hook() {
             events: vec![hespa_proto::HookEvent::ToolPre],
             event_cursor: 0,
             field: 3,
-            fail_closed: true,
+            fail_open: false,
         },
     };
     let create = render_to_string(140, 40, &state);
     assert!(create.contains("On hook error"));
-    assert!(create.contains("deny the tool call (fail-closed)"));
+    assert!(create.contains("deny the tool call (default)"));
+    if let Modal::Hooks {
+        mode: crate::app::HooksModalMode::Create { fail_open, .. },
+        ..
+    } = &mut state.modal
+    {
+        *fail_open = true;
+    }
+    assert!(render_to_string(140, 40, &state).contains("continue the tool call (fail-open)"));
 }

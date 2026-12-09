@@ -1388,7 +1388,7 @@ export function HooksView() {
   const [url, setUrl] = useState("");
   const [secretEnv, setSecretEnv] = useState("");
   const [timeoutSecs, setTimeoutSecs] = useState("15");
-  const [failClosed, setFailClosed] = useState(false);
+  const [failOpen, setFailOpen] = useState(false);
   const [events, setEvents] = useState<HookEvent[]>(["goal_achieved"]);
 
   const toggleEvent = (ev: HookEvent) => {
@@ -1410,7 +1410,7 @@ export function HooksView() {
               kind: "shell" as const,
               command: command.trim(),
               timeout_secs: timeout,
-              fail_closed: failClosed,
+              fail_open: failOpen,
             }
           : {
               kind: "webhook" as const,
@@ -1424,7 +1424,7 @@ export function HooksView() {
     setCommand("");
     setUrl("");
     setSecretEnv("");
-    setFailClosed(false);
+    setFailOpen(false);
     setCreateOpen(false);
     showToast("Event hook saved", true);
   };
@@ -1467,12 +1467,12 @@ export function HooksView() {
                       <Badge variant={h.action.kind === "shell" ? "warning" : "info"}>
                         {h.action.kind}
                       </Badge>
-                      {h.action.kind === "shell" && h.action.fail_closed && (
+                      {h.action.kind === "shell" && h.action.fail_open && (
                         <Badge
                           variant="outline"
-                          title="tool_pre: a failing hook denies the tool call"
+                          title="tool_pre: a failing hook lets the tool call continue"
                         >
-                          fail-closed
+                          fail-open
                         </Badge>
                       )}
                       {h.events.map((ev) => (
@@ -1603,8 +1603,8 @@ export function HooksView() {
                   and <code>additional_context</code> are supported too.
                 </p>
                 <label className="flex items-center gap-2 pt-1 text-xs">
-                  <Switch checked={failClosed} onCheckedChange={setFailClosed} />
-                  Deny the tool call when this hook fails (fail-closed)
+                  <Switch checked={failOpen} onCheckedChange={setFailOpen} />
+                  Let the tool call continue when this hook fails (fail-open; default: deny)
                 </label>
               </div>
             ) : (

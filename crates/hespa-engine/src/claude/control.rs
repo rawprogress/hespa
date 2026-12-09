@@ -34,7 +34,7 @@ pub const PRE_TOOL_USE_CALLBACK_ID: &str = "hespa_pre_tool_use";
 pub const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Extra seconds granted to the CLI-side hook timeout on top of Hespa's own bound,
-/// so Hespa always answers (fail-open) before the CLI gives up on the callback.
+/// so Hespa always answers before the CLI gives up on the callback.
 const CLI_HOOK_TIMEOUT_MARGIN_SECS: u64 = 5;
 
 type PendingMap = HashMap<String, oneshot::Sender<Result<Value, String>>>;
@@ -297,6 +297,7 @@ mod tests {
         let hooks = ToolHooks {
             handler: Arc::new(NoopHooks),
             timeout: Duration::from_secs(20),
+            fail_open: false,
         };
         assert_eq!(
             build_initialize_request("hespa_init_2", Some(&hooks)),

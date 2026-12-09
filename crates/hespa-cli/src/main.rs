@@ -1048,14 +1048,14 @@ mod tests {
             "./scripts/guard.sh",
             "--timeout",
             "10",
-            "--fail-closed",
+            "--fail-open",
         ])?;
         assert!(matches!(
             shell.command,
             Some(Commands::Hook {
                 action: HookActionCmd::AddShell {
                     timeout: 10,
-                    fail_closed: true,
+                    fail_open: true,
                     ..
                 },
                 ..

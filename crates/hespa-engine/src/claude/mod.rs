@@ -784,9 +784,9 @@ pub fn model_matches(configured: &str, reported: &str) -> bool {
     c.is_empty() || r == c || r.contains(&c)
 }
 
-/// Answers a `hook_callback` without blocking the stdout reader. Errors, panics and
-/// timeouts of the handler fail open (`{}` = continue); the operator's per-hook
-/// `fail_closed` policy is applied by the handler itself.
+/// Answers a `hook_callback` without blocking the stdout reader. When the handler misses
+/// its timeout the call is denied, unless the hooks are registered `fail_open`; the
+/// per-hook policy for failing hooks is applied by the handler itself.
 fn answer_hook_callback(
     control: &ControlChannel,
     hooks: Option<&ToolHooks>,
@@ -801,9 +801,20 @@ fn answer_hook_callback(
                 let tool_name = call.tool_name.clone();
                 match tokio::time::timeout(hooks.timeout, hooks.handler.on_tool_hook(call)).await {
                     Ok(decision) => decision,
-                    Err(_) => {
+                    Err(_) if hooks.fail_open => {
                         warn!(tool = %tool_name, "tool hook timed out; letting the tool continue");
                         crate::ToolHookDecision::default()
+                    }
+                    Err(_) => {
+                        warn!(tool = %tool_name, "tool hook timed out; denying the tool call");
+                        crate::ToolHookDecision {
+                            verdict: Some(crate::ToolHookVerdict::Deny),
+                            reason: Some(format!(
+                                "Hespa tool hooks did not answer within {}s",
+                                hooks.timeout.as_secs()
+                            )),
+                            additional_context: None,
+                        }
                     }
                 }
             }
@@ -1528,6 +1539,7 @@ cat > /dev/null
                 calls: Arc::clone(&calls),
             }),
             timeout: Duration::from_secs(5),
+            fail_open: false,
         };
         let factory = ClaudeEngineFactory::new(fake_claude.to_string_lossy(), None);
         let (handle, mut rx) = factory

@@ -1106,9 +1106,20 @@ impl AppState {
                 enabled: true,
                 events: vec![HookEvent::ToolPre],
                 action: HookAction::Shell {
-                    fail_closed: true,
+                    fail_open: false,
                     command: "hespa-guard-tool".to_owned(),
                     timeout_secs: 10,
+                },
+            },
+            HookConfig {
+                id: "lint-hint".to_owned(),
+                name: "Annotate edits with lint hints".to_owned(),
+                enabled: true,
+                events: vec![HookEvent::ToolPre],
+                action: HookAction::Shell {
+                    fail_open: true,
+                    command: "./scripts/lint-hint.sh".to_owned(),
+                    timeout_secs: 5,
                 },
             },
             HookConfig {

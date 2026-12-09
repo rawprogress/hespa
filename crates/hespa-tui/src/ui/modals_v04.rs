@@ -1135,10 +1135,10 @@ fn draw_hooks_modal(
                     } else {
                         ("○", t.text_muted, "off")
                     };
-                    let fail_closed = matches!(
+                    let fail_open = matches!(
                         hook.action,
                         HookAction::Shell {
-                            fail_closed: true,
+                            fail_open: true,
                             ..
                         }
                     );
@@ -1186,7 +1186,7 @@ fn draw_hooks_modal(
                                 Style::default().fg(dot_col).bg(row_bg),
                             ),
                             Span::styled(
-                                if fail_closed { "fail-closed " } else { "" },
+                                if fail_open { "fail-open " } else { "" },
                                 Style::default().fg(t.warning).bg(row_bg),
                             ),
                             Span::styled(
@@ -1256,7 +1256,7 @@ fn draw_hooks_modal(
             events,
             event_cursor,
             field,
-            fail_closed,
+            fail_open,
         } => {
             let kind_lbl = if *is_webhook { "webhook" } else { "shell" };
             let target_lbl = if *is_webhook { "URL" } else { "Command" };
@@ -1278,10 +1278,10 @@ fn draw_hooks_modal(
             if *is_webhook {
                 lines.push(modal_field("Secret Env", secret_env, *field == 3, t));
             } else {
-                let policy = if *fail_closed {
-                    "deny the tool call (fail-closed)"
+                let policy = if *fail_open {
+                    "continue the tool call (fail-open)"
                 } else {
-                    "continue (fail-open)"
+                    "deny the tool call (default)"
                 };
                 lines.push(modal_selector("On hook error", policy, *field == 3, t));
             }

@@ -293,8 +293,9 @@ pub enum HooksModalMode {
         events: Vec<HookEvent>,
         event_cursor: usize,
         field: usize,
-        /// Shell `tool_pre` hooks only: deny the tool call when the hook itself fails.
-        fail_closed: bool,
+        /// Shell `tool_pre` hooks only: let the tool call continue when the hook itself
+        /// fails (default: deny).
+        fail_open: bool,
     },
 }
 

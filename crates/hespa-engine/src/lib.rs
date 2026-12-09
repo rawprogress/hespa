@@ -201,14 +201,18 @@ pub trait ToolHookHandler: Send + Sync {
 #[derive(Clone)]
 pub struct ToolHooks {
     pub handler: std::sync::Arc<dyn ToolHookHandler>,
-    /// Upper bound for one callback; on expiry the engine continues (fail-open).
+    /// Upper bound for one callback.
     pub timeout: std::time::Duration,
+    /// What to answer when the handler misses `timeout`: `false` denies the tool call
+    /// (the default), `true` lets it continue.
+    pub fail_open: bool,
 }
 
 impl std::fmt::Debug for ToolHooks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolHooks")
             .field("timeout", &self.timeout)
+            .field("fail_open", &self.fail_open)
             .finish_non_exhaustive()
     }
 }

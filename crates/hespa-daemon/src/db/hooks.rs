@@ -165,7 +165,7 @@ fn row_to_hook(row: &rusqlite::Row<'_>) -> rusqlite::Result<HookConfig> {
 
     let events: Vec<HookEvent> = serde_json::from_str(&events_json).unwrap_or_default();
     let action: HookAction = serde_json::from_str(&action_json).unwrap_or(HookAction::Shell {
-        fail_closed: false,
+        fail_open: false,
         command: String::new(),
         timeout_secs: hespa_proto::DEFAULT_HOOK_TIMEOUT_SECS,
     });

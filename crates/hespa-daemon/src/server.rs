@@ -1911,11 +1911,13 @@ async fn dispatch_frame(
             .map_err(|e| e.to_string()),
         ClientFrame::UpsertHook { hook } => manager
             .upsert_hook(&hook)
+            .await
             .and_then(|_| manager.list_hooks())
             .map(|hooks| Some(ServerFrame::HooksList { hooks }))
             .map_err(|e| e.to_string()),
         ClientFrame::DeleteHook { id } => manager
             .delete_hook(&id)
+            .await
             .and_then(|()| manager.list_hooks())
             .map(|hooks| Some(ServerFrame::HooksList { hooks }))
             .map_err(|e| e.to_string()),
