@@ -5,9 +5,9 @@ use std::path::Path;
 
 use chrono::Utc;
 use hespa_proto::{
-    AuthMode, Bot, CreateBotSpec, CreateLibraryItemSpec, EngineKind, HostNode, LibraryItem,
-    LibraryItemKind, PermissionMode, ReasoningEffort, Session, SessionKind, SessionStatus,
-    UpdateBotSpec,
+    AcpAgentConfig, AuthMode, Bot, CreateBotSpec, CreateLibraryItemSpec, EngineKind, HostNode,
+    LibraryItem, LibraryItemKind, PermissionMode, ReasoningEffort, Session, SessionKind,
+    SessionStatus, UpdateBotSpec,
 };
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
@@ -18,7 +18,7 @@ use super::{DbError, Store, parse_rfc3339_or_now};
 pub fn persona_filename(engine: EngineKind) -> &'static str {
     match engine {
         EngineKind::ClaudeCode => "CLAUDE.md",
-        EngineKind::Codex | EngineKind::Antigravity => "AGENTS.md",
+        EngineKind::Codex | EngineKind::Antigravity | EngineKind::Acp => "AGENTS.md",
         EngineKind::Gemini => "GEMINI.md",
     }
 }
@@ -38,7 +38,7 @@ impl Store {
     pub fn list_bots(&self) -> Result<Vec<Bot>, DbError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at
+            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json
              FROM bots ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], row_to_bot)?;
@@ -52,7 +52,7 @@ impl Store {
     pub fn get_bot(&self, bot_id: Uuid) -> Result<Bot, DbError> {
         let conn = self.lock_conn();
         conn.query_row(
-            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at
+            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json
              FROM bots WHERE id = ?1",
             params![bot_id.to_string()],
             row_to_bot,
@@ -64,7 +64,7 @@ impl Store {
     pub fn get_bot_by_name(&self, name: &str) -> Result<Option<Bot>, DbError> {
         let conn = self.lock_conn();
         conn.query_row(
-            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at
+            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json
              FROM bots WHERE name = ?1",
             params![name],
             row_to_bot,
@@ -79,9 +79,12 @@ impl Store {
         if clean_name.is_empty() {
             return Err(DbError::InvalidInput("bot name cannot be empty".to_owned()));
         }
+        let acp = spec.acp.clone().filter(AcpAgentConfig::is_launchable);
+        validate_acp(spec.engine, acp.as_ref())?;
 
         let now = Utc::now();
         let bot = Bot {
+            acp,
             id: Uuid::new_v4(),
             name: clean_name.to_owned(),
             engine: spec.engine,
@@ -123,12 +126,13 @@ impl Store {
 
         let auth_json = serde_json::to_string(&bot.auth_mode)?;
         let perm_json = serde_json::to_string(&bot.permissions)?;
+        let acp_json = bot.acp.as_ref().map(serde_json::to_string).transpose()?;
 
         let conn = self.lock_conn();
         let tx = conn.unchecked_transaction()?;
         let inserted = tx.execute(
-            "INSERT INTO bots (id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO bots (id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 bot.id.to_string(),
                 bot.name,
@@ -140,6 +144,7 @@ impl Store {
                 bot.persona,
                 perm_json,
                 bot.created_at.to_rfc3339(),
+                acp_json,
             ],
         );
         if let Err(rusqlite::Error::SqliteFailure(err, _)) = inserted
@@ -193,16 +198,21 @@ impl Store {
         if let Some(ref auth_mode) = spec.auth_mode {
             bot.auth_mode = auth_mode.clone();
         }
+        if let Some(ref acp) = spec.acp {
+            bot.acp = Some(acp.clone()).filter(AcpAgentConfig::is_launchable);
+        }
+        validate_acp(bot.engine, bot.acp.as_ref())?;
 
         let auth_json = serde_json::to_string(&bot.auth_mode)?;
         let perm_json = serde_json::to_string(&bot.permissions)?;
+        let acp_json = bot.acp.as_ref().map(serde_json::to_string).transpose()?;
 
         {
             let conn = self.lock_conn();
             let affected = conn.execute(
                 "UPDATE bots
-                 SET engine = ?1, model = ?2, effort = ?3, auth_mode_json = ?4, persona = ?5, permissions = ?6
-                 WHERE id = ?7",
+                 SET engine = ?1, model = ?2, effort = ?3, auth_mode_json = ?4, persona = ?5, permissions = ?6, acp_json = ?7
+                 WHERE id = ?8",
                 params![
                     bot.engine.as_str(),
                     bot.model,
@@ -210,6 +220,7 @@ impl Store {
                     auth_json,
                     bot.persona,
                     perm_json,
+                    acp_json,
                     bot.id.to_string(),
                 ],
             )?;
@@ -532,6 +543,17 @@ impl Store {
     }
 }
 
+/// ACP bots need an agent to launch (a preset or a command).
+fn validate_acp(engine: EngineKind, acp: Option<&AcpAgentConfig>) -> Result<(), DbError> {
+    if engine == EngineKind::Acp && acp.is_none() {
+        return Err(DbError::InvalidInput(
+            "ACP bots need an agent: set a preset (e.g. `gemini`, `agy`, `opencode`) or a command"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn row_to_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     let id_str: String = row.get(0)?;
     let name: String = row.get(1)?;
@@ -543,6 +565,7 @@ fn row_to_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     let persona: String = row.get(7)?;
     let perm_json: String = row.get(8)?;
     let created_str: String = row.get(9)?;
+    let acp_json: Option<String> = row.get(10)?;
 
     let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil());
     let auth_mode: AuthMode = serde_json::from_str(&auth_json).unwrap_or_default();
@@ -550,6 +573,7 @@ fn row_to_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     let created_at = parse_rfc3339_or_now(&created_str);
 
     Ok(Bot {
+        acp: acp_json.and_then(|raw| serde_json::from_str(&raw).ok()),
         id,
         name,
         engine: EngineKind::parse_str(&engine_str),

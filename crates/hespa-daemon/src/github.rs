@@ -693,6 +693,7 @@ default_gates = ["cargo test"]
 
         let (coder, _) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "claude-dev".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: coder_ws.to_string_lossy().into_owned(),
@@ -705,6 +706,7 @@ default_gates = ["cargo test"]
             .unwrap();
         let (reviewer, _) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "codex-rev".to_owned(),
                 engine: EngineKind::Codex,
                 workspace_path: coder_ws.to_string_lossy().into_owned(),

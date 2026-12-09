@@ -868,6 +868,7 @@ mod tests {
         let ws = tmp.path().join("bot-precheck");
         let (bot, _main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "checker".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -967,6 +968,7 @@ mod tests {
         let ws = tmp.path().join("bot-quota");
         let (bot, _main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "quotabot".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -1051,6 +1053,7 @@ mod tests {
 
         let (bot, _main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "watcher".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -1190,6 +1193,7 @@ mod tests {
         let ws = tmp.path().join("bot-backup");
         let (bot, _main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "archivist".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -1360,6 +1364,7 @@ mod tests {
         let ws = tmp.path().join("bot-evo-a");
         let (bot, _main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "evolver".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),

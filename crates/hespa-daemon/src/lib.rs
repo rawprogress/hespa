@@ -103,6 +103,7 @@ mod tests {
             &mut ws,
             &ClientFrame::CreateBot {
                 spec: CreateBotSpec {
+                    acp: None,
                     name: "nova".to_owned(),
                     engine: EngineKind::ClaudeCode,
                     workspace_path: ws_dir.to_string_lossy().into_owned(),
@@ -233,6 +234,7 @@ mod tests {
             &mut ws,
             &ClientFrame::CreateBot {
                 spec: CreateBotSpec {
+                    acp: None,
                     name: "v2bot".to_owned(),
                     engine: EngineKind::ClaudeCode,
                     workspace_path: ws_dir.to_string_lossy().into_owned(),
@@ -406,6 +408,7 @@ mod tests {
         let peer_ws_dir = peer_tmp.path().join("remote-ops");
         let (_peer_bot, peer_main) = peer_mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "remote-ops".to_owned(),
                 engine: EngineKind::Codex,
                 workspace_path: peer_ws_dir.to_string_lossy().into_owned(),
@@ -473,6 +476,7 @@ mod tests {
             &mut ws,
             &ClientFrame::CreateBot {
                 spec: CreateBotSpec {
+                    acp: None,
                     name: "architect".to_owned(),
                     engine: EngineKind::ClaudeCode,
                     workspace_path: bot_dir.to_string_lossy().into_owned(),
@@ -636,6 +640,7 @@ mod tests {
         let peer_ws_dir = peer_tmp.path().join("remote-coder");
         let (peer_bot, peer_main) = peer_mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "gpu-coder".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: peer_ws_dir.to_string_lossy().into_owned(),
@@ -714,6 +719,7 @@ mod tests {
             &mut ws,
             &ClientFrame::CreateBot {
                 spec: CreateBotSpec {
+                    acp: None,
                     name: "alpha".to_owned(),
                     engine: EngineKind::ClaudeCode,
                     workspace_path: alpha_repo.to_string_lossy().into_owned(),
@@ -736,6 +742,7 @@ mod tests {
             &mut ws,
             &ClientFrame::CreateBot {
                 spec: CreateBotSpec {
+                    acp: None,
                     name: "beta".to_owned(),
                     engine: EngineKind::ClaudeCode,
                     workspace_path: beta_dir.to_string_lossy().into_owned(),
@@ -1104,6 +1111,7 @@ mod tests {
         let ws_dir = tmp.path().join("v5-bot");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "v5coder".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws_dir.to_string_lossy().into_owned(),
@@ -1659,6 +1667,7 @@ mod tests {
         let ws_dir = tmp.path().join("bot-v04");
         let (bot, _) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "v04bot".to_owned(),
                 engine: EngineKind::Codex,
                 workspace_path: ws_dir.to_string_lossy().into_owned(),
@@ -1911,6 +1920,7 @@ mod tests {
         );
         mgr.set_config_path(cfg_path.clone());
         mgr.create_bot(&CreateBotSpec {
+            acp: None,
             name: "coder".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: tmp.path().to_string_lossy().into_owned(),

@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use hespa_proto::{
-    Attachment, AuthMode, ClientFrame, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec,
-    EngineKind, EpistemicState, EventPayload, InboxMode, JobAction as ProtoJobAction, JobDelivery,
-    JobKind, JobRun, JobRunOutcome, JobTarget, LibraryItemKind, PermissionMode, QuotaPolicy,
-    ReasoningEffort, RememberFactSpec, SandboxMode, ServerFrame, SessionKind, UpdateBotSpec,
-    UpdateJobSpec,
+    AcpAgentConfig, Attachment, AuthMode, ClientFrame, CreateBotSpec, CreateJobSpec,
+    CreateLibraryItemSpec, EngineKind, EpistemicState, EventPayload, InboxMode,
+    JobAction as ProtoJobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget,
+    LibraryItemKind, PermissionMode, QuotaPolicy, ReasoningEffort, RememberFactSpec, SandboxMode,
+    ServerFrame, SessionKind, UpdateBotSpec, UpdateJobSpec, acp_config_from_command_line,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -54,6 +54,9 @@ pub enum BotAction {
         /// Optional custom OpenAI/Anthropic-compatible endpoint base URL (used with `--api-key-env`).
         #[arg(long)]
         base_url: Option<String>,
+
+        #[command(flatten)]
+        acp: AcpArgs,
     },
     /// Update an existing bot's engine, model, effort, permission mode, or persona.
     Update {
@@ -75,6 +78,9 @@ pub enum BotAction {
 
         #[arg(long)]
         persona: Option<String>,
+
+        #[command(flatten)]
+        acp: AcpArgs,
     },
     Delete {
         name: String,
@@ -466,6 +472,92 @@ pub enum CliEngineKind {
     Gemini,
     #[value(alias = "agy")]
     Antigravity,
+    /// Any Agent Client Protocol agent (`--acp-preset` or `--acp-command`).
+    Acp,
+}
+
+/// ACP agent options for `hespa bot create` / `hespa bot update` (imply `--engine acp`).
+#[derive(Debug, Clone, Default, clap::Args)]
+pub struct AcpArgs {
+    /// Built-in ACP agent preset: `gemini`, `agy`, `opencode`, or `goose` (found on PATH).
+    #[arg(long, conflicts_with = "acp_command")]
+    pub acp_preset: Option<String>,
+
+    /// ACP agent command line, e.g. `"opencode acp"` or `"/opt/bin/my-agent --acp"`.
+    #[arg(long)]
+    pub acp_command: Option<String>,
+
+    /// Extra environment variable for the ACP agent (`KEY=VALUE`, repeatable).
+    #[arg(long = "acp-env", value_name = "KEY=VALUE")]
+    pub acp_env: Vec<String>,
+}
+
+impl AcpArgs {
+    fn is_empty(&self) -> bool {
+        self.acp_preset.is_none() && self.acp_command.is_none() && self.acp_env.is_empty()
+    }
+
+    /// Builds the ACP config (`None` when no ACP option was given).
+    pub fn to_config(&self) -> Result<Option<AcpAgentConfig>> {
+        if self.is_empty() {
+            return Ok(None);
+        }
+        let mut cfg = match (&self.acp_preset, &self.acp_command) {
+            (Some(preset), _) => AcpAgentConfig::from_preset(preset.trim()),
+            (None, Some(line)) => acp_config_from_command_line(line)
+                .ok_or_else(|| anyhow::anyhow!("`--acp-command` must not be empty"))?,
+            (None, None) => bail!("`--acp-env` requires `--acp-preset` or `--acp-command`"),
+        };
+        for pair in &self.acp_env {
+            let Some((key, value)) = pair.split_once('=') else {
+                bail!("`--acp-env` expects KEY=VALUE, got `{pair}`");
+            };
+            let key = key.trim();
+            if key.is_empty() {
+                bail!("`--acp-env` expects KEY=VALUE, got `{pair}`");
+            }
+            cfg.env.insert(key.to_owned(), value.to_owned());
+        }
+        Ok(Some(cfg))
+    }
+}
+
+/// Resolves the engine for `bot create`: ACP options imply `--engine acp`; `--engine acp`
+/// without an agent lists the presets detected on PATH.
+async fn engine_with_acp(
+    engine: CliEngineKind,
+    acp: Option<&AcpAgentConfig>,
+) -> Result<EngineKind> {
+    match (engine, acp) {
+        (CliEngineKind::Claude | CliEngineKind::Acp, Some(_)) => Ok(EngineKind::Acp),
+        (_, Some(_)) => bail!("`--acp-preset` / `--acp-command` require `--engine acp`"),
+        (CliEngineKind::Acp, None) => {
+            let presets = hespa_engine::AcpEngineFactory::default()
+                .detect_presets()
+                .await;
+            bail!("{}", acp_presets_hint(&presets))
+        }
+        (other, None) => Ok(other.into()),
+    }
+}
+
+/// "pick a preset" help listing detected ACP presets.
+pub fn acp_presets_hint(presets: &[hespa_proto::AcpPresetInfo]) -> String {
+    let mut out = String::from(
+        "`--engine acp` needs an agent: `--acp-preset <name>` or `--acp-command \"<cmd> <args>\"`.\nBuilt-in presets:",
+    );
+    for p in presets {
+        let state = if p.available {
+            format!("found ({} {})", p.command, p.args.join(" "))
+        } else {
+            format!("not found (`{}` on PATH)", p.command)
+        };
+        out.push_str(&format!(
+            "\n  {:<10} {:<16} {state}",
+            p.name, p.display_name
+        ));
+    }
+    out
 }
 
 impl From<CliEngineKind> for EngineKind {
@@ -475,6 +567,7 @@ impl From<CliEngineKind> for EngineKind {
             CliEngineKind::Codex => Self::Codex,
             CliEngineKind::Gemini => Self::Gemini,
             CliEngineKind::Antigravity => Self::Antigravity,
+            CliEngineKind::Acp => Self::Acp,
         }
     }
 }
@@ -599,6 +692,17 @@ impl From<CliLibraryKind> for LibraryItemKind {
     }
 }
 
+/// `acp` engines show their agent (`acp:gemini`, `acp:opencode acp`), others their kind.
+fn engine_label(bot: &hespa_proto::Bot) -> String {
+    match (&bot.engine, &bot.acp) {
+        (EngineKind::Acp, Some(acp)) => match acp.preset_name() {
+            Some(preset) if acp.command.trim().is_empty() => format!("acp:{preset}"),
+            _ => format!("acp:{}", acp.command_line()),
+        },
+        (engine, _) => engine.as_str().to_owned(),
+    }
+}
+
 pub async fn run_bot_command(
     url: &str,
     bots_dir: &Path,
@@ -621,7 +725,7 @@ pub async fn run_bot_command(
                             println!(
                                 "{:<14} {:<12} {:<16} {:<10} {:<18} {}",
                                 b.name,
-                                b.engine.as_str(),
+                                engine_label(&b),
                                 model,
                                 b.effort.as_str(),
                                 b.permissions.as_cli_arg(),
@@ -644,7 +748,10 @@ pub async fn run_bot_command(
             permissions,
             api_key_env,
             base_url,
+            acp,
         } => {
+            let acp = acp.to_config()?;
+            let engine = engine_with_acp(engine, acp.as_ref()).await?;
             let abs_ws = match workspace {
                 Some(w) if w.is_absolute() => w,
                 Some(w) => std::env::current_dir()?.join(w),
@@ -665,8 +772,9 @@ pub async fn run_bot_command(
                 &mut ws,
                 &ClientFrame::CreateBot {
                     spec: CreateBotSpec {
+                        acp,
                         name,
-                        engine: engine.into(),
+                        engine,
                         workspace_path: abs_ws.to_string_lossy().into_owned(),
                         persona,
                         model,
@@ -692,7 +800,7 @@ pub async fn run_bot_command(
                         println!(
                             "Created bot `{}` (engine={}, id={}, main_session={}, workspace={})",
                             bot.name,
-                            bot.engine.as_str(),
+                            engine_label(&bot),
                             bot.id,
                             main_session.id,
                             bot.workspace_path
@@ -710,17 +818,27 @@ pub async fn run_bot_command(
             effort,
             permissions,
             persona,
+            acp,
         } => {
+            let acp = acp.to_config()?;
             if engine.is_none()
                 && model.is_none()
                 && effort.is_none()
                 && permissions.is_none()
                 && persona.is_none()
+                && acp.is_none()
             {
                 bail!(
-                    "specify at least one field to update (`--engine`, `--model`, `--effort`, `--permissions`, `--persona`)"
+                    "specify at least one field to update (`--engine`, `--model`, `--effort`, `--permissions`, `--persona`, `--acp-preset`, `--acp-command`)"
                 );
             }
+            let engine: Option<EngineKind> = match (engine, &acp) {
+                (None | Some(CliEngineKind::Acp), Some(_)) => Some(EngineKind::Acp),
+                (Some(_), Some(_)) => {
+                    bail!("`--acp-preset` / `--acp-command` require `--engine acp`")
+                }
+                (e, None) => e.map(Into::into),
+            };
             let bot = find_bot_by_name_or_id(&mut ws, &name).await?;
             let parsed_model = model.map(|raw| {
                 let trimmed = raw.trim();
@@ -740,7 +858,8 @@ pub async fn run_bot_command(
                 &ClientFrame::UpdateBot {
                     bot_id: bot.id,
                     spec: UpdateBotSpec {
-                        engine: engine.map(Into::into),
+                        acp,
+                        engine,
                         persona,
                         model: parsed_model,
                         effort: parsed_effort,
@@ -758,7 +877,7 @@ pub async fn run_bot_command(
                         println!(
                             "Updated bot `{}` (engine={}, model={}, effort={}, permissions={}).",
                             bot.name,
-                            bot.engine.as_str(),
+                            engine_label(&bot),
                             bot.model.as_deref().unwrap_or("default"),
                             bot.effort.as_str(),
                             bot.permissions.as_cli_arg()

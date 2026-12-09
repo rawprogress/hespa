@@ -2645,6 +2645,7 @@ mod tests {
         let ws = tmp.path().join("hook-bot");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "sentinel".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -2772,6 +2773,7 @@ mod tests {
         let ws_dir = tmp.path().join("bcast-bot");
         let (bot, _main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "relay".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws_dir.to_string_lossy().into_owned(),
@@ -2898,6 +2900,7 @@ mod tests {
         let ws_dir = tmp.path().join("clear-ws-bot");
         let (_bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "clear-ws".to_owned(),
                 engine: EngineKind::Antigravity,
                 workspace_path: ws_dir.to_string_lossy().into_owned(),
@@ -3014,6 +3017,7 @@ mod tests {
         let ws_dir = tmp.path().join("seed-bot");
         let (seed_bot, seed_main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "coordinator".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws_dir.to_string_lossy().into_owned(),
@@ -3418,6 +3422,7 @@ mod tests {
         let ws_dir = tmp.path().join("routines-ws-bot");
         let (bot, _main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "routines-ws".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws_dir.to_string_lossy().into_owned(),
@@ -3608,6 +3613,7 @@ mod tests {
         let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
         let (_bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "bg".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: tmp.path().join("bg-bot").to_string_lossy().into_owned(),
@@ -3712,6 +3718,7 @@ mod tests {
         let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "lagger".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),

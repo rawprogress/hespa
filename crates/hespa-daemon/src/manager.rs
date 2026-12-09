@@ -349,6 +349,7 @@ impl SessionManager {
             .as_ref()
             .map(|ver| {
                 vec![EngineAvailability {
+                    acp_presets: Vec::new(),
                     engine: EngineKind::ClaudeCode,
                     available: true,
                     version: Some(ver.clone()),
@@ -1007,7 +1008,17 @@ impl SessionManager {
         let updated = self.store.update_bot(bot_id, &effective_spec)?;
         let _ = self.tx.send(DaemonBroadcast::BotUpdated(updated.clone()));
 
-        if previous.engine != updated.engine {
+        // Another ACP agent cannot resume the previous agent's sessions.
+        let acp_agent_changed = updated.engine == EngineKind::Acp
+            && previous
+                .acp
+                .as_ref()
+                .map(|a| (a.preset_name(), a.command.trim()))
+                != updated
+                    .acp
+                    .as_ref()
+                    .map(|a| (a.preset_name(), a.command.trim()));
+        if previous.engine != updated.engine || acp_agent_changed {
             if let Err(err) = self.sync_bot_workspace_library(bot_id) {
                 warn!(%bot_id, error = %err, "failed resyncing bot library after engine switch");
             }
@@ -1018,8 +1029,9 @@ impl SessionManager {
                 let reset = self.store.reset_session_engine_context(s.id)?;
                 let _ = self.tx.send(DaemonBroadcast::SessionUpdated(reset));
             }
-        } else if previous.effort != updated.effort {
-            // Effort is a launch flag only: restart idle processes (resumed on next turn).
+        } else if previous.effort != updated.effort || previous.acp != updated.acp {
+            // Effort and ACP args/env are launch settings only: restart idle processes
+            // (resumed on next turn).
             self.stop_idle_bot_processes(bot_id).await?;
         } else if previous.model != updated.model || previous.permissions != updated.permissions {
             self.switch_warm_processes_live(&previous, &updated).await?;
@@ -3546,6 +3558,7 @@ impl SessionManager {
             session_name: Some(session.title.trim().to_owned()).filter(|t| !t.is_empty()),
             state_dir: Some(self.store.runtime_dir()),
             extra_mcp_servers: self.bot_library_mcp_servers(bot.id),
+            acp: bot.acp.clone(),
         };
 
         let tool_hooks = self.engine_tool_hooks(bot.engine, bot.id, session_id);
@@ -4994,6 +5007,7 @@ mod tests {
         let ws = tmp.path().join("effort-bot");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "thinker".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -5095,6 +5109,7 @@ mod tests {
         let ws = tmp.path().join("concurrent-bot");
         let (_bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "concurrent".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -5147,6 +5162,7 @@ mod tests {
             let ws = tmp.path().join("recover-bot");
             let (bot, main) = store
                 .create_bot(&CreateBotSpec {
+                    acp: None,
                     name: "recover".to_owned(),
                     engine: EngineKind::ClaudeCode,
                     workspace_path: ws.to_string_lossy().into_owned(),
@@ -5324,6 +5340,7 @@ mod tests {
         let ws = tmp.path().join("fail-bot");
         let (_bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "failbot".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -5493,6 +5510,7 @@ mod tests {
         let ws = tmp.path().join("codex-bot");
         let (_bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "codex-steer".to_owned(),
                 engine: EngineKind::Codex,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -5589,6 +5607,7 @@ mod tests {
         let ws = tmp.path().join("sandbox-bot");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "boxed".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -5647,6 +5666,7 @@ mod tests {
         let ws_a = tmp.path().join("bot-a");
         let (bot_a, main_a) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "alpha".to_owned(),
                 engine: EngineKind::Antigravity,
                 workspace_path: ws_a.to_string_lossy().into_owned(),
@@ -5661,6 +5681,7 @@ mod tests {
         let ws_b = tmp.path().join("bot-b");
         let (bot_b, _) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "beta".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws_b.to_string_lossy().into_owned(),
@@ -5786,6 +5807,7 @@ mod tests {
         let ws = tmp.path().join("switch-bot");
         let (bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "switcher".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -5920,6 +5942,7 @@ mod tests {
         let ws = tmp.path().join("clear-bot");
         let (_bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "clearer".to_owned(),
                 engine: EngineKind::Antigravity,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -6024,6 +6047,7 @@ mod tests {
         let ws = tmp.path().join("kanban-reply-bot");
         let (bot, _main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "kanbanbot".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -6124,6 +6148,7 @@ mod tests {
         let ws = tmp.path().join("phantom-bot");
         let (_bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "phantom".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),
@@ -6227,6 +6252,7 @@ mod tests {
         let ws = tmp.path().join("replay-bot");
         let (_bot, main) = mgr
             .create_bot(&CreateBotSpec {
+                acp: None,
                 name: "replayer".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: ws.to_string_lossy().into_owned(),

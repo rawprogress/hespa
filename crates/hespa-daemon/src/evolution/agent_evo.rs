@@ -345,6 +345,7 @@ impl SessionManager {
         let sandbox_image = bot_sandbox.image.or(default_image);
 
         let config = LaunchConfig {
+            acp: bot.acp.clone(),
             engine: bot.engine,
             engine_session_id: Uuid::new_v4(),
             resume: false,

@@ -62,7 +62,9 @@ pub struct FetchedSkill {
 pub fn skill_root_for_engine(workspace: &Path, engine: EngineKind) -> PathBuf {
     match engine {
         EngineKind::ClaudeCode => workspace.join(".claude").join("skills"),
-        EngineKind::Codex | EngineKind::Antigravity => workspace.join(".agents").join("skills"),
+        EngineKind::Codex | EngineKind::Antigravity | EngineKind::Acp => {
+            workspace.join(".agents").join("skills")
+        }
         EngineKind::Gemini => workspace.join(".gemini").join("skills"),
     }
 }

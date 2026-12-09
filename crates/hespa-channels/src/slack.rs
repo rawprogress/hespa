@@ -4142,6 +4142,7 @@ mod tests {
                 claude_version: None,
                 host_name: "devbox".to_owned(),
                 engines: vec![EngineAvailability {
+                    acp_presets: Vec::new(),
                     engine: hespa_proto::EngineKind::Antigravity,
                     available: true,
                     version: Some("1.5.25".to_owned()),

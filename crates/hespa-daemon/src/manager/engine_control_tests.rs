@@ -184,6 +184,7 @@ fn harness() -> Harness {
     let bcast = mgr.subscribe();
     let (bot, session) = mgr
         .create_bot(&CreateBotSpec {
+            acp: None,
             name: "switcher".to_owned(),
             engine: EngineKind::ClaudeCode,
             workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),

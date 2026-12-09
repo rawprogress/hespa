@@ -164,6 +164,7 @@ async fn harness(turns: &[(&str, Option<&str>)]) -> Harness {
         &mut ws,
         &ClientFrame::CreateBot {
             spec: CreateBotSpec {
+                acp: None,
                 name: "asker".to_owned(),
                 engine: EngineKind::ClaudeCode,
                 workspace_path: dir.join("ws").to_string_lossy().into_owned(),
