@@ -4,7 +4,8 @@
 //! protocol drift is caught before a pinned CLI version is ever bumped.
 
 use hespa_proto::{
-    BackgroundTaskInfo, EventPayload, RateLimitStatus, SlashCommandInfo, TaskUsage, TurnUsage,
+    BackgroundTaskInfo, ContextUsage, EventPayload, RateLimitStatus, SlashCommandInfo, TaskUsage,
+    TurnUsage,
 };
 use serde_json::Value;
 
@@ -237,6 +238,21 @@ fn parse_system(val: &Value) -> Vec<EventPayload> {
             }];
             events.extend(mcp_notices);
             events
+        }
+        "compact_boundary" => {
+            let meta = val
+                .get("compact_metadata")
+                .or_else(|| val.get("compactMetadata"));
+            let field = |keys: &[&str]| {
+                meta.and_then(|m| keys.iter().find_map(|k| m.get(*k).and_then(Value::as_u64)))
+            };
+            vec![EventPayload::ContextCompacted {
+                trigger: meta
+                    .and_then(|m| first_str(m, &["trigger"]))
+                    .unwrap_or_else(|| "auto".to_owned()),
+                pre_tokens: field(&["pre_tokens", "preTokens"]),
+                post_tokens: field(&["post_tokens", "postTokens"]),
+            }]
         }
         "task_started" => parse_task_started(val).into_iter().collect(),
         "task_progress" => parse_task_progress(val).into_iter().collect(),
@@ -605,10 +621,75 @@ fn parse_result(val: &Value) -> Vec<EventPayload> {
             thinking_tokens,
             cost_usd,
             duration_ms,
+            context: parse_result_context(val),
         },
         is_error,
         result_text,
     }]
+}
+
+/// Context-window fill after a turn: the last API call's prompt (`input` + cache read +
+/// cache creation) plus its output, over the model's `contextWindow` from `modelUsage`.
+///
+/// `usage` itself sums every API call of the turn and would overstate the fill. When
+/// several models ran (e.g. a subagent on another model), the entry that processed the
+/// most prompt tokens is taken as the main model. Turns without an API call (`/compact`,
+/// `/context`) report no context.
+fn parse_result_context(val: &Value) -> Option<ContextUsage> {
+    let last_call = val
+        .get("usage")
+        .and_then(|u| u.get("iterations"))
+        .and_then(Value::as_array)
+        .and_then(|calls| calls.last())?;
+    let tokens = |key: &str| last_call.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let used_tokens = tokens("input_tokens")
+        + tokens("cache_read_input_tokens")
+        + tokens("cache_creation_input_tokens")
+        + tokens("output_tokens");
+    if used_tokens == 0 {
+        return None;
+    }
+    let window_tokens = val
+        .get("modelUsage")
+        .and_then(Value::as_object)
+        .and_then(|models| {
+            models
+                .values()
+                .filter_map(|m| {
+                    let window = m.get("contextWindow").and_then(Value::as_u64)?;
+                    let prompt = [
+                        "inputTokens",
+                        "cacheReadInputTokens",
+                        "cacheCreationInputTokens",
+                    ]
+                    .iter()
+                    .filter_map(|k| m.get(*k).and_then(Value::as_u64))
+                    .sum::<u64>();
+                    Some((prompt, window))
+                })
+                .max_by_key(|(prompt, _)| *prompt)
+                .map(|(_, window)| window)
+        })
+        .unwrap_or(0);
+    Some(ContextUsage {
+        used_tokens,
+        window_tokens,
+    })
+}
+
+/// Parses the response body of a Claude Code `get_context_usage` control request
+/// (`totalTokens` over the effective `maxTokens`, which already reflects any
+/// auto-compact window the CLI applies).
+pub fn parse_context_usage_response(response: &Value) -> Option<ContextUsage> {
+    let used_tokens = response.get("totalTokens").and_then(Value::as_u64)?;
+    let window_tokens = response
+        .get("maxTokens")
+        .or_else(|| response.get("rawMaxTokens"))
+        .and_then(Value::as_u64)?;
+    Some(ContextUsage {
+        used_tokens,
+        window_tokens,
+    })
 }
 
 fn extract_result_errors(val: &Value) -> Option<String> {
@@ -662,6 +743,121 @@ fn extract_tool_result_content(val: Option<&Value>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Recorded from Claude Code 2.1.340 (`--model haiku`): a PreToolUse hook deny in
+    /// bypass mode, `set_permission_mode` / `set_model` control responses, a plain turn,
+    /// a manual `/compact` and a `/context` passthrough.
+    #[test]
+    fn parses_real_2_1_340_control_and_compaction_fixture() {
+        let fixture = include_str!("../../tests/fixtures/claude_2_1_340_control_compact.jsonl");
+        let mut events = Vec::new();
+        for line in fixture.lines() {
+            events.extend(parse_stream_line(line).unwrap());
+        }
+
+        // Control requests/responses (hook_callback, mode/model acks) yield no events.
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, EventPayload::PermissionRequest { .. }))
+        );
+        // The hook deny surfaces as an errored tool result.
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EventPayload::ToolResult { content, is_error: true, .. }
+                if content.contains("PreToolUse:Bash hook error: blocked by probe")
+        )));
+
+        let compactions: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                EventPayload::ContextCompacted {
+                    trigger,
+                    pre_tokens,
+                    post_tokens,
+                } => Some((trigger.clone(), *pre_tokens, *post_tokens)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            compactions,
+            vec![("manual".to_owned(), Some(24_746), Some(4_608))]
+        );
+
+        let contexts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                EventPayload::TurnComplete { usage, .. } => Some(usage.context),
+                _ => None,
+            })
+            .collect();
+        // Two real turns carry the last API call's fill over the model's raw window;
+        // `/compact` and `/context` make no API call and report no context.
+        assert_eq!(
+            contexts,
+            vec![
+                Some(ContextUsage {
+                    used_tokens: 2 + 21_663 + 2_373 + 267,
+                    window_tokens: 1_000_000
+                }),
+                Some(ContextUsage {
+                    used_tokens: 2 + 24_036 + 633 + 74,
+                    window_tokens: 1_000_000
+                }),
+                None,
+                None,
+            ]
+        );
+        // `/context` output arrives as regular assistant text.
+        assert!(events.iter().any(|e| matches!(
+            e,
+            EventPayload::AssistantText { text, .. } if text.starts_with("## Context Usage")
+        )));
+    }
+
+    #[test]
+    fn result_context_prefers_main_model_and_get_context_usage_parses() {
+        let result = serde_json::json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "usage": { "iterations": [
+                { "input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0 },
+                { "input_tokens": 1, "output_tokens": 9, "cache_read_input_tokens": 150_000, "cache_creation_input_tokens": 40 }
+            ]},
+            "modelUsage": {
+                "claude-haiku-5-5": { "inputTokens": 50, "cacheReadInputTokens": 900, "contextWindow": 200_000 },
+                "claude-opus-5-5": { "inputTokens": 20, "cacheReadInputTokens": 300_000, "contextWindow": 1_000_000 }
+            }
+        });
+        assert_eq!(
+            parse_result_context(&result),
+            Some(ContextUsage {
+                used_tokens: 150_050,
+                window_tokens: 1_000_000
+            })
+        );
+        // Missing modelUsage keeps the fill with an unknown window.
+        let bare = serde_json::json!({ "usage": { "iterations": [{ "input_tokens": 7 }] } });
+        assert_eq!(
+            parse_result_context(&bare),
+            Some(ContextUsage {
+                used_tokens: 7,
+                window_tokens: 0
+            })
+        );
+
+        let response = serde_json::json!({
+            "totalTokens": 24_702, "maxTokens": 400_000, "rawMaxTokens": 400_000,
+            "autocompactSource": "experiment", "percentage": 6
+        });
+        assert_eq!(
+            parse_context_usage_response(&response),
+            Some(ContextUsage {
+                used_tokens: 24_702,
+                window_tokens: 400_000
+            })
+        );
+        assert_eq!(parse_context_usage_response(&serde_json::json!({})), None);
+    }
 
     #[test]
     fn parses_real_2_1_336_fixture_transcript() {

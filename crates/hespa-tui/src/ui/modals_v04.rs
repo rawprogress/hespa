@@ -1135,6 +1135,13 @@ fn draw_hooks_modal(
                     } else {
                         ("○", t.text_muted, "off")
                     };
+                    let fail_open = matches!(
+                        hook.action,
+                        HookAction::Shell {
+                            fail_open: true,
+                            ..
+                        }
+                    );
                     let (kind_tag, kind_col, target) = match &hook.action {
                         HookAction::Shell { command, .. } => {
                             ("shell  ", t.tool_accent, command.as_str())
@@ -1177,6 +1184,10 @@ fn draw_hooks_modal(
                             Span::styled(
                                 format!("[{state_lbl}] "),
                                 Style::default().fg(dot_col).bg(row_bg),
+                            ),
+                            Span::styled(
+                                if fail_open { "fail-open " } else { "" },
+                                Style::default().fg(t.warning).bg(row_bg),
                             ),
                             Span::styled(
                                 truncate(&events_str, events_w),
@@ -1245,6 +1256,7 @@ fn draw_hooks_modal(
             events,
             event_cursor,
             field,
+            fail_open,
         } => {
             let kind_lbl = if *is_webhook { "webhook" } else { "shell" };
             let target_lbl = if *is_webhook { "URL" } else { "Command" };
@@ -1262,9 +1274,16 @@ fn draw_hooks_modal(
                 Line::from(""),
                 modal_field(target_lbl, command_or_url, *field == 2, t),
             ];
+            lines.push(Line::from(""));
             if *is_webhook {
-                lines.push(Line::from(""));
                 lines.push(modal_field("Secret Env", secret_env, *field == 3, t));
+            } else {
+                let policy = if *fail_open {
+                    "continue the tool call (fail-open)"
+                } else {
+                    "deny the tool call (default)"
+                };
+                lines.push(modal_selector("On hook error", policy, *field == 3, t));
             }
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(

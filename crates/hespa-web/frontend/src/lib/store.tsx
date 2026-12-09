@@ -556,6 +556,7 @@ function inspectEventEffects(ev: SessionEvent): EventEffects {
     case "system_notice":
     case "goal_status_changed":
     case "loop_tick":
+    case "context_compacted":
       return { mutatesTimeline: true };
     case "deliverables":
       return { mutatesTimeline: Boolean(p.files?.length) };
@@ -660,6 +661,14 @@ function appendEventToTimeline(prev: TimelineItem[], ev: SessionEvent): Timeline
         id: `del-${ev.seq}`,
         kind: "deliverables",
         files: p.files,
+      });
+    case "context_compacted":
+      return pushUnique({
+        id: `cc-${ev.seq}`,
+        kind: "compact_divider",
+        trigger: p.trigger || "auto",
+        pre_tokens: p.pre_tokens ?? null,
+        post_tokens: p.post_tokens ?? null,
       });
     default:
       return prev;

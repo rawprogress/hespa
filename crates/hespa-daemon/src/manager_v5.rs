@@ -7,13 +7,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use hespa_engine::LaunchConfig;
+use hespa_engine::{
+    LaunchConfig, ToolHookCall, ToolHookDecision, ToolHookHandler, ToolHookVerdict, ToolHooks,
+};
 use hespa_proto::{
-    Attachment, ContextRefSuggestion, DEFAULT_KANBAN_BOARD, DeliverableFile, DiffReviewComment,
-    EventPayload, ExportFormat, GoalActionKind, GoalContract, GoalStatus, HandoffTarget,
-    HookAction, HookConfig, HookEvent, InboxMode, KanbanComment, KanbanStatus, KanbanTask,
-    LoopActionKind, LoopStatus, Session, SessionGoal, SessionLoop, WorktreeDiffFile,
+    Attachment, ContextRefSuggestion, DEFAULT_HOOK_TIMEOUT_SECS, DEFAULT_KANBAN_BOARD,
+    DeliverableFile, DiffReviewComment, EngineKind, EventPayload, ExportFormat, GoalActionKind,
+    GoalContract, GoalStatus, HandoffTarget, HookAction, HookConfig, HookEvent, InboxMode,
+    KanbanComment, KanbanStatus, KanbanTask, LoopActionKind, LoopStatus, Session, SessionGoal,
+    SessionLoop, WorktreeDiffFile,
 };
 use serde_json::{Value, json};
 use tokio::time::timeout;
@@ -25,6 +29,31 @@ use crate::manager::{DaemonBroadcast, ManagerError, SessionManager};
 use crate::shell_exec::{CommandOrigin, ShellExec};
 
 const BTW_TURN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Upper bound for evaluating all `tool_pre` hooks of one engine tool call.
+const MAX_TOOL_HOOK_BUDGET_SECS: u64 = 600;
+
+/// `tool_pre` hooks answered for a running engine process through its native hook
+/// callbacks (Claude Code `PreToolUse`), so they apply in every permission mode,
+/// including `bypassPermissions`. Holds a weak manager reference: the engine process
+/// must never keep the daemon alive.
+struct DaemonToolHooks {
+    manager: std::sync::Weak<SessionManager>,
+    bot_id: Uuid,
+    session_id: Uuid,
+}
+
+#[async_trait]
+impl ToolHookHandler for DaemonToolHooks {
+    async fn on_tool_hook(&self, call: ToolHookCall) -> ToolHookDecision {
+        let Some(manager) = self.manager.upgrade() else {
+            return ToolHookDecision::default();
+        };
+        manager
+            .evaluate_tool_pre_decision(self.bot_id, self.session_id, &call.tool_name, &call.input)
+            .await
+    }
+}
 
 impl SessionManager {
     /// Resolves the effective filesystem workspace directory for `session_id`
@@ -1439,12 +1468,21 @@ impl SessionManager {
         Ok(self.store.count_hooks()?)
     }
 
-    pub fn upsert_hook(&self, hook: &HookConfig) -> Result<HookConfig, ManagerError> {
-        Ok(self.store.upsert_hook(hook)?)
+    /// Stores a hook; warm engine processes pick up changed `tool_pre` hook
+    /// registrations at their next idle point.
+    pub async fn upsert_hook(
+        self: &Arc<Self>,
+        hook: &HookConfig,
+    ) -> Result<HookConfig, ManagerError> {
+        let saved = self.store.upsert_hook(hook)?;
+        self.refresh_tool_hook_registrations().await;
+        Ok(saved)
     }
 
-    pub fn delete_hook(&self, id: &str) -> Result<(), ManagerError> {
-        Ok(self.store.delete_hook(id)?)
+    pub async fn delete_hook(self: &Arc<Self>, id: &str) -> Result<(), ManagerError> {
+        self.store.delete_hook(id)?;
+        self.refresh_tool_hook_registrations().await;
+        Ok(())
     }
 
     pub async fn test_hook(&self, id: &str) -> Result<(bool, String), ManagerError> {
@@ -1513,33 +1551,49 @@ impl SessionManager {
         });
     }
 
-    /// Evaluates all enabled `ToolPre` shell hooks synchronously. Fails CLOSED:
-    /// if ANY hook returns non-zero exit, times out, or emits `{"block": true}`, returns `Err(reason)`.
-    pub async fn evaluate_tool_pre_hooks(
+    /// Enabled `tool_pre` shell hooks, in configuration order. A database error fails
+    /// closed (`Err`), because hooks may enforce policy.
+    pub(crate) fn tool_pre_shell_hooks(&self) -> Result<Vec<HookConfig>, String> {
+        match self.store.list_hooks() {
+            Ok(hooks) => Ok(hooks
+                .into_iter()
+                .filter(|h| {
+                    h.enabled
+                        && h.events.contains(&HookEvent::ToolPre)
+                        && matches!(h.action, HookAction::Shell { .. })
+                })
+                .collect()),
+            Err(err) => {
+                warn!(error = %err, "failed loading ToolPre hooks from SQLite; failing closed");
+                Err(format!("ToolPre hook evaluation failed (DB error): {err}"))
+            }
+        }
+    }
+
+    /// Evaluates all enabled `tool_pre` shell hooks for one tool call, in order.
+    ///
+    /// - An explicit deny (`exit 2`, JSON `deny`/`block`) stops evaluation and denies.
+    /// - A hook *failure* (spawn error, timeout, other non-zero exit) denies the call,
+    ///   unless that hook is `fail_open`: then it is recorded in the audit log and skipped.
+    /// - `ask` outranks `allow`; `additional_context` of all hooks is joined.
+    pub async fn evaluate_tool_pre_decision(
         &self,
         bot_id: Uuid,
         session_id: Uuid,
         tool_name: &str,
         input: &Value,
-    ) -> Result<(), String> {
-        let hooks = match self.store.list_hooks() {
-            Ok(h) => h,
-            Err(err) => {
-                warn!(
-                    %bot_id,
-                    %session_id,
-                    error = %err,
-                    "failed loading ToolPre hooks from SQLite; failing closed"
-                );
-                return Err(format!("ToolPre hook evaluation failed (DB error): {err}"));
-            }
+    ) -> ToolHookDecision {
+        let deny = |reason: String| ToolHookDecision {
+            verdict: Some(ToolHookVerdict::Deny),
+            reason: Some(reason),
+            additional_context: None,
         };
-        let pre_hooks: Vec<HookConfig> = hooks
-            .into_iter()
-            .filter(|h| h.enabled && h.events.contains(&HookEvent::ToolPre))
-            .collect();
+        let pre_hooks = match self.tool_pre_shell_hooks() {
+            Ok(hooks) => hooks,
+            Err(reason) => return deny(reason),
+        };
         if pre_hooks.is_empty() {
-            return Ok(());
+            return ToolHookDecision::default();
         }
 
         let payload = crate::hooks::build_hook_envelope(
@@ -1552,25 +1606,139 @@ impl SessionManager {
             }),
         );
 
+        let mut decision = ToolHookDecision::default();
+        let mut contexts: Vec<String> = Vec::new();
         for hook in pre_hooks {
-            if let HookAction::Shell {
+            let HookAction::Shell {
                 command,
                 timeout_secs,
+                fail_open,
             } = hook.action
-            {
-                let res = crate::hooks::run_shell_hook(
-                    &command,
-                    timeout_secs,
-                    HookEvent::ToolPre,
-                    &payload,
-                )
-                .await;
-                if res.blocked {
-                    return Err(res.reason.unwrap_or(res.detail));
+            else {
+                continue;
+            };
+            let res =
+                crate::hooks::run_shell_hook(&command, timeout_secs, HookEvent::ToolPre, &payload)
+                    .await;
+            if res.blocked {
+                let reason = res.reason.unwrap_or(res.detail);
+                self.record_audit(
+                    Some(bot_id),
+                    Some(session_id),
+                    "hook_block",
+                    &format!(
+                        "ToolPre hook `{}` blocked `{tool_name}`: {reason}",
+                        hook.name
+                    ),
+                );
+                return deny(reason);
+            }
+            if res.failed {
+                if !fail_open {
+                    let reason = format!("ToolPre hook `{}` failed: {}", hook.name, res.detail);
+                    self.record_audit(Some(bot_id), Some(session_id), "hook_block", &reason);
+                    return deny(reason);
                 }
+                self.record_audit(
+                    Some(bot_id),
+                    Some(session_id),
+                    "hook_error",
+                    &format!(
+                        "ToolPre hook `{}` failed on `{tool_name}`, continuing: {}",
+                        hook.name, res.detail
+                    ),
+                );
+                continue;
+            }
+            match res.verdict {
+                Some(ToolHookVerdict::Ask) => {
+                    decision.verdict = Some(ToolHookVerdict::Ask);
+                    decision.reason = res.reason.or(decision.reason);
+                }
+                Some(ToolHookVerdict::Allow) if decision.verdict.is_none() => {
+                    decision.verdict = Some(ToolHookVerdict::Allow);
+                    decision.reason = res.reason;
+                }
+                _ => {}
+            }
+            if let Some(context) = res.additional_context {
+                contexts.push(context);
             }
         }
-        Ok(())
+        if !contexts.is_empty() {
+            decision.additional_context = Some(contexts.join("\n"));
+        }
+        decision
+    }
+
+    /// `tool_pre` evaluation for the interactive permission path: `Err(reason)` when a
+    /// hook denies the call.
+    pub async fn evaluate_tool_pre_hooks(
+        &self,
+        bot_id: Uuid,
+        session_id: Uuid,
+        tool_name: &str,
+        input: &Value,
+    ) -> Result<(), String> {
+        let decision = self
+            .evaluate_tool_pre_decision(bot_id, session_id, tool_name, input)
+            .await;
+        match decision.verdict {
+            Some(ToolHookVerdict::Deny) => Err(decision
+                .reason
+                .unwrap_or_else(|| "blocked by ToolPre hook".to_owned())),
+            _ => Ok(()),
+        }
+    }
+
+    /// Tool hooks to register with a new engine process, or `None` when the engine has
+    /// no hook callbacks or no `tool_pre` shell hook is enabled (zero overhead then).
+    pub(crate) fn engine_tool_hooks(
+        self: &Arc<Self>,
+        engine: EngineKind,
+        bot_id: Uuid,
+        session_id: Uuid,
+    ) -> Option<ToolHooks> {
+        if !self.engine_factory.supports_tool_hooks(engine) {
+            return None;
+        }
+        let (budget_secs, fail_open): (u64, bool) = match self.tool_pre_shell_hooks() {
+            Ok(hooks) if hooks.is_empty() => return None,
+            Ok(hooks) => (
+                hooks
+                    .iter()
+                    .map(|h| match h.action {
+                        HookAction::Shell { timeout_secs, .. } => {
+                            timeout_secs.clamp(1, crate::hooks::MAX_HOOK_TIMEOUT_SECS)
+                        }
+                        HookAction::Webhook { .. } => 0,
+                    })
+                    .sum(),
+                // A missed answer only continues when every hook tolerates failures.
+                hooks.iter().all(|h| {
+                    matches!(
+                        h.action,
+                        HookAction::Shell {
+                            fail_open: true,
+                            ..
+                        }
+                    )
+                }),
+            ),
+            // Register anyway: the evaluation itself then denies on the DB error.
+            Err(_) => (DEFAULT_HOOK_TIMEOUT_SECS, false),
+        };
+        Some(ToolHooks {
+            handler: Arc::new(DaemonToolHooks {
+                manager: Arc::downgrade(self),
+                bot_id,
+                session_id,
+            }),
+            timeout: Duration::from_secs(
+                budget_secs.saturating_add(5).min(MAX_TOOL_HOOK_BUDGET_SECS),
+            ),
+            fail_open,
+        })
     }
 
     // =========================================================================

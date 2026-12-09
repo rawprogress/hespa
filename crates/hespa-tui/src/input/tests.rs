@@ -222,9 +222,9 @@ async fn clicking_individual_tool_card_and_thought_block_toggles_only_that_item(
     assert!(!rendered.contains("24 passed; 0 failed"));
 
     // Click the Thought block -> Thought expands.
-    let thought_row = find_row(&state, &ChatRowTarget::ThoughtBlock(2));
+    let thought_row = find_row(&state, &ChatRowTarget::ThoughtBlock(3));
     handle_mouse(left_click(chat_area.x + 4, thought_row), &mut state, None).await;
-    assert!(state.is_thought_expanded(2));
+    assert!(state.is_thought_expanded(3));
     let rendered_thought = draw_frame(120, 60, &state);
     assert!(rendered_thought.contains("Checking workspace test results first"));
 
@@ -3815,6 +3815,7 @@ async fn sidebar_one_key_actions_group_toggles_and_slash_commands() {
         .entry(bot_id)
         .or_default()
         .push(hespa_proto::Session {
+            context: None,
             id: kanban_id,
             bot_id,
             kind: hespa_proto::SessionKind::Thread,

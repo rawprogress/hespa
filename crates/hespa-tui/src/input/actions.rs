@@ -1506,6 +1506,7 @@ pub(super) async fn execute_slash_command(
                         .entry(bot_id)
                         .or_default()
                         .push(Session {
+                            context: None,
                             id: Uuid::new_v4(),
                             bot_id,
                             kind: SessionKind::Thread,
@@ -1944,6 +1945,7 @@ pub(super) async fn create_thread_now(
             .entry(bot_id)
             .or_default()
             .push(Session {
+                context: None,
                 id: new_id,
                 bot_id,
                 kind: SessionKind::Thread,
@@ -2009,6 +2011,7 @@ pub(super) async fn fork_session_now(
             .entry(bot_id)
             .or_default()
             .push(Session {
+                context: None,
                 id: new_id,
                 bot_id,
                 kind: SessionKind::Thread,
@@ -2052,6 +2055,7 @@ pub(super) fn create_demo_bot_from_spec(state: &mut AppState, spec: CreateBotSpe
         created_at: now,
     };
     let main_session = Session {
+        context: None,
         id: main_id,
         bot_id,
         kind: SessionKind::Main,

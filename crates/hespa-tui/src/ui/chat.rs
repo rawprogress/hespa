@@ -491,6 +491,30 @@ fn build_history_entries(
                     }
                     entries.push((Line::from(""), None));
                 }
+                EventPayload::ContextCompacted {
+                    trigger,
+                    pre_tokens,
+                    post_tokens,
+                } => {
+                    entries.push((
+                        Line::from(vec![
+                            Span::styled("  ─── ", Style::default().fg(t.border)),
+                            Span::styled(
+                                hespa_proto::context_compacted_label(
+                                    trigger,
+                                    *pre_tokens,
+                                    *post_tokens,
+                                ),
+                                Style::default().fg(t.text_muted),
+                            ),
+                            Span::styled(" ───", Style::default().fg(t.border)),
+                        ]),
+                        None,
+                    ));
+                    entries.push((Line::from(""), None));
+                }
+                // Ephemeral meter update; shown in the status bar, never in the timeline.
+                EventPayload::ContextUsage { .. } => {}
                 EventPayload::GoalStatusChanged {
                     status,
                     turns_used,

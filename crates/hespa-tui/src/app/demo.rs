@@ -3,8 +3,8 @@
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hespa_proto::{
     AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig, ChannelKind, ChannelPairingCode,
-    Checkpoint, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind, EngineModelInfo,
-    EpistemicState, EventPayload, EvolutionArtifactKind, EvolutionCampaign,
+    Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind,
+    EngineModelInfo, EpistemicState, EventPayload, EvolutionArtifactKind, EvolutionCampaign,
     EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus, EvolutionVariant,
     EvolutionVariantStatus, FrictionEpisode, FrictionKind, HookAction, HookConfig, HookEvent,
     HostNode, Job, JobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget,
@@ -161,6 +161,10 @@ impl AppState {
             bot1_id,
             vec![
                 Session {
+                    context: Some(ContextUsage {
+                        used_tokens: 29_480,
+                        window_tokens: 200_000,
+                    }),
                     id: main1,
                     bot_id: bot1_id,
                     kind: SessionKind::Main,
@@ -170,13 +174,14 @@ impl AppState {
                     parent_id: None,
                     worktree_path: None,
                     unread_count: 0,
-                    last_seq: 8,
+                    last_seq: 9,
                     pinned: false,
                     archived: false,
                     created_at: now,
                     updated_at: now,
                 },
                 Session {
+                    context: None,
                     id: thread1,
                     bot_id: bot1_id,
                     kind: SessionKind::Thread,
@@ -193,6 +198,7 @@ impl AppState {
                     updated_at: now,
                 },
                 Session {
+                    context: None,
                     id: tasks_thread,
                     bot_id: bot1_id,
                     kind: SessionKind::Thread,
@@ -214,6 +220,7 @@ impl AppState {
         self.sessions_by_bot.insert(
             bot2_id,
             vec![Session {
+                context: None,
                 id: main2,
                 bot_id: bot2_id,
                 kind: SessionKind::Main,
@@ -233,6 +240,7 @@ impl AppState {
         self.sessions_by_bot.insert(
             bot3_id,
             vec![Session {
+                context: None,
                 id: main3,
                 bot_id: bot3_id,
                 kind: SessionKind::Main,
@@ -270,6 +278,16 @@ impl AppState {
                     seq: 1,
                     session_id: main1,
                     ts: now,
+                    payload: EventPayload::ContextCompacted {
+                        trigger: "auto".to_owned(),
+                        pre_tokens: Some(168_000),
+                        post_tokens: Some(12_400),
+                    },
+                },
+                SessionEvent {
+                    seq: 2,
+                    session_id: main1,
+                    ts: now,
                     payload: EventPayload::UserMessage {
                         delivery_id: Uuid::new_v4(),
                         text: "Verify untouched Claude Code CLI, Harness-MCP tools, and SQLite WAL locking.".to_owned(),
@@ -277,7 +295,7 @@ impl AppState {
                     },
                 },
                 SessionEvent {
-                    seq: 2,
+                    seq: 3,
                     session_id: main1,
                     ts: now,
                     payload: EventPayload::AssistantThinking {
@@ -286,7 +304,7 @@ impl AppState {
                     },
                 },
                 SessionEvent {
-                    seq: 3,
+                    seq: 4,
                     session_id: main1,
                     ts: now,
                     payload: EventPayload::ToolCall {
@@ -296,7 +314,7 @@ impl AppState {
                     },
                 },
                 SessionEvent {
-                    seq: 4,
+                    seq: 5,
                     session_id: main1,
                     ts: now,
                     payload: EventPayload::ToolResult {
@@ -306,7 +324,7 @@ impl AppState {
                     },
                 },
                 SessionEvent {
-                    seq: 5,
+                    seq: 6,
                     session_id: main1,
                     ts: now,
                     payload: EventPayload::ToolCall {
@@ -320,7 +338,7 @@ impl AppState {
                     },
                 },
                 SessionEvent {
-                    seq: 6,
+                    seq: 7,
                     session_id: main1,
                     ts: now,
                     payload: EventPayload::ToolResult {
@@ -330,7 +348,7 @@ impl AppState {
                     },
                 },
                 SessionEvent {
-                    seq: 7,
+                    seq: 8,
                     session_id: main1,
                     ts: now,
                     payload: EventPayload::AssistantText {
@@ -339,11 +357,15 @@ impl AppState {
                     },
                 },
                 SessionEvent {
-                    seq: 8,
+                    seq: 9,
                     session_id: main1,
                     ts: now,
                     payload: EventPayload::TurnComplete {
                         usage: TurnUsage {
+                            context: Some(ContextUsage {
+                                used_tokens: 29_480,
+                                window_tokens: 200_000,
+                            }),
                             input_tokens: 18,
                             output_tokens: 142,
                             cache_read_tokens: 28400,
@@ -665,6 +687,7 @@ impl AppState {
         self.remote_sessions.insert(
             ("studio-m4".to_owned(), remote_builder_id),
             vec![Session {
+                context: None,
                 id: remote_main_sid,
                 bot_id: remote_builder_id,
                 kind: SessionKind::Main,
@@ -1083,8 +1106,20 @@ impl AppState {
                 enabled: true,
                 events: vec![HookEvent::ToolPre],
                 action: HookAction::Shell {
+                    fail_open: false,
                     command: "hespa-guard-tool".to_owned(),
                     timeout_secs: 10,
+                },
+            },
+            HookConfig {
+                id: "lint-hint".to_owned(),
+                name: "Annotate edits with lint hints".to_owned(),
+                enabled: true,
+                events: vec![HookEvent::ToolPre],
+                action: HookAction::Shell {
+                    fail_open: true,
+                    command: "./scripts/lint-hint.sh".to_owned(),
+                    timeout_secs: 5,
                 },
             },
             HookConfig {
@@ -1734,6 +1769,7 @@ impl AppState {
             14,
             EventPayload::TurnComplete {
                 usage: TurnUsage {
+                    context: None,
                     input_tokens: 42,
                     output_tokens: 318,
                     cache_read_tokens: 31_200,

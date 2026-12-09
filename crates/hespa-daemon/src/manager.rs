@@ -13,7 +13,7 @@ use hespa_engine::{EngineError, EngineFactory, EngineHandle, LaunchConfig};
 use hespa_memory::{MemoryError, MemoryStore, RecallQuery, RememberOutcome};
 use hespa_proto::{
     Attachment, AuditEntry, Bot, BotSandboxConfig, ChannelKind, ChannelPairingCode, Checkpoint,
-    ClientFrame, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec, DiscordConfig,
+    ClientFrame, ContextUsage, CreateBotSpec, CreateJobSpec, CreateLibraryItemSpec, DiscordConfig,
     EngineAvailability, EngineKind, EventPayload, EvolutionCandidate, EvolutionSummary,
     EvolutionVariant, EvolutionVariantStatus, HookEvent, HostNode, InboxMode, Job, JobAction,
     JobDelivery, JobRun, JobRunOutcome, JobTarget, KanbanTask, KnowledgeDoc, KnowledgeHit,
@@ -202,6 +202,29 @@ struct WarmProcess {
     turn_output_seen: bool,
     /// A `TaskFinished` arrived since the current turn began, before any turn output.
     turn_saw_task_finish: bool,
+    /// Tool hook callbacks registered with the engine at startup (`None` = none).
+    /// While set, `tool_pre` hooks are answered through the engine's own hook callbacks,
+    /// so the interactive permission path must not evaluate them a second time.
+    tool_hooks: Option<ToolHookRegistration>,
+    /// Restart at the next idle point (before the next turn) to apply changed settings
+    /// that cannot be switched on a running process, such as tool hook registration.
+    restart_when_idle: bool,
+}
+
+/// Tool hook registration of a warm engine process, compared after hook changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ToolHookRegistration {
+    timeout: Duration,
+    fail_open: bool,
+}
+
+impl ToolHookRegistration {
+    pub(crate) fn of(hooks: &hespa_engine::ToolHooks) -> Self {
+        Self {
+            timeout: hooks.timeout,
+            fail_open: hooks.fail_open,
+        }
+    }
 }
 
 /// Coordinates bots, sessions, durable inboxes, and warm engine processes.
@@ -947,16 +970,97 @@ impl SessionManager {
                 let reset = self.store.reset_session_engine_context(s.id)?;
                 let _ = self.tx.send(DaemonBroadcast::SessionUpdated(reset));
             }
-        } else {
-            let launch_config_changed = previous.model != updated.model
-                || previous.effort != updated.effort
-                || previous.permissions != updated.permissions;
-            if launch_config_changed {
-                self.stop_idle_bot_processes(bot_id).await?;
-            }
+        } else if previous.effort != updated.effort {
+            // Effort is a launch flag only: restart idle processes (resumed on next turn).
+            self.stop_idle_bot_processes(bot_id).await?;
+        } else if previous.model != updated.model || previous.permissions != updated.permissions {
+            self.switch_warm_processes_live(&previous, &updated).await?;
         }
 
         Ok(updated)
+    }
+
+    /// Applies a model / permission-mode change to the bot's warm engine processes in
+    /// place (Claude Code `set_model` / `set_permission_mode`), keeping the process and
+    /// its prompt cache warm. A process that cannot switch live falls back to the restart
+    /// path: idle ones are stopped and resume with the new config on their next turn;
+    /// running ones keep their config until they go idle, as before.
+    async fn switch_warm_processes_live(
+        &self,
+        previous: &Bot,
+        updated: &Bot,
+    ) -> Result<(), ManagerError> {
+        let mode_changed = previous.permissions != updated.permissions;
+        let model_changed = previous.model != updated.model;
+        let session_ids: HashSet<Uuid> = self
+            .store
+            .list_sessions(updated.id)?
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        let handles: Vec<(Uuid, Arc<dyn EngineHandle>)> = {
+            let guard = self.warm.lock().await;
+            guard
+                .iter()
+                .filter(|(sid, _)| session_ids.contains(sid))
+                .map(|(sid, p)| (*sid, Arc::clone(&p.handle)))
+                .collect()
+        };
+        for (sid, handle) in handles {
+            let mut outcome = Ok(());
+            if mode_changed {
+                outcome = handle.set_permission_mode(updated.permissions).await;
+            }
+            if outcome.is_ok() && model_changed {
+                outcome = handle.set_model(updated.model.as_deref()).await;
+            }
+            match outcome {
+                Ok(()) => {
+                    info!(
+                        bot_id = %updated.id,
+                        session_id = %sid,
+                        "switched model/permission mode on warm engine process without restart"
+                    );
+                    self.record_audit(
+                        Some(updated.id),
+                        Some(sid),
+                        "engine_switch",
+                        &format!(
+                            "live switch: mode={} model={}",
+                            updated.permissions.as_cli_arg(),
+                            updated.model.as_deref().unwrap_or("default")
+                        ),
+                    );
+                }
+                Err(err) => {
+                    let stopped = {
+                        let mut guard = self.warm.lock().await;
+                        let idle_same = guard.get(&sid).is_some_and(|p| {
+                            Arc::ptr_eq(&p.handle, &handle) && !p.running && p.background_tasks == 0
+                        });
+                        if idle_same {
+                            guard.remove(&sid);
+                        }
+                        idle_same
+                    };
+                    if stopped {
+                        info!(
+                            session_id = %sid,
+                            error = %err,
+                            "live engine switch unavailable; restarting idle process on next turn"
+                        );
+                        let _ = handle.stop().await;
+                    } else {
+                        warn!(
+                            session_id = %sid,
+                            error = %err,
+                            "live engine switch failed on a busy process; new config applies after it goes idle"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Resets the active engine conversation context for `session_id` (`/clear`)
@@ -3083,12 +3187,23 @@ impl SessionManager {
         self: &Arc<Self>,
         session_id: Uuid,
     ) -> Result<Arc<dyn EngineHandle>, ManagerError> {
-        {
+        let stale_handle = {
             let mut guard = self.warm.lock().await;
-            if let Some(proc) = guard.get_mut(&session_id) {
+            let restart_now = guard
+                .get(&session_id)
+                .is_some_and(|p| p.restart_when_idle && !p.running && p.background_tasks == 0);
+            if restart_now {
+                guard.remove(&session_id).map(|p| p.handle)
+            } else if let Some(proc) = guard.get_mut(&session_id) {
                 proc.last_activity = Instant::now();
                 return Ok(Arc::clone(&proc.handle));
+            } else {
+                None
             }
+        };
+        if let Some(handle) = stale_handle {
+            info!(%session_id, "restarting idle engine process to apply changed settings");
+            let _ = handle.stop().await;
         }
 
         // Enforce warm process cap by evicting the oldest idle session without background tasks.
@@ -3165,7 +3280,13 @@ impl SessionManager {
             sandbox_network_none: bot_sandbox.network_none,
         };
 
-        let (boxed_handle, mut rx) = match self.engine_factory.spawn(config).await {
+        let tool_hooks = self.engine_tool_hooks(bot.engine, bot.id, session_id);
+        let tool_hooks_registration = tool_hooks.as_ref().map(ToolHookRegistration::of);
+        let (boxed_handle, mut rx) = match self
+            .engine_factory
+            .spawn_with_tool_hooks(config, tool_hooks)
+            .await
+        {
             Ok(pair) => pair,
             Err(err) => {
                 self.release_process_mcp(mcp_token.as_deref(), mcp_config_path.as_deref())
@@ -3194,6 +3315,8 @@ impl SessionManager {
                     turn_saw_task_finish: false,
                     active_inbox_id: None,
                     steered_inbox_ids: Vec::new(),
+                    tool_hooks: tool_hooks_registration,
+                    restart_when_idle: false,
                 },
             );
         }
@@ -3380,6 +3503,39 @@ impl SessionManager {
             self.begin_self_started_turn(session_id, bot_id).await;
         }
 
+        // Context meter: keep the latest context-window fill on the session row.
+        match &payload {
+            EventPayload::ContextUsage { usage } => {
+                self.update_session_context(session_id, *usage);
+                // Ephemeral measurement: clients read it from `Session::context`.
+                return;
+            }
+            EventPayload::TurnComplete { usage, .. } => {
+                if let Some(context) = usage.context {
+                    self.update_session_context(session_id, context);
+                }
+            }
+            EventPayload::ContextCompacted {
+                post_tokens: Some(post),
+                ..
+            } => {
+                let window = self
+                    .store
+                    .get_session(session_id)
+                    .ok()
+                    .and_then(|s| s.context)
+                    .map_or(0, |c| c.window_tokens);
+                self.update_session_context(
+                    session_id,
+                    ContextUsage {
+                        used_tokens: *post,
+                        window_tokens: window,
+                    },
+                );
+            }
+            _ => {}
+        }
+
         // Subagent steps keep their audit/hook side effects, but never count as reply text.
         let step = match &payload {
             EventPayload::SubagentActivity { event, .. } => event.as_ref(),
@@ -3448,7 +3604,8 @@ impl SessionManager {
             }
         }
 
-        // Evaluate fail-closed ToolPre hooks & track pending interactive permissions.
+        // Evaluate ToolPre hooks & track pending interactive permissions. Processes with
+        // engine-native hook callbacks already ran them before the permission request.
         if let EventPayload::PermissionRequest {
             ref request_id,
             ref tool_use_id,
@@ -3457,19 +3614,23 @@ impl SessionManager {
             ref input,
         } = payload
         {
-            if let Err(block_reason) = self
-                .evaluate_tool_pre_hooks(bot_id, session_id, tool_name, input)
+            let hooks_ran_in_engine = self
+                .warm
+                .lock()
                 .await
-            {
+                .get(&session_id)
+                .is_some_and(|p| p.tool_hooks.is_some());
+            let pre_hooks = if hooks_ran_in_engine {
+                Ok(())
+            } else {
+                self.evaluate_tool_pre_hooks(bot_id, session_id, tool_name, input)
+                    .await
+            };
+            if let Err(block_reason) = pre_hooks {
                 let deny = PermissionBehavior::Reject {
                     reason: Some(block_reason.clone()),
                 };
-                self.record_audit(
-                    Some(bot_id),
-                    Some(session_id),
-                    "hook_block",
-                    &format!("ToolPre hook blocked `{tool_name}`: {block_reason}"),
-                );
+                // The evaluation already recorded the `hook_block` audit entry.
                 let _ = self.record_event_quiet(
                     session_id,
                     bot_id,
@@ -3836,6 +3997,31 @@ impl SessionManager {
         }
     }
 
+    /// Stores a context-window measurement and broadcasts the session when it changed.
+    /// A measurement with an unknown window keeps the last known window size.
+    fn update_session_context(&self, session_id: Uuid, mut context: ContextUsage) {
+        let previous = self
+            .store
+            .get_session(session_id)
+            .ok()
+            .and_then(|s| s.context);
+        if context.window_tokens == 0 {
+            match previous {
+                Some(prev) if prev.window_tokens > 0 => context.window_tokens = prev.window_tokens,
+                _ => {}
+            }
+        }
+        if previous == Some(context) {
+            return;
+        }
+        match self.store.update_session_context(session_id, Some(context)) {
+            Ok(updated) => {
+                let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
+            }
+            Err(err) => debug!(%session_id, error = %err, "failed storing session context usage"),
+        }
+    }
+
     pub(crate) async fn stop_idle_bot_processes(&self, bot_id: Uuid) -> Result<(), ManagerError> {
         let session_ids: Vec<Uuid> = self
             .store
@@ -3867,6 +4053,66 @@ impl SessionManager {
             let _ = handle.stop().await;
         }
         Ok(())
+    }
+
+    /// Re-checks the tool hook registration of every warm engine process after a hook
+    /// change. Hook commands are evaluated live on every callback, but whether callbacks
+    /// are registered (and their timeout budget) is fixed at process start: processes
+    /// whose registration no longer matches restart at their next idle point. Idle ones
+    /// stop now and resume on the next message; busy ones finish their turn first.
+    pub(crate) async fn refresh_tool_hook_registrations(self: &Arc<Self>) {
+        let registrations: Vec<(Uuid, Option<ToolHookRegistration>)> = self
+            .warm
+            .lock()
+            .await
+            .iter()
+            .map(|(sid, p)| (*sid, p.tool_hooks))
+            .collect();
+        for (session_id, registered) in registrations {
+            let Ok(session) = self.store.get_session(session_id) else {
+                continue;
+            };
+            let Ok(bot) = self.store.get_bot(session.bot_id) else {
+                continue;
+            };
+            if !self.engine_factory.supports_tool_hooks(bot.engine) {
+                // Other engines evaluate `tool_pre` hooks live on permission requests.
+                continue;
+            }
+            let wanted = self
+                .engine_tool_hooks(bot.engine, bot.id, session_id)
+                .as_ref()
+                .map(ToolHookRegistration::of);
+            if wanted == registered {
+                continue;
+            }
+            let idle_handle = {
+                let mut guard = self.warm.lock().await;
+                let idle = match guard.get_mut(&session_id) {
+                    None => continue,
+                    Some(p) if !p.running && p.background_tasks == 0 => true,
+                    Some(p) => {
+                        p.restart_when_idle = true;
+                        false
+                    }
+                };
+                if idle {
+                    guard.remove(&session_id).map(|p| p.handle)
+                } else {
+                    None
+                }
+            };
+            let message = if let Some(handle) = idle_handle {
+                let _ = handle.stop().await;
+                "Tool hooks changed: the engine restarts with them on the next message."
+            } else {
+                "Tool hooks changed: the engine restarts with them after the current turn."
+            };
+            info!(%session_id, bot_id = %bot.id, "{message}");
+            if let Err(err) = self.record_system_notice(session_id, bot.id, message.to_owned()) {
+                debug!(%session_id, error = %err, "failed recording tool hook restart notice");
+            }
+        }
     }
 
     async fn stop_session_process(&self, session_id: Uuid) {
@@ -5724,6 +5970,8 @@ mod tests {
                 turn_saw_task_finish: false,
                 active_inbox_id: None,
                 steered_inbox_ids: Vec::new(),
+                tool_hooks: None,
+                restart_when_idle: false,
             },
         );
 
@@ -6167,3 +6415,6 @@ mod tests {
 
 #[cfg(test)]
 mod race_tests;
+
+#[cfg(test)]
+mod engine_control_tests;

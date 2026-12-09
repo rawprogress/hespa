@@ -54,6 +54,10 @@ pub enum EngineError {
     HealthCheck(String),
     #[error("engine version `{actual}` does not match pinned prefix `{pinned}`")]
     VersionMismatch { pinned: String, actual: String },
+    #[error("engine does not support `{0}` on a running process")]
+    Unsupported(&'static str),
+    #[error("engine rejected control request `{subtype}`: {message}")]
+    ControlRequest { subtype: String, message: String },
     #[error("failed to read attachment `{path}`: {source}")]
     AttachmentRead {
         path: String,
@@ -128,9 +132,89 @@ pub trait EngineHandle: Send + Sync {
 
     async fn interrupt(&self) -> Result<(), EngineError>;
 
+    /// Switches the permission mode of the running process without restarting it
+    /// (Claude Code `set_permission_mode` control request). Callers fall back to a
+    /// restart when this returns an error.
+    async fn set_permission_mode(&self, _mode: PermissionMode) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported("set_permission_mode"))
+    }
+
+    /// Switches the model of the running process without restarting it (Claude Code
+    /// `set_model` control request; `None` selects the engine default). Callers fall
+    /// back to a restart when this returns an error.
+    async fn set_model(&self, _model: Option<&str>) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported("set_model"))
+    }
+
     async fn stop(&self) -> Result<(), EngineError>;
 
     fn capabilities(&self) -> EngineCapabilities;
+}
+
+/// Phase of a tool hook callback raised by the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolHookPhase {
+    /// Before the tool runs (Claude Code `PreToolUse`); fires in every permission
+    /// mode, including `bypassPermissions`.
+    PreToolUse,
+}
+
+/// One tool hook callback raised by the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolHookCall {
+    pub phase: ToolHookPhase,
+    pub tool_name: String,
+    pub tool_use_id: Option<String>,
+    pub input: Value,
+    /// Engine permission mode at the time of the call (e.g. `bypassPermissions`).
+    pub permission_mode: Option<String>,
+}
+
+/// Permission verdict of a tool hook.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolHookVerdict {
+    /// Let the tool run and skip the engine's own permission prompt.
+    Allow,
+    /// Block the tool; the reason is shown to the model.
+    Deny,
+    /// Force an interactive permission prompt, even in `bypassPermissions`.
+    Ask,
+}
+
+/// Outcome of a tool hook. The default (no verdict, no context) lets the engine
+/// continue exactly as it would without the hook.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolHookDecision {
+    pub verdict: Option<ToolHookVerdict>,
+    pub reason: Option<String>,
+    /// Extra text the engine adds to the model's context for this tool call.
+    pub additional_context: Option<String>,
+}
+
+/// Evaluates tool hooks on behalf of a running engine process (implemented by the daemon).
+#[async_trait]
+pub trait ToolHookHandler: Send + Sync {
+    async fn on_tool_hook(&self, call: ToolHookCall) -> ToolHookDecision;
+}
+
+/// Tool hooks to register with an engine process at startup.
+#[derive(Clone)]
+pub struct ToolHooks {
+    pub handler: std::sync::Arc<dyn ToolHookHandler>,
+    /// Upper bound for one callback.
+    pub timeout: std::time::Duration,
+    /// What to answer when the handler misses `timeout`: `false` denies the tool call
+    /// (the default), `true` lets it continue.
+    pub fail_open: bool,
+}
+
+impl std::fmt::Debug for ToolHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolHooks")
+            .field("timeout", &self.timeout)
+            .field("fail_open", &self.fail_open)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Factory that spawns engine processes for sessions.
@@ -140,6 +224,24 @@ pub trait EngineFactory: Send + Sync {
         &self,
         config: LaunchConfig,
     ) -> Result<(Box<dyn EngineHandle>, mpsc::Receiver<EventPayload>), EngineError>;
+
+    /// Like [`EngineFactory::spawn`], additionally registering tool hook callbacks with
+    /// engines that support them (Claude Code `initialize` `hooks`). Engines without
+    /// hook callbacks ignore `hooks`.
+    async fn spawn_with_tool_hooks(
+        &self,
+        config: LaunchConfig,
+        hooks: Option<ToolHooks>,
+    ) -> Result<(Box<dyn EngineHandle>, mpsc::Receiver<EventPayload>), EngineError> {
+        let _ = hooks;
+        self.spawn(config).await
+    }
+
+    /// Whether [`EngineFactory::spawn_with_tool_hooks`] registers tool hooks for `engine`.
+    fn supports_tool_hooks(&self, engine: EngineKind) -> bool {
+        let _ = engine;
+        false
+    }
 
     async fn check_health(&self) -> Result<EngineHealth, EngineError>;
 

@@ -844,6 +844,9 @@ pub struct Session {
     pub pinned: bool,
     #[serde(default)]
     pub archived: bool,
+    /// Latest known context-window fill of the engine conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -884,6 +887,78 @@ pub struct TurnUsage {
     pub thinking_tokens: u64,
     pub cost_usd: f64,
     pub duration_ms: u64,
+    /// Context-window fill after this turn, when the engine reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ContextUsage>,
+}
+
+/// How full a session's engine context window is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextUsage {
+    /// Tokens currently occupying the context window (prompt + cache + last output).
+    pub used_tokens: u64,
+    /// Effective context window size in tokens (`0` when unknown).
+    pub window_tokens: u64,
+}
+
+impl ContextUsage {
+    /// Fill level in percent (0..=100, rounded); `None` when the window is unknown.
+    pub fn percent(&self) -> Option<u8> {
+        if self.window_tokens == 0 {
+            return None;
+        }
+        let pct =
+            (self.used_tokens.saturating_mul(100) + self.window_tokens / 2) / self.window_tokens;
+        Some(u8::try_from(pct.min(100)).unwrap_or(100))
+    }
+
+    /// Compact label such as `"42% (84k/200k)"`; `None` when the window is unknown.
+    pub fn label(&self) -> Option<String> {
+        let pct = self.percent()?;
+        Some(format!(
+            "{pct}% ({}/{})",
+            compact_token_count(self.used_tokens),
+            compact_token_count(self.window_tokens)
+        ))
+    }
+}
+
+/// Human-readable marker for a `ContextCompacted` event, shared by TUI, Web and CLI,
+/// e.g. `"Context compacted (auto, 168k → 12k tokens)"`.
+pub fn context_compacted_label(
+    trigger: &str,
+    pre_tokens: Option<u64>,
+    post_tokens: Option<u64>,
+) -> String {
+    let trigger = match trigger.trim() {
+        "" => "auto",
+        other => other,
+    };
+    match (pre_tokens, post_tokens) {
+        (Some(pre), Some(post)) => format!(
+            "Context compacted ({trigger}, {} → {} tokens)",
+            compact_token_count(pre),
+            compact_token_count(post)
+        ),
+        (Some(pre), None) => format!(
+            "Context compacted ({trigger}, {} tokens before)",
+            compact_token_count(pre)
+        ),
+        _ => format!("Context compacted ({trigger})"),
+    }
+}
+
+/// Formats a token count as `950`, `12.3k`, `84k` or `1.2M`.
+pub fn compact_token_count(n: u64) -> String {
+    if n < 1_000 {
+        n.to_string()
+    } else if n < 10_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else if n < 1_000_000 {
+        format!("{}k", (n + 500) / 1_000)
+    } else {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1049,6 +1124,20 @@ pub enum EventPayload {
         #[serde(default)]
         files: Vec<DeliverableFile>,
     },
+    /// Fresh context-window measurement from the engine (ephemeral; the daemon keeps the
+    /// latest value on `Session::context`).
+    ContextUsage {
+        usage: ContextUsage,
+    },
+    /// The engine compacted the conversation (Claude Code `compact_boundary`).
+    ContextCompacted {
+        /// `auto` or `manual` (kept verbatim from the engine).
+        trigger: String,
+        #[serde(default)]
+        pre_tokens: Option<u64>,
+        #[serde(default)]
+        post_tokens: Option<u64>,
+    },
 }
 
 /// A running engine background task as reported in `BackgroundTasksChanged`.
@@ -1085,6 +1174,7 @@ impl EventPayload {
                 | Self::RateLimit { .. }
                 | Self::BackgroundTasksChanged { .. }
                 | Self::TaskProgress { .. }
+                | Self::ContextUsage { .. }
         )
     }
 

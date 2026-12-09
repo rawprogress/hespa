@@ -1257,6 +1257,7 @@ async fn handle_hooks_modal_key(
                             events: vec![HookEvent::TurnEnd],
                             event_cursor: 0,
                             field: 0,
+                            fail_open: false,
                         },
                     };
                 }
@@ -1325,34 +1326,22 @@ async fn handle_hooks_modal_key(
                         events,
                         event_cursor,
                         field,
+                        fail_open,
                     },
                 ..
             } = &mut state.modal
             {
-                let next_field = |cur: usize, webhook: bool| -> usize {
-                    let mut n = (cur + 1) % 5;
-                    if n == 3 && !webhook {
-                        n = 4;
-                    }
-                    n
-                };
-                let prev_field = |cur: usize, webhook: bool| -> usize {
-                    let mut n = (cur + 4) % 5;
-                    if n == 3 && !webhook {
-                        n = 2;
-                    }
-                    n
-                };
-
+                // Field 3 is `Secret Env` for webhooks and `On hook error` for shell hooks.
                 match key.code {
                     KeyCode::Tab | KeyCode::Down => {
-                        *field = next_field(*field, *is_webhook);
+                        *field = (*field + 1) % 5;
                     }
                     KeyCode::BackTab | KeyCode::Up => {
-                        *field = prev_field(*field, *is_webhook);
+                        *field = (*field + 4) % 5;
                     }
                     KeyCode::Left => match *field {
                         1 => *is_webhook = !*is_webhook,
+                        3 if !*is_webhook => *fail_open = !*fail_open,
                         4 => {
                             *event_cursor =
                                 (*event_cursor + HookEvent::ALL.len() - 1) % HookEvent::ALL.len();
@@ -1361,11 +1350,15 @@ async fn handle_hooks_modal_key(
                     },
                     KeyCode::Right => match *field {
                         1 => *is_webhook = !*is_webhook,
+                        3 if !*is_webhook => *fail_open = !*fail_open,
                         4 => *event_cursor = (*event_cursor + 1) % HookEvent::ALL.len(),
                         _ => {}
                     },
                     KeyCode::Char(' ') if *field == 1 => {
                         *is_webhook = !*is_webhook;
+                    }
+                    KeyCode::Char(' ') if *field == 3 && !*is_webhook => {
+                        *fail_open = !*fail_open;
                     }
                     KeyCode::Char(' ') if *field == 4 => {
                         if let Some(&ev) = HookEvent::ALL.get(*event_cursor) {
@@ -1397,6 +1390,7 @@ async fn handle_hooks_modal_key(
                                 }
                             } else {
                                 HookAction::Shell {
+                                    fail_open: *fail_open,
                                     command: target,
                                     timeout_secs: DEFAULT_HOOK_TIMEOUT_SECS,
                                 }

@@ -889,6 +889,7 @@ fn fork_session_worktree_attachments_and_quota_stats() {
             bot.id,
             EventPayload::TurnComplete {
                 usage: TurnUsage {
+                    context: None,
                     input_tokens: 100,
                     output_tokens: 50,
                     cache_read_tokens: 400,
@@ -908,6 +909,7 @@ fn fork_session_worktree_attachments_and_quota_stats() {
             bot.id,
             EventPayload::TurnComplete {
                 usage: TurnUsage {
+                    context: None,
                     input_tokens: 100,
                     output_tokens: 25,
                     cache_read_tokens: 400,
@@ -1627,6 +1629,7 @@ fn migrate_v5_to_v6_creates_backup_and_supports_v6_tables() {
             enabled: true,
             events: vec![HookEvent::GoalAchieved],
             action: HookAction::Shell {
+                fail_open: false,
                 command: "echo ok".to_owned(),
                 timeout_secs: 5,
             },

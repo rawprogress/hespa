@@ -873,6 +873,7 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
             events: vec![HookEvent::TurnEnd],
             event_cursor: 0,
             field: 3,
+            fail_open: false,
         },
     };
     let hooks_create = render_to_string(124, 34, &state);
@@ -1022,6 +1023,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
         created_at: now,
     };
     let echo_main = Session {
+        context: None,
         id: echo_main_id,
         bot_id: echo_id,
         kind: SessionKind::Main,
@@ -1059,6 +1061,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
     let bg_thread_id = Uuid::new_v4();
     state.apply_server_frame(ServerFrame::SessionUpdated {
         session: Session {
+            context: None,
             id: bg_thread_id,
             bot_id: orig_bot_id,
             kind: SessionKind::Thread,
@@ -2157,6 +2160,7 @@ fn sidebar_groups_kanban_and_archive_strips_prefix_and_shows_contextual_footer()
         t.pinned = true;
     }
     sessions.push(Session {
+        context: None,
         id: Uuid::new_v4(),
         bot_id,
         kind: SessionKind::Thread,
@@ -2173,6 +2177,7 @@ fn sidebar_groups_kanban_and_archive_strips_prefix_and_shows_contextual_footer()
         updated_at: now,
     });
     sessions.push(Session {
+        context: None,
         id: Uuid::new_v4(),
         bot_id,
         kind: SessionKind::Thread,
@@ -2841,4 +2846,50 @@ fn updates_modal_shows_disabled_reason_without_error_styling() {
     assert!(rendered.contains("HESPA_DISABLE_UPDATE_CHECK is set"));
     assert!(!rendered.contains("update failed"));
     assert!(state.last_update_action_hits.borrow().is_empty());
+}
+
+#[test]
+fn demo_renders_context_meter_compaction_marker_and_fail_open_hook() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    // Header context meter of the active session (29.5k of 200k): token counts and a
+    // mini gauge on wide terminals, the percentage alone on narrower ones.
+    let wide = render_to_string(200, 50, &state);
+    assert!(wide.contains("ctx 15% 29k/200k"), "missing context meter");
+    // Durable compaction marker in the timeline.
+    assert!(wide.contains("Context compacted (auto, 168k → 12k tokens)"));
+    let narrow = render_to_string(140, 50, &state);
+    assert!(narrow.contains("ctx 15%"));
+    assert!(!narrow.contains("29k/200k"));
+
+    state.modal = Modal::Hooks {
+        selected: 0,
+        mode: crate::app::HooksModalMode::Browse,
+    };
+    let hooks = render_to_string(140, 40, &state);
+    assert!(hooks.contains("fail-open"));
+
+    state.modal = Modal::Hooks {
+        selected: 0,
+        mode: crate::app::HooksModalMode::Create {
+            name: "guard".to_owned(),
+            is_webhook: false,
+            command_or_url: "./guard.sh".to_owned(),
+            secret_env: String::new(),
+            events: vec![hespa_proto::HookEvent::ToolPre],
+            event_cursor: 0,
+            field: 3,
+            fail_open: false,
+        },
+    };
+    let create = render_to_string(140, 40, &state);
+    assert!(create.contains("On hook error"));
+    assert!(create.contains("deny the tool call (default)"));
+    if let Modal::Hooks {
+        mode: crate::app::HooksModalMode::Create { fail_open, .. },
+        ..
+    } = &mut state.modal
+    {
+        *fail_open = true;
+    }
+    assert!(render_to_string(140, 40, &state).contains("continue the tool call (fail-open)"));
 }

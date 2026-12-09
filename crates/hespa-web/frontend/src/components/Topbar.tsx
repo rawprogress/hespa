@@ -20,6 +20,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UpdateIndicator } from "@/components/UpdateUI";
+import { compactTokenCount, contextPercent } from "@/lib/format";
 import { useHespa } from "@/lib/store";
 import type { ActiveView } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -95,6 +96,7 @@ export function Topbar() {
   } else if (typeof quotaStats?.utilization_pct === "number") {
     utilPct = quotaStats.utilization_pct;
   }
+  const ctxPct = contextPercent(activeSession?.context);
   const cost = typeof quotaStats?.total_cost_usd === "number" ? quotaStats.total_cost_usd : null;
   const quotaParts: string[] = [];
   if (utilPct != null) quotaParts.push(`${Math.round(utilPct)}%`);
@@ -345,6 +347,29 @@ export function Topbar() {
           <Badge variant="outline" className="hidden px-2 py-1 text-[11px] md:inline-flex">
             {sessionModel}
           </Badge>
+        )}
+
+        {activeView === "chat" && ctxPct != null && activeSession?.context && (
+          <span
+            title={`Context window: ${compactTokenCount(activeSession.context.used_tokens)} of ${compactTokenCount(activeSession.context.window_tokens)} tokens used`}
+            aria-label={`Context window ${ctxPct}% used`}
+            className={cn(
+              "hidden items-center gap-1.5 rounded-md border px-2 py-1 font-mono text-[11px] tabular-nums md:inline-flex",
+              ctxPct >= 85
+                ? "border-destructive/40 bg-destructive/10 text-destructive"
+                : ctxPct >= 60
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
+                  : "border-border bg-secondary/50 text-muted-foreground"
+            )}
+          >
+            <span className="relative h-1 w-8 overflow-hidden rounded-full bg-border">
+              <span
+                className="absolute inset-y-0 left-0 rounded-full bg-current"
+                style={{ width: `${ctxPct}%` }}
+              />
+            </span>
+            ctx {ctxPct}%
+          </span>
         )}
 
         {quotaParts.length > 0 && (

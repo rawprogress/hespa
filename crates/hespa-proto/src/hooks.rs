@@ -75,6 +75,11 @@ pub enum HookAction {
         command: String,
         #[serde(default = "default_hook_timeout_secs")]
         timeout_secs: u64,
+        /// `tool_pre` only: when the hook itself fails (spawn error, timeout, non-zero exit
+        /// other than `2`), let the tool call continue instead of denying it (the default).
+        /// An explicit deny (`exit 2` or a JSON `deny`/`block` decision) always blocks.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        fail_open: bool,
     },
     /// POST signed event JSON to an HTTP(S) webhook URL.
     Webhook {

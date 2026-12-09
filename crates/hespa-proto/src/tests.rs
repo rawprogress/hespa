@@ -104,6 +104,7 @@ fn sample_kanban_task() -> KanbanTask {
 
 fn sample_session() -> Session {
     Session {
+        context: None,
         id: Uuid::new_v4(),
         bot_id: Uuid::new_v4(),
         kind: SessionKind::Thread,
@@ -701,6 +702,7 @@ fn hooks_types_and_frames_roundtrip() {
         action: HookAction::Shell {
             command: "afplay /System/Library/Sounds/Glass.aiff".to_owned(),
             timeout_secs: 10,
+            fail_open: true,
         },
     };
     let webhook_hook = HookConfig {
@@ -717,6 +719,7 @@ fn hooks_types_and_frames_roundtrip() {
 
     let shell_val = assert_roundtrip(&shell_hook);
     assert_eq!(shell_val["action"]["kind"], json!("shell"));
+    assert_eq!(shell_val["action"]["fail_open"], json!(true));
     let webhook_val = assert_roundtrip(&webhook_hook);
     assert_eq!(webhook_val["action"]["kind"], json!("webhook"));
 
@@ -734,6 +737,7 @@ fn hooks_types_and_frames_roundtrip() {
         HookAction::Shell {
             command: "echo hi".to_owned(),
             timeout_secs: DEFAULT_HOOK_TIMEOUT_SECS,
+            fail_open: false,
         }
     );
 
@@ -1626,5 +1630,72 @@ fn roundtrip_database_backup_frames() {
             files: vec!["hespa.db".to_owned(), "memory.db".to_owned()],
         },
         "databases_backed_up",
+    );
+}
+
+#[test]
+fn context_usage_percent_label_and_compaction_marker() {
+    let usage = ContextUsage {
+        used_tokens: 84_000,
+        window_tokens: 200_000,
+    };
+    assert_eq!(usage.percent(), Some(42));
+    assert_eq!(usage.label().as_deref(), Some("42% (84k/200k)"));
+    // Rounds to nearest, clamps above 100, unknown window yields no percentage.
+    let rounding = ContextUsage {
+        used_tokens: 24_702,
+        window_tokens: 400_000,
+    };
+    assert_eq!(rounding.percent(), Some(6));
+    let over = ContextUsage {
+        used_tokens: 500,
+        window_tokens: 100,
+    };
+    assert_eq!(over.percent(), Some(100));
+    assert_eq!(ContextUsage::default().percent(), None);
+    assert_eq!(ContextUsage::default().label(), None);
+    assert_eq!(compact_token_count(950), "950");
+    assert_eq!(compact_token_count(4_608), "4.6k");
+    assert_eq!(compact_token_count(1_000_000), "1.0M");
+
+    assert_eq!(
+        context_compacted_label("manual", Some(24_746), Some(4_608)),
+        "Context compacted (manual, 25k → 4.6k tokens)"
+    );
+    assert_eq!(
+        context_compacted_label("auto", Some(168_000), None),
+        "Context compacted (auto, 168k tokens before)"
+    );
+    assert_eq!(
+        context_compacted_label("", None, None),
+        "Context compacted (auto)"
+    );
+
+    // Wire shape: ContextUsage is ephemeral, ContextCompacted is durable, and old
+    // TurnUsage JSON without `context` still parses.
+    let ev = EventPayload::ContextUsage { usage };
+    assert!(!ev.is_durable());
+    assert_eq!(assert_roundtrip(&ev)["kind"], json!("context_usage"));
+    let compacted = EventPayload::ContextCompacted {
+        trigger: "auto".to_owned(),
+        pre_tokens: Some(1),
+        post_tokens: None,
+    };
+    assert!(compacted.is_durable());
+    assert_eq!(
+        assert_roundtrip(&compacted)["kind"],
+        json!("context_compacted")
+    );
+    let legacy: TurnUsage = serde_json::from_value(json!({
+        "input_tokens": 1, "output_tokens": 2, "cache_read_tokens": 0,
+        "cache_creation_tokens": 0, "thinking_tokens": 0, "cost_usd": 0.0, "duration_ms": 5
+    }))
+    .unwrap();
+    assert_eq!(legacy.context, None);
+    assert!(
+        serde_json::to_value(&legacy)
+            .unwrap()
+            .get("context")
+            .is_none()
     );
 }

@@ -100,9 +100,18 @@ export interface Session {
   unread_count: number;
   pinned?: boolean;
   archived?: boolean;
+  /** Latest engine context-window fill (absent while unknown). */
+  context?: ContextUsage | null;
   last_seq: number;
   created_at: string;
   updated_at: string;
+}
+
+/** How full a session's engine context window is. */
+export interface ContextUsage {
+  used_tokens: number;
+  /** Effective window size; `0` when unknown. */
+  window_tokens: number;
 }
 
 export type Attachment =
@@ -143,6 +152,7 @@ export interface TurnUsage {
   thinking_tokens: number;
   cost_usd: number;
   duration_ms: number;
+  context?: ContextUsage | null;
 }
 
 /** Resource usage of an engine task, as far as the engine reports it. */
@@ -265,7 +275,14 @@ export type EventPayload =
       detail?: string;
     }
   | { kind: "loop_tick"; tick: number; max_ticks: number; detail?: string }
-  | { kind: "deliverables"; files: DeliverableFile[] };
+  | { kind: "deliverables"; files: DeliverableFile[] }
+  | { kind: "context_usage"; usage: ContextUsage }
+  | {
+      kind: "context_compacted";
+      trigger: string;
+      pre_tokens?: number | null;
+      post_tokens?: number | null;
+    };
 
 export interface SessionEvent {
   seq: number;
@@ -562,7 +579,13 @@ export interface ContextRefSuggestion {
 }
 
 export type HookAction =
-  | { kind: "shell"; command: string; timeout_secs: number }
+  | {
+      kind: "shell";
+      command: string;
+      timeout_secs: number;
+      /** `tool_pre` only: let the tool call continue when the hook itself fails (default: deny). */
+      fail_open?: boolean;
+    }
   | { kind: "webhook"; url: string; secret_env?: string | null; timeout_secs: number };
 
 export interface HookConfig {
@@ -675,6 +698,13 @@ export type TimelineItem =
       detail: string;
     }
   | { id: string; kind: "deliverables"; files: DeliverableFile[] }
+  | {
+      id: string;
+      kind: "compact_divider";
+      trigger: string;
+      pre_tokens: number | null;
+      post_tokens: number | null;
+    }
   | { id: string; kind: "turn_meta"; usage: TurnUsage };
 
 export type ActiveView =

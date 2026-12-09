@@ -12,7 +12,7 @@ use crate::claude::ClaudeEngineFactory;
 use crate::codex::CodexEngineFactory;
 use crate::gemini::GeminiEngineFactory;
 use crate::util::binary_exists_on_path;
-use crate::{EngineError, EngineFactory, EngineHandle, EngineHealth, LaunchConfig};
+use crate::{EngineError, EngineFactory, EngineHandle, EngineHealth, LaunchConfig, ToolHooks};
 
 /// Maximum time allowed per engine binary when probing availability in parallel.
 const DETECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -134,6 +134,21 @@ impl EngineFactory for MultiEngineFactory {
             EngineKind::Gemini => self.gemini.spawn(config).await,
             EngineKind::Antigravity => self.antigravity.spawn(config).await,
         }
+    }
+
+    async fn spawn_with_tool_hooks(
+        &self,
+        config: LaunchConfig,
+        hooks: Option<ToolHooks>,
+    ) -> Result<(Box<dyn EngineHandle>, mpsc::Receiver<EventPayload>), EngineError> {
+        match config.engine {
+            EngineKind::ClaudeCode => self.claude.spawn_with_tool_hooks(config, hooks).await,
+            _ => self.spawn(config).await,
+        }
+    }
+
+    fn supports_tool_hooks(&self, engine: EngineKind) -> bool {
+        engine == EngineKind::ClaudeCode
     }
 
     async fn check_health(&self) -> Result<EngineHealth, EngineError> {

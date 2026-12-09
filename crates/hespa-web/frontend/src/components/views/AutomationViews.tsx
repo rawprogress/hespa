@@ -1388,6 +1388,7 @@ export function HooksView() {
   const [url, setUrl] = useState("");
   const [secretEnv, setSecretEnv] = useState("");
   const [timeoutSecs, setTimeoutSecs] = useState("15");
+  const [failOpen, setFailOpen] = useState(false);
   const [events, setEvents] = useState<HookEvent[]>(["goal_achieved"]);
 
   const toggleEvent = (ev: HookEvent) => {
@@ -1405,7 +1406,12 @@ export function HooksView() {
       events,
       action:
         actionKind === "shell"
-          ? { kind: "shell" as const, command: command.trim(), timeout_secs: timeout }
+          ? {
+              kind: "shell" as const,
+              command: command.trim(),
+              timeout_secs: timeout,
+              fail_open: failOpen,
+            }
           : {
               kind: "webhook" as const,
               url: url.trim(),
@@ -1418,6 +1424,7 @@ export function HooksView() {
     setCommand("");
     setUrl("");
     setSecretEnv("");
+    setFailOpen(false);
     setCreateOpen(false);
     showToast("Event hook saved", true);
   };
@@ -1460,6 +1467,14 @@ export function HooksView() {
                       <Badge variant={h.action.kind === "shell" ? "warning" : "info"}>
                         {h.action.kind}
                       </Badge>
+                      {h.action.kind === "shell" && h.action.fail_open && (
+                        <Badge
+                          variant="outline"
+                          title="tool_pre: a failing hook lets the tool call continue"
+                        >
+                          fail-open
+                        </Badge>
+                      )}
                       {h.events.map((ev) => (
                         <Badge key={ev} variant="outline">
                           {ev}
@@ -1545,7 +1560,7 @@ export function HooksView() {
                   value={actionKind}
                   onChange={(e) => setActionKind(e.target.value as "shell" | "webhook")}
                 >
-                  <option value="shell">Local Shell Command (fail-closed on tool_pre)</option>
+                  <option value="shell">Local Shell Command</option>
                   <option value="webhook">Signed Outbound Webhook (HMAC-SHA256)</option>
                 </NativeSelect>
               </div>
@@ -1582,6 +1597,15 @@ export function HooksView() {
                   className="font-mono"
                   placeholder="./scripts/tool-guard.sh"
                 />
+                <p className="text-[11px] text-muted-foreground">
+                  tool_pre: <code>exit 2</code> or <code>{'{"decision":"deny","reason":"…"}'}</code>{" "}
+                  blocks the call in every permission mode; <code>allow</code>, <code>ask</code>{" "}
+                  and <code>additional_context</code> are supported too.
+                </p>
+                <label className="flex items-center gap-2 pt-1 text-xs">
+                  <Switch checked={failOpen} onCheckedChange={setFailOpen} />
+                  Let the tool call continue when this hook fails (fail-open; default: deny)
+                </label>
               </div>
             ) : (
               <>
