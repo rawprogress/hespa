@@ -783,3 +783,96 @@ async fn openai_completion_on_a_busy_session_returns_its_own_answer() {
         "answer for the quick question"
     );
 }
+
+#[tokio::test]
+async fn engine_exit_mid_turn_fails_api_request_and_steered_delivery_fast() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+
+    let h = harness().await;
+    let sid = h.session.id;
+    let mut bcast = h.mgr.subscribe();
+    let app = crate::server::build_router(Arc::clone(&h.mgr));
+    let token = h.mgr.auth_token();
+    let request = tokio::spawn(async move {
+        let body = serde_json::json!({
+            "model": "hespa/racer",
+            "messages": [{"role": "user", "content": "do it"}],
+            "stream": false
+        })
+        .to_string();
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    });
+    wait_for_sends(&h.factory, 1).await;
+    let steer = Uuid::new_v4();
+    h.mgr
+        .send_message(sid, steer, "and this".to_owned(), InboxMode::Steer)
+        .await
+        .unwrap();
+    wait_for_sends(&h.factory, 2).await;
+
+    h.factory.exit(0).await;
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), request)
+        .await
+        .expect("the API request must fail fast, not wait for the completion timeout")
+        .unwrap();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(body.contains("engine process exited"), "{body}");
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(DaemonBroadcast::DeliveryFailed { delivery_id, .. }) = bcast.recv().await
+                && delivery_id == steer
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the steered delivery must be reported failed");
+    assert_eq!(h.store.inbox_status(steer).as_deref(), Some("failed"));
+}
+
+#[tokio::test]
+async fn stopping_a_running_process_fails_its_turn_delivery() {
+    let h = harness().await;
+    let sid = h.session.id;
+    let mut bcast = h.mgr.subscribe();
+    let delivery = Uuid::new_v4();
+    h.mgr
+        .send_message(sid, delivery, "work".to_owned(), InboxMode::Queue)
+        .await
+        .unwrap();
+    wait_for_sends(&h.factory, 1).await;
+
+    h.mgr.stop_session_process(sid).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(DaemonBroadcast::DeliveryFailed { delivery_id, .. }) = bcast.recv().await
+                && delivery_id == delivery
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("a stopped turn must be reported failed");
+    assert_eq!(h.store.inbox_status(delivery).as_deref(), Some("failed"));
+}

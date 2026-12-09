@@ -148,7 +148,8 @@ pub enum DaemonBroadcast {
         session_id: Uuid,
         delivery_id: Uuid,
     },
-    /// The inbox item `delivery_id` failed before its turn started. Daemon-internal.
+    /// The inbox item `delivery_id` failed: before its turn started, or because its
+    /// engine process went away mid-turn. Daemon-internal.
     DeliveryFailed {
         session_id: Uuid,
         delivery_id: Uuid,
@@ -178,6 +179,15 @@ struct ActiveJobRun {
     nothing_to_do: bool,
     nothing_to_do_reason: Option<String>,
     thread_done_summary: Option<String>,
+}
+
+impl WarmProcess {
+    /// Inbox rows of the turn in flight (dispatched item plus steered ones).
+    fn take_turn_inbox_ids(&mut self) -> Vec<i64> {
+        let mut ids = std::mem::take(&mut self.steered_inbox_ids);
+        ids.extend(self.active_inbox_id.take());
+        ids
+    }
 }
 
 struct WarmProcess {
@@ -3227,11 +3237,7 @@ impl SessionManager {
                     Some(p) if Arc::ptr_eq(&p.handle, &handle_for_cleanup) => {
                         let inbox = guard
                             .remove(&session_id)
-                            .map(|p| {
-                                let mut ids = p.steered_inbox_ids;
-                                ids.extend(p.active_inbox_id);
-                                ids
-                            })
+                            .map(|mut p| p.take_turn_inbox_ids())
                             .unwrap_or_default();
                         (false, inbox)
                     }
@@ -3242,9 +3248,11 @@ impl SessionManager {
             if replaced {
                 return;
             }
-            for inbox_id in stale_inbox {
-                let _ = mgr.store.complete_inbox(inbox_id, false);
-            }
+            mgr.fail_turn_deliveries(
+                session_id,
+                &stale_inbox,
+                "engine process exited before completing the turn",
+            );
             {
                 let mut pguard = mgr.pending_perms.lock().await;
                 pguard.remove(&session_id);
@@ -3606,9 +3614,7 @@ impl SessionManager {
                     .map(|proc| {
                         proc.running = false;
                         proc.last_activity = Instant::now();
-                        let mut ids = std::mem::take(&mut proc.steered_inbox_ids);
-                        ids.extend(proc.active_inbox_id.take());
-                        ids
+                        proc.take_turn_inbox_ids()
                     })
                     .unwrap_or_default()
             };
@@ -3864,12 +3870,35 @@ impl SessionManager {
     }
 
     async fn stop_session_process(&self, session_id: Uuid) {
-        let handle = {
+        let removed = {
             let mut guard = self.warm.lock().await;
-            guard.remove(&session_id).map(|p| p.handle)
+            guard
+                .remove(&session_id)
+                .map(|mut p| (p.take_turn_inbox_ids(), p.handle))
         };
-        if let Some(h) = handle {
+        if let Some((turn_inbox_ids, h)) = removed {
             let _ = h.stop().await;
+            // The turn in flight dies with the process: its reader loop no longer owns it.
+            self.fail_turn_deliveries(
+                session_id,
+                &turn_inbox_ids,
+                "engine process was stopped before completing the turn",
+            );
+        }
+    }
+
+    /// Fails the inbox rows of a turn whose engine process is gone and notifies waiters
+    /// (e.g. OpenAI-compatible API requests) right away instead of letting them time out.
+    fn fail_turn_deliveries(&self, session_id: Uuid, inbox_ids: &[i64], message: &str) {
+        for &inbox_id in inbox_ids {
+            let _ = self.store.complete_inbox(inbox_id, false);
+            if let Ok(Some(delivery_id)) = self.store.inbox_delivery_id(inbox_id) {
+                let _ = self.tx.send(DaemonBroadcast::DeliveryFailed {
+                    session_id,
+                    delivery_id,
+                    message: message.to_owned(),
+                });
+            }
         }
     }
 

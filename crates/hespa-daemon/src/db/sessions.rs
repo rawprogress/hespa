@@ -553,6 +553,19 @@ impl Store {
         Ok(affected == 1)
     }
 
+    /// The `delivery_id` of one inbox entry, if it exists.
+    pub fn inbox_delivery_id(&self, inbox_id: i64) -> Result<Option<Uuid>, DbError> {
+        let conn = self.lock_conn();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT delivery_id FROM inbox WHERE id = ?1",
+                params![inbox_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|s| Uuid::parse_str(&s).ok()))
+    }
+
     /// Status (`pending`/`running`/`done`/`failed`) of the inbox entry for `delivery_id`.
     #[cfg(test)]
     pub(crate) fn inbox_status(&self, delivery_id: Uuid) -> Option<String> {
