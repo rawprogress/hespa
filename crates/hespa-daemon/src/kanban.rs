@@ -257,10 +257,7 @@ async fn launch_kanban_task(
         }
     }
 
-    let is_untrusted = mgr.is_kanban_task_untrusted(task.id).await
-        || task
-            .body
-            .contains("[Untrusted external GitHub issue content");
+    let is_untrusted = task_is_untrusted(mgr, task).await;
     let dispatch_res = if is_untrusted {
         mgr.dispatch_untrusted_internal_turn(session.id, prompt)
             .await
@@ -318,14 +315,33 @@ pub async fn dispatch_cross_engine_review(
         _ => mgr.create_thread(reviewer_bot_id, &review_title)?,
     };
 
+    // Reviewing an untrusted task means reading attacker-influenced text (issue body,
+    // diff), so the reviewer session is tainted too and cannot complete the task or
+    // message other bots; a human operator finalizes it from the board.
+    let untrusted_task = task_is_untrusted(mgr, task).await;
+    if untrusted_task {
+        mgr.mark_session_untrusted(session.id).await;
+    }
+    let verdict_instructions = if untrusted_task {
+        "This task originates from untrusted external input, so `kanban_complete` and `bot_message` are unavailable to you.\n\
+         - Record your verdict with `kanban_comment`: either a brief approval note, or exact file/line findings that MUST be fixed.\n\
+         - If you find blocking issues, also call `kanban_block` with a one-line reason. A human operator finalizes this task."
+            .to_owned()
+    } else {
+        format!(
+            "- If the change is solid and ready to ship: call `kanban_comment` with a brief approval note AND call `kanban_complete` on task `{}`.\n\
+             - If you find concrete issues that MUST be fixed: call `kanban_comment` with exact file/line findings and use `bot_message` to notify the coder bot with the fix instructions (leave the task in review or block it with `kanban_block`).",
+            task.id
+        )
+    };
+
     let prompt = format!(
         "[Automated Cross-Engine Code Review — Kanban Task `{}` ({})]\n\
          You are acting as an independent code reviewer ({}).\n\
          Task description:\n{}\n\n\
          Worktree / workspace diff:\n```diff\n{}\n```\n\n\
          Inspect the diff rigorously for real bugs, logic regressions, missing edge cases, security flaws, or broken abstractions.\n\
-         - If the change is solid and ready to ship: call `kanban_comment` with a brief approval note AND call `kanban_complete` on task `{}`.\n\
-         - If you find concrete issues that MUST be fixed: call `kanban_comment` with exact file/line findings and use `bot_message` to notify the coder bot with the fix instructions (leave the task in review or block it with `kanban_block`).",
+         {}",
         task.title,
         task.id,
         reviewer.engine.display_name(),
@@ -335,7 +351,7 @@ pub async fn dispatch_cross_engine_review(
             task.body.trim()
         },
         diff_text,
-        task.id,
+        verdict_instructions,
     );
 
     mgr.dispatch_internal_turn(session.id, prompt).await?;
@@ -559,6 +575,15 @@ pub fn parse_gh_pr_checks_output(
         ));
     }
     Ok(())
+}
+
+/// Whether `task` carries untrusted external input: either the durable taint flag or the
+/// GitHub-issue marker embedded in its body (covers tasks created before the flag existed).
+pub(crate) async fn task_is_untrusted(mgr: &SessionManager, task: &KanbanTask) -> bool {
+    mgr.is_kanban_task_untrusted(task.id).await
+        || task
+            .body
+            .contains("[Untrusted external GitHub issue content")
 }
 
 #[cfg(test)]

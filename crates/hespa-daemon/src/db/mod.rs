@@ -13,6 +13,7 @@ mod rooms;
 mod sessions;
 #[cfg(test)]
 mod tests;
+mod trust;
 mod v04;
 
 use std::fs::{self, File, OpenOptions};
