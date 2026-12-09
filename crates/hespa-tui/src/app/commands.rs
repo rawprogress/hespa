@@ -15,6 +15,7 @@ pub const ENGINE_CHOICES: &[EngineKind] = &[
     EngineKind::Codex,
     EngineKind::Gemini,
     EngineKind::Antigravity,
+    EngineKind::Acp,
 ];
 
 /// Compact engine tag shown next to each bot in the sidebar.
@@ -24,6 +25,7 @@ pub const fn engine_short_tag(engine: EngineKind) -> &'static str {
         EngineKind::Codex => "codex",
         EngineKind::Gemini => "gemini",
         EngineKind::Antigravity => "agy",
+        EngineKind::Acp => "acp",
     }
 }
 

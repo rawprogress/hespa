@@ -277,6 +277,7 @@ fn empty_bots_triggers_two_step_onboarding_with_detected_engines() {
         host_name: "devbox".to_owned(),
         engines: vec![
             EngineAvailability {
+                acp_presets: Vec::new(),
                 engine: EngineKind::ClaudeCode,
                 available: false,
                 version: None,
@@ -284,6 +285,7 @@ fn empty_bots_triggers_two_step_onboarding_with_detected_engines() {
                 models: Vec::new(),
             },
             EngineAvailability {
+                acp_presets: Vec::new(),
                 engine: EngineKind::Codex,
                 available: true,
                 version: Some("0.41.0".to_owned()),
@@ -737,6 +739,7 @@ fn models_for_engine_uses_native_discovered_models_and_never_leaks_claude_aliase
     let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
     state.engines = vec![
         EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::ClaudeCode,
             available: true,
             version: Some("2.1.336".to_owned()),
@@ -744,6 +747,7 @@ fn models_for_engine_uses_native_discovered_models_and_never_leaks_claude_aliase
             models: Vec::new(),
         },
         EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::Codex,
             available: true,
             version: Some("0.41.0".to_owned()),
@@ -751,6 +755,7 @@ fn models_for_engine_uses_native_discovered_models_and_never_leaks_claude_aliase
             models: Vec::new(),
         },
         EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::Gemini,
             available: false,
             version: None,
@@ -758,6 +763,7 @@ fn models_for_engine_uses_native_discovered_models_and_never_leaks_claude_aliase
             models: Vec::new(),
         },
         EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::Antigravity,
             available: true,
             version: Some("1.5.25".to_owned()),
@@ -871,6 +877,7 @@ fn hides_missing_deprecated_gemini_engine_unless_installed_or_editing_legacy_bot
     // When daemon reports Gemini unavailable, omit it from effective_engines and visible choices
     state.engines = vec![
         EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::ClaudeCode,
             available: true,
             version: Some("2.1.336".to_owned()),
@@ -878,6 +885,7 @@ fn hides_missing_deprecated_gemini_engine_unless_installed_or_editing_legacy_bot
             models: Vec::new(),
         },
         EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::Codex,
             available: true,
             version: Some("0.41.0".to_owned()),
@@ -885,6 +893,7 @@ fn hides_missing_deprecated_gemini_engine_unless_installed_or_editing_legacy_bot
             models: Vec::new(),
         },
         EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::Gemini,
             available: false,
             version: None,
@@ -892,6 +901,7 @@ fn hides_missing_deprecated_gemini_engine_unless_installed_or_editing_legacy_bot
             models: Vec::new(),
         },
         EngineAvailability {
+            acp_presets: Vec::new(),
             engine: EngineKind::Antigravity,
             available: true,
             version: Some("1.5.25".to_owned()),

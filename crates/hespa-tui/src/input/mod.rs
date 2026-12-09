@@ -85,6 +85,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
             workspace,
             workspace_custom,
             persona,
+            acp_agent,
             field,
             ..
         } => match *field {
@@ -94,13 +95,19 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
                 *workspace_custom = true;
             }
             3 => persona.push_str(&single_line),
+            6 => acp_agent.push_str(&single_line),
             _ => {}
         },
-        Modal::EditBot { persona, field, .. } => {
-            if *field == 1 {
-                persona.push_str(&single_line);
-            }
-        }
+        Modal::EditBot {
+            persona,
+            acp_agent,
+            field,
+            ..
+        } => match *field {
+            1 => persona.push_str(&single_line),
+            7 => acp_agent.push_str(&single_line),
+            _ => {}
+        },
         Modal::CreateThread { title, .. }
         | Modal::ForkSession { title }
         | Modal::RenameSession { title, .. } => {

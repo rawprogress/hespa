@@ -467,6 +467,9 @@ pub enum Modal {
         persona: String,
         model_idx: usize,
         perm_idx: usize,
+        /// ACP agent for the `ACP agent` engine: a preset name (cycled with ←/→) or a
+        /// custom command line such as `opencode acp`.
+        acp_agent: String,
         field: usize,
     },
     EditBot {
@@ -483,6 +486,8 @@ pub enum Modal {
         sandbox_idx: usize,
         sandbox_network_none: bool,
         sandbox_image: Option<String>,
+        /// ACP agent preset name or command line (see `CreateBot::acp_agent`).
+        acp_agent: String,
         field: usize,
     },
     ModelPicker {

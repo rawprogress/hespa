@@ -132,6 +132,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                             EngineKind::Codex => "  npm install -g @openai/codex".to_owned(),
                             EngineKind::Antigravity => "  install `agy` on PATH".to_owned(),
                             EngineKind::Gemini => "  npm install -g @google/gemini-cli".to_owned(),
+                            EngineKind::Acp => {
+                                "  install any ACP agent (gemini, agy, opencode, goose)".to_owned()
+                            }
                         }
                     };
                     lines.push(Line::from(vec![
@@ -168,7 +171,7 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 frame.render_widget(Clear, popup);
                 let block = modal_block(" Onboarding ", t);
 
-                let engine_choices = state.visible_engine_choices(None);
+                let engine_choices = state.onboarding_engine_choices();
                 let engine_label = engine_choices
                     .get(*engine_idx)
                     .copied()
@@ -216,15 +219,17 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             persona,
             model_idx,
             perm_idx,
+            acp_agent,
             field,
             ..
         } => {
-            let popup = centered_rect(66, 17, area);
+            let engine_choices = state.visible_engine_choices(None);
+            let is_acp = engine_choices.get(*engine_idx) == Some(&EngineKind::Acp);
+            let popup = centered_rect(66, if is_acp { 20 } else { 17 }, area);
             state.last_floating_modal_rect.set(popup);
             frame.render_widget(Clear, popup);
             let block = modal_block(" New Bot ", t);
 
-            let engine_choices = state.visible_engine_choices(None);
             let engine = engine_choices
                 .get(*engine_idx)
                 .copied()
@@ -241,7 +246,7 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 .get(*perm_idx)
                 .map_or("bypassPermissions", |p| p.as_cli_arg());
 
-            let lines = vec![
+            let mut lines = vec![
                 Line::from(""),
                 modal_field("Name", name, *field == 0, t),
                 Line::from(""),
@@ -255,8 +260,14 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 Line::from(""),
                 modal_selector("Rights", perm_label, *field == 5, t),
                 Line::from(""),
-                modal_hint("Tab next   ←/→ select   Enter create   Esc cancel", t),
             ];
+            if is_acp {
+                push_acp_agent_lines(&mut lines, state, acp_agent, *field == 6, t);
+            }
+            lines.push(modal_hint(
+                "Tab next   ←/→ select   Enter create   Esc cancel",
+                t,
+            ));
             frame.render_widget(Paragraph::new(lines).block(block), popup);
         }
         Modal::EditBot {
@@ -270,10 +281,13 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             perm_idx,
             sandbox_idx,
             sandbox_network_none,
+            acp_agent,
             field,
             ..
         } => {
-            let popup = centered_rect(66, 21, area);
+            let edit_choices = state.visible_engine_choices(Some(*original_engine));
+            let is_acp = edit_choices.get(*engine_idx) == Some(&EngineKind::Acp);
+            let popup = centered_rect(66, if is_acp { 24 } else { 21 }, area);
             state.last_floating_modal_rect.set(popup);
             frame.render_widget(Clear, popup);
             let block = modal_block(" Edit Bot ", t);
@@ -311,7 +325,7 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 "allow"
             };
 
-            let lines = vec![
+            let mut lines = vec![
                 Line::from(""),
                 Line::from(Span::styled(
                     format!("  {bot_name}"),
@@ -332,8 +346,14 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 Line::from(""),
                 modal_selector("Network", network_label, *field == 6, t),
                 Line::from(""),
-                modal_hint("Tab next   ←/→ select   Enter save   Esc cancel", t),
             ];
+            if is_acp {
+                push_acp_agent_lines(&mut lines, state, acp_agent, *field == 7, t);
+            }
+            lines.push(modal_hint(
+                "Tab next   ←/→ select   Enter save   Esc cancel",
+                t,
+            ));
             frame.render_widget(Paragraph::new(lines).block(block), popup);
         }
         Modal::ModelPicker { selected, custom } => {
@@ -724,6 +744,53 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             draw_v03_modal(frame, area, state);
         }
     }
+}
+
+/// ACP agent field of the bot modals: preset name (←/→ cycles detected presets) or a
+/// custom command line, with a one-line status of what it resolves to.
+fn push_acp_agent_lines(
+    lines: &mut Vec<Line<'static>>,
+    state: &AppState,
+    input: &str,
+    active: bool,
+    t: &crate::theme::Theme,
+) {
+    let presets = state.acp_presets();
+    let trimmed = input.trim();
+    lines.push(modal_field("ACP agent", input, active, t));
+    let (status, color) = match presets.iter().find(|p| p.name == trimmed) {
+        Some(p) if p.available => (
+            format!(
+                "preset · {} {}{}",
+                p.command,
+                p.args.join(" "),
+                p.version
+                    .as_deref()
+                    .map(|v| format!(" · {v}"))
+                    .unwrap_or_default()
+            ),
+            t.success,
+        ),
+        Some(p) => (
+            format!("preset · `{}` not found on PATH", p.command),
+            t.warning,
+        ),
+        None if trimmed.is_empty() => {
+            let names: Vec<&str> = presets.iter().map(|p| p.name.as_str()).collect();
+            let hint = if names.is_empty() {
+                "type a command, e.g. `opencode acp`".to_owned()
+            } else {
+                format!("←/→ {} · or type a command", names.join(" / "))
+            };
+            (hint, t.text_muted)
+        }
+        None => ("custom command".to_owned(), t.text_muted),
+    };
+    lines.push(Line::from(Span::styled(
+        format!("                  {}", truncate(&status, 46)),
+        Style::default().fg(color),
+    )));
+    lines.push(Line::from(""));
 }
 
 fn draw_command_palette(

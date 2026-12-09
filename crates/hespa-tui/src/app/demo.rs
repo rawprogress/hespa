@@ -2,9 +2,9 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hespa_proto::{
-    AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig, ChannelKind, ChannelPairingCode,
-    Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD, DeliverableFile, DeliverableKind,
-    EngineAvailability, EngineKind, EngineModelInfo, EpistemicState, EventPayload,
+    AcpPresetInfo, AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig, ChannelKind,
+    ChannelPairingCode, Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD, DeliverableFile,
+    DeliverableKind, EngineAvailability, EngineKind, EngineModelInfo, EpistemicState, EventPayload,
     EvolutionArtifactKind, EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate,
     EvolutionCandidateStatus, EvolutionVariant, EvolutionVariantStatus, FrictionEpisode,
     FrictionKind, HookAction, HookConfig, HookEvent, HostNode, Job, JobAction, JobDelivery,
@@ -22,6 +22,25 @@ use super::{AppState, RunningTask, SessionTasks};
 
 impl AppState {
     /// Populates realistic offline demo data to showcase all v0.3 TUI capabilities.
+    /// Detected ACP agent presets shown by demo mode (two installed, two missing).
+    fn demo_acp_presets() -> Vec<AcpPresetInfo> {
+        let preset =
+            |name: &str, display: &str, args: &[&str], version: Option<&str>| AcpPresetInfo {
+                name: name.to_owned(),
+                display_name: display.to_owned(),
+                command: name.to_owned(),
+                args: args.iter().map(|a| (*a).to_owned()).collect(),
+                available: version.is_some(),
+                version: version.map(str::to_owned),
+            };
+        vec![
+            preset("gemini", "Gemini CLI", &["--acp"], None),
+            preset("agy", "Antigravity CLI", &["acp"], Some("1.5.27")),
+            preset("opencode", "opencode", &["acp"], Some("1.2.10")),
+            preset("goose", "Goose", &["acp"], None),
+        ]
+    }
+
     pub(super) fn populate_demo(&mut self) {
         self.claude_version = Some("2.1.336".to_owned());
         self.update_status = Some(Self::demo_update_status());
@@ -29,6 +48,7 @@ impl AppState {
         self.active_model = Some("claude-opus-5-5".to_owned());
         self.engines = vec![
             EngineAvailability {
+                acp_presets: Vec::new(),
                 engine: EngineKind::ClaudeCode,
                 available: true,
                 version: Some("2.1.336".to_owned()),
@@ -61,6 +81,7 @@ impl AppState {
                 ],
             },
             EngineAvailability {
+                acp_presets: Vec::new(),
                 engine: EngineKind::Codex,
                 available: true,
                 version: Some("0.41.0".to_owned()),
@@ -81,6 +102,7 @@ impl AppState {
                 ],
             },
             EngineAvailability {
+                acp_presets: Vec::new(),
                 engine: EngineKind::Antigravity,
                 available: true,
                 version: Some("1.5.25".to_owned()),
@@ -100,6 +122,14 @@ impl AppState {
                     },
                 ],
             },
+            EngineAvailability {
+                acp_presets: Self::demo_acp_presets(),
+                engine: EngineKind::Acp,
+                available: true,
+                version: Some("ACP v1".to_owned()),
+                logged_in: true,
+                models: Vec::new(),
+            },
         ];
         self.last_rate_limit = Some(RateLimitStatus {
             status: "allowed".to_owned(),
@@ -115,6 +145,7 @@ impl AppState {
 
         self.bots = vec![
             Bot {
+                acp: None,
                 id: bot1_id,
                 name: "architect".to_owned(),
                 engine: EngineKind::ClaudeCode,
@@ -127,6 +158,7 @@ impl AppState {
                 created_at: now,
             },
             Bot {
+                acp: None,
                 id: bot2_id,
                 name: "ops".to_owned(),
                 engine: EngineKind::Codex,
@@ -139,6 +171,7 @@ impl AppState {
                 created_at: now,
             },
             Bot {
+                acp: None,
                 id: bot3_id,
                 name: "research".to_owned(),
                 engine: EngineKind::Antigravity,
@@ -151,6 +184,41 @@ impl AppState {
                 created_at: now,
             },
         ];
+        // An Agent Client Protocol bot (opencode preset) next to the native engines.
+        let bot4_id = Uuid::new_v4();
+        self.bots.push(Bot {
+            acp: Some(hespa_proto::AcpAgentConfig::from_preset("opencode")),
+            id: bot4_id,
+            name: "coder".to_owned(),
+            engine: EngineKind::Acp,
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            workspace_path: "~/hespa/bots/coder".to_owned(),
+            persona: "Pragmatic refactoring partner".to_owned(),
+            permissions: PermissionMode::Manual,
+            created_at: now,
+        });
+        self.sessions_by_bot.insert(
+            bot4_id,
+            vec![Session {
+                context: None,
+                id: Uuid::new_v4(),
+                bot_id: bot4_id,
+                kind: SessionKind::Main,
+                engine_session_id: Uuid::new_v4(),
+                title: "Main".to_owned(),
+                status: SessionStatus::Idle,
+                parent_id: None,
+                worktree_path: None,
+                unread_count: 0,
+                last_seq: 0,
+                pinned: false,
+                archived: false,
+                created_at: now,
+                updated_at: now,
+            }],
+        );
 
         let main1 = Uuid::new_v4();
         let thread1 = Uuid::new_v4();
@@ -726,6 +794,7 @@ impl AppState {
                 host: remote_host1,
                 connected: true,
                 bots: vec![Bot {
+                    acp: None,
                     id: remote_builder_id,
                     name: "builder".to_owned(),
                     engine: EngineKind::Codex,

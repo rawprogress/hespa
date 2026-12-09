@@ -22,6 +22,10 @@ use crate::app::{
     PERMISSION_CHOICES, RoomsModalMode, SANDBOX_MODE_CHOICES, fuzzy_filter_commands,
 };
 
+/// Banner when an `ACP agent` bot is saved without a usable agent.
+const ACP_AGENT_REQUIRED: &str =
+    "ACP agent required: pick a preset with ←/→ or type a command (e.g. `opencode acp`)";
+
 /// Returns `true` when an action executed from a modal requested quit.
 pub(super) async fn handle_modal_key(
     key: KeyEvent,
@@ -170,7 +174,7 @@ pub(super) async fn handle_modal_key(
                 }
             } else {
                 let bots_dir_fallback = state.default_bots_dir.clone();
-                let engine_choices_len = state.visible_engine_choices(None).len().max(1);
+                let engine_choices_len = state.onboarding_engine_choices().len().max(1);
                 let mut should_submit = false;
                 if let Modal::Onboarding {
                     name,
@@ -272,6 +276,20 @@ pub(super) async fn handle_modal_key(
                 _ => EngineKind::ClaudeCode,
             };
             let model_len = state.models_for_engine(selected_engine).len().max(1);
+            // The ACP agent field (6) only exists for the `ACP agent` engine.
+            let field_count = if selected_engine == EngineKind::Acp {
+                7
+            } else {
+                6
+            };
+            let acp_prev = match &state.modal {
+                Modal::CreateBot { acp_agent, .. } => state.cycle_acp_agent(acp_agent, -1),
+                _ => String::new(),
+            };
+            let acp_next = match &state.modal {
+                Modal::CreateBot { acp_agent, .. } => state.cycle_acp_agent(acp_agent, 1),
+                _ => String::new(),
+            };
             let mut should_submit = false;
             if let Modal::CreateBot {
                 name,
@@ -281,15 +299,17 @@ pub(super) async fn handle_modal_key(
                 persona,
                 model_idx,
                 perm_idx,
+                acp_agent,
                 field,
             } = &mut state.modal
             {
+                *field = (*field).min(field_count - 1);
                 match key.code {
                     KeyCode::Tab | KeyCode::Down => {
-                        *field = (*field + 1) % 6;
+                        *field = (*field + 1) % field_count;
                     }
                     KeyCode::BackTab | KeyCode::Up => {
-                        *field = (*field + 5) % 6;
+                        *field = (*field + field_count - 1) % field_count;
                     }
                     KeyCode::Left => match *field {
                         2 => {
@@ -305,6 +325,7 @@ pub(super) async fn handle_modal_key(
                             *perm_idx = (*perm_idx + PERMISSION_CHOICES.len() - 1)
                                 % PERMISSION_CHOICES.len();
                         }
+                        6 => *acp_agent = acp_prev,
                         _ => {}
                     },
                     KeyCode::Right => match *field {
@@ -317,6 +338,7 @@ pub(super) async fn handle_modal_key(
                             *model_idx = (cur + 1) % model_len;
                         }
                         5 => *perm_idx = (*perm_idx + 1) % PERMISSION_CHOICES.len(),
+                        6 => *acp_agent = acp_next,
                         _ => {}
                     },
                     KeyCode::Enter => {
@@ -340,6 +362,9 @@ pub(super) async fn handle_modal_key(
                         3 => {
                             persona.pop();
                         }
+                        6 => {
+                            acp_agent.pop();
+                        }
                         _ => {}
                     },
                     KeyCode::Char(c) => match *field {
@@ -358,6 +383,7 @@ pub(super) async fn handle_modal_key(
                             *workspace_custom = true;
                         }
                         3 => persona.push(c),
+                        6 => acp_agent.push(c),
                         _ => {}
                     },
                     _ => {}
@@ -371,13 +397,15 @@ pub(super) async fn handle_modal_key(
                         create_demo_bot_from_spec(state, spec);
                     }
                     state.modal = Modal::None;
+                } else if selected_engine == EngineKind::Acp {
+                    state.status_banner = Some(ACP_AGENT_REQUIRED.to_owned());
                 } else {
                     state.status_banner = Some("Name and workspace required".to_owned());
                 }
             }
         }
         Modal::EditBot { .. } => {
-            let (engine_choices_len, model_len) = match &state.modal {
+            let (engine_choices_len, model_len, is_acp) = match &state.modal {
                 Modal::EditBot {
                     original_engine,
                     engine_idx,
@@ -397,9 +425,22 @@ pub(super) async fn handle_modal_key(
                         )
                         .len()
                         .max(1);
-                    (choices.len().max(1), mlen)
+                    (
+                        choices.len().max(1),
+                        mlen,
+                        selected_engine == EngineKind::Acp,
+                    )
                 }
-                _ => (1, 1),
+                _ => (1, 1, false),
+            };
+            // The ACP agent field (7) only exists for the `ACP agent` engine.
+            let field_count = if is_acp { 8 } else { 7 };
+            let (acp_prev, acp_next) = match &state.modal {
+                Modal::EditBot { acp_agent, .. } => (
+                    state.cycle_acp_agent(acp_agent, -1),
+                    state.cycle_acp_agent(acp_agent, 1),
+                ),
+                _ => (String::new(), String::new()),
             };
             let mut should_submit = false;
             if let Modal::EditBot {
@@ -411,16 +452,18 @@ pub(super) async fn handle_modal_key(
                 perm_idx,
                 sandbox_idx,
                 sandbox_network_none,
+                acp_agent,
                 field,
                 ..
             } = &mut state.modal
             {
+                *field = (*field).min(field_count - 1);
                 match key.code {
                     KeyCode::Tab | KeyCode::Down => {
-                        *field = (*field + 1) % 7;
+                        *field = (*field + 1) % field_count;
                     }
                     KeyCode::BackTab | KeyCode::Up => {
-                        *field = (*field + 6) % 7;
+                        *field = (*field + field_count - 1) % field_count;
                     }
                     KeyCode::Left => match *field {
                         0 => {
@@ -449,6 +492,7 @@ pub(super) async fn handle_modal_key(
                         6 => {
                             *sandbox_network_none = !*sandbox_network_none;
                         }
+                        7 => *acp_agent = acp_prev,
                         _ => {}
                     },
                     KeyCode::Right => match *field {
@@ -466,6 +510,7 @@ pub(super) async fn handle_modal_key(
                         4 => *perm_idx = (*perm_idx + 1) % PERMISSION_CHOICES.len(),
                         5 => *sandbox_idx = (*sandbox_idx + 1) % SANDBOX_MODE_CHOICES.len(),
                         6 => *sandbox_network_none = !*sandbox_network_none,
+                        7 => *acp_agent = acp_next,
                         _ => {}
                     },
                     KeyCode::Char(' ') if *field == 6 => {
@@ -480,10 +525,18 @@ pub(super) async fn handle_modal_key(
                     KeyCode::Char(c) if *field == 1 => {
                         persona.push(c);
                     }
+                    KeyCode::Backspace if *field == 7 => {
+                        acp_agent.pop();
+                    }
+                    KeyCode::Char(c) if *field == 7 => {
+                        acp_agent.push(c);
+                    }
                     _ => {}
                 }
             }
-            if should_submit {
+            if should_submit && is_acp && state.build_update_bot_spec().is_none() {
+                state.status_banner = Some(ACP_AGENT_REQUIRED.to_owned());
+            } else if should_submit {
                 let sandbox_cfg = state.build_edit_bot_sandbox_config();
                 if let Some((bot_id, spec)) = state.build_update_bot_spec() {
                     if let Some(cfg) = sandbox_cfg.clone() {
@@ -509,6 +562,9 @@ pub(super) async fn handle_modal_key(
                             }
                             if let Some(perm) = spec.permissions {
                                 bot.permissions = perm;
+                            }
+                            if bot.engine == EngineKind::Acp {
+                                bot.acp = spec.acp;
                             }
                         }
                         state.status_banner = Some("Bot updated".to_owned());
