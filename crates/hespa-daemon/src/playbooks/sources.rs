@@ -264,7 +264,11 @@ use crate::net_guard::is_blocked_ip;
 pub(crate) async fn validate_external_url(raw_url: &str) -> Result<reqwest::Url, String> {
     let parsed =
         reqwest::Url::parse(raw_url).map_err(|e| format!("invalid URL `{raw_url}`: {e}"))?;
-    crate::net_guard::resolve_public_addrs(&parsed, &["http", "https"]).await?;
+    if crate::net_guard::fetch_via_proxy() {
+        crate::net_guard::validate_proxied_target(&parsed, &["http", "https"]).await?;
+    } else {
+        crate::net_guard::resolve_public_addrs(&parsed, &["http", "https"]).await?;
+    }
     Ok(parsed)
 }
 

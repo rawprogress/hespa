@@ -213,7 +213,7 @@ desktop = true
 # sandbox_image = "hespa-sandbox:latest"
 # auto_confirm_memory = true       # trusted memory_remember / USER.md proposals apply directly (false = Inbox approval)
 # auto_confirm_evolution = true    # trusted skill_propose / Layer-A evolution candidates activate directly
-# allow_cross_bot_history = false  # true lets MCP history_search all_bots read other bots' history (never tainted sessions)
+# allow_cross_bot_history = false  # true lets MCP history_search / schedule_list / evolution_status use all_bots (never tainted sessions)
 
 # Optional Slack Socket Mode bridge (Block Kit permission buttons + thread replies)
 # [slack]
@@ -223,6 +223,10 @@ desktop = true
 # allowed_user_ids = ["U0123456789"]  # who may act in allowed shared channels
 # default_bot = "coder"
 # push_postfach = true
+
+# Optional: route library/Playbook URL fetches through the system HTTPS proxy (disables DNS pinning)
+# [network]
+# fetch_via_proxy = false
 
 # Optional Native Multi-Media AI Playbooks
 [playbooks]
@@ -338,7 +342,7 @@ hespa loop stop <session-id>
 # Event-Hooks & Outbound Webhooks
 hespa hook list
 hespa hook add-shell guard --events tool_pre --cmd "./scripts/tool-guard.sh" --timeout 10
-hespa hook add-webhook notify --events goal_achieved,kanban_done --url https://hooks.example.com/hespa --secret-env HESPA_WEBHOOK_SECRET
+hespa hook add-webhook notify --events goal_achieved,kanban_done --webhook-url https://hooks.example.com/hespa --secret-env HESPA_WEBHOOK_SECRET
 hespa hook toggle <hook-id> --enabled false
 hespa hook test <hook-id>
 hespa hook delete <hook-id>

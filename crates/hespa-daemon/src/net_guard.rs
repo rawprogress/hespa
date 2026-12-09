@@ -10,8 +10,14 @@
 //! 4. never follows redirects automatically: each `Location` hop is re-validated
 //!    and re-pinned from step 1, up to a small hop limit, and
 //! 5. bypasses system HTTP proxies, which would otherwise resolve the host themselves.
+//!
+//! Operators behind a mandatory proxy can opt in with `[network] fetch_via_proxy = true`.
+//! The proxy then resolves host names, so DNS pinning (step 3) cannot apply; the URL
+//! host and every redirect hop are still validated (steps 1, 2 when local DNS answers,
+//! and 4).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::time::timeout;
@@ -21,6 +27,19 @@ pub(crate) const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Maximum number of redirect hops followed by [`guarded_get`].
 pub(crate) const MAX_REDIRECTS: usize = 5;
+
+/// `[network] fetch_via_proxy` (default `false`), applied once at daemon start.
+static FETCH_VIA_PROXY: AtomicBool = AtomicBool::new(false);
+
+/// Applies the operator's `[network] fetch_via_proxy` setting.
+pub(crate) fn set_fetch_via_proxy(via_proxy: bool) {
+    FETCH_VIA_PROXY.store(via_proxy, Ordering::SeqCst);
+}
+
+/// Whether library/Playbook fetches go through the system HTTP(S) proxy.
+pub(crate) fn fetch_via_proxy() -> bool {
+    FETCH_VIA_PROXY.load(Ordering::SeqCst)
+}
 
 /// Returns `true` if `ip` is not a globally routable unicast address: loopback,
 /// RFC 1918 private, link-local / cloud metadata (`169.254.0.0/16`), CGNAT
@@ -118,13 +137,26 @@ pub(crate) async fn resolve_public_addrs(
     url: &reqwest::Url,
     allowed_schemes: &[&str],
 ) -> Result<Vec<SocketAddr>, String> {
-    resolve_addrs_with(url, allowed_schemes, is_blocked_ip).await
+    resolve_addrs_with(url, allowed_schemes, is_blocked_ip, true).await
+}
+
+/// Like [`resolve_public_addrs`], but for proxied fetches: the proxy resolves the
+/// host, so a failed *local* lookup is tolerated (returns no addresses). Any address
+/// local DNS does return must still be public.
+pub(crate) async fn validate_proxied_target(
+    url: &reqwest::Url,
+    allowed_schemes: &[&str],
+) -> Result<(), String> {
+    resolve_addrs_with(url, allowed_schemes, is_blocked_ip, false)
+        .await
+        .map(|_| ())
 }
 
 async fn resolve_addrs_with(
     url: &reqwest::Url,
     allowed_schemes: &[&str],
     is_blocked: fn(IpAddr) -> bool,
+    dns_required: bool,
 ) -> Result<Vec<SocketAddr>, String> {
     if !allowed_schemes.contains(&url.scheme()) {
         return Err(format!(
@@ -152,15 +184,19 @@ async fn resolve_addrs_with(
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
 
-    let addrs: Vec<SocketAddr> = timeout(
+    let lookup = timeout(
         DNS_LOOKUP_TIMEOUT,
         tokio::net::lookup_host((bare_host, port)),
     )
     .await
-    .map_err(|_| format!("DNS lookup timed out for `{bare_host}`"))?
-    .map_err(|e| format!("DNS lookup failed for `{bare_host}`: {e}"))?
-    .collect();
-    if addrs.is_empty() {
+    .map_err(|_| format!("DNS lookup timed out for `{bare_host}`"))
+    .and_then(|res| res.map_err(|e| format!("DNS lookup failed for `{bare_host}`: {e}")));
+    let addrs: Vec<SocketAddr> = match lookup {
+        Ok(addrs) => addrs.collect(),
+        Err(_) if !dns_required => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    if addrs.is_empty() && dns_required {
         return Err(format!(
             "DNS lookup returned no addresses for `{bare_host}`"
         ));
@@ -196,6 +232,16 @@ pub(crate) fn pinned_client(
         .map_err(|e| format!("failed building pinned HTTP client: {e}"))
 }
 
+/// Builds a client for `[network] fetch_via_proxy = true`: it uses the system proxy
+/// settings and never follows redirects (each hop is validated by [`guarded_get`]).
+fn proxied_client(request_timeout: Duration) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(request_timeout)
+        .build()
+        .map_err(|e| format!("failed building HTTP client: {e}"))
+}
+
 /// Options for [`guarded_get`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GuardOptions<'a> {
@@ -207,6 +253,8 @@ pub(crate) struct GuardOptions<'a> {
     user_agent: Option<&'a str>,
     /// Address policy; always [`is_blocked_ip`] outside of unit tests.
     is_blocked: fn(IpAddr) -> bool,
+    /// Route through the system proxy (`[network] fetch_via_proxy`); disables pinning.
+    via_proxy: bool,
 }
 
 impl<'a> GuardOptions<'a> {
@@ -216,6 +264,7 @@ impl<'a> GuardOptions<'a> {
             request_timeout,
             user_agent: None,
             is_blocked: is_blocked_ip,
+            via_proxy: fetch_via_proxy(),
         }
     }
 
@@ -225,7 +274,8 @@ impl<'a> GuardOptions<'a> {
     }
 }
 
-/// Performs a `GET` with DNS pinning and per-hop redirect re-validation.
+/// Performs a `GET` with DNS pinning (unless `fetch_via_proxy` is set) and per-hop
+/// redirect re-validation.
 ///
 /// Returns the final non-redirect response together with its URL.
 pub(crate) async fn guarded_get(
@@ -235,8 +285,18 @@ pub(crate) async fn guarded_get(
     let mut current = reqwest::Url::parse(raw_url.trim())
         .map_err(|e| format!("invalid URL `{}`: {e}", raw_url.trim()))?;
     for _ in 0..=MAX_REDIRECTS {
-        let addrs = resolve_addrs_with(&current, opts.allowed_schemes, opts.is_blocked).await?;
-        let client = pinned_client(&current, &addrs, opts.request_timeout)?;
+        let addrs = resolve_addrs_with(
+            &current,
+            opts.allowed_schemes,
+            opts.is_blocked,
+            !opts.via_proxy,
+        )
+        .await?;
+        let client = if opts.via_proxy {
+            proxied_client(opts.request_timeout)?
+        } else {
+            pinned_client(&current, &addrs, opts.request_timeout)?
+        };
         let mut req = client.get(current.clone());
         if let Some(ua) = opts.user_agent {
             req = req.header(reqwest::header::USER_AGENT, ua);
@@ -472,6 +532,45 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("scheme"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn proxy_mode_still_validates_host_and_every_redirect_hop() {
+        use axum::http::{StatusCode, header};
+        use axum::routing::get;
+        let app = axum::Router::new().route(
+            "/to-metadata",
+            get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, "http://169.254.169.254/latest/meta-data/")],
+                )
+            }),
+        );
+        let addr = spawn_server(app).await;
+        let mut opts = GuardOptions::new(&["http"], Duration::from_secs(5));
+        opts.is_blocked = only_v4_loopback_allowed;
+        opts.via_proxy = true;
+
+        // Blocked IP literal and local host names are refused without any request.
+        for bad in [
+            "http://10.0.0.1/",
+            "http://localhost/",
+            "http://printer.local/",
+        ] {
+            let err = guarded_get(bad, opts).await.unwrap_err();
+            assert!(err.contains("refusing"), "{bad}: {err}");
+        }
+        // A redirect to a metadata address is refused even when proxied.
+        let err = guarded_get(&format!("http://{addr}/to-metadata"), opts)
+            .await
+            .unwrap_err();
+        assert!(err.contains("169.254.169.254"), "{err}");
+
+        // Unresolvable hosts are left to the proxy instead of failing locally.
+        let url = reqwest::Url::parse("https://hespa-proxy-test.invalid/x").unwrap();
+        assert!(validate_proxied_target(&url, &["https"]).await.is_ok());
+        assert!(resolve_public_addrs(&url, &["https"]).await.is_err());
     }
 
     #[tokio::test]

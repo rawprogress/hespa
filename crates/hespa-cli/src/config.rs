@@ -328,6 +328,9 @@ pub fn config_summary_json(
         "auto_confirm_memory": cfg.auto_confirm_memory,
         "auto_confirm_evolution": cfg.auto_confirm_evolution,
         "allow_cross_bot_history": cfg.allow_cross_bot_history,
+        "network": {
+            "fetch_via_proxy": cfg.network.fetch_via_proxy,
+        },
     })
 }
 
@@ -434,11 +437,19 @@ pub fn print_config(
         }
     );
     println!(
-        "Cross-bot MCP  : history_search all_bots={}",
+        "Cross-bot MCP  : all_bots={}",
         if cfg.allow_cross_bot_history {
             "allowed"
         } else {
             "own bot only"
+        }
+    );
+    println!(
+        "Remote fetches : {}",
+        if cfg.network.fetch_via_proxy {
+            "via system proxy (no DNS pinning)"
+        } else {
+            "direct, DNS-pinned"
         }
     );
     Ok(())

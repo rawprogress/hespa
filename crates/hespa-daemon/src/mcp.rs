@@ -353,7 +353,7 @@ fn core_tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "all_bots": { "type": "boolean", "description": "List jobs across all bots instead of only this bot (default false)" }
+                    "all_bots": { "type": "boolean", "description": "List jobs across all bots instead of only this bot (default false; only honored when the operator set `allow_cross_bot_history = true`)" }
                 }
             }
         },
@@ -678,7 +678,7 @@ fn v04_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "all_bots": { "type": "boolean", "description": "Include candidates and episodes across all bots (default false)" }
+                    "all_bots": { "type": "boolean", "description": "Include candidates and episodes across all bots (default false; only honored when the operator set `allow_cross_bot_history = true`)" }
                 }
             }
         }),
@@ -746,6 +746,34 @@ const UNTRUSTED_ALLOWED_TOOLS: &[&str] = &[
 
 fn untrusted_tool_allowed(tool_name: &str) -> bool {
     UNTRUSTED_ALLOWED_TOOLS.contains(&tool_name)
+}
+
+const CROSS_BOT_DISABLED_NOTE: &str = "Note: cross-bot access is disabled (`allow_cross_bot_history = false`); showing only this bot.\n";
+
+/// Resolves the bot scope for read tools that accept `all_bots`.
+///
+/// Cross-bot reads (`history_search`, `schedule_list`, `evolution_status`) are an
+/// operator opt-in (`allow_cross_bot_history = true`) and never available to tainted
+/// sessions. Returns the scope (`None` = all bots) and a note to prepend when an
+/// `all_bots` request was narrowed to the calling bot.
+fn cross_bot_scope(
+    manager: &SessionManager,
+    ctx: &McpSessionContext,
+    args: &Value,
+    untrusted: bool,
+) -> (Option<Uuid>, &'static str) {
+    let all_bots = args
+        .get("all_bots")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !all_bots {
+        return (Some(ctx.bot_id), "");
+    }
+    if !untrusted && manager.allow_cross_bot_history() {
+        (None, "")
+    } else {
+        (Some(ctx.bot_id), CROSS_BOT_DISABLED_NOTE)
+    }
 }
 
 async fn execute_tool(
@@ -887,24 +915,13 @@ async fn execute_tool(
         }
         "history_search" => {
             let query = req_str(args, "query")?;
-            let all_bots = args
-                .get("all_bots")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let limit = args
                 .get("limit")
                 .and_then(Value::as_u64)
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(10)
                 .min(50);
-            // Cross-bot search is operator opt-in and never available to tainted sessions.
-            let cross_bot = all_bots && !untrusted && manager.allow_cross_bot_history();
-            let scope = if cross_bot { None } else { Some(ctx.bot_id) };
-            let scope_note = if all_bots && !cross_bot {
-                "Note: cross-bot history search is disabled; showing only this bot's history.\n"
-            } else {
-                ""
-            };
+            let (scope, scope_note) = cross_bot_scope(manager, ctx, args, untrusted);
             let hits = manager
                 .search_history(query, scope, limit)
                 .map_err(|e| e.to_string())?;
@@ -1122,14 +1139,10 @@ async fn execute_tool(
             ))
         }
         "schedule_list" => {
-            let all_bots = args
-                .get("all_bots")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let scope = if all_bots { None } else { Some(ctx.bot_id) };
+            let (scope, scope_note) = cross_bot_scope(manager, ctx, args, untrusted);
             let jobs = manager.list_jobs(scope).map_err(|e| e.to_string())?;
             if jobs.is_empty() {
-                return Ok("No scheduled jobs configured.".to_owned());
+                return Ok(format!("{scope_note}No scheduled jobs configured."));
             }
             let lines = jobs
                 .into_iter()
@@ -1151,7 +1164,7 @@ async fn execute_tool(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            Ok(lines)
+            Ok(format!("{scope_note}{lines}"))
         }
         "schedule_delete" => {
             let job_id_str = req_str(args, "job_id")?;
@@ -2024,12 +2037,8 @@ async fn execute_tool(
             ))
         }
         "evolution_status" => {
-            let all_bots = args
-                .get("all_bots")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let (scope_bot, scope_note) = cross_bot_scope(manager, ctx, args, untrusted);
             let snap = manager.evolution_snapshot().map_err(|e| e.to_string())?;
-            let scope_bot = if all_bots { None } else { Some(ctx.bot_id) };
 
             let episodes: Vec<_> = snap
                 .episodes
@@ -2045,7 +2054,7 @@ async fn execute_tool(
                 .collect();
 
             let mut out = format!(
-                "Evolution Summary: open_episodes={}, pending_candidates={}, active_skills={}, retired_skills={}, campaigns={}, passed_variants={}, frontier_variants={}\n",
+                "{scope_note}Evolution Summary: open_episodes={}, pending_candidates={}, active_skills={}, retired_skills={}, campaigns={}, passed_variants={}, frontier_variants={}\n",
                 snap.summary.open_episodes,
                 snap.summary.pending_candidates,
                 snap.summary.active_skills,
@@ -4550,7 +4559,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn history_search_all_bots_is_operator_opt_in_and_never_for_tainted_sessions() {
+    async fn cross_bot_reads_are_operator_opt_in_and_never_for_tainted_sessions() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(tmp.path()).unwrap());
         let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
@@ -4589,6 +4598,19 @@ mod tests {
             session_id: alpha_main.id,
         };
         let args = json!({ "query": "zebrafish", "all_bots": true });
+        let all = json!({ "all_bots": true });
+        let beta_ctx = McpSessionContext {
+            bot_id: beta.id,
+            session_id: beta_main.id,
+        };
+        execute_tool(
+            &mgr,
+            &beta_ctx,
+            "schedule_create",
+            &json!({ "name": "beta-secret-job", "kind": "every", "spec": "3600", "prompt": "x" }),
+        )
+        .await
+        .unwrap();
 
         // Default: all_bots is ignored, only alpha's own history is returned.
         assert!(!mgr.allow_cross_bot_history());
@@ -4597,10 +4619,16 @@ mod tests {
             .unwrap();
         assert!(out.contains("alpha own note"), "{out}");
         assert!(!out.contains("beta private note"), "{out}");
-        assert!(
-            out.contains("cross-bot history search is disabled"),
-            "{out}"
-        );
+        assert!(out.contains("cross-bot access is disabled"), "{out}");
+        let jobs = execute_tool(&mgr, &ctx, "schedule_list", &all)
+            .await
+            .unwrap();
+        assert!(!jobs.contains("beta-secret-job"), "{jobs}");
+        assert!(jobs.contains("cross-bot access is disabled"), "{jobs}");
+        let evo = execute_tool(&mgr, &ctx, "evolution_status", &all)
+            .await
+            .unwrap();
+        assert!(evo.contains("cross-bot access is disabled"), "{evo}");
 
         // Operator opt-in: trusted sessions may search across bots.
         mgr.set_allow_cross_bot_history(true);
@@ -4608,6 +4636,14 @@ mod tests {
             .await
             .unwrap();
         assert!(out.contains("beta private note"), "{out}");
+        let jobs = execute_tool(&mgr, &ctx, "schedule_list", &all)
+            .await
+            .unwrap();
+        assert!(jobs.contains("beta-secret-job"), "{jobs}");
+        let evo = execute_tool(&mgr, &ctx, "evolution_status", &all)
+            .await
+            .unwrap();
+        assert!(!evo.contains("cross-bot access is disabled"), "{evo}");
 
         // Tainted sessions stay restricted to their own bot even with the opt-in.
         mgr.mark_session_untrusted(alpha_main.id).await;
@@ -4616,6 +4652,14 @@ mod tests {
             .unwrap();
         assert!(out.contains("alpha own note"), "{out}");
         assert!(!out.contains("beta private note"), "{out}");
+        let jobs = execute_tool(&mgr, &ctx, "schedule_list", &all)
+            .await
+            .unwrap();
+        assert!(!jobs.contains("beta-secret-job"), "{jobs}");
+        let evo = execute_tool(&mgr, &ctx, "evolution_status", &all)
+            .await
+            .unwrap();
+        assert!(evo.contains("cross-bot access is disabled"), "{evo}");
     }
 
     #[cfg(unix)]

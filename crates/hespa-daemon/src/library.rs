@@ -534,17 +534,35 @@ fn parse_git_version(output: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
-/// Builds the `-c` overrides that pin a clone/fetch of `url` to `addrs`, forbid
-/// redirects, non-HTTPS transports and proxies.
-fn pinned_git_config(url: &reqwest::Url, addrs: &[std::net::SocketAddr]) -> Vec<String> {
+/// Network policy for daemon-side Git fetches of remote skills.
+struct GitNetPolicy {
+    /// `-c` overrides applied to every clone/fetch.
+    config: Vec<String>,
+    /// `[network] fetch_via_proxy`: keep the operator's proxy settings.
+    via_proxy: bool,
+}
+
+/// Builds the `-c` overrides that forbid redirects and non-HTTPS transports and,
+/// unless `via_proxy` is set, pin a clone/fetch of `url` to `addrs` and disable proxies.
+fn pinned_git_config(
+    url: &reqwest::Url,
+    addrs: &[std::net::SocketAddr],
+    via_proxy: bool,
+) -> GitNetPolicy {
     let mut cfg = vec![
         "http.followRedirects=false".to_owned(),
         "protocol.allow=never".to_owned(),
         "protocol.https.allow=always".to_owned(),
-        "http.proxy=".to_owned(),
         "credential.helper=".to_owned(),
         "submodule.recurse=false".to_owned(),
     ];
+    if via_proxy {
+        return GitNetPolicy {
+            config: cfg,
+            via_proxy,
+        };
+    }
+    cfg.push("http.proxy=".to_owned());
     if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default())
         && host.parse::<IpAddr>().is_err()
         && !host.starts_with('[')
@@ -559,13 +577,19 @@ fn pinned_git_config(url: &reqwest::Url, addrs: &[std::net::SocketAddr]) -> Vec<
             .join(",");
         cfg.push(format!("http.curloptResolve={host}:{port}:{ips}"));
     }
-    cfg
+    GitNetPolicy {
+        config: cfg,
+        via_proxy,
+    }
 }
 
-fn pinned_git(dir: &Path, pin_cfg: &[String]) -> Command {
+fn pinned_git(dir: &Path, policy: &GitNetPolicy) -> Command {
     let mut cmd = crate::git_cmd::hardened_git(dir);
-    for kv in pin_cfg {
+    for kv in &policy.config {
         cmd.arg("-c").arg(kv);
+    }
+    if policy.via_proxy {
+        return cmd;
     }
     for var in [
         "http_proxy",
@@ -586,6 +610,7 @@ async fn fetch_skill_from_git_repo(
     pinned_sha: Option<&str>,
 ) -> Result<(String, Option<String>), String> {
     let repo_url = url.as_str();
+    let via_proxy = crate::net_guard::fetch_via_proxy();
     let version_out = Command::new("git")
         .arg("--version")
         .output()
@@ -594,6 +619,8 @@ async fn fetch_skill_from_git_repo(
     let version_text = String::from_utf8_lossy(&version_out.stdout);
     match parse_git_version(&version_text) {
         Some(v) if v >= MIN_GIT_FOR_PINNED_CLONE => {}
+        // Proxied clones are not pinned, so `http.curloptResolve` is not needed.
+        Some(_) if via_proxy => {}
         _ => {
             return Err(format!(
                 "installing skills from a Git repository requires git >= {}.{} (found `{}`); \
@@ -605,9 +632,15 @@ async fn fetch_skill_from_git_repo(
         }
     }
 
-    // Resolve once, validate every address, then pin git's libcurl to them.
-    let addrs = crate::net_guard::resolve_public_addrs(url, &["https"]).await?;
-    let pin_cfg = pinned_git_config(url, &addrs);
+    // Resolve once, validate every address, then pin git's libcurl to them. With
+    // `fetch_via_proxy` the proxy resolves the host, so only the target is validated.
+    let addrs = if via_proxy {
+        crate::net_guard::validate_proxied_target(url, &["https"]).await?;
+        Vec::new()
+    } else {
+        crate::net_guard::resolve_public_addrs(url, &["https"]).await?
+    };
+    let pin_cfg = pinned_git_config(url, &addrs, via_proxy);
 
     let tmp_root = std::env::temp_dir().join(format!("hespa-skill-{}", Uuid::new_v4().simple()));
     fs::create_dir_all(&tmp_root)
@@ -1275,13 +1308,24 @@ requires:
             "93.184.216.34:443".parse().unwrap(),
             "[2606:2800:220:1:248:1893:25c8:1946]:443".parse().unwrap(),
         ];
-        let cfg = pinned_git_config(&url, &addrs);
+        let cfg = pinned_git_config(&url, &addrs, false).config;
         assert!(cfg.contains(&"http.followRedirects=false".to_owned()));
         assert!(cfg.contains(&"protocol.allow=never".to_owned()));
+        assert!(cfg.contains(&"http.proxy=".to_owned()));
         assert!(cfg.contains(
             &"http.curloptResolve=example.com:443:93.184.216.34,[2606:2800:220:1:248:1893:25c8:1946]"
                 .to_owned()
         ));
+
+        // Proxy opt-in: no pinning or proxy override, but redirects stay disabled.
+        let proxied = pinned_git_config(&url, &[], true).config;
+        assert!(proxied.contains(&"http.followRedirects=false".to_owned()));
+        assert!(
+            proxied
+                .iter()
+                .all(|kv| !kv.starts_with("http.curloptResolve"))
+        );
+        assert!(!proxied.contains(&"http.proxy=".to_owned()));
     }
 
     #[cfg(unix)]

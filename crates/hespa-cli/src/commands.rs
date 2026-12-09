@@ -381,6 +381,9 @@ pub enum LibraryAction {
     },
     /// Install a portable `agentskills.io` `SKILL.md` from an HTTPS URL or Git repo.
     Install {
+        /// HTTPS `SKILL.md` URL or Git repository. Uses its own argument id so it never
+        /// collides with the global `--url` (daemon WebSocket URL) option.
+        #[arg(id = "source_url", value_name = "URL")]
         url: String,
 
         /// Optional supply-chain pin: the full 64-hex SHA-256 of a raw `SKILL.md`, or the full

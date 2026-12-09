@@ -501,6 +501,11 @@ impl SessionManager {
         self.allow_cross_bot_history.load(Ordering::SeqCst)
     }
 
+    /// Applies `[network] fetch_via_proxy` (default `false`) to library/Playbook fetches.
+    pub fn set_fetch_via_proxy(&self, via_proxy: bool) {
+        crate::net_guard::set_fetch_via_proxy(via_proxy);
+    }
+
     /// Applies the operator's `allow_cross_bot_history` config flag (default `false`).
     pub fn set_allow_cross_bot_history(&self, allow: bool) {
         self.allow_cross_bot_history.store(allow, Ordering::SeqCst);
