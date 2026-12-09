@@ -702,6 +702,7 @@ fn hooks_types_and_frames_roundtrip() {
         action: HookAction::Shell {
             command: "afplay /System/Library/Sounds/Glass.aiff".to_owned(),
             timeout_secs: 10,
+            fail_closed: true,
         },
     };
     let webhook_hook = HookConfig {
@@ -718,6 +719,7 @@ fn hooks_types_and_frames_roundtrip() {
 
     let shell_val = assert_roundtrip(&shell_hook);
     assert_eq!(shell_val["action"]["kind"], json!("shell"));
+    assert_eq!(shell_val["action"]["fail_closed"], json!(true));
     let webhook_val = assert_roundtrip(&webhook_hook);
     assert_eq!(webhook_val["action"]["kind"], json!("webhook"));
 
@@ -735,6 +737,7 @@ fn hooks_types_and_frames_roundtrip() {
         HookAction::Shell {
             command: "echo hi".to_owned(),
             timeout_secs: DEFAULT_HOOK_TIMEOUT_SECS,
+            fail_closed: false,
         }
     );
 

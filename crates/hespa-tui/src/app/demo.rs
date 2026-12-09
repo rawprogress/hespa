@@ -1106,6 +1106,7 @@ impl AppState {
                 enabled: true,
                 events: vec![HookEvent::ToolPre],
                 action: HookAction::Shell {
+                    fail_closed: true,
                     command: "hespa-guard-tool".to_owned(),
                     timeout_secs: 10,
                 },

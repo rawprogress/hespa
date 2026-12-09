@@ -1126,6 +1126,7 @@ mod tests {
             enabled: true,
             events: vec![HookEvent::GoalAchieved],
             action: HookAction::Shell {
+                fail_closed: false,
                 command: "echo hook_ok".to_owned(),
                 timeout_secs: 5,
             },

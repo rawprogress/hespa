@@ -3,14 +3,19 @@
 //! Safety guarantees:
 //! - Zero `unsafe`, zero panics.
 //! - Shell hooks run with bounded timeouts (`kill_on_drop(true)`) and receive event JSON on stdin.
-//! - `HookEvent::ToolPre` fails CLOSED: any non-zero exit, spawn failure, timeout, or stdout JSON
-//!   `{"block": true, "reason": "..."}` rejects the tool execution cleanly.
+//! - `HookEvent::ToolPre` hooks decide per tool call: `exit 2` or stdout JSON
+//!   `{"decision": "deny", "reason": "..."}` (legacy: `{"block": true}`) rejects the call,
+//!   `{"decision": "allow"}` approves it without a prompt, `{"decision": "ask"}` forces an
+//!   interactive prompt, and `{"additional_context": "..."}` annotates it for the model.
+//!   A hook that *fails* (spawn error, timeout, any other non-zero exit) lets the tool
+//!   continue unless the hook is configured `fail_closed`.
 //! - Outbound webhooks run asynchronously without blocking engine turns and sign payloads with
 //!   `X-Hespa-Signature-256: sha256=<hex>` using an env-var secret (never stored in SQLite).
 
 use std::time::Duration;
 
 use chrono::Utc;
+use hespa_engine::ToolHookVerdict;
 use hespa_proto::{HookAction, HookConfig, HookEvent};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -19,16 +24,75 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-const MAX_HOOK_TIMEOUT_SECS: u64 = 60;
+pub(crate) const MAX_HOOK_TIMEOUT_SECS: u64 = 60;
 const MAX_DETAIL_CHARS: usize = 600;
+/// Upper bound for hook-provided `additional_context` forwarded to the model.
+const MAX_CONTEXT_CHARS: usize = 2_000;
 
 /// Outcome of evaluating a single shell hook.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ShellHookResult {
+    /// The hook ran and did not block.
     pub ok: bool,
+    /// The hook explicitly denied the call (`exit 2` or a JSON `deny`/`block` decision).
     pub blocked: bool,
+    /// The hook itself failed (spawn/I-O error, timeout, non-zero exit other than `2`).
+    pub failed: bool,
+    /// Explicit `allow`/`ask` verdict from stdout JSON (`deny` is reported as `blocked`).
+    pub verdict: Option<ToolHookVerdict>,
     pub reason: Option<String>,
+    /// Text the hook asks the engine to add to the model's context.
+    pub additional_context: Option<String>,
     pub detail: String,
+}
+
+impl ShellHookResult {
+    fn failure(msg: String) -> Self {
+        Self {
+            failed: true,
+            reason: Some(msg.clone()),
+            detail: msg,
+            ..Self::default()
+        }
+    }
+}
+
+/// Structured decision a `tool_pre` hook may print as a JSON object on stdout.
+#[derive(Debug, Default)]
+struct StdoutDecision {
+    verdict: Option<ToolHookVerdict>,
+    reason: Option<String>,
+    additional_context: Option<String>,
+}
+
+fn parse_stdout_decision(stdout: &str) -> Option<StdoutDecision> {
+    let val = serde_json::from_str::<Value>(stdout).ok()?;
+    let obj = val.as_object()?;
+    let text = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| obj.get(*k).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    let verdict = if obj.get("block").and_then(Value::as_bool) == Some(true) {
+        Some(ToolHookVerdict::Deny)
+    } else {
+        match text(&["decision", "permissionDecision"])
+            .map(|d| d.to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("deny" | "block") => Some(ToolHookVerdict::Deny),
+            Some("allow" | "approve") => Some(ToolHookVerdict::Allow),
+            Some("ask") => Some(ToolHookVerdict::Ask),
+            _ => None,
+        }
+    };
+    Some(StdoutDecision {
+        verdict,
+        reason: text(&["reason", "permissionDecisionReason"]),
+        additional_context: text(&["additional_context", "additionalContext"]),
+    })
 }
 
 /// Computes SHA-256 digest of `data` using standard FIPS 180-4 constants (zero `unsafe`).
@@ -183,12 +247,7 @@ pub async fn run_shell_hook(
 ) -> ShellHookResult {
     let trimmed = command.trim();
     if trimmed.is_empty() {
-        return ShellHookResult {
-            ok: false,
-            blocked: event == HookEvent::ToolPre,
-            reason: Some("hook shell command is empty".to_owned()),
-            detail: "hook shell command is empty".to_owned(),
-        };
+        return ShellHookResult::failure("hook shell command is empty".to_owned());
     }
 
     let dur = Duration::from_secs(timeout_secs.clamp(1, MAX_HOOK_TIMEOUT_SECS));
@@ -206,13 +265,7 @@ pub async fn run_shell_hook(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => {
-            let msg = format!("failed spawning shell hook: {err}");
-            return ShellHookResult {
-                ok: false,
-                blocked: event == HookEvent::ToolPre,
-                reason: Some(msg.clone()),
-                detail: msg,
-            };
+            return ShellHookResult::failure(format!("failed spawning shell hook: {err}"));
         }
     };
 
@@ -232,44 +285,36 @@ pub async fn run_shell_hook(
     let output = match timeout(dur, run_fut).await {
         Ok(Ok(out)) => out,
         Ok(Err(err)) => {
-            let msg = format!("shell hook I/O error: {err}");
-            return ShellHookResult {
-                ok: false,
-                blocked: event == HookEvent::ToolPre,
-                reason: Some(msg.clone()),
-                detail: msg,
-            };
+            return ShellHookResult::failure(format!("shell hook I/O error: {err}"));
         }
         Err(_) => {
-            let msg = format!("shell hook timed out after {}s", dur.as_secs());
-            return ShellHookResult {
-                ok: false,
-                blocked: event == HookEvent::ToolPre,
-                reason: Some(msg.clone()),
-                detail: msg,
-            };
+            return ShellHookResult::failure(format!(
+                "shell hook timed out after {}s",
+                dur.as_secs()
+            ));
         }
     };
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
 
-    // Check structured JSON block decision on stdout (e.g. {"block": true, "reason": "..."}).
-    if let Ok(val) = serde_json::from_str::<Value>(&stdout)
-        && val.get("block").and_then(Value::as_bool) == Some(true)
-    {
-        let reason = val
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("blocked by shell hook")
-            .to_owned();
+    // Structured JSON decision on stdout, e.g. {"decision": "deny", "reason": "..."}.
+    let decision = parse_stdout_decision(&stdout).unwrap_or_default();
+    let explicit_deny = decision.verdict == Some(ToolHookVerdict::Deny);
+    // `exit 2` is an explicit deny (Claude Code hook convention).
+    let exit_deny = output.status.code() == Some(2);
+    if explicit_deny || exit_deny {
+        let reason = decision
+            .reason
+            .or_else(|| (!stderr.is_empty()).then(|| stderr.clone()))
+            .or_else(|| (exit_deny && !stdout.is_empty()).then(|| stdout.clone()))
+            .unwrap_or_else(|| "blocked by shell hook".to_owned());
+        let bounded = truncate_chars(&reason, MAX_DETAIL_CHARS);
         return ShellHookResult {
-            ok: false,
             blocked: true,
-            reason: Some(reason.clone()),
-            detail: truncate_chars(&reason, MAX_DETAIL_CHARS),
+            reason: Some(bounded.clone()),
+            detail: bounded,
+            ..ShellHookResult::default()
         };
     }
 
@@ -286,13 +331,7 @@ pub async fn run_shell_hook(
         } else {
             format!("exited with status {code}")
         };
-        let bounded = truncate_chars(&detail, MAX_DETAIL_CHARS);
-        return ShellHookResult {
-            ok: false,
-            blocked: event == HookEvent::ToolPre,
-            reason: Some(bounded.clone()),
-            detail: bounded,
-        };
+        return ShellHookResult::failure(truncate_chars(&detail, MAX_DETAIL_CHARS));
     }
 
     let detail = if stdout.is_empty() {
@@ -302,9 +341,13 @@ pub async fn run_shell_hook(
     };
     ShellHookResult {
         ok: true,
-        blocked: false,
-        reason: None,
+        verdict: decision.verdict,
+        reason: decision.reason,
+        additional_context: decision
+            .additional_context
+            .map(|c| truncate_chars(&c, MAX_CONTEXT_CHARS)),
         detail,
+        ..ShellHookResult::default()
     }
 }
 
@@ -381,6 +424,7 @@ pub async fn run_hook_once(
         HookAction::Shell {
             command,
             timeout_secs,
+            ..
         } => {
             let res = run_shell_hook(command, *timeout_secs, event, payload).await;
             (res.ok, res.detail)
@@ -448,7 +492,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shell_tool_pre_hook_blocks_on_nonzero_and_json_decision() {
+    async fn shell_tool_pre_hook_decisions_and_failures() {
         let payload = build_hook_envelope(
             HookEvent::ToolPre,
             None,
@@ -482,6 +526,46 @@ mod tests {
         assert!(!deny_json.ok);
         assert!(deny_json.blocked);
         assert_eq!(deny_json.reason.as_deref(), Some("dangerous bash command"));
+
+        let deny_decision = run_shell_hook(
+            r#"printf '{"decision":"deny","reason":"no network"}'"#,
+            5,
+            HookEvent::ToolPre,
+            &payload,
+        )
+        .await;
+        assert!(deny_decision.blocked);
+        assert_eq!(deny_decision.reason.as_deref(), Some("no network"));
+
+        let allow_annotated = run_shell_hook(
+            r#"printf '{"decision":"allow","additional_context":"Prefer cargo nextest."}'"#,
+            5,
+            HookEvent::ToolPre,
+            &payload,
+        )
+        .await;
+        assert!(allow_annotated.ok);
+        assert!(!allow_annotated.blocked && !allow_annotated.failed);
+        assert_eq!(allow_annotated.verdict, Some(ToolHookVerdict::Allow));
+        assert_eq!(
+            allow_annotated.additional_context.as_deref(),
+            Some("Prefer cargo nextest.")
+        );
+
+        let ask = run_shell_hook(
+            r#"printf '{"decision":"ask","reason":"confirm deletes"}'"#,
+            5,
+            HookEvent::ToolPre,
+            &payload,
+        )
+        .await;
+        assert_eq!(ask.verdict, Some(ToolHookVerdict::Ask));
+
+        // A crashing hook is a failure, not a deny: the policy is applied by the caller.
+        let crashed = run_shell_hook("exit 1", 5, HookEvent::ToolPre, &payload).await;
+        assert!(!crashed.ok);
+        assert!(!crashed.blocked);
+        assert!(crashed.failed);
     }
 
     #[tokio::test]
@@ -567,10 +651,11 @@ mod tests {
             "expected >256KiB, got {byte_count}"
         );
 
-        // 3. Hanging hook with large payload still respects timeout and fails closed on ToolPre.
+        // 3. Hanging hook with large payload still respects its timeout (reported as failure).
         let timed_out = run_shell_hook("sleep 5", 1, HookEvent::ToolPre, &payload).await;
         assert!(!timed_out.ok);
-        assert!(timed_out.blocked);
+        assert!(timed_out.failed);
+        assert!(!timed_out.blocked);
         assert!(timed_out.detail.contains("timed out"));
     }
 }

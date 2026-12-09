@@ -94,6 +94,7 @@ impl Store {
             created_at: now,
         };
         let main_session = Session {
+            context: None,
             id: Uuid::new_v4(),
             bot_id: bot.id,
             kind: SessionKind::Main,

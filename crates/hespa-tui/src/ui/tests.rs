@@ -873,6 +873,7 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
             events: vec![HookEvent::TurnEnd],
             event_cursor: 0,
             field: 3,
+            fail_closed: false,
         },
     };
     let hooks_create = render_to_string(124, 34, &state);
@@ -2845,4 +2846,42 @@ fn updates_modal_shows_disabled_reason_without_error_styling() {
     assert!(rendered.contains("HESPA_DISABLE_UPDATE_CHECK is set"));
     assert!(!rendered.contains("update failed"));
     assert!(state.last_update_action_hits.borrow().is_empty());
+}
+
+#[test]
+fn demo_renders_context_meter_compaction_marker_and_fail_closed_hook() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    // Header context meter of the active session (29.5k of 200k): token counts and a
+    // mini gauge on wide terminals, the percentage alone on narrower ones.
+    let wide = render_to_string(200, 50, &state);
+    assert!(wide.contains("ctx 15% 29k/200k"), "missing context meter");
+    // Durable compaction marker in the timeline.
+    assert!(wide.contains("Context compacted (auto, 168k → 12k tokens)"));
+    let narrow = render_to_string(140, 50, &state);
+    assert!(narrow.contains("ctx 15%"));
+    assert!(!narrow.contains("29k/200k"));
+
+    state.modal = Modal::Hooks {
+        selected: 0,
+        mode: crate::app::HooksModalMode::Browse,
+    };
+    let hooks = render_to_string(140, 40, &state);
+    assert!(hooks.contains("fail-closed"));
+
+    state.modal = Modal::Hooks {
+        selected: 0,
+        mode: crate::app::HooksModalMode::Create {
+            name: "guard".to_owned(),
+            is_webhook: false,
+            command_or_url: "./guard.sh".to_owned(),
+            secret_env: String::new(),
+            events: vec![hespa_proto::HookEvent::ToolPre],
+            event_cursor: 0,
+            field: 3,
+            fail_closed: true,
+        },
+    };
+    let create = render_to_string(140, 40, &state);
+    assert!(create.contains("On hook error"));
+    assert!(create.contains("deny the tool call (fail-closed)"));
 }

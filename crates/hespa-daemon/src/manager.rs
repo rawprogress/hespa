@@ -202,6 +202,9 @@ struct WarmProcess {
     turn_output_seen: bool,
     /// A `TaskFinished` arrived since the current turn began, before any turn output.
     turn_saw_task_finish: bool,
+    /// `tool_pre` hooks are answered through the engine's own hook callbacks, so the
+    /// interactive permission path must not evaluate them a second time.
+    tool_hooks_registered: bool,
 }
 
 /// Coordinates bots, sessions, durable inboxes, and warm engine processes.
@@ -3165,7 +3168,13 @@ impl SessionManager {
             sandbox_network_none: bot_sandbox.network_none,
         };
 
-        let (boxed_handle, mut rx) = match self.engine_factory.spawn(config).await {
+        let tool_hooks = self.engine_tool_hooks(bot.engine, bot.id, session_id);
+        let tool_hooks_registered = tool_hooks.is_some();
+        let (boxed_handle, mut rx) = match self
+            .engine_factory
+            .spawn_with_tool_hooks(config, tool_hooks)
+            .await
+        {
             Ok(pair) => pair,
             Err(err) => {
                 self.release_process_mcp(mcp_token.as_deref(), mcp_config_path.as_deref())
@@ -3194,6 +3203,7 @@ impl SessionManager {
                     turn_saw_task_finish: false,
                     active_inbox_id: None,
                     steered_inbox_ids: Vec::new(),
+                    tool_hooks_registered,
                 },
             );
         }
@@ -3481,7 +3491,8 @@ impl SessionManager {
             }
         }
 
-        // Evaluate fail-closed ToolPre hooks & track pending interactive permissions.
+        // Evaluate ToolPre hooks & track pending interactive permissions. Processes with
+        // engine-native hook callbacks already ran them before the permission request.
         if let EventPayload::PermissionRequest {
             ref request_id,
             ref tool_use_id,
@@ -3490,19 +3501,23 @@ impl SessionManager {
             ref input,
         } = payload
         {
-            if let Err(block_reason) = self
-                .evaluate_tool_pre_hooks(bot_id, session_id, tool_name, input)
+            let hooks_ran_in_engine = self
+                .warm
+                .lock()
                 .await
-            {
+                .get(&session_id)
+                .is_some_and(|p| p.tool_hooks_registered);
+            let pre_hooks = if hooks_ran_in_engine {
+                Ok(())
+            } else {
+                self.evaluate_tool_pre_hooks(bot_id, session_id, tool_name, input)
+                    .await
+            };
+            if let Err(block_reason) = pre_hooks {
                 let deny = PermissionBehavior::Reject {
                     reason: Some(block_reason.clone()),
                 };
-                self.record_audit(
-                    Some(bot_id),
-                    Some(session_id),
-                    "hook_block",
-                    &format!("ToolPre hook blocked `{tool_name}`: {block_reason}"),
-                );
+                // The evaluation already recorded the `hook_block` audit entry.
                 let _ = self.record_event_quiet(
                     session_id,
                     bot_id,
@@ -5782,6 +5797,7 @@ mod tests {
                 turn_saw_task_finish: false,
                 active_inbox_id: None,
                 steered_inbox_ids: Vec::new(),
+                tool_hooks_registered: false,
             },
         );
 
@@ -6225,3 +6241,6 @@ mod tests {
 
 #[cfg(test)]
 mod race_tests;
+
+#[cfg(test)]
+mod engine_control_tests;

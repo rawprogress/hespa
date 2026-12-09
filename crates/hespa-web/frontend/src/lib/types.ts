@@ -579,7 +579,13 @@ export interface ContextRefSuggestion {
 }
 
 export type HookAction =
-  | { kind: "shell"; command: string; timeout_secs: number }
+  | {
+      kind: "shell";
+      command: string;
+      timeout_secs: number;
+      /** `tool_pre` only: deny the tool call when the hook itself fails. */
+      fail_closed?: boolean;
+    }
   | { kind: "webhook"; url: string; secret_env?: string | null; timeout_secs: number };
 
 export interface HookConfig {

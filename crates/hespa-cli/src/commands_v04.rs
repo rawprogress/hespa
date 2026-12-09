@@ -244,6 +244,11 @@ pub enum HookActionCmd {
 
         #[arg(long, default_value_t = DEFAULT_HOOK_TIMEOUT_SECS)]
         timeout: u64,
+
+        /// `tool_pre` only: deny the tool call when the hook itself fails (spawn error,
+        /// timeout, non-zero exit other than 2). Default: the call continues.
+        #[arg(long)]
+        fail_closed: bool,
     },
     /// Add an outbound HTTP(S) webhook hook.
     AddWebhook {
@@ -782,7 +787,11 @@ fn print_hooks(hooks: &[HookConfig]) {
             HookAction::Shell {
                 command,
                 timeout_secs,
-            } => format!("shell({timeout_secs}s): {command}"),
+                fail_closed,
+            } => {
+                let policy = if *fail_closed { ", fail-closed" } else { "" };
+                format!("shell({timeout_secs}s{policy}): {command}")
+            }
             HookAction::Webhook {
                 url,
                 secret_env,
@@ -819,6 +828,7 @@ pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
             events,
             cmd,
             timeout,
+            fail_closed,
         } => {
             let parsed_events = parse_hook_events_csv(&events)?;
             let id = format!("hook-{}", &Uuid::new_v4().simple().to_string()[..8]);
@@ -830,6 +840,7 @@ pub async fn run_hook_command(url: &str, action: HookActionCmd) -> Result<()> {
                 action: HookAction::Shell {
                     command: cmd,
                     timeout_secs: timeout,
+                    fail_closed,
                 },
             };
             send_frame(&mut ws, &ClientFrame::UpsertHook { hook }).await?;

@@ -5,19 +5,20 @@
 //! never disables native tools, and scrubs environment variables strictly
 //! according to the bot's explicit `AuthMode`.
 
+pub mod control;
 pub mod parser;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use base64::Engine as _;
 use hespa_proto::{
     Attachment, AuthMode, EngineKind, EngineModelInfo, EventPayload, PermissionBehavior,
-    SandboxMode,
+    PermissionMode, SandboxMode,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -36,7 +37,9 @@ use crate::util::{
 };
 use crate::{
     EngineCapabilities, EngineError, EngineFactory, EngineHandle, EngineHealth, LaunchConfig,
+    ToolHooks,
 };
+use control::ControlChannel;
 
 /// Environment variable telling Claude Code which MCP tools terminate a turn
 /// without forcing a follow-up text reply.
@@ -330,12 +333,11 @@ fn is_missing_transcript_result_line(line: &str) -> Option<String> {
     None
 }
 
-async fn write_initialize_frame(stdin: &mut ChildStdin) -> Result<(), EngineError> {
-    let req = json!({
-        "type": "control_request",
-        "request_id": format!("hespa_init_{}", Uuid::new_v4()),
-        "request": { "subtype": "initialize" }
-    });
+async fn write_initialize_frame(
+    stdin: &mut ChildStdin,
+    hooks: Option<&ToolHooks>,
+) -> Result<(), EngineError> {
+    let req = control::build_initialize_request(&format!("hespa_init_{}", Uuid::new_v4()), hooks);
     let mut line = serde_json::to_string(&req)?;
     line.push('\n');
     stdin.write_all(line.as_bytes()).await?;
@@ -357,6 +359,18 @@ impl EngineFactory for ClaudeEngineFactory {
     async fn spawn(
         &self,
         config: LaunchConfig,
+    ) -> Result<(Box<dyn EngineHandle>, mpsc::Receiver<EventPayload>), EngineError> {
+        self.spawn_with_tool_hooks(config, None).await
+    }
+
+    fn supports_tool_hooks(&self, engine: EngineKind) -> bool {
+        engine == EngineKind::ClaudeCode
+    }
+
+    async fn spawn_with_tool_hooks(
+        &self,
+        config: LaunchConfig,
+        hooks: Option<ToolHooks>,
     ) -> Result<(Box<dyn EngineHandle>, mpsc::Receiver<EventPayload>), EngineError> {
         if config.sandbox == SandboxMode::Off
             && let Some(pinned) = &self.pinned_version
@@ -408,7 +422,7 @@ impl EngineFactory for ClaudeEngineFactory {
         if effective_config.resume {
             // Best-effort initialize write: a fast-failing `--resume` child may close stdin
             // before accepting the handshake.
-            let _ = write_initialize_frame(&mut stdin).await;
+            let _ = write_initialize_frame(&mut stdin, hooks.as_ref()).await;
 
             let resume_failure_reason: Option<String> =
                 match tokio::time::timeout(self.resume_probe_timeout, lines.next_line()).await {
@@ -464,7 +478,7 @@ impl EngineFactory for ClaudeEngineFactory {
                     stdout: fresh_stdout,
                     stderr_buf: fresh_stderr,
                 } = self.spawn_child(&effective_config)?;
-                write_initialize_frame(&mut fresh_stdin).await?;
+                write_initialize_frame(&mut fresh_stdin, hooks.as_ref()).await?;
                 child = fresh_child;
                 stdin = fresh_stdin;
                 lines = BufReader::new(fresh_stdout).lines();
@@ -472,7 +486,7 @@ impl EngineFactory for ClaudeEngineFactory {
                 prefetched_line = None;
             }
         } else {
-            write_initialize_frame(&mut stdin).await?;
+            write_initialize_frame(&mut stdin, hooks.as_ref()).await?;
         }
 
         let (tx, rx) = mpsc::channel::<EventPayload>(256);
@@ -481,12 +495,16 @@ impl EngineFactory for ClaudeEngineFactory {
                 .send(EventPayload::SystemNotice { message: notice })
                 .await;
         }
-        let expected_model = effective_config.model.clone();
+        let expected_model = Arc::new(StdMutex::new(effective_config.model.clone()));
+        let control = ControlChannel::new(stdin);
 
         // Parse stdout JSONL into normalized Hespa events.
         let tx_out = tx.clone();
         let err_for_exit = stderr_buf;
+        let reader_control = control.clone();
+        let reader_expected_model = Arc::clone(&expected_model);
         tokio::spawn(async move {
+            let control = reader_control;
             let mut init_commands: Vec<hespa_proto::SlashCommandInfo> = Vec::new();
             let mut next_line = prefetched_line;
             loop {
@@ -497,12 +515,31 @@ impl EngineFactory for ClaudeEngineFactory {
                         Ok(None) | Err(_) => break,
                     },
                 };
+                let parsed = serde_json::from_str::<Value>(line.trim());
+                if let Ok(val) = &parsed {
+                    // Responses to Hespa-initiated control requests never reach the parser.
+                    if control.route_response(val) {
+                        continue;
+                    }
+                    if let Some((request_id, call)) = control::parse_hook_callback(val) {
+                        answer_hook_callback(&control, hooks.as_ref(), request_id, call);
+                        continue;
+                    }
+                }
                 let cmds = parser::parse_initialize_commands(&line);
                 if !cmds.is_empty() {
                     init_commands = cmds;
                 }
-                match parser::parse_stream_line(&line) {
+                let parsed = if line.trim().is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    parsed.map(|val| parser::parse_stream_value(&val))
+                };
+                match parsed {
                     Ok(events) => {
+                        let turn_completed = events
+                            .iter()
+                            .any(|ev| matches!(ev, EventPayload::TurnComplete { .. }));
                         for mut ev in events {
                             if let EventPayload::SessionInit {
                                 ref model,
@@ -517,7 +554,11 @@ impl EngineFactory for ClaudeEngineFactory {
                                         slash_commands,
                                     );
                                 }
-                                if let Some(ref wanted) = expected_model
+                                let wanted = reader_expected_model
+                                    .lock()
+                                    .map(|guard| guard.clone())
+                                    .unwrap_or_default();
+                                if let Some(ref wanted) = wanted
                                     && !model_matches(wanted, model)
                                 {
                                     let _ = tx_out
@@ -533,12 +574,16 @@ impl EngineFactory for ClaudeEngineFactory {
                                 return;
                             }
                         }
+                        if turn_completed {
+                            refresh_context_usage(control.clone(), tx_out.clone());
+                        }
                     }
                     Err(err) => {
                         warn!(error = %err, raw = %line.chars().take(200).collect::<String>(), "ignoring non-json stdout line from claude");
                     }
                 }
             }
+            control.fail_all();
             let err_text = err_for_exit.lock().await.trim().to_owned();
             if !err_text.is_empty() {
                 let _ = tx_out
@@ -551,8 +596,9 @@ impl EngineFactory for ClaudeEngineFactory {
 
         let handle = ClaudeProcessHandle {
             session_id: effective_config.engine_session_id,
-            stdin: Mutex::new(Some(stdin)),
+            control,
             child: Mutex::new(child),
+            expected_model,
         };
 
         Ok((Box::new(handle), rx))
@@ -738,22 +784,73 @@ pub fn model_matches(configured: &str, reported: &str) -> bool {
     c.is_empty() || r == c || r.contains(&c)
 }
 
+/// Answers a `hook_callback` without blocking the stdout reader. Errors, panics and
+/// timeouts of the handler fail open (`{}` = continue); the operator's per-hook
+/// `fail_closed` policy is applied by the handler itself.
+fn answer_hook_callback(
+    control: &ControlChannel,
+    hooks: Option<&ToolHooks>,
+    request_id: String,
+    call: Option<crate::ToolHookCall>,
+) {
+    let control = control.clone();
+    let hooks = hooks.cloned();
+    tokio::spawn(async move {
+        let decision = match (hooks, call) {
+            (Some(hooks), Some(call)) => {
+                let tool_name = call.tool_name.clone();
+                match tokio::time::timeout(hooks.timeout, hooks.handler.on_tool_hook(call)).await {
+                    Ok(decision) => decision,
+                    Err(_) => {
+                        warn!(tool = %tool_name, "tool hook timed out; letting the tool continue");
+                        crate::ToolHookDecision::default()
+                    }
+                }
+            }
+            _ => crate::ToolHookDecision::default(),
+        };
+        let frame = control::hook_callback_response(&request_id, &decision);
+        if let Err(err) = control.write(&frame).await {
+            warn!(error = %err, "failed answering claude hook_callback");
+        }
+    });
+}
+
+/// Asks the CLI for its own context-window accounting after a turn (`get_context_usage`,
+/// a local control request without a model call) and forwards it as `ContextUsage`.
+/// It reflects the effective window (e.g. an auto-compact window smaller than the
+/// model's raw `contextWindow`), so it refines the estimate carried by `TurnComplete`.
+fn refresh_context_usage(control: ControlChannel, tx: mpsc::Sender<EventPayload>) {
+    tokio::spawn(async move {
+        match control
+            .request(
+                json!({ "subtype": "get_context_usage" }),
+                control::CONTROL_REQUEST_TIMEOUT,
+            )
+            .await
+        {
+            Ok(body) => {
+                if let Some(usage) = parser::parse_context_usage_response(&body) {
+                    let _ = tx.send(EventPayload::ContextUsage { usage }).await;
+                }
+            }
+            Err(err) => debug!(error = %err, "claude get_context_usage unavailable"),
+        }
+    });
+}
+
 #[derive(Debug)]
 struct ClaudeProcessHandle {
     session_id: Uuid,
-    stdin: Mutex<Option<ChildStdin>>,
+    control: ControlChannel,
     child: Mutex<Child>,
+    /// Model the running process is expected to report (updated by `set_model`).
+    expected_model: Arc<StdMutex<Option<String>>>,
 }
 
 impl ClaudeProcessHandle {
     async fn write_frame(&self, frame: &Value) -> Result<(), EngineError> {
-        let mut line = serde_json::to_string(frame)?;
-        line.push('\n');
-        let mut guard = self.stdin.lock().await;
-        let stdin = guard.as_mut().ok_or(EngineError::StdinClosed)?;
-        stdin.write_all(line.as_bytes()).await?;
-        stdin.flush().await?;
-        Ok(())
+        self.control.write(frame).await
     }
 }
 
@@ -1334,6 +1431,197 @@ echo '{"type":"system","subtype":"init","model":"claude-sonnet-4-6","claude_code
         assert_eq!(cmds[0].description, "Compact conversation");
         assert_eq!(cmds[0].argument_hint, "[notes]");
         assert_eq!(cmds[1].name, "review");
+    }
+
+    struct DenyBashHooks {
+        calls: Arc<StdMutex<Vec<crate::ToolHookCall>>>,
+    }
+
+    #[async_trait]
+    impl crate::ToolHookHandler for DenyBashHooks {
+        async fn on_tool_hook(&self, call: crate::ToolHookCall) -> crate::ToolHookDecision {
+            let deny = call.tool_name == "Bash";
+            if let Ok(mut calls) = self.calls.lock() {
+                calls.push(call);
+            }
+            if deny {
+                crate::ToolHookDecision {
+                    verdict: Some(crate::ToolHookVerdict::Deny),
+                    reason: Some("blocked by operator hook".to_owned()),
+                    additional_context: None,
+                }
+            } else {
+                crate::ToolHookDecision::default()
+            }
+        }
+    }
+
+    /// Full control-protocol round trip against a scripted CLI: hook registration in
+    /// `initialize`, a `hook_callback` answered with a deny, `set_permission_mode`
+    /// success, `set_model` error (caller falls back to a restart), and the
+    /// `get_context_usage` refresh after a turn.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn control_protocol_round_trip_hooks_mode_model_and_context() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().display().to_string();
+        let fake_claude = tmp.path().join("fake-claude-control");
+        let script = r#"#!/bin/sh
+reply_id() { printf '%s' "$1" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p'; }
+IFS= read -r init_req; printf '%s\n' "$init_req" > "DIR/init.json"
+echo '{"type":"control_request","request_id":"hook-1","flush":true,"request":{"subtype":"hook_callback","callback_id":"hespa_pre_tool_use","input":{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf build"},"tool_use_id":"toolu_1","permission_mode":"bypassPermissions"},"tool_use_id":"toolu_1"}}'
+IFS= read -r hook_resp; printf '%s\n' "$hook_resp" > "DIR/hook.json"
+IFS= read -r mode_req; printf '%s\n' "$mode_req" > "DIR/mode.json"
+echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$(reply_id "$mode_req")\",\"response\":{\"mode\":\"plan\"}}}"
+IFS= read -r model_req; printf '%s\n' "$model_req" > "DIR/model.json"
+echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":\"$(reply_id "$model_req")\",\"error\":\"model not available\"}}"
+echo '{"type":"system","subtype":"init","model":"claude-haiku-5-5","claude_code_version":"2.1.340","permissionMode":"plan","apiKeySource":"none","tools":["Bash"],"mcp_servers":[],"slash_commands":[]}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"done","duration_ms":5,"total_cost_usd":0,"usage":{"input_tokens":4,"output_tokens":20,"cache_read_input_tokens":900,"cache_creation_input_tokens":100,"iterations":[{"input_tokens":2,"output_tokens":10,"cache_read_input_tokens":800,"cache_creation_input_tokens":50}]},"modelUsage":{"claude-haiku-5-5":{"inputTokens":4,"cacheReadInputTokens":900,"cacheCreationInputTokens":100,"contextWindow":200000}}}'
+IFS= read -r ctx_req; printf '%s\n' "$ctx_req" > "DIR/ctx.json"
+echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$(reply_id "$ctx_req")\",\"response\":{\"totalTokens\":24702,\"maxTokens\":400000,\"rawMaxTokens\":400000}}}"
+cat > /dev/null
+"#
+        .replace("DIR", &dir);
+        std::fs::write(&fake_claude, script).unwrap();
+        std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let calls = Arc::new(StdMutex::new(Vec::new()));
+        let hooks = crate::ToolHooks {
+            handler: Arc::new(DenyBashHooks {
+                calls: Arc::clone(&calls),
+            }),
+            timeout: Duration::from_secs(5),
+        };
+        let factory = ClaudeEngineFactory::new(fake_claude.to_string_lossy(), None);
+        let (handle, mut rx) = factory
+            .spawn_with_tool_hooks(
+                LaunchConfig {
+                    engine: EngineKind::ClaudeCode,
+                    engine_session_id: Uuid::new_v4(),
+                    resume: false,
+                    fork_from_session_id: None,
+                    workspace_path: tmp.path().to_path_buf(),
+                    model: Some("haiku".to_owned()),
+                    effort: ReasoningEffort::Default,
+                    auth_mode: AuthMode::Subscription,
+                    permissions: PermissionMode::BypassPermissions,
+                    mcp_config_path: None,
+                    append_system_prompt: None,
+                    sandbox: SandboxMode::Off,
+                    sandbox_image: None,
+                    sandbox_network_none: false,
+                },
+                Some(hooks),
+            )
+            .await
+            .unwrap();
+
+        // The hook answer is written before the CLI reads the next request.
+        let wait_for_file = |name: &str| {
+            let path = tmp.path().join(name);
+            async move {
+                for _ in 0..200 {
+                    if let Ok(text) = std::fs::read_to_string(&path)
+                        && !text.trim().is_empty()
+                    {
+                        return serde_json::from_str::<Value>(text.trim()).unwrap();
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                panic!("fake claude never wrote {}", path.display());
+            }
+        };
+        let hook_resp = wait_for_file("hook.json").await;
+        assert_eq!(
+            hook_resp,
+            json!({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": "hook-1",
+                    "response": { "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": "blocked by operator hook"
+                    }}
+                }
+            })
+        );
+
+        handle
+            .set_permission_mode(PermissionMode::Plan)
+            .await
+            .unwrap();
+        let err = handle.set_model(Some("opus")).await.unwrap_err();
+        assert!(matches!(
+            &err,
+            EngineError::ControlRequest { subtype, message }
+                if subtype == "set_model" && message == "model not available"
+        ));
+
+        let mut events = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = rx.recv().await {
+                let done = matches!(ev, EventPayload::ContextUsage { .. });
+                events.push(ev);
+                if done {
+                    break;
+                }
+            }
+        })
+        .await;
+        handle.stop().await.unwrap();
+
+        let init = wait_for_file("init.json").await;
+        assert_eq!(
+            init["request"]["hooks"],
+            json!({ "PreToolUse": [{ "hookCallbackIds": ["hespa_pre_tool_use"], "timeout": 10 }] })
+        );
+        let mode = wait_for_file("mode.json").await;
+        assert_eq!(
+            mode["request"],
+            json!({ "subtype": "set_permission_mode", "mode": "plan" })
+        );
+        let model = wait_for_file("model.json").await;
+        assert_eq!(
+            model["request"],
+            json!({ "subtype": "set_model", "model": "opus" })
+        );
+        let ctx = wait_for_file("ctx.json").await;
+        assert_eq!(ctx["request"], json!({ "subtype": "get_context_usage" }));
+
+        let recorded = calls.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].tool_name, "Bash");
+        assert_eq!(recorded[0].input["command"], json!("rm -rf build"));
+
+        // The failed `set_model` keeps the launch model: haiku still matches, no mismatch.
+        assert!(!events.iter().any(
+            |e| matches!(e, EventPayload::Error { message } if message.contains("Model mismatch"))
+        ));
+        // Control responses never leak into the event stream.
+        let turn_context = events.iter().find_map(|e| match e {
+            EventPayload::TurnComplete { usage, .. } => Some(usage.context),
+            _ => None,
+        });
+        assert_eq!(
+            turn_context,
+            Some(Some(hespa_proto::ContextUsage {
+                used_tokens: 862,
+                window_tokens: 200_000
+            }))
+        );
+        assert_eq!(
+            events.last(),
+            Some(&EventPayload::ContextUsage {
+                usage: hespa_proto::ContextUsage {
+                    used_tokens: 24_702,
+                    window_tokens: 400_000
+                }
+            })
+        );
     }
 
     #[test]
