@@ -844,6 +844,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         takes_arg: false,
     },
     SlashCommandDef {
+        name: "/image",
+        tooltip: "Open latest tool image",
+        takes_arg: false,
+    },
+    SlashCommandDef {
         name: "/edit",
         tooltip: "Bot settings",
         takes_arg: false,
@@ -1040,6 +1045,7 @@ pub enum SlashCommand {
     Hosts,
     Quota,
     Tasks,
+    OpenImage,
     EditBot,
     Search(String),
     Attach(String),
@@ -1108,6 +1114,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/hosts" => Some(SlashCommand::Hosts),
         "/quota" => Some(SlashCommand::Quota),
         "/tasks" => Some(SlashCommand::Tasks),
+        "/image" => Some(SlashCommand::OpenImage),
         "/edit" => Some(SlashCommand::EditBot),
         "/search" => Some(SlashCommand::Search(arg)),
         "/attach" => Some(SlashCommand::Attach(arg)),

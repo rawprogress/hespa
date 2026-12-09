@@ -7,6 +7,8 @@
 
 pub mod control;
 pub mod parser;
+pub mod stream;
+pub mod task_list;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -508,6 +510,9 @@ impl EngineFactory for ClaudeEngineFactory {
         }
         let expected_model = Arc::new(StdMutex::new(effective_config.model.clone()));
         let control = ControlChannel::new(stdin);
+        // A resumed session already showed the drift notice when it started.
+        let mut drift_notice_pending = !effective_config.resume;
+        let pinned_version = self.pinned_version.clone();
 
         // Parse stdout JSONL into normalized Hespa events.
         let tx_out = tx.clone();
@@ -517,6 +522,7 @@ impl EngineFactory for ClaudeEngineFactory {
         tokio::spawn(async move {
             let control = reader_control;
             let mut init_commands: Vec<hespa_proto::SlashCommandInfo> = Vec::new();
+            let mut stream = stream::StreamParser::new();
             let mut next_line = prefetched_line;
             loop {
                 let line = match next_line.take() {
@@ -544,7 +550,7 @@ impl EngineFactory for ClaudeEngineFactory {
                 let parsed = if line.trim().is_empty() {
                     Ok(Vec::new())
                 } else {
-                    parsed.map(|val| parser::parse_stream_value(&val))
+                    parsed.map(|val| stream.parse_value(&val))
                 };
                 match parsed {
                     Ok(events) => {
@@ -554,10 +560,22 @@ impl EngineFactory for ClaudeEngineFactory {
                         for mut ev in events {
                             if let EventPayload::SessionInit {
                                 ref model,
+                                ref claude_code_version,
                                 ref mut slash_commands,
                                 ..
                             } = ev
                             {
+                                if drift_notice_pending {
+                                    drift_notice_pending = false;
+                                    if let Some(message) = version_drift_notice(
+                                        claude_code_version,
+                                        pinned_version.as_deref(),
+                                    ) {
+                                        let _ = tx_out
+                                            .send(EventPayload::SystemNotice { message })
+                                            .await;
+                                    }
+                                }
                                 if !init_commands.is_empty() {
                                     // Merge rich descriptions from `initialize` into `system/init`.
                                     *slash_commands = parser::merge_slash_commands(

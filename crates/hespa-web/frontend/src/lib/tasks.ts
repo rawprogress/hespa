@@ -18,6 +18,7 @@ import type {
   TaskTimelineItem,
   TaskUsage,
   TimelineItem,
+  ToolImageRef,
   ToolTimelineItem,
 } from "./types";
 
@@ -175,6 +176,8 @@ export function applySubagentActivity(
   ev: SessionEvent,
   p: Extract<EventPayload, { kind: "subagent_activity" }>
 ): TimelineItem[] {
+  // Images from a subagent's tools show on its agent card.
+  if (p.event.kind === "tool_image") return applyToolImage(prev, ev, p.event);
   let items = prev;
   const owner = findToolOwner(items, p.parent_tool_use_id);
   let index: number;
@@ -625,4 +628,60 @@ export function describeTaskCounts(c: TaskCounts): string {
   if (c.agents) parts.push(`${c.agents} ${c.agents === 1 ? "subagent" : "subagents"}`);
   if (c.background) parts.push(`${c.background} background`);
   return parts.join(" · ");
+}
+
+/**
+ * `tool_image`: a stored tool-result image joins the tool card that produced it (or the
+ * agent card whose subagent called the tool). Without a card it becomes its own row.
+ */
+export function applyToolImage(
+  prev: TimelineItem[],
+  ev: SessionEvent,
+  p: Extract<EventPayload, { kind: "tool_image" }>
+): TimelineItem[] {
+  if (!p.file) return prev;
+  const image: ToolImageRef = { file: p.file, width: p.width ?? null, height: p.height ?? null };
+  const owner = findToolOwner(prev, p.tool_use_id);
+  if (owner) {
+    const card = prev[owner.index];
+    if (card.kind !== "tool") return prev;
+    const images = card.images ?? [];
+    if (images.some((img) => img.file.id === image.file.id)) return prev;
+    return replaceAt(prev, owner.index, { ...card, images: [...images, image] });
+  }
+  const id = `img-${ev.seq}-${p.file.id}`;
+  if (prev.some((it) => it.id === id)) return prev;
+  return [...prev, { id, kind: "tool_images", images: [image] }];
+}
+
+/**
+ * `task_list_updated`: one checklist card per turn (since the last user message) that
+ * updates in place. An emptied list keeps showing the turn's last non-empty state.
+ */
+export function applyTaskList(
+  prev: TimelineItem[],
+  ev: SessionEvent,
+  p: Extract<EventPayload, { kind: "task_list_updated" }>
+): TimelineItem[] {
+  const items = p.items ?? [];
+  for (let i = prev.length - 1; i >= 0; i--) {
+    const it = prev[i];
+    if (it.kind === "user") break;
+    if (it.kind === "task_list") {
+      if (!items.length) return prev;
+      return replaceAt(prev, i, { ...it, items });
+    }
+  }
+  if (!items.length) return prev;
+  return [...prev, { id: `tl-${ev.seq}`, kind: "task_list", items }];
+}
+
+/** Newest tool-result image in the timeline (tool cards, agent cards, image rows). */
+export function latestToolImage(items: TimelineItem[]): ToolImageRef | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    const images = it.kind === "tool" ? it.images : it.kind === "tool_images" ? it.images : null;
+    if (images?.length) return images[images.length - 1];
+  }
+  return null;
 }

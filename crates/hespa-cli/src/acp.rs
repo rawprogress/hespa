@@ -241,6 +241,42 @@ pub fn translate_event_to_acp_update(
             "sessionUpdate": "agent_message_chunk",
             "content": { "type": "text", "text": format!("\n[Error] {message}\n") },
         }),
+        // The engine checklist maps onto ACP's native agent plan (full list each time).
+        EventPayload::TaskListUpdated { items } => json!({
+            "sessionUpdate": "plan",
+            "entries": items
+                .iter()
+                .map(|item| json!({
+                    "content": item.content,
+                    "priority": "medium",
+                    "status": match item.status {
+                        hespa_proto::TaskListStatus::Pending => "pending",
+                        hespa_proto::TaskListStatus::InProgress => "in_progress",
+                        hespa_proto::TaskListStatus::Completed => "completed",
+                    },
+                }))
+                .collect::<Vec<_>>(),
+        }),
+        // A stored tool-result image is attached to the tool call that produced it.
+        EventPayload::ToolImage {
+            tool_use_id,
+            file: Some(file),
+            width,
+            height,
+            ..
+        } => json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": tool_use_id,
+            "content": [{
+                "type": "content",
+                "content": {
+                    "type": "resource_link",
+                    "uri": format!("file://{}", file.path),
+                    "name": hespa_proto::tool_image_label(&file.filename, *width, *height),
+                    "mimeType": file.mime_type,
+                },
+            }],
+        }),
         // Subagent tool calls become their own tool calls, tagged with the spawning `Agent`
         // call. Subagent text/thinking is never streamed as the agent's message: its outcome
         // arrives via the `Agent` tool result or the task's `TaskFinished` summary.
@@ -957,5 +993,59 @@ mod tests {
         let k = translate_event_to_acp_update(sid, &killed, false, false).expect("killed");
         assert_eq!(k["params"]["update"]["status"], "failed");
         assert!(k["params"]["update"].get("content").is_none());
+    }
+
+    #[test]
+    fn task_list_maps_to_acp_plan_and_tool_image_to_resource_link() {
+        use hespa_proto::{DeliverableFile, DeliverableKind, TaskListItem, TaskListStatus};
+        let sid = Uuid::nil();
+        let plan = translate_event_to_acp_update(
+            sid,
+            &EventPayload::TaskListUpdated {
+                items: vec![TaskListItem {
+                    content: "Write tests".to_owned(),
+                    status: TaskListStatus::InProgress,
+                    active_form: None,
+                }],
+            },
+            false,
+            false,
+        )
+        .expect("plan update");
+        assert_eq!(plan["params"]["update"]["sessionUpdate"], "plan");
+        assert_eq!(
+            plan["params"]["update"]["entries"][0]["status"],
+            "in_progress"
+        );
+        assert_eq!(
+            plan["params"]["update"]["entries"][0]["content"],
+            "Write tests"
+        );
+
+        let image = translate_event_to_acp_update(
+            sid,
+            &EventPayload::ToolImage {
+                tool_use_id: "toolu_1".to_owned(),
+                media_type: "image/png".to_owned(),
+                width: Some(4),
+                height: Some(3),
+                size_bytes: 10,
+                file: Some(DeliverableFile {
+                    id: "abc".to_owned(),
+                    path: "/data/abc.png".to_owned(),
+                    filename: "image-abc.png".to_owned(),
+                    kind: DeliverableKind::Image,
+                    mime_type: "image/png".to_owned(),
+                    size_bytes: 10,
+                }),
+                data_base64: None,
+            },
+            false,
+            false,
+        )
+        .expect("image update");
+        let content = &image["params"]["update"]["content"][0]["content"];
+        assert_eq!(content["type"], "resource_link");
+        assert_eq!(content["uri"], "file:///data/abc.png");
     }
 }

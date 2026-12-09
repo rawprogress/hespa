@@ -1087,6 +1087,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("/audit /library", "Audit · skills & MCP", t),
         help_row("/rewind /diff", "Checkpoints · worktree", t),
         help_row("/tasks /quota", "Subagents & bg tasks · spend", t),
+        help_row("/image", "Open latest tool image", t),
         help_row("/worktree /fork", "Git thread · fork", t),
         help_row("/attach /paste", "Attach files · clipboard", t),
         help_row("/intro /theme", "Boot anim · dark/light", t),

@@ -835,6 +835,8 @@ fn event_payload_kind(payload: &EventPayload) -> &'static str {
         EventPayload::Deliverables { .. } => "deliverables",
         EventPayload::ContextUsage { .. } => "context_usage",
         EventPayload::ContextCompacted { .. } => "context_compacted",
+        EventPayload::TaskListUpdated { .. } => "task_list_updated",
+        EventPayload::ToolImage { .. } => "tool_image",
     }
 }
 

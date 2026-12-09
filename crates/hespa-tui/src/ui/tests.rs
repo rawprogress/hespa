@@ -2893,3 +2893,126 @@ fn demo_renders_context_meter_compaction_marker_and_fail_open_hook() {
     }
     assert!(render_to_string(140, 40, &state).contains("continue the tool call (fail-open)"));
 }
+
+fn checklist(items: &[(&str, hespa_proto::TaskListStatus)]) -> EventPayload {
+    EventPayload::TaskListUpdated {
+        items: items
+            .iter()
+            .map(|(content, status)| hespa_proto::TaskListItem {
+                content: (*content).to_owned(),
+                status: *status,
+                active_form: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn task_checklist_renders_once_per_turn_with_latest_state() {
+    use hespa_proto::TaskListStatus::{Completed, InProgress, Pending};
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    let sid = state.selected_session_id.unwrap();
+    let user = |seq: i64, text: &str| {
+        task_ev(
+            seq,
+            sid,
+            EventPayload::UserMessage {
+                delivery_id: Uuid::new_v4(),
+                text: text.to_owned(),
+                attachments: Vec::new(),
+            },
+        )
+    };
+    state.events_by_session.insert(
+        sid,
+        vec![
+            user(1, "Plan the release"),
+            task_ev(
+                2,
+                sid,
+                checklist(&[("Bump version", InProgress), ("Tag", Pending)]),
+            ),
+            task_ev(
+                3,
+                sid,
+                checklist(&[("Bump version", Completed), ("Tag", InProgress)]),
+            ),
+            // Cleared on completion: the turn keeps showing its last non-empty list.
+            task_ev(4, sid, checklist(&[])),
+        ],
+    );
+    let rendered = render_rows(110, 40, &state).join("\n");
+    assert_eq!(rendered.matches("Tasks · 1/2").count(), 1, "{rendered}");
+    assert!(rendered.contains("✓ Bump version"));
+    assert!(rendered.contains("▸ Tag"));
+    assert!(!rendered.contains("○ Tag"));
+    assert_clean_macos_ui(&rendered);
+}
+
+#[test]
+fn tool_image_renders_open_row_targeting_the_stored_file() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    let sid = state.selected_session_id.unwrap();
+    let file = hespa_proto::DeliverableFile {
+        id: "img-1".to_owned(),
+        path: "/tmp/hespa/tool-images/shot.png".to_owned(),
+        filename: "image-1a2b3c4d.png".to_owned(),
+        kind: hespa_proto::DeliverableKind::Image,
+        mime_type: "image/png".to_owned(),
+        size_bytes: 1024,
+    };
+    let image = |tool_use_id: &str| EventPayload::ToolImage {
+        tool_use_id: tool_use_id.to_owned(),
+        media_type: "image/png".to_owned(),
+        width: Some(640),
+        height: Some(480),
+        size_bytes: 1024,
+        file: Some(file.clone()),
+        data_base64: None,
+    };
+    state.events_by_session.insert(
+        sid,
+        vec![
+            task_ev(
+                1,
+                sid,
+                EventPayload::ToolCall {
+                    tool_use_id: "toolu_shot".to_owned(),
+                    tool_name: "mcp__browser__screenshot".to_owned(),
+                    input: serde_json::json!({}),
+                },
+            ),
+            task_ev(
+                2,
+                sid,
+                EventPayload::ToolResult {
+                    tool_use_id: "toolu_shot".to_owned(),
+                    content: String::new(),
+                    is_error: false,
+                },
+            ),
+            task_ev(3, sid, image("toolu_shot")),
+        ],
+    );
+    let rendered = render_rows(110, 30, &state).join("\n");
+    assert!(
+        rendered.contains("[image: image-1a2b3c4d.png 640x480]  open"),
+        "{rendered}"
+    );
+    let entries = super::chat::build_chat_entries(&state);
+    assert!(entries.iter().any(|(_, hit)| matches!(
+        hit,
+        Some(crate::app::ChatRowTarget::Deliverable(path)) if path == "/tmp/hespa/tool-images/shot.png"
+    )));
+    assert_clean_macos_ui(&rendered);
+}
+
+#[test]
+fn demo_thread_showcases_checklist_and_tool_image() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.motion.intro = None;
+    select_demo_session(&mut state, "ws-auth-audit");
+    let rendered = render_rows(130, 80, &state).join("\n");
+    assert!(rendered.contains("Tasks · 2/3"), "{rendered}");
+    assert!(rendered.contains("[image: image-1a2b3c4d.png 1280x800]"));
+}

@@ -1214,6 +1214,19 @@ pub async fn run_send(
                         );
                     }
                 }
+                EventPayload::TaskListUpdated { items } if !items.is_empty() => {
+                    for line in task_list_lines(&items) {
+                        eprintln!("{line}");
+                    }
+                }
+                EventPayload::ToolImage {
+                    file: Some(file),
+                    width,
+                    height,
+                    ..
+                } => {
+                    eprintln!("{}", tool_image_line(&file, width, height));
+                }
                 EventPayload::Error { message } => {
                     eprintln!("[error] {message}");
                 }
@@ -1258,6 +1271,34 @@ pub async fn run_send(
     Ok(())
 }
 
+/// `[tasks 1/3]` header plus one `  [x] item` line per checklist entry.
+fn task_list_lines(items: &[hespa_proto::TaskListItem]) -> Vec<String> {
+    let mut lines = vec![format!(
+        "[tasks {}]",
+        hespa_proto::task_list_progress(items)
+    )];
+    lines.extend(
+        items
+            .iter()
+            .map(|item| format!("  {} {}", item.marker(), item.label())),
+    );
+    lines
+}
+
+/// `[image] name WxH -> /deliverables/<id> (<path>)` line for a stored tool-result image.
+fn tool_image_line(
+    file: &hespa_proto::DeliverableFile,
+    width: Option<u32>,
+    height: Option<u32>,
+) -> String {
+    format!(
+        "[image] {} -> /deliverables/{} ({})",
+        hespa_proto::tool_image_label(&file.filename, width, height),
+        file.id,
+        file.path
+    )
+}
+
 /// Compact stderr line for subagent steps and engine tasks. Subagent work is indented under
 /// the `Agent` call and never printed to stdout, which carries only the main answer.
 fn task_event_line(payload: &EventPayload) -> Option<String> {
@@ -1267,6 +1308,15 @@ fn task_event_line(payload: &EventPayload) -> Option<String> {
             EventPayload::ToolResult { is_error: true, .. } => {
                 Some("  [subagent] tool error".to_owned())
             }
+            EventPayload::ToolImage {
+                file: Some(file),
+                width,
+                height,
+                ..
+            } => Some(format!(
+                "  [subagent] {}",
+                tool_image_line(file, *width, *height)
+            )),
             _ => None,
         },
         EventPayload::TaskStarted {
@@ -2767,6 +2817,43 @@ mod tests {
             })
             .as_deref(),
             Some("[task] completed: Background command completed (exit code 0)")
+        );
+    }
+
+    #[test]
+    fn task_list_and_tool_image_lines_render_for_cli() {
+        use hespa_proto::{DeliverableFile, DeliverableKind, TaskListItem, TaskListStatus};
+        let items = vec![
+            TaskListItem {
+                content: "Bump version".to_owned(),
+                status: TaskListStatus::Completed,
+                active_form: None,
+            },
+            TaskListItem {
+                content: "Tag".to_owned(),
+                status: TaskListStatus::InProgress,
+                active_form: Some("Tagging".to_owned()),
+            },
+        ];
+        assert_eq!(
+            task_list_lines(&items),
+            vec![
+                "[tasks 1/2]".to_owned(),
+                "  [x] Bump version".to_owned(),
+                "  [~] Tagging".to_owned(),
+            ]
+        );
+        let file = DeliverableFile {
+            id: "abc".to_owned(),
+            path: "/data/tool-images/s/abc.png".to_owned(),
+            filename: "image-abc.png".to_owned(),
+            kind: DeliverableKind::Image,
+            mime_type: "image/png".to_owned(),
+            size_bytes: 10,
+        };
+        assert_eq!(
+            tool_image_line(&file, Some(4), Some(3)),
+            "[image] image-abc.png 4x3 -> /deliverables/abc (/data/tool-images/s/abc.png)"
         );
     }
 }

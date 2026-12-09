@@ -1911,6 +1911,11 @@ impl DiscordBridgeState {
                             EventPayload::Deliverables { files } => {
                                 self.send_deliverables(channel_id, files).await;
                             }
+                            EventPayload::ToolImage {
+                                file: Some(file), ..
+                            } => {
+                                self.send_deliverables(channel_id, vec![file]).await;
+                            }
                             EventPayload::Error { message } => {
                                 if !message.trim().is_empty() {
                                     self.reply(channel_id, format!("Error: {message}")).await;
@@ -2289,6 +2294,12 @@ impl DiscordBridgeState {
             }
             EventPayload::Deliverables { files } => {
                 self.send_deliverables(&channel_id, files).await;
+            }
+            // Main-thread tool images (screenshots, generated charts) go out as attachments.
+            EventPayload::ToolImage {
+                file: Some(file), ..
+            } => {
+                self.send_deliverables(&channel_id, vec![file]).await;
             }
             _ => {}
         }

@@ -4427,3 +4427,28 @@ async fn opening_updates_modal_checks_once_when_never_checked() {
     assert!(matches!(rx.try_recv(), Ok(ClientFrame::CheckForUpdate)));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn image_slash_command_finds_latest_tool_image_in_demo_thread() {
+    use crate::app::{SLASH_COMMANDS, SlashCommand, parse_slash_command};
+    assert_eq!(parse_slash_command("/image"), Some(SlashCommand::OpenImage));
+    assert!(SLASH_COMMANDS.iter().any(|c| c.name == "/image"));
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.motion.intro = None;
+    select_session_titled(&mut state, "ws-auth-audit");
+    assert_eq!(
+        super::actions::latest_tool_image_path(&state).as_deref(),
+        Some("/tmp/hespa-demo/image-1a2b3c4d.png")
+    );
+}
+
+#[test]
+fn mode_picker_and_slash_arg_offer_auto_permission_mode() {
+    use crate::app::{MODE_PICKER_CHOICES, PERMISSION_CHOICES, parse_permission_mode_arg};
+    assert_eq!(
+        parse_permission_mode_arg("auto"),
+        Some(PermissionMode::Auto)
+    );
+    assert!(MODE_PICKER_CHOICES.contains(&PermissionMode::Auto));
+    assert!(PERMISSION_CHOICES.contains(&PermissionMode::Auto));
+}

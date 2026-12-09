@@ -1651,6 +1651,18 @@ impl SlackBridgeState {
                                         })
                                         .await;
                                 }
+                                EventPayload::ToolImage {
+                                    file: Some(file), ..
+                                } => {
+                                    let _ = self
+                                        .slack_out_tx
+                                        .send(SlackOutbound::Deliverables {
+                                            channel_id: target.channel_id.clone(),
+                                            thread_ts: target.thread_ts.clone(),
+                                            files: vec![file.clone()],
+                                        })
+                                        .await;
+                                }
                                 EventPayload::TurnComplete {
                                     result_text: Some(text),
                                     ..
@@ -1992,6 +2004,19 @@ impl SlackBridgeState {
                         })
                         .await;
                 }
+            }
+            // Main-thread tool images (screenshots, generated charts) go out as file uploads.
+            EventPayload::ToolImage {
+                file: Some(file), ..
+            } => {
+                let _ = self
+                    .slack_out_tx
+                    .send(SlackOutbound::Deliverables {
+                        channel_id: target.channel_id,
+                        thread_ts: target.thread_ts,
+                        files: vec![file],
+                    })
+                    .await;
             }
             EventPayload::TurnComplete {
                 is_error,

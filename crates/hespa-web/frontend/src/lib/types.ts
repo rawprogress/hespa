@@ -283,7 +283,33 @@ export type EventPayload =
       trigger: string;
       pre_tokens?: number | null;
       post_tokens?: number | null;
+    }
+  | { kind: "task_list_updated"; items: TaskListItem[] }
+  | {
+      kind: "tool_image";
+      tool_use_id: string;
+      media_type: string;
+      width?: number | null;
+      height?: number | null;
+      size_bytes?: number;
+      file?: DeliverableFile | null;
     };
+
+export type TaskListStatus = "pending" | "in_progress" | "completed";
+
+/** One entry of the engine checklist (Claude Code TodoWrite/TaskCreate, Codex plan). */
+export interface TaskListItem {
+  content: string;
+  status: TaskListStatus;
+  active_form?: string | null;
+}
+
+/** A stored tool-result image, served on `/deliverables/{file.id}`. */
+export interface ToolImageRef {
+  file: DeliverableFile;
+  width: number | null;
+  height: number | null;
+}
 
 export interface SessionEvent {
   seq: number;
@@ -654,6 +680,8 @@ export interface ToolTimelineItem {
   steps?: SubagentStep[];
   /** Engine task behind this tool call (only for `Agent`/`Task` tool calls). */
   task?: AgentTaskMeta | null;
+  /** Images returned by this tool (or, for agent cards, by the subagent's tools). */
+  images?: ToolImageRef[];
 }
 
 /** Compact status row for a non-agent engine task (background shell, Monitor, unknown kinds). */
@@ -706,6 +734,8 @@ export type TimelineItem =
       pre_tokens: number | null;
       post_tokens: number | null;
     }
+  | { id: string; kind: "task_list"; items: TaskListItem[] }
+  | { id: string; kind: "tool_images"; images: ToolImageRef[] }
   | { id: string; kind: "turn_meta"; usage: TurnUsage };
 
 export type ActiveView =
