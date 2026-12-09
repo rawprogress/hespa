@@ -8,7 +8,7 @@ Hespa follows an **honest single-operator trust model**:
 - **OS user boundary, not regex theater:** Hespa avoids fragile command-string regex filters as a pretend security boundary. Because Hespa runs Claude Code, Codex CLI, and Gemini CLI completely untouched, in-session tool execution is governed by:
   1. The OS user account and filesystem permissions under which the daemon runs.
   2. Each CLI's native permission modes (`manual`, `acceptEdits`, `plan`, `dontAsk`, `bypassPermissions`) and native hooks.
-  3. Interactive `can_use_tool` prompts surfaced directly in the TUI, Web PWA, CLI, Editor ACP (`hespa acp`), and Telegram/Discord/Slack bridges (`--permission-prompt-tool stdio`), plus optional fail-closed `tool_pre` shell hooks.
+  3. Interactive `can_use_tool` prompts surfaced directly in the TUI, Web PWA, CLI, Editor ACP (`hespa acp`), and Telegram/Discord/Slack bridges (`--permission-prompt-tool stdio`), plus optional `tool_pre` shell hooks (registered as Claude Code `PreToolUse` callbacks, so they also apply in `bypassPermissions`).
   4. Optional per-bot **fail-closed Docker/Podman container sandboxing** (`--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 256`, `--memory 4g`, and optional `--network none`).
 
 When connecting external event sources (webhooks, GitHub events, Telegram/Discord/Slack bridges) or working with untrusted repositories, use restricted permission modes (`manual` or `acceptEdits`) and container sandboxing (`hespa bot sandbox <bot> docker --network-none`).
@@ -79,7 +79,7 @@ Inline context expansion (`@file:path[:start-end]`, `@folder:path`, `@diff`, `@s
 
 ### 6. Event-Hooks & Signed Outbound Webhooks
 
-- **Fail-closed `tool_pre` Shell hooks:** Shell hooks receive event JSON on stdin under a bounded timeout (writing stdin concurrently to avoid pipe deadlocks). For `tool_pre`, a non-zero exit code, timeout, DB error, or stdout JSON `{"block": true, "reason": "..."}` fails closed and rejects the tool execution request before it runs.
+- **`tool_pre` Shell hooks:** Shell hooks receive event JSON on stdin under a bounded timeout (writing stdin concurrently to avoid pipe deadlocks). For Claude Code bots the daemon registers a `PreToolUse` hook callback through the official `initialize` control request whenever an enabled `tool_pre` shell hook exists, so these hooks run for every tool call, including in `bypassPermissions`; for other engines they run on interactive permission requests. Exit code `2`, stdout JSON `{"decision": "deny", "reason": "..."}` or the legacy `{"block": true}` reject the call before it runs, and a database error while loading hooks rejects it too. A hook that cannot run, times out or exits with another non-zero code lets the call continue (audited as `hook_error`) unless the hook sets `fail_closed = true`, which turns such failures into a denial.
 - **HMAC-SHA256 outbound webhooks (`X-Hespa-Signature-256`):** Outbound webhook hooks dispatch asynchronously and optionally compute an HMAC-SHA256 signature (`sha256=<hex>`) in `X-Hespa-Signature-256` using a signing secret read strictly from the configured `secret_env` environment variable. Raw secrets are never stored in `config.toml` or SQLite.
 
 ### 7. Playbook Network & Ingestion Guards
