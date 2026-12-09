@@ -157,6 +157,7 @@ pub async fn run_daemon(
 
     let multi_factory = Arc::new(
         MultiEngineFactory::from_binaries(claude_bin, pin_claude, &cfg.codex_bin, &cfg.gemini_bin)
+            .with_codex_transport(cfg.engine.codex.transport)
             .with_agy_bin(cfg.agy_bin.clone()),
     );
     let engines = multi_factory.detect_all_engines().await;
@@ -693,6 +694,8 @@ pub async fn run_doctor(
                     "logged_in": e.logged_in,
                     "models": e.models,
                     "install_hint": (!e.available).then(|| engine_install_hint(e.engine)),
+                    "transport": (e.engine == EngineKind::Codex)
+                        .then(|| cfg.engine.codex.transport.as_str()),
                 })
             })
             .collect();
@@ -771,6 +774,16 @@ pub async fn run_doctor(
                 engine_install_hint(e.engine)
             );
         }
+    }
+
+    if visible_engines
+        .iter()
+        .any(|e| e.engine == EngineKind::Codex && e.available)
+    {
+        println!(
+            "\nCodex transport: {} (`[engine.codex] transport`; `app-server` falls back to `exec` when unavailable)",
+            cfg.engine.codex.transport.as_str()
+        );
     }
 
     if let Some(report) = claude_report {

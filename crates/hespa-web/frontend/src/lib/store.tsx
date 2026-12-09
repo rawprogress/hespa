@@ -7,7 +7,13 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { formatModelOption, getAuthToken, modelsForEngine, uuidv4 } from "./format";
+import {
+  engineSupportsMidTurnSteer,
+  formatModelOption,
+  getAuthToken,
+  modelsForEngine,
+  uuidv4,
+} from "./format";
 import type {
   ActiveRemote,
   ActiveView,
@@ -2046,7 +2052,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             setInboxMode(targetMode);
             showToast(
               targetMode === "steer"
-                ? "Send mode → steer (mid-turn on Claude)"
+                ? "Send mode → steer (mid-turn on Claude Code and Codex)"
                 : "Send mode → queue",
               true
             );
@@ -2073,7 +2079,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               showToast(
                 targetMode === "queue"
                   ? "Queued for next turn"
-                  : activeBot?.engine === "claude_code"
+                  : engineSupportsMidTurnSteer(activeBot?.engine)
                     ? "Steered active turn"
                     : "Queued (engine runs per turn)",
                 true
@@ -2188,7 +2194,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           showToast(
             inboxMode === "queue"
               ? "Queued for next turn"
-              : activeBot?.engine === "claude_code"
+              : engineSupportsMidTurnSteer(activeBot?.engine)
                 ? "Steered active turn"
                 : "Queued (engine runs per turn)",
             true

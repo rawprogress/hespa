@@ -1358,7 +1358,7 @@ pub(super) async fn cycle_active_bot_mode(
 pub(super) fn set_inbox_mode(mode: InboxMode, state: &mut AppState) {
     state.inbox_mode = mode;
     state.status_banner = Some(match mode {
-        InboxMode::Steer => "Send mode → steer (mid-turn on Claude)".to_owned(),
+        InboxMode::Steer => "Send mode → steer (mid-turn on Claude Code and Codex)".to_owned(),
         InboxMode::Queue => "Send mode → queue".to_owned(),
     });
 }
@@ -1383,7 +1383,7 @@ fn running_send_toast(mode: InboxMode, state: &AppState) -> Option<String> {
         InboxMode::Steer => {
             if state
                 .active_bot()
-                .is_some_and(|b| b.engine == EngineKind::ClaudeCode)
+                .is_some_and(|b| b.engine.supports_mid_turn_steer())
             {
                 "Steered active turn".to_owned()
             } else {

@@ -102,6 +102,12 @@ export function shortEngine(engine: EngineKind | string): string {
   return String(engine || "cli");
 }
 
+/** Steer-mode messages reach the running turn (Claude Code, Codex app-server) instead of
+ * waiting for the next one. Codex sessions on the `exec` fallback still queue. */
+export function engineSupportsMidTurnSteer(engine: EngineKind | string | undefined): boolean {
+  return engine === "claude_code" || engine === "codex";
+}
+
 export function engineDisplayName(engine: EngineKind | string): string {
   if (engine === "claude_code") return "Claude Code";
   if (engine === "codex") return "Codex CLI";

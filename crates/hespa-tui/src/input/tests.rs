@@ -187,7 +187,7 @@ async fn clickable_composer_status_strip_pills_open_pickers_and_cycle_mode() {
     assert_eq!(state.inbox_mode, InboxMode::Steer);
     assert_eq!(
         state.status_banner.as_deref(),
-        Some("Send mode → steer (mid-turn on Claude)")
+        Some("Send mode → steer (mid-turn on Claude Code and Codex)")
     );
 }
 
@@ -4012,7 +4012,7 @@ async fn queue_steer_pill_click_slash_commands_and_running_toasts() {
     assert_eq!(state.inbox_mode, InboxMode::Steer);
     assert_eq!(
         state.status_banner.as_deref(),
-        Some("Send mode → steer (mid-turn on Claude)")
+        Some("Send mode → steer (mid-turn on Claude Code and Codex)")
     );
 
     // 2. Sending while Running in Steer mode on ClaudeCode emits InboxMode::Steer + "Steered active turn".
@@ -4034,8 +4034,27 @@ async fn queue_steer_pill_click_slash_commands_and_running_toasts() {
     ));
     assert_eq!(state.status_banner.as_deref(), Some("Steered active turn"));
 
-    // 3. On non-Claude engine (Codex), Steer while Running emits InboxMode::Steer + per-turn toast.
+    // 3. Codex (app-server) steers the running turn too.
     state.bots[0].engine = EngineKind::Codex;
+    state.composer_set("steer codex");
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendMessage {
+            mode: InboxMode::Steer,
+            ref text,
+            ..
+        }) if text == "steer codex"
+    ));
+    assert_eq!(state.status_banner.as_deref(), Some("Steered active turn"));
+
+    // 3b. Per-turn engines (Gemini) queue a steer while Running.
+    state.bots[0].engine = EngineKind::Gemini;
     state.composer_set("follow-up for codex");
     handle_key(
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
