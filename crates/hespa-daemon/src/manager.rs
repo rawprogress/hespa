@@ -253,7 +253,11 @@ impl SessionManager {
             .unwrap_or_default();
 
         let memory = match MemoryStore::open(store.data_dir()) {
-            Ok(mem) => Some(Arc::new(mem)),
+            Ok(mem) => {
+                // Covers `pre-migrate-memory-*` written by a memory.db migration just now.
+                crate::backup::prune_managed_backups(store.data_dir());
+                Some(Arc::new(mem))
+            }
             Err(err) => {
                 error!(error = %err, "failed opening cognitive memory store");
                 None
@@ -591,7 +595,7 @@ impl SessionManager {
             files.push("hespa.db".to_owned());
             let memory_src = store.data_dir().join("memory.db");
             if memory_src.is_file() {
-                vacuum_sqlite_file(&memory_src, &dir.join("memory.db"))
+                crate::backup::vacuum_sqlite_file(&memory_src, &dir.join("memory.db"))
                     .map_err(|e| format!("failed backing up memory.db: {e}"))?;
                 files.push("memory.db".to_owned());
             }
@@ -599,6 +603,29 @@ impl SessionManager {
         })
         .await
         .map_err(|e| format!("backup task failed: {e}"))?
+    }
+
+    /// Answers a client `backup_databases` request: snapshots both databases into a
+    /// fresh daemon-chosen `<data_dir>/backups/online-<ts>/` directory and returns it.
+    /// The destination is never client-controlled, so a remote client cannot make the
+    /// daemon write outside its data directory.
+    pub async fn backup_databases_online(&self) -> Result<(PathBuf, Vec<String>), String> {
+        let root = self.store.data_dir().join(crate::backup::BACKUPS_DIR_NAME);
+        let dir = crate::backup::unique_timestamped_dir(&root, "online");
+        match self.backup_databases_to(dir.clone()).await {
+            Ok(files) => {
+                let data_dir = self.store.data_dir().to_path_buf();
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::backup::prune_managed_backups(&data_dir)
+                })
+                .await;
+                Ok((dir, files))
+            }
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(err)
+            }
+        }
     }
 
     pub(crate) fn broadcast(&self, msg: DaemonBroadcast) {
@@ -1850,8 +1877,18 @@ impl SessionManager {
         &self,
         spec: &RememberFactSpec,
     ) -> Result<RememberOutcome, ManagerError> {
+        self.remember_memory_with_cardinality(spec, None)
+    }
+
+    /// Like [`Self::remember_memory`]; an explicit `cardinality` is persisted for the
+    /// predicate (see [`hespa_memory::Cardinality`]).
+    pub fn remember_memory_with_cardinality(
+        &self,
+        spec: &RememberFactSpec,
+        cardinality: Option<hespa_memory::Cardinality>,
+    ) -> Result<RememberOutcome, ManagerError> {
         let mem = self.memory_store()?;
-        let outcome = mem.remember(spec)?;
+        let outcome = mem.remember_with_cardinality(spec, cardinality)?;
         let _ = self
             .tx
             .send(DaemonBroadcast::MemoryUpdated(outcome.fact.clone()));
@@ -3793,7 +3830,7 @@ fn run_auto_backup(
     let memory_src = store.data_dir().join("memory.db");
     if memory_src.is_file() {
         let memory_dest = snap_dir.join("memory.db");
-        vacuum_sqlite_file(&memory_src, &memory_dest)
+        crate::backup::vacuum_sqlite_file(&memory_src, &memory_dest)
             .map_err(|e| format!("failed backing up memory.db: {e}"))?;
         backed_up.push("memory.db".to_owned());
     }
@@ -3825,30 +3862,6 @@ fn run_auto_backup(
     }
 
     Ok((snap_dir, backed_up, pruned))
-}
-
-fn vacuum_sqlite_file(src: &Path, dest: &Path) -> Result<(), String> {
-    let conn = rusqlite::Connection::open(src)
-        .map_err(|e| format!("failed opening `{}`: {e}", src.display()))?;
-    let _ = conn.execute_batch("PRAGMA busy_timeout = 5000;");
-    let file_name = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("invalid backup destination `{}`", dest.display()))?;
-    let tmp_path = dest.with_file_name(format!(".{file_name}.tmp.{}", Uuid::new_v4().simple()));
-    let tmp_str = tmp_path
-        .to_str()
-        .ok_or_else(|| "backup path is not valid UTF-8".to_owned())?;
-    if let Err(err) = conn.execute("VACUUM INTO ?1", rusqlite::params![tmp_str]) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err.to_string());
-    }
-    if let Err(err) = std::fs::rename(&tmp_path, dest) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err.to_string());
-    }
-    Ok(())
 }
 
 fn truncate_run_summary(text: &str, max_chars: usize) -> String {

@@ -657,6 +657,10 @@ impl Updater {
             ));
             return false;
         }
+        let data_dir = self.opts.data_dir.clone();
+        let _ =
+            tokio::task::spawn_blocking(move || crate::backup::prune_managed_backups(&data_dir))
+                .await;
 
         let exe = self.opts.exe.clone();
         let new_bin = staged.path.clone();

@@ -12,10 +12,29 @@
 //! 4. **1-Hop entity spreading activation + epistemic governance** — links related
 //!    entities without unbounded multi-hop cascades, boosts user-`Confirmed` facts over
 //!    `Inferred` ones, and never auto-injects blindly into prompts.
+//!
+//! ## Predicate cardinality
+//!
+//! Contradiction handling depends on the predicate's [`Cardinality`]. A single-valued
+//! (`one`) predicate such as `default_engine` keeps exactly one current object per
+//! `(scope, subject, predicate)`, so a new object supersedes the old one. A
+//! multi-valued (`many`) predicate such as `likes` accumulates objects: "user likes tea"
+//! and "user likes coffee" are both current. Exact duplicates are reinforced in both
+//! cases and invalidation stays bi-temporal and non-destructive. Resolution order:
+//! explicit per-call value (persisted for the predicate) → stored per-predicate
+//! override → [`default_cardinality`] heuristic (unknown predicates stay `one`).
+//!
+//! ## Schema versioning
+//!
+//! `memory.db` is versioned with `PRAGMA user_version` ([`MEMORY_SCHEMA_VERSION`]).
+//! Every migration step runs in its own transaction and rolls back on error. Before an
+//! existing database is upgraded, a `VACUUM INTO` snapshot is written to
+//! `<data_dir>/backups/pre-migrate-memory-v<from>-<timestamp>/memory.db`; if that
+//! snapshot fails, the store refuses to open instead of migrating unprotected data.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
@@ -43,6 +62,149 @@ pub enum MemoryError {
     NotFound(Uuid),
     #[error("invalid memory fact: {0}")]
     Invalid(String),
+    #[error("memory.db schema version {found} is newer than supported version {supported}")]
+    SchemaTooNew { found: i64, supported: i64 },
+    #[error("memory.db migration to version {version} failed and was rolled back: {source}")]
+    Migration {
+        version: i64,
+        #[source]
+        source: rusqlite::Error,
+    },
+    #[error(
+        "pre-migration backup of memory.db (schema v{version}) failed, refusing to migrate: {message}"
+    )]
+    PreMigrationBackup { version: i64, message: String },
+}
+
+/// Current `memory.db` schema version (`PRAGMA user_version`).
+///
+/// - `1`: facts, FTS5 index, and access log (all pre-versioning databases).
+/// - `2`: `memory_predicates` per-predicate cardinality overrides.
+pub const MEMORY_SCHEMA_VERSION: i64 = 2;
+
+/// How many objects a predicate may hold at the same time for one subject and scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Cardinality {
+    /// Single-valued: a different object supersedes the current one.
+    One,
+    /// Multi-valued: different objects are all current at once.
+    Many,
+}
+
+impl Cardinality {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::One => "one",
+            Self::Many => "many",
+        }
+    }
+
+    /// Parses `one` / `many` (case-insensitive).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "one" | "single" => Some(Self::One),
+            "many" | "multi" | "multiple" => Some(Self::Many),
+            _ => None,
+        }
+    }
+}
+
+/// Prefixes that mark a predicate as single-valued even if the rest looks multi-valued
+/// (`favorite_food`, `primary_language`, `default_engine`, ...).
+const SINGLE_VALUED_PREFIXES: &[&str] = &[
+    "preferred_",
+    "favorite_",
+    "favourite_",
+    "current_",
+    "primary_",
+    "default_",
+    "main_",
+];
+
+/// Predicates that naturally relate one subject to many objects at once.
+const MULTI_VALUED_PREDICATES: &[&str] = &[
+    "likes",
+    "loves",
+    "enjoys",
+    "dislikes",
+    "hates",
+    "avoids",
+    "knows",
+    "speaks",
+    "uses",
+    "owns",
+    "has",
+    "has_skill",
+    "skills",
+    "interested_in",
+    "interests",
+    "hobbies",
+    "member_of",
+    "works_on",
+    "contributes_to",
+    "maintains",
+    "depends_on",
+    "dependencies",
+    "supports",
+    "aliases",
+    "also_known_as",
+    "friend_of",
+    "collaborates_with",
+    "tags",
+    "labels",
+    "contains",
+    "includes",
+    "related_to",
+    "allergic_to",
+    "follows",
+];
+
+/// Prefixes of multi-valued predicate families (`likes_food`, `speaks_language`, ...).
+const MULTI_VALUED_PREFIXES: &[&str] = &[
+    "likes_",
+    "loves_",
+    "enjoys_",
+    "dislikes_",
+    "hates_",
+    "knows_",
+    "speaks_",
+];
+
+/// Normalizes a predicate for cardinality lookup: trimmed, lowercase, `_`-separated.
+pub fn normalize_predicate(predicate: &str) -> String {
+    let mut out = String::with_capacity(predicate.len());
+    for ch in predicate.trim().chars() {
+        let mapped = if ch.is_whitespace() || ch == '-' {
+            '_'
+        } else {
+            ch.to_ascii_lowercase()
+        };
+        if mapped == '_' && out.ends_with('_') {
+            continue;
+        }
+        out.push(mapped);
+    }
+    out
+}
+
+/// Built-in cardinality heuristic used when no explicit override exists.
+///
+/// Single-valued prefixes (`preferred_`, `favorite_`, `current_`, `primary_`,
+/// `default_`, `main_`) win first; then the documented multi-valued predicates and
+/// prefixes (`likes`, `knows`, `uses`, `member_of`, `likes_*`, ...) are `Many`;
+/// everything else stays `One`, preserving contradiction handling for attribute-like
+/// predicates such as `uses_db`, `port`, or `prefers_editor`.
+pub fn default_cardinality(predicate: &str) -> Cardinality {
+    let p = normalize_predicate(predicate);
+    if SINGLE_VALUED_PREFIXES.iter().any(|pre| p.starts_with(pre)) {
+        return Cardinality::One;
+    }
+    if MULTI_VALUED_PREDICATES.contains(&p.as_str())
+        || MULTI_VALUED_PREFIXES.iter().any(|pre| p.starts_with(pre))
+    {
+        return Cardinality::Many;
+    }
+    Cardinality::One
 }
 
 /// Parameters for pull-based hybrid cognitive recall.
@@ -61,6 +223,8 @@ pub struct RememberOutcome {
     pub fact: MemoryFact,
     pub deduplicated: bool,
     pub superseded_ids: Vec<Uuid>,
+    /// Cardinality applied to the fact's predicate for this write.
+    pub cardinality: Cardinality,
 }
 
 /// Single-owner SQLite-backed bi-temporal ACT-R memory store (`memory.db`).
@@ -70,11 +234,11 @@ pub struct MemoryStore {
 }
 
 impl MemoryStore {
-    /// Opens (or initializes) `memory.db` inside `data_dir`.
+    /// Opens (or initializes and migrates) `memory.db` inside `data_dir`.
     pub fn open(data_dir: &Path) -> Result<Self, MemoryError> {
         fs::create_dir_all(data_dir)?;
         let db_path = data_dir.join("memory.db");
-        let conn = Connection::open(db_path)?;
+        let conn = Connection::open(&db_path)?;
 
         conn.execute_batch(
             "
@@ -82,53 +246,29 @@ impl MemoryStore {
             PRAGMA synchronous = FULL;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
-
-            CREATE TABLE IF NOT EXISTS memory_facts (
-                id TEXT PRIMARY KEY,
-                bot_id TEXT,
-                subject TEXT NOT NULL,
-                predicate TEXT NOT NULL,
-                object TEXT NOT NULL,
-                valid_from TEXT NOT NULL,
-                valid_until TEXT,
-                observed_at TEXT NOT NULL,
-                source_session_id TEXT,
-                source_seq INTEGER,
-                epistemic TEXT NOT NULL,
-                base_salience REAL NOT NULL DEFAULT 0.0,
-                access_count INTEGER NOT NULL DEFAULT 1,
-                superseded_by TEXT,
-                invalidation_reason TEXT
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_mem_subj_pred
-                ON memory_facts(lower(subject), lower(predicate));
-            CREATE INDEX IF NOT EXISTS idx_mem_valid
-                ON memory_facts(valid_until, valid_from);
-            CREATE INDEX IF NOT EXISTS idx_mem_bot
-                ON memory_facts(bot_id);
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS memory_facts_fts USING fts5(
-                fact_id UNINDEXED,
-                subject,
-                predicate,
-                object
-            );
-
-            CREATE TABLE IF NOT EXISTS memory_access_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                fact_id TEXT NOT NULL REFERENCES memory_facts(id) ON DELETE CASCADE,
-                accessed_at TEXT NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_mem_access_fact
-                ON memory_access_log(fact_id, accessed_at);
             ",
         )?;
+        migrate(&conn, &db_path)?;
 
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Effective cardinality of `predicate`: stored override, else [`default_cardinality`].
+    pub fn predicate_cardinality(&self, predicate: &str) -> Result<Cardinality, MemoryError> {
+        let conn = self.lock_conn();
+        resolve_cardinality(&conn, predicate)
+    }
+
+    /// Persists an explicit cardinality override for `predicate` (all scopes).
+    pub fn set_predicate_cardinality(
+        &self,
+        predicate: &str,
+        cardinality: Cardinality,
+    ) -> Result<(), MemoryError> {
+        let conn = self.lock_conn();
+        store_cardinality(&conn, predicate, cardinality)
     }
 
     /// Records a bi-temporal fact.
@@ -136,8 +276,20 @@ impl MemoryStore {
     /// - Identical active triple `(bot_id, subject, predicate, object)` -> reinforces
     ///   activation & optionally promotes `Inferred` → `Confirmed` without duplicating.
     /// - Conflicting active triple with same `(bot_id, subject, predicate)` and different
-    ///   `object` -> non-destructively sets `valid_until = valid_from`, `superseded_by = new_id`.
+    ///   `object` -> non-destructively sets `valid_until = valid_from`, `superseded_by = new_id`,
+    ///   but only for single-valued predicates (see [`Cardinality`]); multi-valued
+    ///   predicates keep every distinct object active.
     pub fn remember(&self, spec: &RememberFactSpec) -> Result<RememberOutcome, MemoryError> {
+        self.remember_with_cardinality(spec, None)
+    }
+
+    /// Like [`Self::remember`], with an optional explicit predicate cardinality. An
+    /// explicit value is persisted as the predicate's override for later writes.
+    pub fn remember_with_cardinality(
+        &self,
+        spec: &RememberFactSpec,
+        cardinality: Option<Cardinality>,
+    ) -> Result<RememberOutcome, MemoryError> {
         let subject = spec.subject.trim();
         let predicate = spec.predicate.trim();
         let object = spec.object.trim();
@@ -153,6 +305,14 @@ impl MemoryStore {
 
         let conn = self.lock_conn();
         let tx = conn.unchecked_transaction()?;
+
+        let cardinality = match cardinality {
+            Some(explicit) => {
+                store_cardinality(&tx, predicate, explicit)?;
+                explicit
+            }
+            None => resolve_cardinality(&tx, predicate)?,
+        };
 
         // Check active facts with same (bot_id, subject, predicate).
         let active_matches =
@@ -184,6 +344,7 @@ impl MemoryStore {
                 fact: updated,
                 deduplicated: true,
                 superseded_ids: Vec::new(),
+                cardinality,
             });
         }
 
@@ -218,9 +379,14 @@ impl MemoryStore {
             params![new_id.to_string(), now.to_rfc3339()],
         )?;
 
-        // 3. Non-destructively invalidate conflicting active edges and prune them from FTS5.
+        // 3. Single-valued predicates: non-destructively invalidate conflicting active
+        //    edges and prune them from FTS5. Multi-valued predicates keep them active.
         let mut superseded_ids = Vec::new();
-        for old in active_matches {
+        let conflicting = match cardinality {
+            Cardinality::One => active_matches,
+            Cardinality::Many => Vec::new(),
+        };
+        for old in conflicting {
             tx.execute(
                 "UPDATE memory_facts
                  SET valid_until = ?1, superseded_by = ?2, invalidation_reason = ?3
@@ -245,6 +411,7 @@ impl MemoryStore {
             fact,
             deduplicated: false,
             superseded_ids,
+            cardinality,
         })
     }
 
@@ -745,6 +912,178 @@ fn fact_matches_token(fact_tokens: &HashSet<String>, query_token: &str) -> bool 
         return fact_tokens.iter().any(|w| w.starts_with(query_token));
     }
     false
+}
+
+/// Schema of version 1 (identical to the pre-versioning schema, hence idempotent).
+const MEMORY_SCHEMA_V1: &str = "
+    CREATE TABLE IF NOT EXISTS memory_facts (
+        id TEXT PRIMARY KEY,
+        bot_id TEXT,
+        subject TEXT NOT NULL,
+        predicate TEXT NOT NULL,
+        object TEXT NOT NULL,
+        valid_from TEXT NOT NULL,
+        valid_until TEXT,
+        observed_at TEXT NOT NULL,
+        source_session_id TEXT,
+        source_seq INTEGER,
+        epistemic TEXT NOT NULL,
+        base_salience REAL NOT NULL DEFAULT 0.0,
+        access_count INTEGER NOT NULL DEFAULT 1,
+        superseded_by TEXT,
+        invalidation_reason TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mem_subj_pred
+        ON memory_facts(lower(subject), lower(predicate));
+    CREATE INDEX IF NOT EXISTS idx_mem_valid
+        ON memory_facts(valid_until, valid_from);
+    CREATE INDEX IF NOT EXISTS idx_mem_bot
+        ON memory_facts(bot_id);
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS memory_facts_fts USING fts5(
+        fact_id UNINDEXED,
+        subject,
+        predicate,
+        object
+    );
+
+    CREATE TABLE IF NOT EXISTS memory_access_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        fact_id TEXT NOT NULL REFERENCES memory_facts(id) ON DELETE CASCADE,
+        accessed_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_mem_access_fact
+        ON memory_access_log(fact_id, accessed_at);
+";
+
+/// Version 2: explicit per-predicate cardinality overrides (normalized predicate key).
+const MEMORY_SCHEMA_V2: &str = "
+    CREATE TABLE IF NOT EXISTS memory_predicates (
+        predicate TEXT PRIMARY KEY,
+        cardinality TEXT NOT NULL CHECK (cardinality IN ('one', 'many')),
+        updated_at TEXT NOT NULL
+    );
+";
+
+/// Brings `memory.db` to [`MEMORY_SCHEMA_VERSION`], one transactional step at a time.
+fn migrate(conn: &Connection, db_path: &Path) -> Result<(), MemoryError> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > MEMORY_SCHEMA_VERSION {
+        return Err(MemoryError::SchemaTooNew {
+            found: version,
+            supported: MEMORY_SCHEMA_VERSION,
+        });
+    }
+    if version == MEMORY_SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    // Pre-versioning databases report version 0 but already hold facts.
+    let has_existing_data = version > 0 || table_exists(conn, "memory_facts")?;
+    if has_existing_data {
+        pre_migration_backup(conn, db_path, version)?;
+    }
+
+    if version < 1 {
+        apply_step(conn, 1, MEMORY_SCHEMA_V1)?;
+    }
+    if version < 2 {
+        apply_step(conn, 2, MEMORY_SCHEMA_V2)?;
+    }
+    Ok(())
+}
+
+/// Applies one migration step atomically together with its `user_version` bump.
+fn apply_step(conn: &Connection, version: i64, sql: &str) -> Result<(), MemoryError> {
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|source| MemoryError::Migration { version, source })?;
+    let result = conn
+        .execute_batch(sql)
+        .and_then(|()| conn.execute_batch(&format!("PRAGMA user_version = {version};")))
+        .and_then(|()| conn.execute_batch("COMMIT;"));
+    if let Err(source) = result {
+        if !conn.is_autocommit() {
+            let _ = conn.execute_batch("ROLLBACK;");
+        }
+        return Err(MemoryError::Migration { version, source });
+    }
+    Ok(())
+}
+
+fn table_exists(conn: &Connection, name: &str) -> Result<bool, MemoryError> {
+    let n: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        params![name],
+        |row| row.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// Writes `<data_dir>/backups/pre-migrate-memory-v<from>-<ts>/memory.db` via `VACUUM INTO`.
+fn pre_migration_backup(
+    conn: &Connection,
+    db_path: &Path,
+    from_version: i64,
+) -> Result<PathBuf, MemoryError> {
+    let fail = |message: String| MemoryError::PreMigrationBackup {
+        version: from_version,
+        message,
+    };
+    let data_dir = db_path.parent().unwrap_or_else(|| Path::new("."));
+    let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
+    let mut dir = data_dir
+        .join("backups")
+        .join(format!("pre-migrate-memory-v{from_version}-{ts}"));
+    if dir.exists() {
+        dir = dir.with_file_name(format!(
+            "pre-migrate-memory-v{from_version}-{ts}-{}",
+            Uuid::new_v4().simple()
+        ));
+    }
+    fs::create_dir_all(&dir).map_err(|e| fail(format!("creating `{}`: {e}", dir.display())))?;
+    let dest = dir.join("memory.db");
+    let dest_str = dest
+        .to_str()
+        .ok_or_else(|| fail("backup path is not valid UTF-8".to_owned()))?;
+    conn.execute("VACUUM INTO ?1", params![dest_str])
+        .map_err(|e| fail(format!("VACUUM INTO `{}`: {e}", dest.display())))?;
+    Ok(dir)
+}
+
+fn resolve_cardinality(conn: &Connection, predicate: &str) -> Result<Cardinality, MemoryError> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT cardinality FROM memory_predicates WHERE predicate = ?1",
+            params![normalize_predicate(predicate)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(stored
+        .as_deref()
+        .and_then(Cardinality::parse)
+        .unwrap_or_else(|| default_cardinality(predicate)))
+}
+
+fn store_cardinality(
+    conn: &Connection,
+    predicate: &str,
+    cardinality: Cardinality,
+) -> Result<(), MemoryError> {
+    let key = normalize_predicate(predicate);
+    if key.is_empty() {
+        return Err(MemoryError::Invalid(
+            "predicate must be non-empty".to_owned(),
+        ));
+    }
+    conn.execute(
+        "INSERT INTO memory_predicates (predicate, cardinality, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(predicate) DO UPDATE
+            SET cardinality = excluded.cardinality, updated_at = excluded.updated_at",
+        params![key, cardinality.as_str(), Utc::now().to_rfc3339()],
+    )?;
+    Ok(())
 }
 
 fn find_active_by_subject_predicate(
@@ -1551,5 +1890,245 @@ mod tests {
         assert_eq!(capped.len(), 2);
         assert_eq!(capped[0].id, global_high.fact.id);
         assert_eq!(capped[1].id, bot_a_reinforced.fact.id);
+    }
+
+    fn fact(subject: &str, predicate: &str, object: &str) -> RememberFactSpec {
+        RememberFactSpec {
+            bot_id: None,
+            subject: subject.to_owned(),
+            predicate: predicate.to_owned(),
+            object: object.to_owned(),
+            valid_from: None,
+            source_session_id: None,
+            source_seq: None,
+            epistemic: EpistemicState::Confirmed,
+            base_salience: None,
+        }
+    }
+
+    fn user_version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    fn pre_migration_dirs(data_dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(data_dir.join("backups"))
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|e| {
+                        e.file_name()
+                            .to_string_lossy()
+                            .starts_with("pre-migrate-memory-v")
+                    })
+                    .map(|e| e.path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn multi_valued_predicates_accumulate_instead_of_superseding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = MemoryStore::open(tmp.path()).unwrap();
+
+        let tea = mem.remember(&fact("user", "likes", "tea")).unwrap();
+        let coffee = mem.remember(&fact("user", "Likes", "coffee")).unwrap();
+        assert_eq!(coffee.cardinality, Cardinality::Many);
+        assert!(coffee.superseded_ids.is_empty());
+        assert!(mem.get_fact(tea.fact.id).unwrap().valid_until.is_none());
+
+        // Exact duplicates are still reinforced, not duplicated.
+        let again = mem.remember(&fact("user", "likes", "Tea")).unwrap();
+        assert!(again.deduplicated);
+        assert_eq!(again.fact.id, tea.fact.id);
+
+        let active = mem.history("user", Some("likes")).unwrap();
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().all(|f| f.valid_until.is_none()));
+
+        // Recall returns both current values.
+        let hits = mem
+            .recall(&RecallQuery {
+                query: "user likes".to_owned(),
+                bot_id: None,
+                as_of: None,
+                limit: 10,
+            })
+            .unwrap();
+        let objects: HashSet<&str> = hits.iter().map(|h| h.fact.object.as_str()).collect();
+        assert!(objects.contains("tea") && objects.contains("coffee"));
+
+        // Explicit invalidation still works per fact and keeps history.
+        mem.invalidate(tea.fact.id, Some("no longer true")).unwrap();
+        let after = mem.get_fact(tea.fact.id).unwrap();
+        assert!(after.valid_until.is_some());
+        assert!(mem.get_fact(coffee.fact.id).unwrap().valid_until.is_none());
+    }
+
+    #[test]
+    fn single_valued_predicates_keep_superseding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = MemoryStore::open(tmp.path()).unwrap();
+
+        let vim = mem
+            .remember(&fact("user", "prefers_editor", "vim"))
+            .unwrap();
+        let helix = mem
+            .remember(&fact("user", "prefers_editor", "helix"))
+            .unwrap();
+        assert_eq!(helix.cardinality, Cardinality::One);
+        assert_eq!(helix.superseded_ids, vec![vim.fact.id]);
+
+        // A single-valued prefix wins over a multi-valued family.
+        let a = mem.remember(&fact("user", "favorite_likes", "a")).unwrap();
+        let b = mem.remember(&fact("user", "favorite_likes", "b")).unwrap();
+        assert_eq!(b.superseded_ids, vec![a.fact.id]);
+    }
+
+    #[test]
+    fn explicit_cardinality_is_persisted_per_predicate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = MemoryStore::open(tmp.path()).unwrap();
+        assert_eq!(
+            mem.predicate_cardinality("uses_db").unwrap(),
+            Cardinality::One
+        );
+
+        let pg = mem
+            .remember_with_cardinality(
+                &fact("aurora", "uses_db", "postgres"),
+                Some(Cardinality::Many),
+            )
+            .unwrap();
+        // Later writes without an explicit value follow the stored override.
+        let redis = mem.remember(&fact("aurora", "uses_db", "redis")).unwrap();
+        assert_eq!(redis.cardinality, Cardinality::Many);
+        assert!(redis.superseded_ids.is_empty());
+        assert!(mem.get_fact(pg.fact.id).unwrap().valid_until.is_none());
+
+        // Switching back to `one` supersedes every other active object.
+        mem.set_predicate_cardinality("USES_DB", Cardinality::One)
+            .unwrap();
+        let sqlite = mem.remember(&fact("aurora", "uses_db", "sqlite")).unwrap();
+        assert_eq!(sqlite.superseded_ids.len(), 2);
+    }
+
+    #[test]
+    fn default_cardinality_heuristic_is_documented_and_stable() {
+        for p in [
+            "likes",
+            "Likes",
+            "speaks",
+            "member of",
+            "likes-food",
+            "knows_person",
+        ] {
+            assert_eq!(default_cardinality(p), Cardinality::Many, "{p}");
+        }
+        for p in [
+            "default_engine",
+            "favorite_food",
+            "prefers_editor",
+            "uses_db",
+            "port",
+            "lives_in",
+        ] {
+            assert_eq!(default_cardinality(p), Cardinality::One, "{p}");
+        }
+        assert_eq!(normalize_predicate("  Member -  Of "), "member_of");
+        assert_eq!(Cardinality::parse("MANY"), Some(Cardinality::Many));
+        assert_eq!(Cardinality::parse("bogus"), None);
+    }
+
+    #[test]
+    fn fresh_memory_db_is_versioned_without_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = MemoryStore::open(tmp.path()).unwrap();
+        assert_eq!(user_version(&mem.lock_conn()), MEMORY_SCHEMA_VERSION);
+        assert!(pre_migration_dirs(tmp.path()).is_empty());
+        drop(mem);
+        // Re-opening an up-to-date database is a no-op.
+        let _mem = MemoryStore::open(tmp.path()).unwrap();
+        assert!(pre_migration_dirs(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn legacy_unversioned_memory_db_is_backed_up_and_migrated_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let legacy_id = Uuid::new_v4();
+        {
+            // Pre-versioning layout: same tables, `user_version = 0`, existing facts.
+            let conn = Connection::open(tmp.path().join("memory.db")).unwrap();
+            conn.execute_batch(MEMORY_SCHEMA_V1).unwrap();
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO memory_facts (id, bot_id, subject, predicate, object, valid_from,
+                    observed_at, epistemic) VALUES (?1, NULL, 'user', 'likes', 'tea', ?2, ?2, 'confirmed')",
+                params![legacy_id.to_string(), now],
+            )
+            .unwrap();
+            assert_eq!(user_version(&conn), 0);
+        }
+
+        let mem = MemoryStore::open(tmp.path()).unwrap();
+        assert_eq!(user_version(&mem.lock_conn()), MEMORY_SCHEMA_VERSION);
+        assert_eq!(mem.get_fact(legacy_id).unwrap().object, "tea");
+
+        let dirs = pre_migration_dirs(tmp.path());
+        assert_eq!(dirs.len(), 1);
+        assert!(
+            dirs[0]
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("pre-migrate-memory-v0-"))
+        );
+        let snap = Connection::open(dirs[0].join("memory.db")).unwrap();
+        assert_eq!(user_version(&snap), 0);
+        let n: i64 = snap
+            .query_row("SELECT count(*) FROM memory_facts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+
+        // The legacy fact and a new one now coexist (multi-valued `likes`).
+        let coffee = mem.remember(&fact("user", "likes", "coffee")).unwrap();
+        assert!(coffee.superseded_ids.is_empty());
+    }
+
+    #[test]
+    fn memory_db_from_newer_hespa_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(tmp.path().join("memory.db")).unwrap();
+            conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+        }
+        let err = MemoryStore::open(tmp.path()).unwrap_err();
+        assert!(matches!(err, MemoryError::SchemaTooNew { found: 99, .. }));
+    }
+
+    #[test]
+    fn failed_memory_pre_migration_backup_refuses_to_migrate() {
+        let tmp = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(tmp.path().join("memory.db")).unwrap();
+            conn.execute_batch(MEMORY_SCHEMA_V1).unwrap();
+        }
+        fs::write(tmp.path().join("backups"), b"not a directory").unwrap();
+        let err = MemoryStore::open(tmp.path()).unwrap_err();
+        assert!(
+            matches!(err, MemoryError::PreMigrationBackup { version: 0, .. }),
+            "{err}"
+        );
+        let conn = Connection::open(tmp.path().join("memory.db")).unwrap();
+        assert_eq!(user_version(&conn), 0);
+    }
+
+    #[test]
+    fn failing_memory_migration_step_rolls_back() {
+        let conn = Connection::open_in_memory().unwrap();
+        let err = apply_step(&conn, 1, "CREATE TABLE x (a); SELECT * FROM nope;").unwrap_err();
+        assert!(matches!(err, MemoryError::Migration { version: 1, .. }));
+        assert!(conn.is_autocommit());
+        assert_eq!(user_version(&conn), 0);
+        assert!(!table_exists(&conn, "x").unwrap());
     }
 }

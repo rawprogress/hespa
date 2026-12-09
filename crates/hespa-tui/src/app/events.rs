@@ -999,6 +999,12 @@ impl AppState {
             ServerFrame::UpdateStatus { status } => {
                 self.apply_update_status(status);
             }
+            ServerFrame::DatabasesBackedUp { dir, files } => {
+                self.status_banner = Some(format!(
+                    "Database snapshot ({}) written to {dir}",
+                    files.join(", ")
+                ));
+            }
             ServerFrame::Error { code, message } => {
                 self.status_banner = Some(format!("Error ({code}): {message}"));
             }

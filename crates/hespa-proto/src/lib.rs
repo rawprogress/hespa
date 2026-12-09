@@ -2363,6 +2363,10 @@ pub enum ClientFrame {
         memory: bool,
         evolution: bool,
     },
+    /// Consistent online snapshot of `hespa.db` and `memory.db` (SQLite `VACUUM INTO`)
+    /// into a fresh daemon-chosen directory under `<data_dir>/backups/`. Replies with
+    /// `databases_backed_up` (used by `hespa backup` while the daemon runs).
+    BackupDatabases,
     // Self-Update
     /// Check GitHub Releases for a newer version now (replies with `update_status`).
     CheckForUpdate,
@@ -2717,6 +2721,11 @@ pub enum ServerFrame {
     },
     KanbanContracts {
         contracts: Vec<(Uuid, String)>,
+    },
+    /// Reply to `backup_databases`: absolute snapshot directory and the database files in it.
+    DatabasesBackedUp {
+        dir: String,
+        files: Vec<String>,
     },
     // Scientific Recursive Self-Improvement (Layer A + Layer B)
     EvolutionSnapshot {

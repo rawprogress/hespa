@@ -86,7 +86,7 @@ Every spawned session receives an ephemeral `0o600` MCP configuration pointing a
 | `kanban_list` / `kanban_show` / `kanban_create` / `kanban_comment` / `kanban_complete` / `kanban_block` / `kanban_request_review` | Coordinate multi-agent Kanban tasks, comments, cross-engine reviews, and completion |
 | `playbook_list` / `playbook_search` / `playbook_read` / `playbook_contribute` | Query curated domain Playbooks and contribute craft lessons during coding turns |
 | `bot_message` / `remote_bot_message` | Send an async message to another local bot or a bot on a remote Tailscale host (rate-limited) |
-| `memory_remember` / `memory_recall` / `memory_invalidate` / `memory_history` | Record, recall, invalidate, and inspect bi-temporal ACT-R semantic facts (blocked during untrusted turns) |
+| `memory_remember` / `memory_recall` / `memory_invalidate` / `memory_history` | Record, recall, invalidate, and inspect bi-temporal ACT-R semantic facts (blocked during untrusted turns). Single-valued predicates supersede the previous object; multi-valued ones (`likes`, `knows`, `uses`, `member_of`, …, or an explicit `cardinality: "many"`) accumulate |
 | `history_search` / `knowledge_search` | Query persisted session history (SQLite FTS5) or shared `shared/KNOWLEDGE/` Markdown notes |
 | `schedule_create` / `schedule_list` / `schedule_delete` | Manage cron, interval, one-shot, heartbeat, webhook, and `file_watch` jobs |
 | `job_scratch_read` / `job_scratch_write` | Read or update a recurring job's persistent 64 KiB private scratchpad (write blocked on untrusted turns) |
@@ -390,8 +390,8 @@ hespa onboard
 hespa pairing list
 hespa pairing approve slack ABCD1234
 hespa acp --bot coder
-hespa backup ./hespa-snapshot.tar.gz
-hespa restore ./hespa-snapshot.tar.gz
+hespa backup ./hespa-snapshot.tar.gz        # VACUUM INTO via the running daemon, or offline
+hespa restore ./hespa-snapshot.tar.gz       # refuses while the daemon runs; add --stop-daemon
 hespa config --json
 hespa doctor --json
 hespa update              # check, show release notes, confirm, install

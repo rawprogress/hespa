@@ -5,6 +5,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- Wire protocol: `backup_databases` client frame and `databases_backed_up` server frame for consistent online database snapshots taken by the daemon.
+- `hespa restore --stop-daemon` stops the running daemon before restoring and starts it again afterwards with the same binary, bind address and Claude pin (read from the running process; otherwise a start hint is printed).
+- Automatic retention for Hespa-managed snapshots in `<data_dir>/backups/`: the newest 5 `pre-migrate-v*`, 5 `pre-migrate-memory-v*`, 10 `online-*` and 3 `pre-update-v*` directories are kept. User-chosen backup destinations, `auto-*` job snapshots and `undo-restore-*` points are never pruned.
+- Memory predicate cardinality: multi-valued predicates (`likes`, `knows`, `uses`, `member_of`, `likes_*`, …) keep every distinct object current instead of superseding each other; `memory_remember` accepts an optional `cardinality` (`one` / `many`) that is persisted per predicate.
+- `memory.db` schema versioning via `PRAGMA user_version` (current version 2, adds `memory_predicates`); existing unversioned databases are adopted in place.
+
+### Fixed
+- `hespa backup` no longer copies live SQLite files: with a running daemon the daemon writes `VACUUM INTO` snapshots of `hespa.db` and `memory.db`, otherwise the CLI takes the data-directory lock and runs `VACUUM INTO` itself. Backup errors are reported instead of being ignored.
+- `hespa restore` refuses to run while the daemon owns the data directory, verifies every database in the backup before replacing anything, and deletes the target's stale `-wal`/`-shm` files so old WAL frames are never replayed onto restored data. The pre-restore undo point is kept.
+- Every `hespa.db` and `memory.db` migration step runs in its own transaction and rolls back on error. Before upgrading an existing database, a pre-migration backup is written to `<data_dir>/backups/pre-migrate-v<n>-<timestamp>/` (`pre-migrate-memory-v<n>-…` for `memory.db`); if that backup fails, nothing is migrated: the daemon refuses to start for `hespa.db`, and memory stays disabled (with a logged error) for `memory.db`.
+
 ## [0.4.1] - 2026-12-09
 
 ### Added

@@ -12,6 +12,120 @@ use uuid::Uuid;
 
 use super::{CreateKanbanSpec, DbError, Store, USER_CORE_MAX_BYTES, migrations, persona_filename};
 
+/// True when a `backups/pre-migrate-v<n>-<ts>/hespa.db` snapshot exists in `data_dir`.
+fn has_pre_migration_backup(data_dir: &std::path::Path) -> bool {
+    fs::read_dir(data_dir.join("backups"))
+        .map(|entries| {
+            entries.filter_map(Result::ok).any(|e| {
+                e.file_name().to_string_lossy().starts_with("pre-migrate-v")
+                    && e.path().join("hespa.db").is_file()
+            })
+        })
+        .unwrap_or(false)
+}
+
+fn schema_version(conn: &Connection) -> i64 {
+    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn migration_step_failure_rolls_back_the_whole_step() {
+    let conn = Connection::open_in_memory().unwrap();
+    migrations::apply_step(&conn, 1, "CREATE TABLE a (x INTEGER);").unwrap();
+    assert_eq!(schema_version(&conn), 1);
+
+    // The first statement succeeds, the second one fails: nothing of step 2 may remain.
+    let err = migrations::apply_step(
+        &conn,
+        2,
+        "CREATE TABLE b (y INTEGER); INSERT INTO a VALUES (1); ALTER TABLE missing ADD COLUMN z;",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, DbError::Migration { version: 2, .. }),
+        "{err}"
+    );
+    assert!(
+        conn.is_autocommit(),
+        "failed step must not leave a transaction open"
+    );
+    assert_eq!(schema_version(&conn), 1);
+    let b_exists: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(b_exists, 0);
+    let rows: i64 = conn
+        .query_row("SELECT count(*) FROM a", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    // A later retry of the same step still works.
+    migrations::apply_step(&conn, 2, "CREATE TABLE b (y INTEGER);").unwrap();
+    assert_eq!(schema_version(&conn), 2);
+}
+
+#[test]
+fn pending_migration_writes_pre_migration_backup_of_old_schema() {
+    let tmp = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(tmp.path()).unwrap();
+        store
+            .lock_conn()
+            .execute_batch("PRAGMA user_version = 12;")
+            .unwrap();
+    }
+    let store = Store::open(tmp.path()).unwrap();
+    assert_eq!(
+        schema_version(&store.lock_conn()),
+        migrations::CURRENT_SCHEMA_VERSION
+    );
+    let backup_dir = fs::read_dir(tmp.path().join("backups"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("pre-migrate-v12-")
+        })
+        .expect("pre-migrate-v12 backup dir")
+        .path();
+    let snap = Connection::open(backup_dir.join("hespa.db")).unwrap();
+    assert_eq!(schema_version(&snap), 12);
+}
+
+#[test]
+fn failing_pre_migration_backup_aborts_startup_without_migrating() {
+    let tmp = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(tmp.path()).unwrap();
+        store
+            .lock_conn()
+            .execute_batch("PRAGMA user_version = 12;")
+            .unwrap();
+    }
+    // A regular file where the backups directory belongs makes the snapshot fail.
+    fs::write(tmp.path().join("backups"), b"not a directory").unwrap();
+    let err = Store::open(tmp.path()).unwrap_err();
+    assert!(
+        matches!(err, DbError::PreMigrationBackup { version: 12, .. }),
+        "{err}"
+    );
+    let conn = Connection::open(tmp.path().join("hespa.db")).unwrap();
+    assert_eq!(schema_version(&conn), 12, "schema must stay untouched");
+}
+
+#[test]
+fn fresh_database_needs_no_pre_migration_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _store = Store::open(tmp.path()).unwrap();
+    assert!(!has_pre_migration_backup(tmp.path()));
+}
+
 #[test]
 fn single_owner_lock_rejects_second_daemon() {
     let tmp = tempfile::tempdir().unwrap();
@@ -146,10 +260,7 @@ fn migrate_v1_to_v2_creates_backup_and_new_tables() {
     let store = Store::open(tmp.path()).unwrap();
 
     // Backup file should exist from v1 -> v2 upgrade.
-    let has_backup = fs::read_dir(tmp.path())
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    let has_backup = has_pre_migration_backup(tmp.path());
     assert!(has_backup, "expected pre-migration backup file");
 
     // Schema version must now be 6 and all v2..v6 tables operational.
@@ -689,10 +800,7 @@ fn migrate_v2_to_v3_adds_columns_preserves_data_and_creates_backup() {
 
     let store = Store::open(tmp.path()).unwrap();
 
-    let has_backup = fs::read_dir(tmp.path())
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    let has_backup = has_pre_migration_backup(tmp.path());
     assert!(
         has_backup,
         "expected timestamped backup before v2->v3 migration"
@@ -967,10 +1075,7 @@ fn migrate_v3_to_v4_creates_backup_and_supports_rooms_checkpoints_audit() {
 
     let store = Store::open(tmp.path()).unwrap();
 
-    let has_backup = fs::read_dir(tmp.path())
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    let has_backup = has_pre_migration_backup(tmp.path());
     assert!(has_backup, "expected pre-migration backup for v3->v4");
 
     let version: i64 = store
@@ -1202,10 +1307,7 @@ fn migrate_v4_to_v5_adds_effort_column_preserves_backup_and_updates_effort() {
 
     let store = Store::open(tmp.path()).unwrap();
 
-    let has_backup = fs::read_dir(tmp.path())
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    let has_backup = has_pre_migration_backup(tmp.path());
     assert!(has_backup, "expected pre-migration backup for v4->v5");
 
     let version: i64 = store
@@ -1412,10 +1514,7 @@ fn migrate_v5_to_v6_creates_backup_and_supports_v6_tables() {
     }
 
     let store = Store::open(tmp.path()).unwrap();
-    let has_backup = fs::read_dir(tmp.path())
-        .unwrap()
-        .filter_map(Result::ok)
-        .any(|e| e.file_name().to_string_lossy().contains("hespa.db.bak."));
+    let has_backup = has_pre_migration_backup(tmp.path());
     assert!(has_backup, "expected pre-migration backup for v5->v6");
 
     let version: i64 = store
