@@ -107,6 +107,9 @@ pub struct LaunchConfig {
     pub sandbox_image: Option<String>,
     /// When `true` and sandboxed, passes `--network none` to isolate container networking.
     pub sandbox_network_none: bool,
+    /// Human-readable session title, passed to engines that can label their own session
+    /// (Claude Code `--name`, shown in `claude --resume`).
+    pub session_name: Option<String>,
 }
 
 /// Handle to a running engine process for one active session.

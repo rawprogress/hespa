@@ -3278,6 +3278,7 @@ impl SessionManager {
             sandbox: bot_sandbox.mode,
             sandbox_image,
             sandbox_network_none: bot_sandbox.network_none,
+            session_name: Some(session.title.trim().to_owned()).filter(|t| !t.is_empty()),
         };
 
         let tool_hooks = self.engine_tool_hooks(bot.engine, bot.id, session_id);

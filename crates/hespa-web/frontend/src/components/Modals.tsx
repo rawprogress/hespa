@@ -554,6 +554,7 @@ export function WorkspaceModals() {
                   <option value="plan">Plan</option>
                   <option value="manual">Manual</option>
                   <option value="dontAsk">Don't Ask</option>
+                  <option value="auto">Auto (Claude Code)</option>
                 </NativeSelect>
               </div>
               <div className="space-y-1">
@@ -654,6 +655,7 @@ export function WorkspaceModals() {
                     <option value="plan">Plan</option>
                     <option value="manual">Manual</option>
                     <option value="dontAsk">Don't Ask</option>
+                  <option value="auto">Auto (Claude Code)</option>
                   </NativeSelect>
                 </div>
                 <div className="space-y-1">

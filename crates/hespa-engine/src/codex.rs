@@ -875,6 +875,7 @@ mod tests {
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         }
     }
 

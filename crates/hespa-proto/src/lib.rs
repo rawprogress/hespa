@@ -503,6 +503,9 @@ pub enum PermissionMode {
     AcceptEdits,
     Plan,
     DontAsk,
+    /// Claude Code's classifier-based `auto` mode. Engines without an equivalent treat it
+    /// like `Manual` (every risky action still asks).
+    Auto,
 }
 
 impl PermissionMode {
@@ -513,6 +516,7 @@ impl PermissionMode {
             Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
             Self::DontAsk => "dontAsk",
+            Self::Auto => "auto",
         }
     }
 }

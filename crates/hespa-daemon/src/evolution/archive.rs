@@ -575,6 +575,7 @@ impl SessionManager {
             sandbox: bot_sandbox.mode,
             sandbox_image,
             sandbox_network_none: bot_sandbox.network_none,
+            session_name: None,
         };
 
         let spawn_res = self.engine_factory.spawn(config).await;

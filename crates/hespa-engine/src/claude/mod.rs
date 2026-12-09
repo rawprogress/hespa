@@ -170,6 +170,17 @@ impl ClaudeEngineFactory {
             args.push(note.clone());
         }
 
+        // Label the engine session so it is recognizable in `claude --resume`.
+        if let Some(name) = config
+            .session_name
+            .as_deref()
+            .map(session_display_name)
+            .filter(|n| !n.is_empty())
+        {
+            args.push("--name".to_owned());
+            args.push(name);
+        }
+
         args
     }
 
@@ -776,12 +787,87 @@ pub fn load_claude_models_from_catalog_dir(catalog_dir: &Path) -> Vec<EngineMode
     out
 }
 
-/// Loose-for-aliases, strict-for-mismatch model verification.
-/// Example: configuring `"opus"` matches `"claude-opus-5-5"`, while `"sonnet"` does not.
+/// Single-line, length-bounded session name for `--name`.
+fn session_display_name(title: &str) -> String {
+    let flat = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.chars().take(80).collect()
+}
+
+/// Claude Code model aliases that resolve to "the latest model of a family".
+const MODEL_FAMILY_ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+
+/// Aliases whose resolved model depends on account, plan or mode; never flagged.
+const MODEL_DYNAMIC_ALIASES: &[&str] = &["default", "best", "opusplan"];
+
+/// Reduces a model id to its comparable core: lowercase, without the `claude-` prefix,
+/// provider prefixes (`us.anthropic.`), context suffixes (`[1m]`), Vertex `@date` and
+/// Bedrock `-v1:0` suffixes.
+fn normalize_model_id(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    if let Some(idx) = s.find('[') {
+        s.truncate(idx);
+    }
+    if let Some(idx) = s.find('@') {
+        s.truncate(idx);
+    }
+    if let Some(idx) = s.rfind("anthropic.") {
+        s = s[idx + "anthropic.".len()..].to_owned();
+    }
+    if let Some(idx) = s.rfind("-v")
+        && s[idx + 2..].chars().all(|c| c.is_ascii_digit() || c == ':')
+        && s.len() > idx + 2
+    {
+        s.truncate(idx);
+    }
+    s.strip_prefix("claude-").map(str::to_owned).unwrap_or(s)
+}
+
+/// Strips a trailing `-YYYYMMDD` snapshot date.
+fn strip_snapshot_date(id: &str) -> &str {
+    match id.rsplit_once('-') {
+        Some((base, date)) if date.len() == 8 && date.chars().all(|c| c.is_ascii_digit()) => base,
+        _ => id,
+    }
+}
+
+/// Checks that the model Claude Code reports is the one the bot is configured with.
+///
+/// Family aliases (`opus`, `sonnet`, `haiku`, `fable`) match any model of that family;
+/// full ids must match exactly, ignoring the `claude-` prefix, snapshot dates and
+/// provider decorations. There is no substring matching: `opus` never matches a
+/// `sonnet` model and `opus-5` never matches `opus-5-5`.
 pub fn model_matches(configured: &str, reported: &str) -> bool {
-    let c = configured.trim().to_ascii_lowercase();
-    let r = reported.trim().to_ascii_lowercase();
-    c.is_empty() || r == c || r.contains(&c)
+    let c = normalize_model_id(configured);
+    let r = normalize_model_id(reported);
+    if c.is_empty() || MODEL_DYNAMIC_ALIASES.contains(&c.as_str()) {
+        return true;
+    }
+    if MODEL_FAMILY_ALIASES.contains(&c.as_str()) {
+        return r == c || r.starts_with(&format!("{c}-"));
+    }
+    strip_snapshot_date(&c) == strip_snapshot_date(&r)
+}
+
+/// Claude Code versions whose `stream-json` output is covered by recorded fixtures.
+pub const TESTED_CLAUDE_VERSIONS: &[&str] = &["2.1.336", "2.1.340"];
+
+/// Notice for a Claude Code version outside the pinned/tested set, if any.
+pub fn version_drift_notice(reported: &str, pinned: Option<&str>) -> Option<String> {
+    let version = reported.trim();
+    if version.is_empty() {
+        return None;
+    }
+    match pinned.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(pin) if version.starts_with(pin) => None,
+        Some(pin) => Some(format!(
+            "Claude Code {version} is running, but Hespa is pinned to {pin}. Event rendering may differ."
+        )),
+        None if TESTED_CLAUDE_VERSIONS.contains(&version) => None,
+        None => Some(format!(
+            "Claude Code {version} has not been tested with this Hespa release (tested: {}). Event rendering may differ.",
+            TESTED_CLAUDE_VERSIONS.join(", ")
+        )),
+    }
 }
 
 /// Answers a `hook_callback` without blocking the stdout reader. When the handler misses
@@ -1162,6 +1248,7 @@ mod tests {
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         };
         let args = ClaudeEngineFactory::build_args(&cfg);
 
@@ -1210,6 +1297,7 @@ mod tests {
                 sandbox: SandboxMode::Off,
                 sandbox_image: None,
                 sandbox_network_none: false,
+                session_name: None,
             };
             let args = ClaudeEngineFactory::build_args(&cfg);
             match expected {
@@ -1238,6 +1326,7 @@ mod tests {
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         };
         let args = ClaudeEngineFactory::build_args(&cfg);
         assert!(
@@ -1445,6 +1534,7 @@ echo '{"type":"system","subtype":"init","model":"claude-sonnet-4-6","claude_code
                 sandbox: SandboxMode::Off,
                 sandbox_image: None,
                 sandbox_network_none: false,
+                session_name: None,
             })
             .await
             .unwrap();
@@ -1559,6 +1649,7 @@ cat > /dev/null
                     sandbox: SandboxMode::Off,
                     sandbox_image: None,
                     sandbox_network_none: false,
+                    session_name: None,
                 },
                 Some(hooks),
             )
@@ -1678,6 +1769,76 @@ cat > /dev/null
         assert!(!model_matches("sonnet", "claude-opus-5-5"));
     }
 
+    #[test]
+    fn model_matching_has_no_substring_false_positives() {
+        // Family aliases match their family only.
+        assert!(model_matches("opus", "claude-opus-5-5"));
+        assert!(model_matches("Opus", "claude-opus-5-5-20261101"));
+        assert!(model_matches("opus[1m]", "claude-opus-5-5"));
+        assert!(!model_matches("opus", "claude-sonnet-5-5"));
+        assert!(!model_matches("haiku", "claude-opus-5-5"));
+        // Full ids match exactly, modulo `claude-` prefix and snapshot dates.
+        assert!(model_matches("opus-5-5", "claude-opus-5-5"));
+        assert!(model_matches("claude-opus-5-5", "claude-opus-5-5-20261101"));
+        assert!(!model_matches("opus-5", "claude-opus-5-5"));
+        assert!(!model_matches("claude-opus-5-5", "claude-opus-5"));
+        assert!(!model_matches("opus-5-5", "claude-sonnet-5-5"));
+        // Provider decorations are ignored.
+        assert!(model_matches(
+            "us.anthropic.claude-opus-5-5-v1:0",
+            "claude-opus-5-5"
+        ));
+        assert!(model_matches("claude-opus-5-5@20261101", "claude-opus-5-5"));
+        // Dynamic aliases and empty config never flag.
+        assert!(model_matches("default", "claude-sonnet-5-5"));
+        assert!(model_matches("", "claude-sonnet-5-5"));
+    }
+
+    #[test]
+    fn version_drift_notice_respects_pin_and_tested_set() {
+        assert!(version_drift_notice("2.1.340", None).is_none());
+        assert!(version_drift_notice("", None).is_none());
+        let untested = version_drift_notice("2.9.0", None).unwrap_or_default();
+        assert!(untested.contains("2.9.0") && untested.contains("2.1.340"));
+        assert!(version_drift_notice("2.1.340", Some("2.1.340")).is_none());
+        let pinned = version_drift_notice("2.1.340", Some("2.1.336")).unwrap_or_default();
+        assert!(pinned.contains("pinned to 2.1.336"));
+    }
+
+    #[test]
+    fn session_name_is_passed_as_single_line_name() {
+        let mut cfg = LaunchConfig {
+            engine: EngineKind::ClaudeCode,
+            engine_session_id: Uuid::nil(),
+            resume: false,
+            fork_from_session_id: None,
+            workspace_path: PathBuf::from("/tmp"),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::Auto,
+            mcp_config_path: None,
+            append_system_prompt: None,
+            sandbox: SandboxMode::Off,
+            sandbox_image: None,
+            sandbox_network_none: false,
+            session_name: Some("  Fix the\n  login bug ".to_owned()),
+        };
+        let args = ClaudeEngineFactory::build_args(&cfg);
+        let pos = args.iter().position(|a| a == "--name");
+        assert_eq!(
+            pos.and_then(|p| args.get(p + 1)).map(String::as_str),
+            Some("Fix the login bug")
+        );
+        let mode = args.iter().position(|a| a == "--permission-mode");
+        assert_eq!(
+            mode.and_then(|p| args.get(p + 1)).map(String::as_str),
+            Some("auto")
+        );
+        cfg.session_name = Some("   ".to_owned());
+        assert!(!ClaudeEngineFactory::build_args(&cfg).contains(&"--name".to_owned()));
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn ephemeral_turn_stop_and_drop_terminate_subprocess_cleanly() {
@@ -1713,6 +1874,7 @@ cat > /dev/null
                 sandbox: SandboxMode::Off,
                 sandbox_image: None,
                 sandbox_network_none: false,
+                session_name: None,
             })
             .await
             .unwrap();
@@ -1822,6 +1984,7 @@ echo '{{"type":"system","subtype":"init","model":"claude-opus-5-5","claude_code_
                 sandbox: SandboxMode::Off,
                 sandbox_image: None,
                 sandbox_network_none: false,
+                session_name: None,
             })
             .await
             .unwrap();
@@ -1923,6 +2086,7 @@ esac
                 sandbox: SandboxMode::Off,
                 sandbox_image: None,
                 sandbox_network_none: false,
+                session_name: None,
             })
             .await
             .unwrap();

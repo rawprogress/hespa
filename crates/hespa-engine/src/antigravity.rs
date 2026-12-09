@@ -99,7 +99,7 @@ impl AntigravityEngineFactory {
                 args.push("--mode".to_owned());
                 args.push("plan".to_owned());
             }
-            PermissionMode::Manual | PermissionMode::DontAsk => {
+            PermissionMode::Manual | PermissionMode::DontAsk | PermissionMode::Auto => {
                 args.push("--mode".to_owned());
                 args.push("auto".to_owned());
             }
@@ -1313,6 +1313,7 @@ mod tests {
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         }
     }
 
@@ -1706,6 +1707,7 @@ esac
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         };
 
         let (handle, mut rx) = factory.spawn(cfg.clone()).await.unwrap();

@@ -486,6 +486,8 @@ pub enum CliPermissionMode {
     AcceptEdits,
     Plan,
     DontAsk,
+    /// Claude Code classifier-based auto mode (other engines ask like `manual`).
+    Auto,
 }
 
 impl From<CliPermissionMode> for PermissionMode {
@@ -496,6 +498,7 @@ impl From<CliPermissionMode> for PermissionMode {
             CliPermissionMode::AcceptEdits => Self::AcceptEdits,
             CliPermissionMode::Plan => Self::Plan,
             CliPermissionMode::DontAsk => Self::DontAsk,
+            CliPermissionMode::Auto => Self::Auto,
         }
     }
 }

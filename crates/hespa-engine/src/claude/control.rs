@@ -73,6 +73,7 @@ pub const fn permission_mode_wire(mode: PermissionMode) -> &'static str {
         PermissionMode::AcceptEdits => "acceptEdits",
         PermissionMode::Plan => "plan",
         PermissionMode::DontAsk => "dontAsk",
+        PermissionMode::Auto => "auto",
     }
 }
 

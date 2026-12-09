@@ -407,6 +407,7 @@ pub(super) fn draw_composer_status_strip(frame: &mut Frame<'_>, area: Rect, stat
         PermissionMode::Plan => t.accent,
         PermissionMode::Manual => t.text,
         PermissionMode::DontAsk => t.text_muted,
+        PermissionMode::Auto => t.accent_secondary,
     };
     let (inbox_text, inbox_style) = match state.inbox_mode {
         InboxMode::Queue => (

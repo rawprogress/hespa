@@ -5,7 +5,8 @@ export type PermissionMode =
   | "acceptEdits"
   | "plan"
   | "manual"
-  | "dontAsk";
+  | "dontAsk"
+  | "auto";
 export type SessionKind = "main" | "thread";
 export type SessionStatus = "idle" | "running" | "waiting_permission" | "done" | "error";
 export type InboxMode = "queue" | "steer";

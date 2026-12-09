@@ -362,6 +362,7 @@ impl SessionManager {
             sandbox: bot_sandbox.mode,
             sandbox_image,
             sandbox_network_none: bot_sandbox.network_none,
+            session_name: None,
         };
 
         let (handle, mut rx) = self.engine_factory.spawn(config).await?;

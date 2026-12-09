@@ -1956,6 +1956,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             plan: "plan",
             manual: "manual",
             dontask: "dontAsk",
+            auto: "auto",
           };
           const mode = map[arg.toLowerCase()];
           if (mode) {

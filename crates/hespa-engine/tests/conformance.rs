@@ -47,6 +47,7 @@ fn sample_launch_config(sid: Uuid, resume: bool) -> LaunchConfig {
         sandbox: SandboxMode::Off,
         sandbox_image: None,
         sandbox_network_none: false,
+        session_name: None,
     }
 }
 
@@ -329,6 +330,7 @@ fn claude_build_args_invariants_for_new_and_resumed_sessions() {
         sandbox: SandboxMode::Off,
         sandbox_image: None,
         sandbox_network_none: false,
+        session_name: None,
     };
     let min_args = ClaudeEngineFactory::build_args(&minimal);
     assert!(!min_args.iter().any(|a| a == "--model"));
@@ -744,6 +746,7 @@ fn codex_jsonl_fixture_parsing_and_arg_construction() {
         sandbox: SandboxMode::Off,
         sandbox_image: None,
         sandbox_network_none: false,
+        session_name: None,
     };
     let atts = vec![Attachment::Image {
         path: "/tmp/ui.png".to_owned(),
@@ -836,6 +839,7 @@ fn gemini_jsonl_fixture_parsing_and_arg_construction() {
         sandbox: SandboxMode::Off,
         sandbox_image: None,
         sandbox_network_none: false,
+        session_name: None,
     };
     let args = GeminiEngineFactory::build_args(&cfg, Some("gem_sess_99"));
     assert_eq!(&args[0..3], &["-p", "--output-format", "stream-json"]);
@@ -939,6 +943,7 @@ esac
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         })
         .await
         .unwrap();
@@ -1005,6 +1010,7 @@ esac
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         })
         .await
         .unwrap();
@@ -1069,6 +1075,7 @@ esac
             sandbox: SandboxMode::Off,
             sandbox_image: None,
             sandbox_network_none: false,
+            session_name: None,
         })
         .await
         .unwrap();

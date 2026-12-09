@@ -44,6 +44,7 @@ pub const MODE_PICKER_CHOICES: &[PermissionMode] = &[
     PermissionMode::BypassPermissions,
     PermissionMode::AcceptEdits,
     PermissionMode::Plan,
+    PermissionMode::Auto,
     PermissionMode::Manual,
 ];
 
@@ -55,6 +56,7 @@ pub const fn permission_short_label(mode: PermissionMode) -> &'static str {
         PermissionMode::Plan => "plan",
         PermissionMode::Manual => "manual",
         PermissionMode::DontAsk => "dontAsk",
+        PermissionMode::Auto => "auto",
     }
 }
 
@@ -66,6 +68,7 @@ pub const fn permission_hint(mode: PermissionMode) -> &'static str {
         PermissionMode::Plan => "Read-only planning",
         PermissionMode::Manual => "Ask before every tool",
         PermissionMode::DontAsk => "Auto-deny prompts",
+        PermissionMode::Auto => "Classifier approves safe actions (Claude Code)",
     }
 }
 
@@ -74,7 +77,8 @@ pub const fn next_permission_mode(current: PermissionMode) -> PermissionMode {
     match current {
         PermissionMode::BypassPermissions => PermissionMode::AcceptEdits,
         PermissionMode::AcceptEdits => PermissionMode::Plan,
-        PermissionMode::Plan => PermissionMode::Manual,
+        // `auto` is picked explicitly (`/mode auto`); the quick cycle skips it.
+        PermissionMode::Plan | PermissionMode::Auto => PermissionMode::Manual,
         PermissionMode::Manual | PermissionMode::DontAsk => PermissionMode::BypassPermissions,
     }
 }
@@ -117,6 +121,7 @@ pub fn parse_permission_mode_arg(arg: &str) -> Option<PermissionMode> {
         "plan" => Some(PermissionMode::Plan),
         "manual" | "ask" => Some(PermissionMode::Manual),
         "dontask" | "dont_ask" => Some(PermissionMode::DontAsk),
+        "auto" => Some(PermissionMode::Auto),
         _ => None,
     }
 }
@@ -128,6 +133,7 @@ pub const PERMISSION_CHOICES: &[PermissionMode] = &[
     PermissionMode::AcceptEdits,
     PermissionMode::Plan,
     PermissionMode::DontAsk,
+    PermissionMode::Auto,
 ];
 
 /// Focused permission choices used in Step 2 of Guided Onboarding.
