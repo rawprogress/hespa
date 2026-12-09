@@ -65,9 +65,21 @@ function StatusDot({ status }: { status: SessionStatus }) {
   return <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/45" />;
 }
 
-const WORKSPACE_NAV: { id: ActiveView; label: string; icon: typeof Kanban }[] = [
+/** Small neutral tag for shipped-but-experimental features (Playbooks, Evolution, War-Rooms). */
+function ExperimentalTag() {
+  return (
+    <span
+      title="Experimental: behavior may change"
+      className="shrink-0 rounded border border-border px-1 text-[9px] font-medium uppercase leading-4 tracking-wide text-muted-foreground"
+    >
+      exp
+    </span>
+  );
+}
+
+const WORKSPACE_NAV: { id: ActiveView; label: string; icon: typeof Kanban; experimental?: boolean }[] = [
   { id: "kanban", label: "Kanban", icon: Kanban },
-  { id: "playbooks", label: "Playbooks", icon: BookMarked },
+  { id: "playbooks", label: "Playbooks", icon: BookMarked, experimental: true },
   { id: "memory", label: "Memory", icon: Brain },
   { id: "jobs", label: "Routines", icon: Clock },
   { id: "hooks", label: "Hooks", icon: Webhook },
@@ -612,7 +624,10 @@ export function SidebarContent() {
         {/* War-Rooms */}
         <div>
           <div className="flex items-center justify-between px-2 pb-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-            <span>Rooms</span>
+            <span className="flex items-center gap-1.5">
+              Rooms
+              <ExperimentalTag />
+            </span>
             <button
               type="button"
               onClick={() => setCreateRoomOpen(true)}
@@ -819,6 +834,7 @@ export function SidebarContent() {
               <span className="flex min-w-0 items-center gap-1.5">
                 <Icon className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">{item.label}</span>
+                {item.experimental && <ExperimentalTag />}
               </span>
               {item.id === "kanban" && kanbanOpenCount > 0 && (
                 <span className="rounded-full bg-primary/15 px-1.5 font-mono text-[10px] font-semibold text-foreground tabular-nums">
@@ -846,6 +862,7 @@ export function SidebarContent() {
           <span className="flex min-w-0 items-center gap-1.5">
             <Dna className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">Evolution</span>
+            <ExperimentalTag />
           </span>
           {evolutionBadge > 0 && (
             <span className="rounded-full bg-primary/15 px-1.5 font-mono text-[10px] font-semibold text-foreground tabular-nums">

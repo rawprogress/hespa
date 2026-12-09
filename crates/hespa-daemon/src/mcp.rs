@@ -23,8 +23,8 @@ use chrono::{DateTime, Utc};
 use hespa_proto::{
     AuthMode, CreateBotSpec, CreateJobSpec, EngineKind, EpistemicState, EventPayload,
     EvolutionArtifactKind, EvolutionCandidateStatus, InboxMode, JobAction, JobDelivery, JobKind,
-    JobTarget, KanbanStatus, KanbanWorkspaceMode, PermissionMode, QuotaPolicy, ReasoningEffort,
-    RememberFactSpec, SessionKind, SessionStatus,
+    JobTarget, KanbanStatus, KanbanWorkspaceMode, QuotaPolicy, ReasoningEffort, RememberFactSpec,
+    SandboxMode, SessionKind, SessionStatus,
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -370,7 +370,7 @@ fn core_tool_definitions() -> Value {
         },
         {
             "name": "user_core_propose",
-            "description": "Propose a concise, durable addition to shared/USER.md. Proposals require explicit user approval and never modify USER.md directly.",
+            "description": "Propose a concise, durable addition to shared/USER.md. With `auto_confirm_memory` (default on) the addition is appended right away and recorded in the Inbox; with it off, the proposal waits in the Inbox for operator approval. Disabled during untrusted turns.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -515,7 +515,7 @@ fn workflow_tool_definitions() -> Value {
         },
         {
             "name": "kanban_complete",
-            "description": "Mark a Kanban task Done with an optional summary and artifact paths.",
+            "description": "Mark a Kanban task Done with an optional summary and artifact paths. Tasks with a reviewer can only be completed by the reviewer while in review; tasks with quality gates are finished by the coder via `goal_complete`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -637,7 +637,7 @@ fn v04_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "skill_propose",
-            "description": "Propose a reusable portable SKILL.md for the Hespa Library. Stored archived by default and routed to the human Inbox for review/approval before activation.",
+            "description": "Propose a reusable portable SKILL.md for the Hespa Library. With `auto_confirm_evolution` (default on) the skill is activated for this bot right away and recorded in the Inbox; with it off, it is stored archived until the operator approves it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -713,22 +713,39 @@ fn v04_tool_definitions() -> Vec<Value> {
     ]
 }
 
-const UNTRUSTED_BLOCKED_TOOLS: &[&str] = &[
-    "memory_remember",
-    "memory_invalidate",
-    "user_core_propose",
-    "bot_create",
-    "schedule_create",
-    "schedule_delete",
-    "kanban_create",
-    "bot_message",
-    "remote_bot_message",
-    "playbook_contribute",
-    "playbook_queue_add",
-    "skill_propose",
-    "job_scratch_write",
-    "evolution_propose",
+/// Tools a session may call while it carries the untrusted taint (it has ingested
+/// webhook / GitHub content). This is an allowlist: any tool not listed here, including
+/// every tool added in the future, is denied by default. Everything allowed is either
+/// read-only, scoped to the caller's own task, or gated by shell quality gates.
+/// `thread_open` is allowed because the child thread inherits the taint.
+const UNTRUSTED_ALLOWED_TOOLS: &[&str] = &[
+    "thread_open",
+    "thread_done",
+    "nothing_to_do",
+    "history_search",
+    "knowledge_search",
+    "memory_recall",
+    "memory_history",
+    "bot_list",
+    "schedule_list",
+    "kanban_list",
+    "kanban_show",
+    "kanban_comment",
+    "kanban_block",
+    "kanban_request_review",
+    "goal_status",
+    "goal_complete",
+    "playbook_list",
+    "playbook_search",
+    "playbook_read",
+    "job_scratch_read",
+    "evolution_status",
+    "evolution_archive_list",
 ];
+
+fn untrusted_tool_allowed(tool_name: &str) -> bool {
+    UNTRUSTED_ALLOWED_TOOLS.contains(&tool_name)
+}
 
 async fn execute_tool(
     manager: &Arc<SessionManager>,
@@ -736,11 +753,12 @@ async fn execute_tool(
     tool_name: &str,
     args: &Value,
 ) -> Result<String, String> {
-    if UNTRUSTED_BLOCKED_TOOLS.contains(&tool_name)
-        && manager.is_session_untrusted(ctx.session_id).await
-    {
+    let untrusted = manager.is_session_untrusted(ctx.session_id).await;
+    if untrusted && !untrusted_tool_allowed(tool_name) {
         return Err(format!(
-            "Blocked: `{tool_name}` is disabled during untrusted webhook turns."
+            "Blocked: `{tool_name}` is disabled during untrusted webhook turns. This session has \
+             ingested external (webhook/GitHub) content, so privileged Hespa tools stay disabled \
+             for its lifetime; ask the operator to continue in a fresh thread."
         ));
     }
 
@@ -756,6 +774,11 @@ async fn execute_tool(
                 .create_thread_with_worktree(ctx.bot_id, title, use_worktree)
                 .await
                 .map_err(|e| e.to_string())?;
+            // A thread opened from tainted context inherits the taint: otherwise an
+            // injected payload could launder itself into a fully trusted turn.
+            if manager.is_session_untrusted(ctx.session_id).await {
+                manager.mark_session_untrusted(thread.id).await;
+            }
             let prompt = format!(
                 "[Thread `{title}` opened from Main]\n\n{task}\n\nWhen finished, call the `thread_done` MCP tool with a concise summary."
             );
@@ -873,7 +896,12 @@ async fn execute_tool(
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(10)
                 .min(50);
-            let scope = if all_bots { None } else { Some(ctx.bot_id) };
+            // Tainted sessions may only search their own bot's history.
+            let scope = if all_bots && !untrusted {
+                None
+            } else {
+                Some(ctx.bot_id)
+            };
             let hits = manager
                 .search_history(query, scope, limit)
                 .map_err(|e| e.to_string())?;
@@ -929,10 +957,18 @@ async fn execute_tool(
                 .and_then(Value::as_str)
                 .map(EngineKind::parse_str)
                 .unwrap_or(EngineKind::ClaudeCode);
-            let permissions = manager
-                .get_bot(ctx.bot_id)
-                .map(|b| b.permissions)
-                .unwrap_or(PermissionMode::Manual);
+            let caller = manager.get_bot(ctx.bot_id).map_err(|e| e.to_string())?;
+            let permissions = caller.permissions;
+            // Fail closed: a sandboxed bot must never be able to mint an unsandboxed one.
+            let caller_sandbox = manager
+                .list_bot_sandboxes()
+                .map_err(|e| format!("cannot read caller sandbox config: {e}"))?
+                .into_iter()
+                .find(|s| s.bot_id == ctx.bot_id)
+                .ok_or_else(|| "cannot read caller sandbox config".to_owned())?;
+            if caller_sandbox.mode != SandboxMode::Off {
+                check_sandboxed_child_workspace(&caller.workspace_path, workspace_path)?;
+            }
             let (bot, main) = manager
                 .create_bot(&CreateBotSpec {
                     name: name.to_owned(),
@@ -945,8 +981,28 @@ async fn execute_tool(
                     permissions,
                 })
                 .map_err(|e| e.to_string())?;
+            if caller_sandbox.mode != SandboxMode::Off
+                && let Err(err) = manager
+                    .set_bot_sandbox(
+                        bot.id,
+                        caller_sandbox.mode,
+                        caller_sandbox.image.as_deref(),
+                        caller_sandbox.network_none,
+                    )
+                    .await
+            {
+                let _ = manager.delete_bot(bot.id).await;
+                return Err(format!(
+                    "refusing to create an unsandboxed bot from a sandboxed caller: {err}"
+                ));
+            }
+            let sandbox_note = if caller_sandbox.mode == SandboxMode::Off {
+                String::new()
+            } else {
+                format!(", sandbox={} (inherited)", caller_sandbox.mode.as_str())
+            };
             Ok(format!(
-                "Created bot `{}` (id={}, main_session={})",
+                "Created bot `{}` (id={}, main_session={}{sandbox_note})",
                 bot.name, bot.id, main.id
             ))
         }
@@ -1592,6 +1648,7 @@ async fn execute_tool(
                         .to_owned(),
                 );
             }
+            check_kanban_complete_allowed(&existing, ctx.bot_id, ctx.session_id)?;
             manager.verify_kanban_done_contract(task_id).await?;
             let mut artifacts = existing.artifacts;
             if let Some(arr) = args.get("artifacts").and_then(Value::as_array) {
@@ -2142,6 +2199,71 @@ fn req_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing required string argument `{key}`"))
 }
 
+/// A sandboxed bot may only create child bots whose workspace is either a brand-new
+/// directory or lies inside its own workspace. Otherwise the child's container would
+/// bind-mount an arbitrary existing host directory (e.g. `$HOME`), escaping the sandbox.
+fn check_sandboxed_child_workspace(caller_workspace: &str, requested: &str) -> Result<(), String> {
+    let requested_path = std::path::Path::new(requested);
+    if !requested_path.is_absolute() {
+        return Err("workspace_path must be an absolute path".to_owned());
+    }
+    if !requested_path.exists() {
+        return Ok(());
+    }
+    let canon_requested = std::fs::canonicalize(requested_path)
+        .map_err(|e| format!("cannot resolve workspace_path: {e}"))?;
+    let canon_caller = std::fs::canonicalize(caller_workspace)
+        .map_err(|e| format!("cannot resolve caller workspace: {e}"))?;
+    if canon_requested.starts_with(&canon_caller) {
+        Ok(())
+    } else {
+        Err(format!(
+            "sandboxed bots may only create bots in a new directory or inside their own workspace (`{caller_workspace}`)"
+        ))
+    }
+}
+
+/// Completion rules for MCP `kanban_complete`, so a coder can't skip its own checks:
+/// - a task with a reviewer is completed only by the reviewer, and only while in `Review`
+///   (the coder hands off with `goal_complete` / `kanban_request_review`);
+/// - a task with quality gates (goal mode or `quality_gate_cmd`) is finished by the coder
+///   through `goal_complete`, which runs the gates first.
+fn check_kanban_complete_allowed(
+    task: &hespa_proto::KanbanTask,
+    caller_bot: Uuid,
+    caller_session: Uuid,
+) -> Result<(), String> {
+    let is_reviewer =
+        task.reviewer_bot_id == Some(caller_bot) && task.session_id != Some(caller_session);
+    if task.reviewer_bot_id.is_some() {
+        if !is_reviewer {
+            return Err(
+                "This task has a reviewer: hand it off with `goal_complete` (runs the quality gates) or `kanban_request_review`. Only the reviewer can mark it Done."
+                    .to_owned(),
+            );
+        }
+        if task.status != KanbanStatus::Review {
+            return Err(format!(
+                "The reviewer can complete this task only while it is in review (current status: {:?}).",
+                task.status
+            ));
+        }
+        return Ok(());
+    }
+    let has_gates = task.goal_mode
+        || task
+            .quality_gate_cmd
+            .as_deref()
+            .is_some_and(|c| !c.trim().is_empty());
+    if has_gates {
+        return Err(
+            "This task has quality gates: finish it with `goal_complete`, which runs them before the task is marked Done."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 fn parse_mcp_job_action(raw: Option<&Value>) -> Result<JobAction, String> {
     let Some(val) = raw else {
         return Ok(JobAction::default());
@@ -2153,18 +2275,24 @@ fn parse_mcp_job_action(raw: Option<&Value>) -> Result<JobAction, String> {
         return match s.trim().to_ascii_lowercase().as_str() {
             "" | "bot_prompt" => Ok(JobAction::BotPrompt),
             "evolve_layer_a" => Ok(JobAction::EvolveLayerA),
-            "backup" => Ok(JobAction::Backup {
-                dest_dir: None,
-                keep_last: None,
-            }),
+            "backup" => Err(MCP_BACKUP_REFUSED.to_owned()),
             other => Err(format!(
-                "invalid action `{other}`; expected `bot_prompt`, `evolve_layer_a`, `backup`, or a tagged JobAction JSON object"
+                "invalid action `{other}`; expected `bot_prompt`, `evolve_layer_a`, or a tagged JobAction JSON object"
             )),
         };
     }
-    serde_json::from_value::<JobAction>(val.clone())
-        .map_err(|e| format!("invalid `action` object: {e}"))
+    let action = serde_json::from_value::<JobAction>(val.clone())
+        .map_err(|e| format!("invalid `action` object: {e}"))?;
+    // Backup jobs copy every bot's `hespa.db` / `memory.db` to an arbitrary directory
+    // and prune `auto-*` folders there, so agents may never schedule them.
+    if matches!(action, JobAction::Backup { .. }) {
+        return Err(MCP_BACKUP_REFUSED.to_owned());
+    }
+    Ok(action)
 }
+
+const MCP_BACKUP_REFUSED: &str =
+    "backup jobs can only be created by the operator (CLI, TUI or Web PWA), not via MCP";
 
 /// Writes a temporary `--mcp-config` JSON file pointing Claude Code at the
 /// daemon's loopback `/mcp` endpoint with the session's Bearer token.
@@ -2203,6 +2331,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use hespa_engine::replay::ReplayEngineFactory;
+    use hespa_proto::PermissionMode;
     use tower::ServiceExt;
 
     use crate::db::Store;
@@ -3062,23 +3191,59 @@ mod tests {
             KanbanStatus::Review
         );
 
-        let (err4, out4) = call_mcp(
+        // The coder can't self-complete a gated task: it has to go through `goal_complete`.
+        let (err_self, out_self) = call_mcp(
             app.clone(),
             token.clone(),
             103,
             "kanban_complete",
+            json!({ "task_id": tid.to_string(), "summary": "trust me" }),
+        )
+        .await;
+        assert!(
+            err_self,
+            "gated task must refuse kanban_complete: {out_self}"
+        );
+        assert!(out_self.contains("goal_complete"));
+        assert_eq!(
+            mgr.get_kanban_task_detail(tid).unwrap().0.status,
+            KanbanStatus::Review
+        );
+
+        // A plain task (no reviewer, no gates) can still be completed directly.
+        let (err_plain, out_plain) = call_mcp(
+            app.clone(),
+            token.clone(),
+            107,
+            "kanban_create",
+            json!({ "title": "Write release notes", "body": "", "bot_name": "builder" }),
+        )
+        .await;
+        assert!(!err_plain, "unexpected error: {out_plain}");
+        let plain_id = mgr
+            .list_kanban(None)
+            .unwrap()
+            .into_iter()
+            .find(|t| t.title == "Write release notes")
+            .unwrap()
+            .id;
+        let (err4, out4) = call_mcp(
+            app.clone(),
+            token.clone(),
+            108,
+            "kanban_complete",
             json!({
-                "task_id": tid.to_string(),
+                "task_id": plain_id.to_string(),
                 "summary": "All green",
                 "artifacts": ["report.pdf"]
             }),
         )
         .await;
         assert!(!err4, "unexpected error: {out4}");
-        let (done_task, comments) = mgr.get_kanban_task_detail(tid).unwrap();
+        let (done_task, comments) = mgr.get_kanban_task_detail(plain_id).unwrap();
         assert_eq!(done_task.status, KanbanStatus::Done);
         assert_eq!(done_task.artifacts, vec!["report.pdf".to_owned()]);
-        assert!(comments.len() >= 3);
+        assert!(comments.iter().any(|c| c.body == "All green"));
 
         // 2. Goal quality gate enforcement: goal_complete MUST refuse if gate fails!
         let gate_flag = ws.join("gate.ok");
@@ -3618,10 +3783,10 @@ mod tests {
             "params": {
                 "name": "schedule_create",
                 "arguments": {
-                    "name": "auto-backup",
+                    "name": "auto-evolve",
                     "kind": "cron",
                     "spec": "0 3 * * *",
-                    "action": { "kind": "backup", "keep_last": 14 },
+                    "action": "evolve_layer_a",
                     "delivery": "silent",
                     "use_local_tz": false
                 }
@@ -3652,13 +3817,7 @@ mod tests {
 
         let jobs = mgr.list_jobs(Some(bot.id)).unwrap();
         assert_eq!(jobs.len(), 1);
-        assert_eq!(
-            jobs[0].action,
-            JobAction::Backup {
-                dest_dir: None,
-                keep_last: Some(14),
-            }
-        );
+        assert_eq!(jobs[0].action, JobAction::EvolveLayerA);
         assert_eq!(jobs[0].delivery, JobDelivery::Silent);
         assert!(!jobs[0].use_local_tz);
     }
@@ -3871,5 +4030,405 @@ mod tests {
             store.list_evolution_candidates(Some(bot.id)).unwrap().len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn untrusted_taint_is_durable_inherited_and_allowlist_default_denies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+
+        let ws = tmp.path().join("taint-bot");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "taint".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Taint tester".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let task = mgr
+            .create_kanban_task(&crate::db::CreateKanbanSpec {
+                board: None,
+                title: "Issue task".to_owned(),
+                body: String::new(),
+                assignee_bot_id: Some(bot.id),
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                parent_ids: Vec::new(),
+                goal_mode: false,
+                quality_gate_cmd: None,
+            })
+            .unwrap();
+
+        // 1. Taint is persisted and reloaded by a fresh manager (daemon restart).
+        mgr.mark_session_untrusted(main.id).await;
+        mgr.mark_kanban_task_untrusted(task.id).await;
+        assert!(
+            store
+                .list_untrusted_session_ids()
+                .unwrap()
+                .contains(&main.id)
+        );
+        assert!(
+            store
+                .list_untrusted_kanban_task_ids()
+                .unwrap()
+                .contains(&task.id)
+        );
+        let restarted = SessionManager::new(
+            Arc::clone(&store),
+            Arc::new(ReplayEngineFactory::builtin_fixture()),
+            None,
+            "test".to_owned(),
+        );
+        assert!(restarted.is_session_untrusted(main.id).await);
+        assert!(restarted.is_kanban_task_untrusted(task.id).await);
+
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+        let call_mcp = |app: axum::Router,
+                        token: String,
+                        id: i64,
+                        name: &'static str,
+                        args: Value| async move {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(req.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let is_err = body["result"]["isError"].as_bool().unwrap_or(false);
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (is_err, text)
+        };
+
+        // 2. The taint is sticky: it is not lifted by finishing a turn, so a later
+        //    (operator-initiated) turn in the same context stays restricted.
+        let (err_mem, txt_mem) = call_mcp(
+            app.clone(),
+            token.clone(),
+            1,
+            "memory_remember",
+            json!({ "subject": "a", "predicate": "b", "object": "c" }),
+        )
+        .await;
+        assert!(err_mem && txt_mem.contains("untrusted"), "got: {txt_mem}");
+
+        // 3. Allowlist default-denies tools that previously slipped through the
+        //    blocklist (self-completion) and any unknown/future tool.
+        let (err_done, txt_done) = call_mcp(
+            app.clone(),
+            token.clone(),
+            2,
+            "kanban_complete",
+            json!({ "task_id": task.id.to_string(), "summary": "done" }),
+        )
+        .await;
+        assert!(err_done && txt_done.contains("Blocked"), "got: {txt_done}");
+        let (err_future, txt_future) = call_mcp(
+            app.clone(),
+            token.clone(),
+            3,
+            "future_privileged_tool",
+            json!({}),
+        )
+        .await;
+        assert!(
+            err_future && txt_future.contains("Blocked"),
+            "got: {txt_future}"
+        );
+
+        // 4. Read-only tools stay available.
+        let (err_list, txt_list) =
+            call_mcp(app.clone(), token.clone(), 4, "kanban_list", json!({})).await;
+        assert!(!err_list, "kanban_list must stay allowed, got: {txt_list}");
+
+        // 5. `thread_open` is allowed, but the child thread inherits the taint.
+        let (err_open, txt_open) = call_mcp(
+            app.clone(),
+            token.clone(),
+            5,
+            "thread_open",
+            json!({ "title": "child", "task": "inspect the payload" }),
+        )
+        .await;
+        assert!(!err_open, "thread_open must stay allowed, got: {txt_open}");
+        let child = store
+            .list_sessions(bot.id)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.title == "child")
+            .unwrap();
+        assert!(mgr.is_session_untrusted(child.id).await);
+        assert!(
+            store
+                .list_untrusted_session_ids()
+                .unwrap()
+                .contains(&child.id)
+        );
+
+        // 6. Explicit operator clear lifts the taint durably.
+        mgr.clear_session_untrusted(main.id).await;
+        assert!(
+            !store
+                .list_untrusted_session_ids()
+                .unwrap()
+                .contains(&main.id)
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_refuses_backup_jobs_and_sandboxed_bot_create_inherits_sandbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+
+        let ws = tmp.path().join("boxed-parent");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "boxed-parent".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: String::new(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        mgr.set_bot_sandbox(bot.id, SandboxMode::Podman, Some("dev-image:1"), true)
+            .await
+            .unwrap();
+
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+        let call_mcp = |app: axum::Router,
+                        token: String,
+                        id: i64,
+                        name: &'static str,
+                        args: Value| async move {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header("content-type", "application/json")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(req.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            let is_err = body["result"]["isError"].as_bool().unwrap_or(false);
+            let text = body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            (is_err, text)
+        };
+
+        // 1. Backup jobs are refused in both the string and the tagged-object form.
+        let exfil = tmp.path().join("exfil");
+        for (idx, action) in [
+            json!("backup"),
+            json!({ "kind": "backup", "dest_dir": exfil.to_string_lossy(), "keep_last": 1 }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (is_err, txt) = call_mcp(
+                app.clone(),
+                token.clone(),
+                1 + idx as i64,
+                "schedule_create",
+                json!({ "name": "nightly", "kind": "every", "spec": "60", "prompt": "x", "action": action }),
+            )
+            .await;
+            assert!(
+                is_err && txt.contains("operator"),
+                "backup must be refused, got: {txt}"
+            );
+        }
+        assert!(mgr.list_jobs(None).unwrap().is_empty());
+
+        // 2. A sandboxed caller cannot point a child bot at an existing host directory.
+        let host_dir = tmp.path().join("host-secrets");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        let (is_err, txt) = call_mcp(
+            app.clone(),
+            token.clone(),
+            10,
+            "bot_create",
+            json!({ "name": "escape", "workspace_path": host_dir.to_string_lossy() }),
+        )
+        .await;
+        assert!(is_err, "existing host dir must be refused, got: {txt}");
+
+        // 3. A child bot in a fresh directory inherits the caller's sandbox.
+        let child_ws = tmp.path().join("child-ws");
+        let (is_err, txt) = call_mcp(
+            app.clone(),
+            token.clone(),
+            11,
+            "bot_create",
+            json!({ "name": "child", "workspace_path": child_ws.to_string_lossy() }),
+        )
+        .await;
+        assert!(!is_err, "fresh child workspace must be allowed, got: {txt}");
+        let child = mgr
+            .list_bots()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.name == "child")
+            .unwrap();
+        let child_box = store.get_bot_sandbox(child.id).unwrap();
+        assert_eq!(child_box.mode, SandboxMode::Podman);
+        assert_eq!(child_box.image.as_deref(), Some("dev-image:1"));
+        assert!(child_box.network_none);
+    }
+
+    #[test]
+    fn kanban_complete_rules_block_coder_self_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(tmp.path()).unwrap();
+        let mut task = store
+            .create_kanban_task(&crate::db::CreateKanbanSpec {
+                board: None,
+                title: "t".to_owned(),
+                body: String::new(),
+                assignee_bot_id: None,
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                parent_ids: Vec::new(),
+                goal_mode: false,
+                quality_gate_cmd: None,
+            })
+            .unwrap();
+        let coder = Uuid::new_v4();
+        let reviewer = Uuid::new_v4();
+        let coder_session = Uuid::new_v4();
+        let review_session = Uuid::new_v4();
+        task.assignee_bot_id = Some(coder);
+        task.session_id = Some(coder_session);
+
+        // Plain task: the coder may complete it.
+        assert!(check_kanban_complete_allowed(&task, coder, coder_session).is_ok());
+
+        // Gated task: only via goal_complete.
+        task.quality_gate_cmd = Some("cargo test".to_owned());
+        assert!(check_kanban_complete_allowed(&task, coder, coder_session).is_err());
+        task.quality_gate_cmd = None;
+
+        // Reviewed task: the coder never completes it; the reviewer only during Review.
+        task.reviewer_bot_id = Some(reviewer);
+        task.status = KanbanStatus::Review;
+        assert!(check_kanban_complete_allowed(&task, coder, coder_session).is_err());
+        assert!(check_kanban_complete_allowed(&task, reviewer, review_session).is_ok());
+        task.status = KanbanStatus::Running;
+        assert!(check_kanban_complete_allowed(&task, reviewer, review_session).is_err());
+
+        // Same bot as coder and reviewer: the coder's own session is still not a reviewer.
+        task.reviewer_bot_id = Some(coder);
+        task.status = KanbanStatus::Review;
+        assert!(check_kanban_complete_allowed(&task, coder, coder_session).is_err());
+        assert!(check_kanban_complete_allowed(&task, coder, review_session).is_ok());
+    }
+
+    #[tokio::test]
+    async fn goal_achieved_without_reviewer_honors_ci_contract() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        let ws = tmp.path().join("coder");
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                name: "coder".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: String::new(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let task = store
+            .create_kanban_task(&crate::db::CreateKanbanSpec {
+                board: None,
+                title: "ship it".to_owned(),
+                body: String::new(),
+                assignee_bot_id: Some(bot.id),
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                parent_ids: Vec::new(),
+                goal_mode: true,
+                quality_gate_cmd: Some("true".to_owned()),
+            })
+            .unwrap();
+        mgr.set_kanban_runtime_state(
+            task.id,
+            KanbanStatus::Running,
+            Some(main.id),
+            None,
+            &[],
+            0,
+            None,
+        )
+        .unwrap();
+        mgr.set_kanban_contract(task.id, Some("acme/app")).unwrap();
+        mgr.attach_goal_record(
+            main.id,
+            "ship it".to_owned(),
+            hespa_proto::GoalContract::default(),
+            Vec::new(),
+            vec!["true".to_owned()],
+            5,
+        )
+        .unwrap();
+
+        // Gates pass, but there is no PR/branch to satisfy the CI contract: never Done.
+        mgr.complete_goal_from_mcp(main.id, "done").await.unwrap();
+        let (after, _) = mgr.get_kanban_task_detail(task.id).unwrap();
+        assert_eq!(after.status, KanbanStatus::Blocked);
+        assert!(after.last_error.unwrap_or_default().contains("acme/app"));
     }
 }

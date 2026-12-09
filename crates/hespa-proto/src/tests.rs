@@ -1104,6 +1104,7 @@ fn v04_competitive_upgrade_types_and_frames_roundtrip() {
             bot_token_env: "SLACK_BOT_TOKEN".to_owned(),
             app_token_env: "SLACK_APP_TOKEN".to_owned(),
             allowed_channel_ids: vec!["C12345".to_owned()],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             push_postfach: true,
         }),

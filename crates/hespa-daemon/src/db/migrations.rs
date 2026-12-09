@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 12;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 13;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -617,6 +617,29 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
         sql.push_str(
             "
             PRAGMA user_version = 12;
+            COMMIT;
+            ",
+        );
+        conn.execute_batch(&sql)?;
+    }
+
+    if user_version < 13 {
+        // Durable untrusted taint: once a session or Kanban task has ingested external
+        // (webhook / GitHub) content it stays restricted across daemon restarts.
+        let session_cols = table_columns(conn, "sessions")?;
+        let task_cols = table_columns(conn, "kanban_tasks")?;
+        let mut sql = String::from("BEGIN IMMEDIATE;\n");
+        if !session_cols.contains("untrusted") {
+            sql.push_str("ALTER TABLE sessions ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0;\n");
+        }
+        if !task_cols.contains("untrusted") {
+            sql.push_str(
+                "ALTER TABLE kanban_tasks ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0;\n",
+            );
+        }
+        sql.push_str(
+            "
+            PRAGMA user_version = 13;
             COMMIT;
             ",
         );

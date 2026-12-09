@@ -190,6 +190,7 @@ pub fn persist_approved_pairing_to_config(
             let tg = cfg.telegram.get_or_insert_with(|| TelegramConfig {
                 bot_token_env: "HESPA_TELEGRAM_BOT_TOKEN".to_owned(),
                 allowed_chat_ids: Vec::new(),
+                allowed_user_ids: Vec::new(),
                 default_bot: "default".to_owned(),
                 whisper_cmd: None,
                 push_postfach: true,
@@ -202,6 +203,7 @@ pub fn persist_approved_pairing_to_config(
             let dc = cfg.discord.get_or_insert_with(|| DiscordConfig {
                 bot_token_env: "HESPA_DISCORD_BOT_TOKEN".to_owned(),
                 allowed_channel_ids: Vec::new(),
+                allowed_user_ids: Vec::new(),
                 default_bot: "default".to_owned(),
                 push_postfach: true,
             });
@@ -214,6 +216,7 @@ pub fn persist_approved_pairing_to_config(
                 bot_token_env: "HESPA_SLACK_BOT_TOKEN".to_owned(),
                 app_token_env: "HESPA_SLACK_APP_TOKEN".to_owned(),
                 allowed_channel_ids: Vec::new(),
+                allowed_user_ids: Vec::new(),
                 default_bot: "default".to_owned(),
                 push_postfach: true,
             });

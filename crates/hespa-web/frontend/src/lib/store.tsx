@@ -403,7 +403,8 @@ export interface HespaStore {
 
   // Actions
   sendFrame: (frame: ClientFrame | Record<string, unknown>, opts?: { silent?: boolean }) => boolean;
-  sendChatInput: (rawText: string, attachments: Attachment[]) => void;
+  /** Returns `true` when the input was sent or handled, `false` if it must stay in the composer. */
+  sendChatInput: (rawText: string, attachments: Attachment[]) => boolean;
   interruptActive: () => void;
   respondPermission: (requestId: string, behavior: PermissionBehavior) => void;
   updateActiveBot: (
@@ -1637,40 +1638,37 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   );
 
   const sendChatInput = useCallback(
-    (rawText: string, attachments: Attachment[]) => {
+    (rawText: string, attachments: Attachment[]): boolean => {
       const trimmed = rawText.trim();
-      if (!trimmed && attachments.length === 0) return;
+      if (!trimmed && attachments.length === 0) return false;
 
       // Room message
       if (activeRoomRef.current) {
-        sendFrame({
+        return sendFrame({
           type: "send_room_message",
           room_id: activeRoomRef.current,
           text: trimmed,
         });
-        return;
       }
 
       // Remote host message
       if (activeRemoteRef.current) {
         const rem = activeRemoteRef.current;
         if (rem.sessionId) {
-          sendFrame({
+          return sendFrame({
             type: "remote_send_message",
             host_name: rem.hostName,
             session_id: rem.sessionId,
             delivery_id: uuidv4(),
             text: trimmed,
           });
-        } else {
-          sendFrame({
-            type: "send_remote_message",
-            host_name: rem.hostName,
-            bot_name: rem.botName,
-            text: trimmed,
-          });
         }
-        return;
+        return sendFrame({
+          type: "send_remote_message",
+          host_name: rem.hostName,
+          bot_name: rem.botName,
+          text: trimmed,
+        });
       }
 
       const sid = activeSessionRef.current;
@@ -1681,7 +1679,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       if (firstToken === "/clear") {
         if (!sid) {
           showToast("Select a local session first", false);
-          return;
+          return true;
         }
         const frame: ClientFrame = { type: "clear_session", session_id: sid };
         if (sendFrame(frame)) {
@@ -1692,7 +1690,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setSessionModel(null);
           showToast("Context cleared", true);
         }
-        return;
+        return true;
       }
 
       // Local Hespa slash commands
@@ -1701,14 +1699,14 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         const cmd = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
         const arg = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
 
-        if (cmd === "/kanban") { setActiveView("kanban"); return; }
-        if (cmd === "/playbooks" || cmd === "/playbook") { setActiveView("playbooks"); return; }
-        if (cmd === "/hooks" || cmd === "/hook") { setActiveView("hooks"); return; }
-        if (cmd === "/memory") { setActiveView("memory"); return; }
+        if (cmd === "/kanban") { setActiveView("kanban"); return true; }
+        if (cmd === "/playbooks" || cmd === "/playbook") { setActiveView("playbooks"); return true; }
+        if (cmd === "/hooks" || cmd === "/hook") { setActiveView("hooks"); return true; }
+        if (cmd === "/memory") { setActiveView("memory"); return true; }
         if (cmd === "/remember") {
           if (!arg) {
             showToast("Usage: /remember <subject> | <predicate> | <object> or /remember <note>", false);
-            return;
+            return true;
           }
           let subject = "user";
           let predicate = "note";
@@ -1718,7 +1716,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             const rest = parts.slice(2).join(" | ").trim();
             if (parts.length < 3 || !parts[0] || !parts[1] || !rest) {
               showToast("Usage: /remember <subject> | <predicate> | <object>", false);
-              return;
+              return true;
             }
             subject = parts[0];
             predicate = parts[1];
@@ -1735,26 +1733,26 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               epistemic: "confirmed",
             },
           });
-          return;
+          return true;
         }
         if (cmd === "/jobs" || cmd === "/routines" || cmd === "/routine") {
           setActiveView("jobs");
-          return;
+          return true;
         }
-        if (cmd === "/library") { setActiveView("library"); return; }
+        if (cmd === "/library") { setActiveView("library"); return true; }
         if (cmd === "/evolve" || cmd === "/evolution") {
           setEvolutionOpenState(true);
           setMobileSidebarOpen(false);
           refreshEvolution();
-          return;
+          return true;
         }
-        if (cmd === "/knowledge" || cmd === "/docs") { setActiveView("knowledge"); return; }
-        if (cmd === "/audit") { setActiveView("audit"); return; }
-        if (cmd === "/quota") { setActiveView("quota"); return; }
+        if (cmd === "/knowledge" || cmd === "/docs") { setActiveView("knowledge"); return true; }
+        if (cmd === "/audit") { setActiveView("audit"); return true; }
+        if (cmd === "/quota") { setActiveView("quota"); return true; }
         if (cmd === "/inbox" || cmd === "/pairing") {
           setInboxOpen(true);
           sendFrame({ type: "list_pairing_codes" }, { silent: true });
-          return;
+          return true;
         }
         if (cmd === "/sandbox" && bid) {
           const modeArg = arg.toLowerCase();
@@ -1765,17 +1763,17 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             const bot = botsRef.current.find((b) => b.id === bid);
             if (bot) setEditingBot(bot);
           }
-          return;
+          return true;
         }
-        if (cmd === "/rewind") { openRewindModal(); return; }
+        if (cmd === "/rewind") { openRewindModal(); return true; }
         if (cmd === "/search") {
           setSearchOpen(true);
           if (arg) runHistorySearch(arg, null);
-          return;
+          return true;
         }
         if (cmd === "/onboard" || cmd === "/setup") {
           setOnboardingOpen(true);
-          return;
+          return true;
         }
         if (cmd === "/theme") {
           const normalized = arg.trim().toLowerCase();
@@ -1796,7 +1794,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           } else {
             toggleTheme();
           }
-          return;
+          return true;
         }
         if (cmd === "/worktree") {
           if (arg && bid) {
@@ -1804,7 +1802,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           } else {
             openThreadModal("thread", true);
           }
-          return;
+          return true;
         }
         if (cmd === "/fork") {
           if (arg && sid) {
@@ -1812,12 +1810,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           } else {
             openThreadModal("fork", false);
           }
-          return;
+          return true;
         }
         if (cmd === "/pin" && sid && bid) {
           const cur = (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid);
           pinSession(sid, !(cur?.pinned ?? false));
-          return;
+          return true;
         }
         if (cmd === "/archive" && sid && bid) {
           const cur = (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid);
@@ -1826,7 +1824,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           } else {
             archiveSession(sid, !(cur?.archived ?? false));
           }
-          return;
+          return true;
         }
         if (cmd === "/rename" && sid) {
           if (!arg) {
@@ -1834,7 +1832,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           } else {
             renameSession(sid, arg);
           }
-          return;
+          return true;
         }
         if (cmd === "/delete" && sid && bid) {
           const cur = (sessionsByBotRef.current[bid] || []).find((x) => x.id === sid);
@@ -1849,12 +1847,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               onConfirm: () => deleteSession(sid),
             });
           }
-          return;
+          return true;
         }
         if (cmd === "/model") {
           if (!arg) {
             showToast("Usage: /model <default | model-id>", false);
-            return;
+            return true;
           }
           const val = arg.toLowerCase() === "default" ? null : arg;
           const bot = botsRef.current.find((b) => b.id === bid);
@@ -1869,11 +1867,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const resolvedId = matched ? matched.id : val;
           const label = matched ? formatModelOption(matched) : resolvedId ?? "default";
           updateActiveBot({ model: resolvedId }, `Model → ${label}`);
-          return;
+          return true;
         }
         if (cmd === "/effort" && arg) {
           updateActiveBot({ effort: arg as ReasoningEffort }, `Effort → ${arg}`);
-          return;
+          return true;
         }
         if (cmd === "/mode" && arg) {
           const map: Record<string, PermissionMode> = {
@@ -1887,7 +1885,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const mode = map[arg.toLowerCase()];
           if (mode) {
             updateActiveBot({ permissions: mode }, `Mode → ${mode}`);
-            return;
+            return true;
           }
         }
         if (cmd === "/steer" || cmd === "/queue") {
@@ -1900,11 +1898,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
                 : "Send mode → queue",
               true
             );
-            return;
+            return true;
           }
           if (!sid) {
             showToast("Select a bot thread first", false);
-            return;
+            return false;
           }
           const sent = sendFrame({
             type: "send_message",
@@ -1930,7 +1928,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               );
             }
           }
-          return;
+          return sent;
         }
         if (cmd === "/goal" && sid) {
           if (!arg) {
@@ -1950,7 +1948,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               max_turns: 20,
             });
           }
-          return;
+          return true;
         }
         if (cmd === "/loop" && sid) {
           if (!arg) {
@@ -1970,7 +1968,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               max_ticks: 50,
             });
           }
-          return;
+          return true;
         }
         if (cmd === "/btw" && sid && arg) {
           setBtwState({ question: arg, answer: "", loading: true, error: null });
@@ -1983,16 +1981,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               error: "Disconnected from daemon",
             });
           }
-          return;
+          return true;
         }
         if (cmd === "/bg" && bid && arg) {
           sendFrame({ type: "run_background", bot_id: bid, prompt: arg, title: null });
-          return;
+          return true;
         }
         if (cmd === "/handoff" && sid && arg) {
           const target: HandoffTarget = arg.toLowerCase().startsWith("dis") ? "discord" : "telegram";
           sendFrame({ type: "handoff_session", session_id: sid, target, chat_id: null });
-          return;
+          return true;
         }
         if (cmd === "/save" && sid) {
           const fmt: ExportFormat =
@@ -2002,13 +2000,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
                 ? "html"
                 : "markdown";
           sendFrame({ type: "export_session", session_id: sid, format: fmt, redact_secrets: true });
-          return;
+          return true;
         }
       }
 
       if (!sid) {
         showToast("Select a bot thread first", false);
-        return;
+        return false;
       }
 
       const sent = sendFrame({
@@ -2045,6 +2043,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           );
         }
       }
+      return sent;
     },
     [
       archiveSession,

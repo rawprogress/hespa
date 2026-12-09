@@ -2206,3 +2206,39 @@ fn session_lifecycle_rename_pin_archive_delete_and_smart_sorting() {
     assert_eq!(deleted_id, t_archived.id);
     assert!(store.get_session(t_archived.id).is_err());
 }
+
+#[test]
+fn unknown_sandbox_mode_fails_closed_instead_of_degrading_to_off() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("boxed");
+    let (bot, _main) = store
+        .create_bot(&CreateBotSpec {
+            name: "boxed".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: String::new(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    store
+        .set_bot_sandbox(bot.id, hespa_proto::SandboxMode::Docker, None, true)
+        .unwrap();
+    assert_eq!(
+        store.get_bot_sandbox(bot.id).unwrap().mode,
+        hespa_proto::SandboxMode::Docker
+    );
+
+    // A corrupted / future mode string must surface an error, never `Off`.
+    store
+        .lock_conn()
+        .execute(
+            "UPDATE bots SET sandbox_mode = 'gvisor' WHERE id = ?1",
+            params![bot.id.to_string()],
+        )
+        .unwrap();
+    assert!(store.get_bot_sandbox(bot.id).is_err());
+}

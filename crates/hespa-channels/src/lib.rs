@@ -21,6 +21,23 @@ pub use discord::DiscordBridge;
 pub use slack::SlackBridge;
 pub use telegram::TelegramBridge;
 
+/// Sender-level authorization inside a chat/channel that already passed the chat allowlist.
+///
+/// A direct message has exactly one human, so the chat allowlist alone authorizes it. In shared
+/// chats (groups, servers, channels) a non-empty `allowed_user_ids` restricts who may send
+/// prompts, run commands, or answer permission prompts; an unknown sender then fails closed.
+/// An empty list keeps chat-level authorization (every member of an allowed chat may act).
+pub fn is_sender_authorized<T: PartialEq>(
+    allowed_user_ids: &[T],
+    is_dm: bool,
+    sender: Option<&T>,
+) -> bool {
+    if is_dm || allowed_user_ids.is_empty() {
+        return true;
+    }
+    sender.is_some_and(|s| allowed_user_ids.contains(s))
+}
+
 /// Errors returned by channel bridges.
 #[derive(Debug, Error)]
 pub enum ChannelError {
@@ -121,4 +138,23 @@ pub async fn run_slack_bridge_with_debounce(
 ) -> Result<(), ChannelError> {
     let bridge = SlackBridge::new(ws_url, config, data_dir)?.with_debounce(collect_debounce_ms);
     bridge.run().await
+}
+
+#[cfg(test)]
+mod sender_auth_tests {
+    use super::is_sender_authorized;
+
+    #[test]
+    fn sender_allowlist_applies_to_shared_chats_only_and_fails_closed() {
+        let allowed = vec!["U1".to_owned()];
+        let u1 = "U1".to_owned();
+        let u2 = "U2".to_owned();
+        assert!(is_sender_authorized(&allowed, false, Some(&u1)));
+        assert!(!is_sender_authorized(&allowed, false, Some(&u2)));
+        assert!(!is_sender_authorized(&allowed, false, None));
+        // DMs are authorized by the chat allowlist alone.
+        assert!(is_sender_authorized(&allowed, true, Some(&u2)));
+        // Empty list keeps chat-level authorization.
+        assert!(is_sender_authorized::<String>(&[], false, None));
+    }
 }
