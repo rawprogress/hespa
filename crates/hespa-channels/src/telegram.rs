@@ -23,7 +23,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::ChannelError;
 use crate::common::{
     BotUpdateKind, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS,
     MEMORY_RECALL_LIMIT, MultipartBuilder, OUTBOUND_RETRY_TICK, OutboundQueue,
@@ -38,6 +37,7 @@ use crate::common::{
     parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
     resolve_daemon_auth_token, should_send_telegram_as_photo, truncate_chars,
 };
+use crate::{ChannelError, is_sender_authorized};
 
 /// Telegram Bot API base URL.
 const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
@@ -469,6 +469,8 @@ struct TgMessage {
     #[serde(default)]
     message_id: Option<i64>,
     chat: TgChat,
+    #[serde(default)]
+    from: Option<TgUser>,
     #[serde(default)]
     text: Option<String>,
     #[serde(default)]
@@ -1166,6 +1168,13 @@ impl TelegramBridge {
                 push_postfach = self.config.push_postfach,
                 "starting Telegram bridge"
             );
+            if self.config.allowed_user_ids.is_empty()
+                && self.config.allowed_chat_ids.iter().any(|id| *id < 0)
+            {
+                warn!(
+                    "Telegram allowlist contains group chats but allowed_user_ids is empty: every group member can prompt bots and answer permission buttons; set `allowed_user_ids` under `[telegram]` to restrict"
+                );
+            }
         }
 
         let (ws_out_tx, ws_out_rx) = mpsc::channel::<ClientFrame>(128);
@@ -1570,6 +1579,20 @@ impl BridgeState {
                 "rejected Telegram update from unauthorized chat_id"
             );
         }
+        false
+    }
+
+    /// Sender check inside an allowed chat: group chats honor `allowed_user_ids`.
+    fn check_sender(&self, chat_id: i64, chat_type: Option<&str>, sender: Option<i64>) -> bool {
+        let is_dm = chat_type.map_or(chat_id > 0, |t| t.eq_ignore_ascii_case("private"));
+        if is_sender_authorized(&self.config.allowed_user_ids, is_dm, sender.as_ref()) {
+            return true;
+        }
+        warn!(
+            chat_id,
+            sender = ?sender,
+            "rejected Telegram update from a sender not in allowed_user_ids"
+        );
         false
     }
 
@@ -2219,6 +2242,18 @@ impl BridgeState {
         if !self.check_authorized(chat_id) {
             return;
         }
+        let chat_type = cb
+            .message
+            .as_ref()
+            .and_then(|m| m.chat.chat_type.as_deref());
+        if !self.check_sender(chat_id, chat_type, Some(cb.from.id)) {
+            self.answer_callback(
+                cb.id,
+                Some("You are not allowed to answer this.".to_owned()),
+            )
+            .await;
+            return;
+        }
 
         let Some(raw_data) = cb.data.as_deref() else {
             self.answer_callback(cb.id, Some("Missing callback payload".to_owned()))
@@ -2260,6 +2295,13 @@ impl BridgeState {
         let chat_id = msg.chat.id;
         if !self.check_authorized(chat_id) {
             self.request_dm_pairing(&msg.chat).await;
+            return;
+        }
+        if !self.check_sender(
+            chat_id,
+            msg.chat.chat_type.as_deref(),
+            msg.from.as_ref().map(|u| u.id),
+        ) {
             return;
         }
 
@@ -3973,6 +4015,7 @@ mod tests {
         let cfg = TelegramConfig {
             bot_token_env: "HESPA_TEST_NONEXISTENT_TG_TOKEN_XYZ".to_owned(),
             allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
             default_bot: "hespa".to_owned(),
             whisper_cmd: None,
             push_postfach: true,
@@ -4010,6 +4053,7 @@ mod tests {
         let cfg = TelegramConfig {
             bot_token_env: "TG_TOKEN".to_owned(),
             allowed_chat_ids: vec![1],
+            allowed_user_ids: Vec::new(),
             default_bot: "hespa".to_owned(),
             whisper_cmd: None,
             push_postfach: true,
@@ -4051,6 +4095,7 @@ mod tests {
         let cfg = TelegramConfig {
             bot_token_env: "TG_TOKEN".to_owned(),
             allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             whisper_cmd: None,
             push_postfach: false,
@@ -4111,6 +4156,7 @@ mod tests {
                 username: None,
                 first_name: None,
             },
+            from: None,
             text: Some(text.to_owned()),
             caption: None,
             photo: None,
@@ -4260,6 +4306,7 @@ mod tests {
         let cfg = TelegramConfig {
             bot_token_env: "TG_TOKEN".to_owned(),
             allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             whisper_cmd: None,
             push_postfach: false,
@@ -4317,6 +4364,7 @@ mod tests {
                 username: None,
                 first_name: None,
             },
+            from: None,
             text: Some(text.to_owned()),
             caption: None,
             photo: None,
@@ -4720,6 +4768,7 @@ mod tests {
         let cfg = TelegramConfig {
             bot_token_env: "TG_TOKEN".to_owned(),
             allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             whisper_cmd: None,
             push_postfach: false,
@@ -4859,6 +4908,7 @@ mod tests {
         let cfg = TelegramConfig {
             bot_token_env: "TELEGRAM_TOKEN".to_owned(),
             allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             whisper_cmd: None,
             push_postfach: false,
@@ -4944,6 +4994,7 @@ mod tests {
                     username: None,
                     first_name: None,
                 },
+                from: None,
                 text: None,
                 caption: None,
                 photo: None,
@@ -5039,6 +5090,7 @@ mod tests {
         let cfg = TelegramConfig {
             bot_token_env: "HESPA_TEST_TOKEN".to_owned(),
             allowed_chat_ids: vec![],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             whisper_cmd: None,
             push_postfach: false,
@@ -5100,6 +5152,7 @@ mod tests {
                 username: Some("alice".to_owned()),
                 first_name: Some("Alice".to_owned()),
             },
+            from: None,
             text: Some("hello bot".to_owned()),
             caption: None,
             photo: None,
@@ -5172,6 +5225,123 @@ mod tests {
             ws_out_rx.try_recv().ok(),
             Some(ClientFrame::SendMessage { session_id, ref text, .. })
                 if session_id == sid && text == "hello bot"
+        ));
+    }
+
+    #[tokio::test]
+    async fn group_chats_honor_allowed_user_ids_for_messages_and_permission_buttons() {
+        let api = TelegramApi::new("123456:SUPER_SECRET_TEST_TOKEN".to_owned())
+            .expect("TelegramApi should construct");
+        let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
+        let (tg_out_tx, _tg_out_rx) = mpsc::channel(16);
+        let (internal_tx, _internal_rx) = mpsc::channel(4);
+        let cfg = TelegramConfig {
+            bot_token_env: "TG_TOKEN".to_owned(),
+            allowed_chat_ids: vec![-500, 42],
+            allowed_user_ids: vec![7],
+            default_bot: "coder".to_owned(),
+            whisper_cmd: None,
+            push_postfach: false,
+        };
+        let mut state = BridgeState::new(
+            cfg,
+            PathBuf::from("/tmp/hespa-test-media"),
+            api,
+            ws_out_tx,
+            tg_out_tx,
+            internal_tx,
+        );
+        state.handle_ws_event(WsBridgeEvent::Connected).await;
+        let bot_id = Uuid::new_v4();
+        let bot: Bot = serde_json::from_value(json!({
+            "id": bot_id,
+            "name": "coder",
+            "engine": "claude_code",
+            "model": null,
+            "effort": "default",
+            "auth_mode": { "kind": "subscription" },
+            "workspace_path": "/tmp/hespa-test-ws",
+            "persona": "",
+            "permissions": "manual",
+            "created_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("Bot JSON should deserialize");
+        let main_session: Session = serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "bot_id": bot_id,
+            "kind": "main",
+            "engine_session_id": Uuid::new_v4(),
+            "title": "Main",
+            "status": "idle",
+            "parent_id": null,
+            "worktree_path": null,
+            "unread_count": 0,
+            "last_seq": 0,
+            "created_at": "2026-12-06T00:00:00Z",
+            "updated_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("Session JSON should deserialize");
+        state
+            .handle_server_frame(ServerFrame::BotCreated { bot, main_session })
+            .await;
+        state.bots_loaded = true;
+        while ws_out_rx.try_recv().is_ok() {}
+
+        let msg_from = |chat_id: i64, sender: Option<i64>, text: &str| TgMessage {
+            message_id: Some(1),
+            chat: TgChat {
+                id: chat_id,
+                chat_type: Some(if chat_id < 0 { "group" } else { "private" }.to_owned()),
+                username: None,
+                first_name: None,
+            },
+            from: sender.map(|id| TgUser { id }),
+            text: Some(text.to_owned()),
+            caption: None,
+            photo: None,
+            voice: None,
+            document: None,
+            audio: None,
+            video: None,
+        };
+
+        // Group member not in allowed_user_ids, and an anonymous sender: blocked.
+        state
+            .handle_message(msg_from(-500, Some(8), "/model opus"))
+            .await;
+        state
+            .handle_message(msg_from(-500, None, "/model opus"))
+            .await;
+        assert!(ws_out_rx.try_recv().is_err());
+
+        // A non-allowed group member pressing a permission button is refused before any
+        // RespondPermission frame is sent.
+        state
+            .handle_callback_query(TgCallbackQuery {
+                id: "cb-1".to_owned(),
+                from: TgUser { id: 8 },
+                message: Some(msg_from(-500, Some(7), "Allow tool?")),
+                data: Some("allow:anything".to_owned()),
+            })
+            .await;
+        assert!(ws_out_rx.try_recv().is_err());
+
+        // Allowed group member passes.
+        state
+            .handle_message(msg_from(-500, Some(7), "/model opus"))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::UpdateBot { bot_id: bid, .. }) if bid == bot_id
+        ));
+
+        // Private chats are authorized by the chat allowlist alone.
+        state
+            .handle_message(msg_from(42, Some(42), "/model sonnet"))
+            .await;
+        assert!(matches!(
+            ws_out_rx.try_recv().ok(),
+            Some(ClientFrame::UpdateBot { bot_id: bid, .. }) if bid == bot_id
         ));
     }
 }

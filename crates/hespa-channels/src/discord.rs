@@ -24,7 +24,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use crate::ChannelError;
 use crate::common::{
     BotUpdateKind, CollectDebouncer, DISCORD_MAX_FILES_PER_MESSAGE, DISCORD_MAX_UPLOAD_BYTES,
     MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, MultipartBuilder,
@@ -39,6 +38,7 @@ use crate::common::{
     parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
     resolve_daemon_auth_token, sanitize_filename,
 };
+use crate::{ChannelError, is_sender_authorized};
 
 /// Discord Gateway v10 WebSocket endpoint.
 pub const DISCORD_GATEWAY_URL: &str = "wss://gateway.discord.gg/?v=10&encoding=json";
@@ -424,10 +424,38 @@ pub struct DiscordInteractionCreate {
     pub kind: u8,
     #[serde(default)]
     pub channel_id: Option<String>,
+    /// Present for interactions inside a server; absent in DMs.
+    #[serde(default)]
+    pub guild_id: Option<String>,
+    /// Invoking member (server interactions).
+    #[serde(default)]
+    pub member: Option<DiscordInteractionMember>,
+    /// Invoking user (DM interactions).
+    #[serde(default)]
+    pub user: Option<DiscordAuthor>,
     #[serde(default)]
     pub data: Option<DiscordInteractionData>,
     #[serde(default)]
     pub message: Option<DiscordInteractionMessage>,
+}
+
+/// Guild member wrapper attached to server interactions.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DiscordInteractionMember {
+    #[serde(default)]
+    pub user: Option<DiscordAuthor>,
+}
+
+impl DiscordInteractionCreate {
+    /// The invoking user's ID (`member.user.id` in servers, `user.id` in DMs).
+    #[must_use]
+    pub fn invoker_id(&self) -> Option<&String> {
+        self.member
+            .as_ref()
+            .and_then(|m| m.user.as_ref())
+            .or(self.user.as_ref())
+            .map(|u| &u.id)
+    }
 }
 
 /// Inbound event delivered from the Discord Gateway actor to the bridge state loop.
@@ -1261,6 +1289,11 @@ impl DiscordBridge {
                 push_postfach = self.config.push_postfach,
                 "starting Discord bridge"
             );
+            if self.config.allowed_user_ids.is_empty() {
+                warn!(
+                    "Discord allowed_user_ids is empty: every member of an allowed server channel can prompt bots and answer permission buttons; set `allowed_user_ids` under `[discord]` to restrict"
+                );
+            }
         }
 
         let (ws_out_tx, ws_out_rx) = mpsc::channel::<ClientFrame>(128);
@@ -2330,6 +2363,14 @@ impl DiscordBridgeState {
         if !self.check_authorized(channel_id) {
             return;
         }
+        if !is_sender_authorized(
+            &self.config.allowed_user_ids,
+            interaction.guild_id.is_none(),
+            interaction.invoker_id(),
+        ) {
+            warn!(channel_id = %channel_id, "rejected Discord interaction from a user not in allowed_user_ids");
+            return;
+        }
         let Some(custom_id) = interaction
             .data
             .as_ref()
@@ -2387,6 +2428,14 @@ impl DiscordBridgeState {
         }
         if !self.check_authorized(&msg.channel_id) {
             self.request_dm_pairing(&msg).await;
+            return;
+        }
+        if !is_sender_authorized(
+            &self.config.allowed_user_ids,
+            msg.guild_id.is_none(),
+            Some(&msg.author.id),
+        ) {
+            warn!(channel_id = %msg.channel_id, "rejected Discord message from a user not in allowed_user_ids");
             return;
         }
 
@@ -4298,6 +4347,7 @@ mod tests {
         let cfg = DiscordConfig {
             bot_token_env: "HESPA_DISCORD_TOKEN".to_owned(),
             allowed_channel_ids: vec!["111111111111111111".to_owned()],
+            allowed_user_ids: Vec::new(),
             default_bot: "hespa".to_owned(),
             push_postfach: true,
         };
@@ -4324,6 +4374,7 @@ mod tests {
         let cfg = DiscordConfig {
             bot_token_env: "HESPA_TEST_NONEXISTENT_DISCORD_TOKEN_XYZ".to_owned(),
             allowed_channel_ids: vec!["111111111111111111".to_owned()],
+            allowed_user_ids: Vec::new(),
             default_bot: "hespa".to_owned(),
             push_postfach: true,
         };
@@ -4364,6 +4415,7 @@ mod tests {
                 "111111111111111111".to_owned(),
                 "222222222222222222".to_owned(),
             ],
+            allowed_user_ids: Vec::new(),
             default_bot: "hespa".to_owned(),
             push_postfach: true,
         };
@@ -4402,6 +4454,7 @@ mod tests {
         let cfg = DiscordConfig {
             bot_token_env: "DISCORD_TOKEN".to_owned(),
             allowed_channel_ids: vec!["111111111111111111".to_owned()],
+            allowed_user_ids: Vec::new(),
             default_bot: "hespa".to_owned(),
             push_postfach: false,
         };
@@ -4582,6 +4635,7 @@ mod tests {
         let cfg = DiscordConfig {
             bot_token_env: "DISCORD_TOKEN".to_owned(),
             allowed_channel_ids: vec!["111111111111111111".to_owned()],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             push_postfach: false,
         };
@@ -4824,6 +4878,7 @@ mod tests {
         let cfg = DiscordConfig {
             bot_token_env: "DISCORD_TOKEN".to_owned(),
             allowed_channel_ids: vec!["111111111111111111".to_owned()],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             push_postfach: false,
         };
@@ -5163,6 +5218,7 @@ mod tests {
         let cfg = DiscordConfig {
             bot_token_env: "DISCORD_TOKEN".to_owned(),
             allowed_channel_ids: vec!["111111111111111111".to_owned()],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             push_postfach: false,
         };
@@ -5268,6 +5324,7 @@ mod tests {
         let cfg = DiscordConfig {
             bot_token_env: "DISCORD_TOKEN".to_owned(),
             allowed_channel_ids: vec!["111111111111111111".to_owned()],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             push_postfach: false,
         };
@@ -5402,6 +5459,7 @@ mod tests {
         let cfg = DiscordConfig {
             bot_token_env: "DISCORD_TOKEN".to_owned(),
             allowed_channel_ids: vec!["111111111111111111".to_owned()],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             push_postfach: false,
         };
@@ -5556,6 +5614,7 @@ mod tests {
         let cfg = DiscordConfig {
             bot_token_env: "HESPA_DC_TEST".to_owned(),
             allowed_channel_ids: vec![],
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             push_postfach: false,
         };

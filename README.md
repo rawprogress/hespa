@@ -193,6 +193,7 @@ desktop = true
 # [telegram]
 # bot_token_env = "HESPA_TELEGRAM_TOKEN"
 # allowed_chat_ids = [123456789]
+# allowed_user_ids = [123456789]  # who may act in allowed group chats (empty = every member)
 # default_bot = "coder"
 # whisper_cmd = "whisper-cli -m /path/to/ggml-base.bin"
 # push_postfach = true
@@ -201,6 +202,7 @@ desktop = true
 # [discord]
 # bot_token_env = "HESPA_DISCORD_TOKEN"
 # allowed_channel_ids = ["123456789012345678"]
+# allowed_user_ids = ["123456789012345678"]  # who may act in allowed server channels
 # default_bot = "coder"
 # push_postfach = true
 
@@ -214,6 +216,7 @@ desktop = true
 # bot_token_env = "HESPA_SLACK_BOT_TOKEN"   # or "secret:op://vault/hespa/slack_bot"
 # app_token_env = "HESPA_SLACK_APP_TOKEN"   # xapp-... token for apps.connections.open
 # allowed_channel_ids = ["C0123456789"]
+# allowed_user_ids = ["U0123456789"]  # who may act in allowed shared channels
 # default_bot = "coder"
 # push_postfach = true
 

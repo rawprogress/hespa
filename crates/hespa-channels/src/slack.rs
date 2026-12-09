@@ -33,7 +33,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use crate::ChannelError;
 use crate::common::{
     BotUpdateKind, CollectDebouncer, MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT,
     OUTBOUND_RETRY_TICK, OutboundQueue, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
@@ -47,6 +46,7 @@ use crate::common::{
     parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token,
     sanitize_filename,
 };
+use crate::{ChannelError, is_sender_authorized};
 
 /// Slack Web API base URL.
 const SLACK_API_BASE: &str = "https://slack.com/api";
@@ -1081,6 +1081,17 @@ impl SlackBridge {
                 push_postfach = self.config.push_postfach,
                 "starting Slack Socket Mode bridge"
             );
+            if self.config.allowed_user_ids.is_empty()
+                && self
+                    .config
+                    .allowed_channel_ids
+                    .iter()
+                    .any(|c| !c.trim().starts_with('D'))
+            {
+                warn!(
+                    "Slack allowlist contains shared channels but allowed_user_ids is empty: every channel member can prompt bots and answer permission buttons; set `allowed_user_ids` under `[slack]` to restrict"
+                );
+            }
         }
 
         let (ws_out_tx, ws_out_rx) = mpsc::channel::<ClientFrame>(128);
@@ -1970,6 +1981,15 @@ impl SlackBridgeState {
         if !self.check_authorized(&action.channel_id) {
             return;
         }
+        let sender = Some(&action.user_id).filter(|u| !u.trim().is_empty());
+        if !is_sender_authorized(
+            &self.config.allowed_user_ids,
+            action.channel_id.starts_with('D'),
+            sender,
+        ) {
+            warn!(channel_id = %action.channel_id, "rejected Slack action from a user not in allowed_user_ids");
+            return;
+        }
         let Some(parsed) = decode_perm_value(&action.value) else {
             debug!(
                 action_id = %action.action_id,
@@ -2012,6 +2032,11 @@ impl SlackBridgeState {
     async fn handle_slack_message(&mut self, msg: SlackInboundMessage) {
         if !self.check_authorized(&msg.channel_id) {
             self.request_dm_pairing(&msg).await;
+            return;
+        }
+        let sender = Some(&msg.user_id).filter(|u| !u.trim().is_empty());
+        if !is_sender_authorized(&self.config.allowed_user_ids, msg.is_dm(), sender) {
+            warn!(channel_id = %msg.channel_id, "rejected Slack message from a user not in allowed_user_ids");
             return;
         }
 
@@ -3090,6 +3115,7 @@ mod tests {
             bot_token_env: "HESPA_SLACK_BOT_TOKEN".to_owned(),
             app_token_env: "HESPA_SLACK_APP_TOKEN".to_owned(),
             allowed_channel_ids: allowed.into_iter().map(str::to_owned).collect(),
+            allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
             push_postfach: true,
         }
