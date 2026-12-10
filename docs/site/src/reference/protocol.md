@@ -156,6 +156,11 @@ not delivered twice:
   "mode": "queue", "attachments": [] }
 ```
 
+Channel bridges add `"origin": { "kind": "channel", "channel": "telegram", "chat": "42" }`;
+other clients leave it out and count as `{ "kind": "local" }`. The daemon copies it into
+the `user_message` event (job runs carry `{ "kind": "job" }`, messages the daemon queues
+itself none), and the bridges use it to send replies only to the chat that started the turn.
+
 ### Usage limits
 
 `get_quota_stats` answers with `quota_stats`; its `engines` list holds each engine's

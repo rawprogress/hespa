@@ -125,7 +125,7 @@
       "type": "string"
     },
     "ChannelRoute": {
-      "description": "One `[[routes]]` entry: which bot (and optionally which session) answers a chat, and\nwhether Inbox items are pushed there.\n\n```toml\n[[routes]]\nchannel = \"telegram\"\nchat = \"-1001234567890\"\nbot = \"research\"\nsession = \"main\"\ninbox = true\n```",
+      "description": "One `[[routes]]` entry: which bot (and optionally which session) answers a chat,\nwhether Inbox items are pushed there and whether the chat mirrors every reply.\n\n```toml\n[[routes]]\nchannel = \"telegram\"\nchat = \"-1001234567890\"\nbot = \"research\"\nsession = \"main\"\ninbox = true\nmirror = false\n```",
       "properties": {
         "bot": {
           "description": "Bot answering plain messages in this chat (an `@bot` prefix still wins).",
@@ -143,6 +143,10 @@
         },
         "inbox": {
           "description": "Push Inbox items to this chat. When any route of a channel sets it, Inbox pushes\ngo only to those chats; otherwise they go to direct messages only.",
+          "type": "boolean"
+        },
+        "mirror": {
+          "description": "Mirror every reply of the chat's session here, also for turns started from a local\nclient (TUI, Web, CLI) or another chat. By default a reply goes only to where the\nmessage that started it came from.",
           "type": "boolean"
         },
         "session": {

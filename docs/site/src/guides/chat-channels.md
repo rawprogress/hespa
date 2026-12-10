@@ -142,6 +142,24 @@ On Telegram, Matrix and Signal the first reply of a turn quotes your message in 
 chats, and in direct chats when newer messages arrived while the agent was working, so it
 is clear what the answer refers to. Email keeps its `In-Reply-To` threading.
 
+### Where replies go
+
+A reply goes where the message that started it came from:
+
+- You write in a chat: the reply, its permission prompts, questions and plan reviews,
+  deliverables and spoken replies come back to that chat.
+- You continue the same session from the TUI, the Web PWA or the CLI: those turns stay
+  local and are not mirrored to the chat. Their prompts appear in the app that sent them
+  (and, as always, in Needs-You and its [notifications](notifications.md)).
+- Turns the daemon starts on its own (goal continuations, loop ticks) follow the message
+  before them. Job and routine runs deliver through their `deliver_to` targets
+  ([Reminders and routines](reminders-and-routines.md#delivery)), not through the chat.
+- After a daemon restart, a chat keeps getting the replies of the session it last wrote to
+  until someone writes from elsewhere.
+
+To get every reply of a chat's session in that chat, whoever started the turn, set
+`mirror = true` on a [route](#routes) for the chat.
+
 To continue a session from the terminal in a chat, hand it off: `hespa handoff <session> telegram`
 (or `/handoff telegram|discord|slack [chat]` in the TUI and Web). The chat then continues
 that session and receives its replies.
@@ -163,7 +181,8 @@ Ids are user ids (a DM matches its user) or chat / channel ids.
 - Linked identities share the routed session per bot: `/thread` or `/main` in one chat
   switches the others too.
 - A session's replies, prompts and spoken replies go to the chat that wrote to it last, so a
-  conversation started in Telegram and continued in Slack answers in Slack only.
+  conversation started in Telegram and continued in Slack answers in Slack only (see
+  [Where replies go](#where-replies-go)).
 
 ## Routes
 
@@ -177,6 +196,7 @@ chat = "-1001234567890"     # chat / channel id; must be in the bridge allowlist
 bot = "research"
 session = "main"            # optional: main, a thread title or a session id
 inbox = true                # push Inbox items into this chat
+mirror = true               # also get replies of turns started elsewhere (TUI, Web, CLI, other chats)
 
 [[routes]]
 channel = "slack"
@@ -188,6 +208,7 @@ bot = "coder"
 An `@bot` prefix still wins over a route, and a user-specific route beats a chat-wide one.
 Inbox pushes go to direct-message chats (Telegram private chats, Slack `D…` channels,
 Discord DMs) unless routes mark chats with `inbox = true`; then they go only to those chats.
+A route with only `channel`, `chat` and `mirror = true` changes nothing but the mirroring.
 Routines can also send to a specific chat with `--to telegram:<chat_id>` (see
 [Reminders and routines](reminders-and-routines.md#delivery)).
 
