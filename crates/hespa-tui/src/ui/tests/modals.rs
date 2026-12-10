@@ -70,7 +70,10 @@ fn renders_hosts_knowledge_and_quota_modals_and_attachment_pills() {
     assert!(quota_out.contains("Codex CLI (plus)"), "{quota_out}");
     assert!(quota_out.contains("near limit"), "{quota_out}");
     assert!(quota_out.contains("Gemini Models weekly"), "{quota_out}");
-    assert!(quota_out.contains("not reported by this engine"), "{quota_out}");
+    assert!(
+        quota_out.contains("not reported by this engine"),
+        "{quota_out}"
+    );
     assert!(quota_out.contains("resets "), "{quota_out}");
     assert!(quota_out.contains("24%"));
     assert!(quota_out.contains("89.2%"));
