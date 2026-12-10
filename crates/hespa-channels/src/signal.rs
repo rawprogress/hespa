@@ -31,8 +31,8 @@
 //! - Mentions: a mention of the bridge's own account is removed, other mentions become
 //!   `@<name>` (so `@bot` routing still works in groups).
 //! - Attachments are fetched with the `getAttachment` RPC (recent signal-cli versions) after
-//!   the sender passed authorization; voice notes (`audio/*`) are transcribed with `whisper_cmd`
-//!   (or `whisper-cli` / `whisper` found on `PATH`). When a download fails the text still
+//!   the sender passed authorization; voice notes (`audio/*`) are transcribed with the
+//!   shared `[voice]` settings. When a download fails the text still
 //!   reaches the bot, with a short note in the chat.
 //! - Deliverables are sent as attachments: in stdio mode as a temporary file below
 //!   `<data_dir>/media/signal-outbound/` (removed after the send), in HTTP mode as a `data:` URI
@@ -69,8 +69,7 @@ use uuid::Uuid;
 
 use crate::chat_core::{
     self, ChatTransport, CoreConfig, CoreHandle, InboundMedia, InboundMessage, MediaKind,
-    OutboundFile, OutboundMessage, TextStyle, TransportCaps, media_dir, resolve_whisper_cmd,
-    write_private_file,
+    OutboundFile, OutboundMessage, TextStyle, TransportCaps, media_dir, write_private_file,
 };
 use crate::common::MAX_INBOUND_ATTACHMENT_BYTES;
 use crate::{BridgeOptions, ChannelError};
@@ -189,7 +188,6 @@ pub(crate) async fn run_with(
         .filter(|c| !c.is_empty())
         .collect();
     core.push_postfach = config.push_postfach;
-    core.whisper_cmd = resolve_whisper_cmd(config.whisper_cmd.as_deref(), path_env.as_deref());
     if core.allowed_user_ids.is_empty() && core.allowed_chats.iter().any(|c| is_group_chat(c)) {
         info!(
             "signal allowed_user_ids is empty: every member of an allowlisted group can prompt bots"

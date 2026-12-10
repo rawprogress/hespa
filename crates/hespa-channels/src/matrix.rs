@@ -17,7 +17,7 @@
 //! - **Encryption**: end-to-end encrypted rooms are not supported. The bridge answers the
 //!   first encrypted event of a room once with a short notice and otherwise ignores it.
 //! - **Media**: `m.image` / `m.file` / `m.video` become attachments, `m.audio` (voice) is
-//!   transcribed with `whisper_cmd` (or `whisper-cli` / `whisper` on `PATH`). Downloads use the
+//!   transcribed with the shared `[voice]` settings. Downloads use the
 //!   authenticated media API (`/_matrix/client/v1/media/download`) with a fallback to
 //!   `/_matrix/media/v3/download`. Deliverables are uploaded (`/_matrix/media/v3/upload`) and
 //!   sent as `m.image` / `m.file`.
@@ -34,7 +34,6 @@
 //! queue, status) lives in [`crate::chat_core`].
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -51,8 +50,7 @@ use uuid::Uuid;
 
 use crate::chat_core::{
     self, ChatTransport, CoreConfig, CoreHandle, InboundMedia, InboundMessage, MediaKind,
-    OutboundFile, OutboundMessage, TextStyle, TransportCaps, channels_dir, resolve_whisper_cmd,
-    write_private_file,
+    OutboundFile, OutboundMessage, TextStyle, TransportCaps, channels_dir, write_private_file,
 };
 use crate::common::{
     MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS, clamp_retry_after_secs, format_bytes,
@@ -1154,23 +1152,15 @@ pub(crate) async fn run(
     secrets: MatrixSecrets,
 ) -> Result<(), ChannelError> {
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-    run_with(
-        options,
-        config,
-        secrets,
-        shutdown_rx,
-        std::env::var_os("PATH"),
-    )
-    .await
+    run_with(options, config, secrets, shutdown_rx).await
 }
 
-/// [`run`] with a shutdown signal and an explicit `PATH` for tool detection.
+/// [`run`] with a shutdown signal.
 pub(crate) async fn run_with(
     options: BridgeOptions,
     config: MatrixConfig,
     secrets: MatrixSecrets,
     shutdown_rx: watch::Receiver<bool>,
-    path_env: Option<OsString>,
 ) -> Result<(), ChannelError> {
     validate(&config, &secrets)?;
     let api = MatrixApi::new(&config.homeserver_url)?;
@@ -1180,7 +1170,6 @@ pub(crate) async fn run_with(
     core.allowed_chats = config.allowed_room_ids.clone();
     core.allowed_user_ids = config.allowed_user_ids.clone();
     core.push_postfach = config.push_postfach;
-    core.whisper_cmd = resolve_whisper_cmd(config.whisper_cmd.as_deref(), path_env.as_deref());
     if config.allowed_user_ids.is_empty() && !config.allowed_room_ids.is_empty() {
         info!(
             "matrix allowed_user_ids is empty: every member of an allowlisted room can prompt bots"

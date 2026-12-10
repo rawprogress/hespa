@@ -389,7 +389,6 @@ mod tests {
             allowed_chat_ids: vec!["+15550001".to_owned(), "group.abc=".to_owned()],
             allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
-            whisper_cmd: None,
             push_postfach: true,
         }
     }

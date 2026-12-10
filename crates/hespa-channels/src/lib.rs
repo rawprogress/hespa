@@ -212,6 +212,8 @@ pub struct BridgeOptions {
     pub routes: Vec<ChannelRoute>,
     /// `collect_debounce_ms` burst coalescing window (0 = off).
     pub collect_debounce_ms: u64,
+    /// Voice transcriber override (tests); `None` uses the daemon's shared `[voice]` one.
+    pub voice: Option<std::sync::Arc<hespa_voice::Transcriber>>,
 }
 
 /// Starts the Matrix bridge (Client-Server API, `/sync` long-poll) against the local daemon.

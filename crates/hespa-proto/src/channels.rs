@@ -40,9 +40,6 @@ pub struct MatrixConfig {
     pub allowed_user_ids: Vec<String>,
     /// Default bot name when no `@bot` prefix is given.
     pub default_bot: String,
-    /// Optional local Whisper CLI command for transcribing voice messages (`m.audio`).
-    #[serde(default)]
-    pub whisper_cmd: Option<String>,
     /// Push Inbox items to direct-message rooms (or rooms routed with `inbox = true`).
     #[serde(default = "default_true")]
     pub push_postfach: bool,
@@ -80,9 +77,6 @@ pub struct SignalConfig {
     pub allowed_user_ids: Vec<String>,
     /// Default bot name when no `@bot` prefix is given.
     pub default_bot: String,
-    /// Optional local Whisper CLI command for transcribing voice notes.
-    #[serde(default)]
-    pub whisper_cmd: Option<String>,
     /// Push Inbox items to direct chats (or chats routed with `inbox = true`).
     #[serde(default = "default_true")]
     pub push_postfach: bool,

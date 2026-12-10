@@ -995,7 +995,7 @@ pub(crate) async fn run_with(
         .collect();
     core.allowed_user_ids = Vec::new();
     core.push_postfach = config.push_postfach;
-    core.whisper_cmd = None;
+    core.voice = None;
 
     let (handle, events) = chat_core::channel();
     let receiver = Receiver {

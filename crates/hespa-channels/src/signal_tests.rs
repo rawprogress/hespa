@@ -47,7 +47,6 @@ fn config(http_url: Option<&str>) -> SignalConfig {
         allowed_chat_ids: vec![ALICE.to_owned()],
         allowed_user_ids: Vec::new(),
         default_bot: "coder".to_owned(),
-        whisper_cmd: None,
         push_postfach: true,
     }
 }
@@ -705,6 +704,7 @@ fn start_bridge_with(
         data_dir: tmp.path().to_path_buf(),
         routes: Vec::new(),
         collect_debounce_ms: 0,
+        voice: crate::chat_core::testkit::test_voice(path_env.as_deref()),
     };
     let (tx, rx) = watch::channel(false);
     let task = tokio::spawn(run_with(options, config, rx, path_env, timing));

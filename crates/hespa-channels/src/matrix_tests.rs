@@ -298,7 +298,6 @@ fn config(url: &str) -> MatrixConfig {
         allowed_room_ids: vec![ROOM.to_owned()],
         allowed_user_ids: Vec::new(),
         default_bot: "coder".to_owned(),
-        whisper_cmd: None,
         push_postfach: true,
         auto_join: true,
     }
@@ -353,16 +352,17 @@ fn start_bridge(
     config: MatrixConfig,
     secrets: MatrixSecrets,
     routes: Vec<hespa_proto::ChannelRoute>,
-    path_env: Option<OsString>,
+    path_env: Option<std::ffi::OsString>,
 ) -> Running {
     let options = BridgeOptions {
         ws_url: daemon.url.clone(),
         data_dir: tmp.path().to_path_buf(),
         routes,
         collect_debounce_ms: 0,
+        voice: crate::chat_core::testkit::test_voice(path_env.as_deref()),
     };
     let (tx, rx) = watch::channel(false);
-    let task = tokio::spawn(run_with(options, config, secrets, rx, path_env));
+    let task = tokio::spawn(run_with(options, config, secrets, rx));
     Running {
         task,
         _shutdown: tx,

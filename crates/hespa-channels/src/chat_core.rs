@@ -22,7 +22,7 @@
 //! - Inbox pushes and targeted job output (`ChannelDelivery`),
 //! - the durable outbound retry queue (`<data_dir>/outbound-<channel>.jsonl`) with dead
 //!   letters reported to the Inbox, burst debouncing (`collect_debounce_ms`), media
-//!   downloads after authorization and voice transcription (`whisper_cmd`),
+//!   downloads after authorization and voice transcription (shared `[voice]`),
 //! - status reporting (`report_channel_status`).
 //!
 //! # Writing a transport
@@ -38,7 +38,6 @@
 //! Unknown slash commands are passed to the bot unchanged (engine commands).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::OsStr;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,7 +68,7 @@ use crate::common::{
     format_bytes, format_deliverable_fallback, format_pairing_reply, format_permission_prompt,
     format_task_event, now_epoch_secs, parse_bot_routing, pick_session, prune_waiter_map,
     prune_waiter_vec, read_registered_deliverable, resolve_daemon_auth_token, split_message,
-    truncate_chars,
+    transcribe_inbound_audio, truncate_chars,
 };
 use crate::interactive::{
     PromptAction, PromptBody, PromptTracker, PromptUpdate, fit_head, is_answer_candidate,
@@ -202,7 +201,7 @@ pub struct OutboundFile {
 pub enum MediaKind {
     Image,
     File,
-    /// Voice note / audio: transcribed with `whisper_cmd`.
+    /// Voice note / audio: transcribed with the shared `[voice]` transcriber.
     Audio,
 }
 
@@ -343,16 +342,16 @@ pub struct CoreConfig {
     pub routes: Vec<ChannelRoute>,
     /// Push Inbox items (see [`ChatTransport::is_direct_chat`]).
     pub push_postfach: bool,
-    /// Speech-to-text command (see [`resolve_whisper_cmd`]); `None` = voice notes get a
-    /// "not configured" reply.
-    pub whisper_cmd: Option<String>,
+    /// Voice transcription for audio media (`[voice]`); `None` forwards audio as a plain
+    /// file (e.g. email).
+    pub voice: Option<Arc<hespa_voice::Transcriber>>,
     /// Burst coalescing window for normal chats (0 = off).
     pub collect_debounce_ms: u64,
 }
 
 impl CoreConfig {
     /// Config for `kind` from the shared bridge options; allowlists start empty,
-    /// `push_postfach` on, no whisper command.
+    /// `push_postfach` on, voice from the options (default: the daemon's shared `[voice]`).
     #[must_use]
     pub fn new(kind: ChannelKind, options: &BridgeOptions, default_bot: impl Into<String>) -> Self {
         Self {
@@ -369,7 +368,7 @@ impl CoreConfig {
                 .cloned()
                 .collect(),
             push_postfach: true,
-            whisper_cmd: None,
+            voice: Some(options.voice.clone().unwrap_or_else(hespa_voice::shared)),
             collect_debounce_ms: options.collect_debounce_ms,
         }
     }
@@ -492,46 +491,6 @@ fn write_and_rename(
     file.write_all(contents)?;
     file.sync_all()?;
     std::fs::rename(tmp, path)
-}
-
-/// The speech-to-text command: the configured `whisper_cmd`, else `whisper-cli`
-/// (whisper.cpp) or `whisper` (OpenAI) found on `path` (the `PATH` value).
-#[must_use]
-pub fn resolve_whisper_cmd(configured: Option<&str>, path: Option<&OsStr>) -> Option<String> {
-    if let Some(cmd) = configured.map(str::trim).filter(|c| !c.is_empty()) {
-        return Some(cmd.to_owned());
-    }
-    let path = path?;
-    let dirs: Vec<PathBuf> = std::env::split_paths(path).collect();
-    let find = |name: &str| {
-        dirs.iter()
-            .map(|d| d.join(name))
-            .find(|p| is_executable(p))
-            .map(|p| p.to_string_lossy().into_owned())
-            .filter(|p| !p.contains(char::is_whitespace))
-    };
-    if let Some(cli) = find("whisper-cli") {
-        return Some(format!("{cli} -nt -f {{input}}"));
-    }
-    find("whisper")
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
 }
 
 /// Runs the core until the transport reports a fatal error or every [`CoreHandle`] is
@@ -2252,7 +2211,7 @@ impl<T: ChatTransport> CoreState<T> {
                 msg,
                 target,
                 media_dir,
-                self.cfg.whisper_cmd.clone(),
+                self.cfg.voice.clone(),
                 self.kind(),
                 self.internal_tx.clone(),
             ));
@@ -2980,24 +2939,21 @@ fn render_plan_prompt(plan: Option<&str>, style: TextStyle, max_chars: usize) ->
 // Media preparation (download after authorization, voice transcription)
 // ============================================================================
 
-fn voice_not_configured(kind: ChannelKind) -> String {
-    format!(
-        "Voice messages need a speech-to-text tool: install `whisper-cli` (whisper.cpp) or `whisper` on PATH, or set `whisper_cmd` under `[{}]` in config.toml.",
-        kind.as_str()
-    )
-}
-
 async fn prepare_inbound<T: ChatTransport>(
     transport: Arc<T>,
     mut msg: InboundMessage,
     target: ChatTarget,
     media_dir: PathBuf,
-    whisper_cmd: Option<String>,
+    voice: Option<Arc<hespa_voice::Transcriber>>,
     kind: ChannelKind,
     internal_tx: mpsc::Sender<Internal>,
 ) {
     let mut notes: Vec<String> = Vec::new();
-    let mut extra_audio: Vec<PathBuf> = Vec::new();
+    let mut audio: Vec<Attachment> = Vec::new();
+    if let Some(path) = msg.audio.take() {
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        audio.push(build_attachment_from_download(&path, size, None));
+    }
     for media in std::mem::take(&mut msg.media) {
         let name = media
             .filename
@@ -3014,41 +2970,31 @@ async fn prepare_inbound<T: ChatTransport>(
             continue;
         }
         match transport.download(media.clone(), media_dir.clone()).await {
-            Ok((path, size)) => match media.kind {
-                MediaKind::Audio if msg.audio.is_none() => msg.audio = Some(path),
-                MediaKind::Audio => extra_audio.push(path),
-                MediaKind::Image | MediaKind::File => msg.attachments.push(
-                    build_attachment_from_download(&path, size, media.mime_type.as_deref()),
-                ),
-            },
+            Ok((path, size)) => {
+                let attachment =
+                    build_attachment_from_download(&path, size, media.mime_type.as_deref());
+                match media.kind {
+                    MediaKind::Audio => audio.push(attachment),
+                    MediaKind::Image | MediaKind::File => msg.attachments.push(attachment),
+                }
+            }
             Err(err) => {
                 warn!(channel = kind.as_str(), error = %err, "failed to download inbound media");
                 notes.push(format!("Failed to download {name}: {err}"));
             }
         }
     }
-    for path in extra_audio {
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        msg.attachments
-            .push(build_attachment_from_download(&path, size, None));
-    }
-    if let Some(audio) = msg.audio.take() {
-        match whisper_cmd.as_deref() {
-            None => notes.push(voice_not_configured(kind)),
-            Some(cmd) => match crate::telegram::transcribe_voice(cmd, &audio).await {
-                Ok(transcript) => {
-                    let caption = msg.text.trim();
-                    msg.text = if caption.is_empty() {
-                        transcript
-                    } else {
-                        format!("{caption}\n{transcript}")
-                    };
-                }
-                Err(err) => {
-                    warn!(channel = kind.as_str(), error = %err, "voice transcription failed");
-                    notes.push(format!("Voice transcription failed: {err}"));
-                }
-            },
+    if !audio.is_empty() {
+        match voice {
+            // Shared `[voice]` transcription: transcripts join the text, failed audio stays
+            // attached, setup hints and "Heard: …" echoes become notices.
+            Some(voice) => {
+                let heard = transcribe_inbound_audio(&voice, &msg.text, audio).await;
+                msg.text = heard.text;
+                msg.attachments.extend(heard.attachments);
+                notes.extend(heard.notices);
+            }
+            None => msg.attachments.extend(audio),
         }
     }
     for text in notes {

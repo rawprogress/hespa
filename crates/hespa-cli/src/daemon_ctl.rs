@@ -241,6 +241,7 @@ pub async fn run_daemon(
         data_dir: data_dir.to_path_buf(),
         routes: hespa_proto::routes_for(&cfg.routes, channel),
         collect_debounce_ms: debounce_ms,
+        voice: None,
     };
 
     if let Some(tg_cfg) = cfg.telegram.clone() {
@@ -1119,7 +1120,6 @@ mod tests {
             allowed_room_ids: Vec::new(),
             allowed_user_ids: Vec::new(),
             default_bot: "coder".to_owned(),
-            whisper_cmd: None,
             push_postfach: true,
             auto_join: true,
         }

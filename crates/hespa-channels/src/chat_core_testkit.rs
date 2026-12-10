@@ -394,3 +394,22 @@ impl ChatTransport for FakeTransport {
         Ok((path, bytes.len() as u64))
     }
 }
+
+/// A voice transcriber for tests that never finds host tools: with `whisper_dir`, the
+/// executable `whisper` script in it is the transcription command (no "Heard:" echo).
+pub(crate) fn test_voice(
+    whisper_dir: Option<&std::ffi::OsStr>,
+) -> Option<Arc<hespa_voice::Transcriber>> {
+    let command = whisper_dir
+        .map(|d| std::path::Path::new(d).join("whisper"))
+        .filter(|p| p.is_file())
+        .map(|p| p.display().to_string());
+    let cfg = hespa_proto::VoiceConfig {
+        command,
+        echo_transcript: false,
+        ..hespa_proto::VoiceConfig::default()
+    };
+    Some(Arc::new(
+        hespa_voice::Transcriber::new(cfg).with_search_path(""),
+    ))
+}

@@ -1223,6 +1223,7 @@ fn start_bridge(
         data_dir: tmp.path().to_path_buf(),
         routes,
         collect_debounce_ms: 0,
+        voice: None,
     };
     let (tx, rx) = watch::channel(false);
     let task = tokio::spawn(run_with(options, config, PASSWORD.to_owned(), rx));

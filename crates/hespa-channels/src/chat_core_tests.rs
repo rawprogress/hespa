@@ -48,6 +48,7 @@ fn base_config(tmp: &TempDir) -> CoreConfig {
         data_dir: tmp.path().to_path_buf(),
         routes: Vec::new(),
         collect_debounce_ms: 0,
+        voice: testkit::test_voice(None),
     };
     let mut cfg = CoreConfig::new(ChannelKind::Matrix, &options, "coder");
     cfg.allowed_chats = vec![DM.to_owned(), GROUP.to_owned()];
@@ -235,28 +236,6 @@ fn parses_commands_and_text_answers() {
         Some((PromptAction::PlanKeepPlanning, Some("add tests".to_owned())))
     );
     assert_eq!(parse_plan_reply("looks good"), None);
-}
-
-#[test]
-fn whisper_is_resolved_from_config_then_path() {
-    let tmp = TempDir::new().unwrap();
-    assert_eq!(
-        resolve_whisper_cmd(Some(" whisper --model base "), None).as_deref(),
-        Some("whisper --model base")
-    );
-    assert_eq!(
-        resolve_whisper_cmd(None, Some(tmp.path().as_os_str())),
-        None
-    );
-    let cli = tmp.path().join("whisper-cli");
-    std::fs::write(&cli, "#!/bin/sh\necho hi\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let found = resolve_whisper_cmd(None, Some(tmp.path().as_os_str())).unwrap();
-    assert!(found.ends_with("whisper-cli -nt -f {input}"), "{found}");
 }
 
 #[tokio::test]
@@ -1012,7 +991,7 @@ async fn media_is_downloaded_after_authorization_and_voice_is_transcribed() {
             .is_err()
     );
 
-    // Voice without a whisper command: a notice.
+    // Voice without a transcription backend: a setup notice, the audio is still forwarded.
     let audio = h.tmp.path().join("note.ogg");
     std::fs::write(&audio, b"ogg").unwrap();
     h.inbound(InboundMessage {
@@ -1023,17 +1002,19 @@ async fn media_is_downloaded_after_authorization_and_voice_is_transcribed() {
     let Some(Internal::Notice { text, .. }) = h.internal_rx.recv().await else {
         panic!("expected a notice");
     };
-    assert!(text.contains("whisper"), "{text}");
+    assert!(text.contains("not available"), "{text}");
 
     // Voice with a (fake) whisper command: the transcript is the message.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let script = h.tmp.path().join("fake-whisper");
+        let script_dir = h.tmp.path().join("stt");
+        std::fs::create_dir_all(&script_dir).unwrap();
+        let script = script_dir.join("whisper");
         std::fs::write(&script, "#!/bin/sh\necho \"transcribed words\"\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut h2 = harness_with(caps(), |cfg| {
-            cfg.whisper_cmd = Some(script.to_string_lossy().into_owned());
+            cfg.voice = testkit::test_voice(Some(script_dir.as_os_str()));
         });
         h2.connect().await;
         h2.inbound(InboundMessage {
