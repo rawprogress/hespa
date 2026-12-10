@@ -131,7 +131,8 @@ pub fn mcp_entry(def: &Map<String, Value>, include_secrets: bool) -> Option<(Val
         if let Some(cwd) = def.get("cwd").and_then(Value::as_str) {
             entry.insert("cwd".to_owned(), Value::String(cwd.to_owned()));
         }
-    } else if let Some(url) = def.get("url").and_then(Value::as_str) {
+    } else {
+        let url = def.get("url").and_then(Value::as_str)?;
         let transport = def
             .get("transport")
             .or_else(|| def.get("type"))
@@ -144,8 +145,6 @@ pub fn mcp_entry(def: &Map<String, Value>, include_secrets: bool) -> Option<(Val
         };
         entry.insert("type".to_owned(), Value::String(kind.to_owned()));
         entry.insert("url".to_owned(), Value::String(url.to_owned()));
-    } else {
-        return None;
     }
     for key in ["env", "headers"] {
         let Some(map) = def.get(key).and_then(Value::as_object) else {
