@@ -204,6 +204,24 @@ impl Store {
         })
     }
 
+    /// Test-only [`Store::open`] for reopening a data dir whose previous `Store` was just
+    /// dropped. Dropping releases the lock, but a child process that a concurrently running
+    /// test forks at that moment shares the lock file's descriptor until its `exec` closes it,
+    /// so an immediate reopen can briefly see `AlreadyLocked`. Retries for up to 5 s;
+    /// production locking is unchanged.
+    #[cfg(test)]
+    pub(crate) fn reopen_after_drop(data_dir: &Path) -> Result<Self, DbError> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match Self::open(data_dir) {
+                Err(DbError::AlreadyLocked(_)) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                other => return other,
+            }
+        }
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
