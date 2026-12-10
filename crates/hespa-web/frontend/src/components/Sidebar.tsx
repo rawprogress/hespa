@@ -24,6 +24,7 @@ import {
   Layers,
   Loader2,
   Moon,
+  PauseCircle,
   Pencil,
   Pin,
   PinOff,
@@ -41,7 +42,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UpdateFooter } from "@/components/UpdateUI";
-import { botEngineTag } from "@/lib/format";
+import { botEngineTag, parkStatusLine } from "@/lib/format";
 import { missionTotal, useCockpit } from "@/lib/cockpit";
 import {
   THEME_MODES,
@@ -57,7 +58,14 @@ import { cn } from "@/lib/utils";
 const ROW_MENU_ITEM =
   "flex min-h-10 items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] outline-none hover:bg-accent focus:bg-accent cursor-pointer sm:min-h-8 sm:text-xs";
 
-function StatusDot({ status }: { status: SessionStatus }) {
+function StatusDot({ status, parkedTitle }: { status: SessionStatus; parkedTitle?: string }) {
+  if (parkedTitle) {
+    return (
+      <span title={parkedTitle} className="inline-flex shrink-0">
+        <PauseCircle className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+      </span>
+    );
+  }
   if (status === "running") {
     return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-400" />;
   }
@@ -371,7 +379,10 @@ export function SidebarContent() {
           className="touch-longpress flex min-w-0 flex-1 items-center gap-1.5 text-left cursor-pointer"
           {...longPressHandlers(sess.id)}
         >
-          <StatusDot status={sess.status} />
+          <StatusDot
+            status={sess.status}
+            parkedTitle={sess.parked ? parkStatusLine(sess.parked) : undefined}
+          />
           {sess.pinned && <Pin className="h-3 w-3 shrink-0 text-amber-400" />}
           {sess.worktree_path && <GitBranch className="h-3 w-3 shrink-0 text-sky-400" />}
           <span className="truncate">{displayTitle}</span>

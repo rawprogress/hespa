@@ -182,7 +182,7 @@ struct ActiveRoomTurn {
     collected_text: Vec<String>,
 }
 
-struct ActiveJobRun {
+pub(crate) struct ActiveJobRun {
     run_id: Uuid,
     job_name: String,
     bot_id: Uuid,
@@ -191,6 +191,42 @@ struct ActiveJobRun {
     nothing_to_do: bool,
     nothing_to_do_reason: Option<String>,
     thread_done_summary: Option<String>,
+}
+
+impl ActiveJobRun {
+    /// Durable form of a job run parked on a rate limit (survives a daemon restart).
+    pub(crate) fn to_parked_row(&self, session_id: Uuid) -> crate::db::ParkedJobRunRow {
+        let elapsed = chrono::Duration::from_std(self.started_at.elapsed()).unwrap_or_default();
+        crate::db::ParkedJobRunRow {
+            session_id,
+            run_id: self.run_id,
+            job_name: self.job_name.clone(),
+            bot_id: self.bot_id,
+            delivery: self.delivery,
+            started_at: Utc::now() - elapsed,
+            nothing_to_do: self.nothing_to_do,
+            nothing_to_do_reason: self.nothing_to_do_reason.clone(),
+            thread_done_summary: self.thread_done_summary.clone(),
+        }
+    }
+
+    /// Rebuilds a parked job run after a restart; its duration keeps counting from the
+    /// original start.
+    pub(crate) fn from_parked_row(row: crate::db::ParkedJobRunRow) -> Self {
+        let elapsed = (Utc::now() - row.started_at).to_std().unwrap_or_default();
+        Self {
+            run_id: row.run_id,
+            job_name: row.job_name,
+            bot_id: row.bot_id,
+            delivery: row.delivery,
+            started_at: Instant::now()
+                .checked_sub(elapsed)
+                .unwrap_or_else(Instant::now),
+            nothing_to_do: row.nothing_to_do,
+            nothing_to_do_reason: row.nothing_to_do_reason,
+            thread_done_summary: row.thread_done_summary,
+        }
+    }
 }
 
 impl WarmProcess {
@@ -314,6 +350,8 @@ pub struct SessionManager {
     startup_complete: AtomicBool,
     /// Needs-You / Mission Control activity tracker and push state.
     cockpit: cockpit::CockpitState,
+    /// Restart resume, rate-limit parking, turn watchdog and worktree resources.
+    pub(crate) autopilot: crate::autopilot::AutopilotState,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -463,36 +501,31 @@ impl SessionManager {
             config_path: std::sync::OnceLock::new(),
             startup_complete: AtomicBool::new(startup_complete),
             cockpit: cockpit::CockpitState::default(),
+            autopilot: crate::autopilot::AutopilotState::default(),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned
         // Kanban tasks BEFORE starting background workers or draining queued inboxes.
+        // Kanban tasks and active goals are resumed (or blocked) once the `[autopilot]`
+        // config is applied: right away for managers that start complete, otherwise in
+        // `complete_startup`.
         match mgr.store.recover_interrupted_on_boot() {
-            Ok((interrupted_sessions, recovered_kanban)) => {
-                if !interrupted_sessions.is_empty() || recovered_kanban > 0 {
-                    info!(
-                        interrupted_sessions = interrupted_sessions.len(),
-                        recovered_kanban, "recovered interrupted sessions and kanban tasks on boot"
-                    );
-                }
-                for (session_id, bot_id) in interrupted_sessions {
-                    let _ = mgr.store.append_event(
-                        session_id,
-                        bot_id,
-                        EventPayload::SystemNotice {
-                            message: "Daemon restarted while a turn was in progress — interrupted cleanly. Send a follow-up message to continue.".to_owned(),
-                        },
-                    );
-                }
+            Ok((interrupted, running_kanban)) => {
+                mgr.autopilot_set_boot_recovery(crate::autopilot::BootRecovery {
+                    interrupted,
+                    running_kanban,
+                });
             }
             Err(err) => {
                 warn!(error = %err, "failed recovering interrupted state on boot");
             }
         }
-        match mgr
-            .store
-            .fail_orphaned_job_runs("Interrupted: the daemon stopped before this run finished.")
-        {
+        // Job runs parked on a rate limit keep waiting; every other running one is orphaned.
+        let kept_job_runs = mgr.autopilot_restore_parked_job_runs();
+        match mgr.store.fail_orphaned_job_runs(
+            "Interrupted: the daemon stopped before this run finished.",
+            &kept_job_runs,
+        ) {
             Ok(runs) if !runs.is_empty() => {
                 info!(
                     job_runs = runs.len(),
@@ -538,9 +571,12 @@ impl SessionManager {
         // Background recurring session loop ticker (5s) and Kanban dispatcher (15s).
         crate::loops::spawn_loop_ticker(Arc::downgrade(&mgr));
         crate::kanban::spawn_kanban_dispatcher(Arc::downgrade(&mgr));
+        // Rate-limit park resumes and the turn watchdog (15s).
+        crate::autopilot::spawn_autopilot_worker(Arc::downgrade(&mgr));
 
         // Drain any queued 'pending' inbox rows on boot (deferred until startup completes).
         if startup_complete {
+            mgr.apply_boot_recovery();
             mgr.drain_pending_inboxes();
         }
 
@@ -552,8 +588,54 @@ impl SessionManager {
     pub fn complete_startup(&self) {
         if !self.startup_complete.swap(true, Ordering::SeqCst) {
             self.remove_stale_mcp_configs();
+            self.apply_boot_recovery();
             self.drain_pending_inboxes();
         }
+    }
+
+    /// Whether [`Self::complete_startup`] ran (or the manager started complete).
+    pub(crate) fn startup_completed(&self) -> bool {
+        self.startup_complete.load(Ordering::SeqCst)
+    }
+
+    /// Binds a resumed job run to the turn that will carry `delivery_id`.
+    pub(crate) async fn register_job_run_delivery(&self, delivery_id: Uuid, run: ActiveJobRun) {
+        self.job_run_deliveries
+            .lock()
+            .await
+            .insert(delivery_id, run);
+    }
+
+    /// Every running turn with its time since the last engine event (turn watchdog).
+    pub(crate) async fn running_turn_activity(
+        &self,
+        now: Instant,
+    ) -> Vec<crate::autopilot::RunningTurn> {
+        let running: Vec<(Uuid, Duration)> = {
+            let guard = self.warm.lock().await;
+            guard
+                .iter()
+                .filter(|(_, p)| p.running)
+                .map(|(id, p)| (*id, now.saturating_duration_since(p.last_activity)))
+                .collect()
+        };
+        let mut out = Vec::with_capacity(running.len());
+        for (session_id, idle) in running {
+            let unattended = self.unattended_turns.lock().await.contains(&session_id);
+            let awaiting_person = self
+                .pending_perms
+                .lock()
+                .await
+                .get(&session_id)
+                .is_some_and(|m| !m.is_empty());
+            out.push(crate::autopilot::RunningTurn {
+                session_id,
+                idle,
+                unattended,
+                awaiting_person,
+            });
+        }
+        out
     }
 
     /// Removes `<runtime_dir>/mcp-*.json` files that belong to no live engine process
@@ -1279,12 +1361,12 @@ impl SessionManager {
         let bot = self.store.get_bot(bot_id)?;
         let exec = self.shell_exec_for_bot(bot_id).await?;
         let thread_id = Uuid::new_v4();
+        let repo_dir = Path::new(&bot.workspace_path);
+        let wt_env = self.worktree_env(&crate::worktree::thread_worktree_path(
+            repo_dir, thread_id, title,
+        ));
         let wt_path = crate::worktree::create_thread_worktree(
-            Path::new(&bot.workspace_path),
-            thread_id,
-            title,
-            &exec,
-            untrusted,
+            repo_dir, thread_id, title, &exec, untrusted, &wt_env,
         )
         .await
         .map_err(ManagerError::Worktree)?;
@@ -1309,9 +1391,11 @@ impl SessionManager {
         let _ = self
             .tx
             .send(DaemonBroadcast::SessionUpdated(thread.clone()));
-        let manifest = crate::manifest::RepoManifest::load(Path::new(&bot.workspace_path));
-        if let Some(preview_hint) = manifest.preview_hint() {
-            let _ = self.record_system_notice(thread.id, bot_id, preview_hint);
+        if let Some(notice) = self
+            .start_worktree_preview(bot_id, repo_dir, &wt_path, untrusted)
+            .await
+        {
+            let _ = self.record_system_notice(thread.id, bot_id, notice);
         }
         Ok(thread)
     }
@@ -2578,6 +2662,7 @@ impl SessionManager {
                 let output = crate::worktree::merge_worktree(repo_dir, wt_dir)
                     .await
                     .map_err(ManagerError::Worktree)?;
+                self.release_worktree_resources(wt_path);
                 let updated = self.store.clear_session_worktree(session_id)?;
                 let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
                 self.record_audit(
@@ -2593,6 +2678,7 @@ impl SessionManager {
                 let output = crate::worktree::rebase_and_merge_worktree(repo_dir, wt_dir)
                     .await
                     .map_err(ManagerError::Worktree)?;
+                self.release_worktree_resources(wt_path);
                 let updated = self.store.clear_session_worktree(session_id)?;
                 let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
                 self.record_audit(
@@ -2635,6 +2721,7 @@ impl SessionManager {
                 let output = crate::worktree::discard_worktree(repo_dir, wt_dir)
                     .await
                     .map_err(ManagerError::Worktree)?;
+                self.release_worktree_resources(wt_path);
                 let updated = self.store.clear_session_worktree(session_id)?;
                 let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
                 self.record_audit(
@@ -3444,6 +3531,26 @@ impl SessionManager {
                 proc.turn_saw_task_finish = false;
             }
         }
+        // A person continuing a parked job-run session takes the parked run along.
+        if let Some(parked) = self.autopilot_on_turn_start(session_id) {
+            let superseded = match self.active_job_runs.lock().await.entry(session_id) {
+                std::collections::hash_map::Entry::Occupied(_) => Some(parked),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(parked);
+                    None
+                }
+            };
+            if let Some(old) = superseded {
+                let ms = u64::try_from(old.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let _ = self.store.finish_job_run(
+                    old.run_id,
+                    JobRunOutcome::Failed,
+                    Some(session_id),
+                    "Superseded by a newer job run while waiting for a rate limit reset.",
+                    ms,
+                );
+            }
+        }
 
         let updated = self
             .store
@@ -3665,6 +3772,7 @@ impl SessionManager {
             state_dir: Some(self.store.runtime_dir()),
             extra_mcp_servers: self.bot_library_mcp_servers(bot.id),
             acp: bot.acp.clone(),
+            extra_env: self.session_worktree_env(session_id),
         };
 
         let tool_hooks = self.engine_tool_hooks(bot.engine, bot.id, session_id);
@@ -3999,6 +4107,9 @@ impl SessionManager {
         };
         let is_subagent_step = matches!(payload, EventPayload::SubagentActivity { .. });
 
+        // Limit reports and error texts decide whether a failed turn is parked.
+        self.autopilot_observe_event(session_id, &payload);
+
         // Track live rate-limit utilization for quota guardrails and analytics.
         if let EventPayload::RateLimit { ref info } = payload
             && let Some(raw_util) = info.utilization
@@ -4236,6 +4347,30 @@ impl SessionManager {
             // A finished turn can no longer use an unanswered prompt.
             self.cancel_pending_prompts(session_id, "Turn ended").await;
             self.unattended_turns.lock().await.remove(&session_id);
+            // Autopilot: a turn the watchdog interrupted, or one that hit an engine rate
+            // limit during unattended work, is continued by the autopilot instead of
+            // consuming a goal turn or a Kanban retry.
+            let watchdog = self.autopilot_take_watchdog_mark(session_id, turn_failed);
+            let mut parked_job_run = None;
+            let parked = if turn_failed && !watchdog {
+                let mut job_run = self.active_job_runs.lock().await.remove(&session_id);
+                let parked = self.autopilot_park_on_rate_limit(
+                    session_id,
+                    bot_id,
+                    turn_result_text.as_deref(),
+                    &mut job_run,
+                    Utc::now(),
+                );
+                parked_job_run = job_run;
+                parked
+            } else {
+                false
+            };
+            if let Some(run) = parked_job_run {
+                // Not parked: finish the job run below as usual.
+                self.active_job_runs.lock().await.insert(session_id, run);
+            }
+            let turn_flags = crate::autopilot::TurnEndFlags { parked, watchdog };
             let collected_turn_text = self
                 .active_turn_text
                 .lock()
@@ -4273,7 +4408,7 @@ impl SessionManager {
                 }
             }
 
-            if turn_failed {
+            if turn_failed && !turn_flags.handled() {
                 let bot_name = self
                     .store
                     .get_bot(bot_id)
@@ -4316,7 +4451,7 @@ impl SessionManager {
                 let _ = self.store.complete_inbox(id, !turn_failed);
             }
 
-            let next_status = if turn_failed {
+            let next_status = if turn_failed && !turn_flags.handled() {
                 SessionStatus::Error
             } else {
                 SessionStatus::Idle
@@ -4379,8 +4514,14 @@ impl SessionManager {
             }
 
             // Fire TurnEnd hooks, scan deliverables, and evaluate Goal / Loop / Kanban state.
-            self.on_turn_complete_v5(session_id, bot_id, &final_reply_text, turn_failed)
-                .await;
+            self.on_turn_complete_v5(
+                session_id,
+                bot_id,
+                &final_reply_text,
+                turn_failed,
+                turn_flags,
+            )
+            .await;
 
             // Record deterministic Layer-A GEPA post-deployment telemetry & Pareto gating (0 LLM tokens).
             let turn_retries = self
@@ -5364,17 +5505,28 @@ mod tests {
             (main.id, task.id)
         };
 
-        // Re-open Store and start fresh SessionManager: crashed 'running' row must be marked
-        // 'failed' with a SystemNotice (NOT re-dispatched), orphaned Kanban task must become
-        // 'blocked', and the truly queued 'pending' follow-up must drain automatically!
+        // Re-open Store and start fresh SessionManager with `[autopilot]
+        // resume_after_restart = false`: crashed 'running' row must be marked 'failed' with a
+        // SystemNotice (NOT re-dispatched), orphaned Kanban task must become 'blocked', and
+        // the truly queued 'pending' follow-up must drain automatically!
         let store = Arc::new(Store::open(tmp.path()).unwrap());
         let launches = Arc::new(Mutex::new(Vec::new()));
         let factory = Arc::new(RecordingFactory {
             launches: Arc::clone(&launches),
             stops: Arc::new(AtomicUsize::new(0)),
         });
-        let mgr = SessionManager::new(Arc::clone(&store), factory, None, "test-host".to_owned());
+        let mgr = SessionManager::new_awaiting_startup(
+            Arc::clone(&store),
+            factory,
+            None,
+            "test-host".to_owned(),
+        );
+        mgr.set_autopilot_config(hespa_proto::AutopilotConfig {
+            resume_after_restart: false,
+            ..hespa_proto::AutopilotConfig::default()
+        });
         let mut bcast = mgr.subscribe();
+        mgr.complete_startup();
 
         // Wait for the queued 'pending' follow-up turn to complete automatically.
         let deadline = tokio::time::sleep(Duration::from_secs(3));
@@ -7030,4 +7182,6 @@ mod race_tests;
 #[cfg(test)]
 mod engine_control_tests;
 
+#[cfg(test)]
+mod autopilot_tests;
 mod cockpit;

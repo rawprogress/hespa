@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- **Autopilot resilience** for unattended runs, configured in `[autopilot]` (`config.toml`):
+  - Restart resume: running Kanban tasks and active goals interrupted by a daemon restart get a continuation prompt instead of being blocked. Idempotent, limited to `max_restart_resumes` consecutive restarts (default 3); `resume_after_restart = false` restores blocking.
+  - Rate-limit sit-out: turns that fail on an engine rate/usage limit park the session until the reported reset (or `rate_limit_fallback_minutes`) plus jitter, without using a Kanban retry or a goal turn, and resume by themselves. Parks survive restarts, and a parked scheduled job run stays open across a restart and finishes (with its delivery) after the resume. The TUI (dock, sidebar, Kanban card and detail; demo mode), the Web PWA (composer dock, sidebar, Kanban card and detail) and the CLI (`hespa session list`, `hespa kanban list|show`) show "Waiting for rate limit reset at HH:MM".
+  - Turn watchdog: autonomous turns without engine events for `turn_stall_minutes` (default 20, per-bot overrides in `[autopilot.bots.<name>]`) are interrupted and continued; after `max_stall_retries` stalls the run goes to the Inbox, its task is blocked and its goal paused. Interactive turns are only watched with `watchdog_interactive = true`.
+- `.hespa.toml` `[[gates]]` with `cmd`, `timeout_secs` and `stage = "turn" | "final"`. Final gates run only when the agent declares the goal complete. Repository gates combine with a Kanban task's own gate; `default_gates` keep working as turn gates. Goal status (TUI, Web, CLI `hespa goal status`, MCP `goal_status`) lists the combined gates.
+- Per-worktree resources: each Hespa worktree gets a port block and identifiers (`HESPA_PORT`, `PORT_BASE`, `PORT`, `HESPA_PORT_COUNT`, `HESPA_WORKTREE`, `HESPA_WORKTREE_ID`, `COMPOSE_PROJECT_NAME`, `HESPA_DB_SUFFIX`) in the engine, `worktree_setup`, quality gates and the preview. Blocks are released on merge or discard.
+- Schema version 19: session park columns, `restart_resumes`, `session_goals.staged_gates_json` and the `worktree_ports` and `parked_job_runs` tables.
+
+### Changed
+- `.hespa.toml` `preview_cmd` is now started in the background for new worktrees (log in `<data_dir>/run/previews/`) and stopped when the worktree is merged or discarded, instead of only being shown as a hint. Agent-written preview commands follow the same taint rules as other agent-authored host commands.
+- A failing quality gate reports the tail of its output (last 4,000 characters) instead of the head, and a timed-out gate suggests `timeout_secs`.
+
 ## [0.4.4] - 2026-12-10
 
 ### Added

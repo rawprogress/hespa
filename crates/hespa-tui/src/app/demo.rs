@@ -7,13 +7,14 @@ use hespa_proto::{
     DeliverableKind, EngineAvailability, EngineKind, EngineModelInfo, EpistemicState, EventPayload,
     EvolutionArtifactKind, EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate,
     EvolutionCandidateStatus, EvolutionVariant, EvolutionVariantStatus, FrictionEpisode,
-    FrictionKind, HookAction, HookConfig, HookEvent, HostNode, Job, JobAction, JobDelivery,
-    JobKind, JobRun, JobRunOutcome, JobTarget, KanbanComment, KanbanStatus, KanbanTask,
-    KanbanWorkspaceMode, KnowledgeDoc, LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact,
-    MemoryStats, ParetoStatus, PendingPermission, PermissionMode, PostfachItem, ProposalStatus,
-    QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort, RemoteHostState, Room, RoomMessage,
-    SandboxMode, Session, SessionEvent, SessionKind, SessionStatus, TaskListItem, TaskListStatus,
-    TaskUsage, TurnUsage, UserCoreProposal,
+    FrictionKind, GateStage, GoalContract, GoalStatus, HookAction, HookConfig, HookEvent, HostNode,
+    Job, JobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget, KanbanComment,
+    KanbanStatus, KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, LibraryItem, LibraryItemKind,
+    LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission,
+    PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaStats,
+    RateLimitStatus, ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session,
+    SessionEvent, SessionGoal, SessionKind, SessionPark, SessionStatus, TaskListItem,
+    TaskListStatus, TaskUsage, TurnUsage, UserCoreProposal,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -214,6 +215,7 @@ impl AppState {
                 parent_id: None,
                 worktree_path: None,
                 unread_count: 0,
+                parked: None,
                 last_seq: 0,
                 pinned: false,
                 archived: false,
@@ -245,6 +247,7 @@ impl AppState {
                     parent_id: None,
                     worktree_path: None,
                     unread_count: 0,
+                    parked: None,
                     last_seq: 9,
                     pinned: false,
                     archived: false,
@@ -262,6 +265,7 @@ impl AppState {
                     parent_id: Some(main1),
                     worktree_path: Some("~/hespa/worktrees/sqlite-fts5-bench".to_owned()),
                     unread_count: 1,
+                    parked: None,
                     last_seq: 1,
                     pinned: false,
                     archived: false,
@@ -279,6 +283,12 @@ impl AppState {
                     parent_id: Some(main1),
                     worktree_path: None,
                     unread_count: 0,
+                    // Autopilot: this unattended run sits out an engine usage limit.
+                    parked: Some(SessionPark {
+                        kind: ParkKind::RateLimit,
+                        until: now + ChronoDuration::minutes(47),
+                        reason: "five_hour usage limit reached".to_owned(),
+                    }),
                     last_seq: 27,
                     pinned: false,
                     archived: false,
@@ -301,6 +311,7 @@ impl AppState {
                 parent_id: None,
                 worktree_path: None,
                 unread_count: 2,
+                parked: None,
                 last_seq: 0,
                 pinned: false,
                 archived: false,
@@ -321,6 +332,7 @@ impl AppState {
                 parent_id: None,
                 worktree_path: None,
                 unread_count: 0,
+                parked: None,
                 last_seq: 0,
                 pinned: false,
                 archived: false,
@@ -828,6 +840,7 @@ impl AppState {
                 parent_id: None,
                 worktree_path: None,
                 unread_count: 0,
+                parked: None,
                 last_seq: 2,
                 pinned: false,
                 archived: false,
@@ -1145,7 +1158,31 @@ impl AppState {
         let kb1 = Uuid::new_v4();
         let kb2 = Uuid::new_v4();
         let kb3 = Uuid::new_v4();
+        let kb4 = Uuid::new_v4();
         self.kanban_board = DEFAULT_KANBAN_BOARD.to_owned();
+        // A goal with a turn gate and a final-stage repository gate (`.hespa.toml`).
+        self.goals_by_session.insert(
+            tasks_thread,
+            SessionGoal {
+                id: Uuid::new_v4(),
+                session_id: tasks_thread,
+                objective: "Audit WebSocket auth middleware".to_owned(),
+                contract: GoalContract::default(),
+                subgoals: Vec::new(),
+                quality_gates: vec!["cargo check -p hespa-daemon".to_owned()],
+                staged_gates: vec![QualityGate {
+                    cmd: "cargo test --workspace".to_owned(),
+                    timeout_secs: Some(900),
+                    stage: GateStage::Final,
+                }],
+                max_turns: 20,
+                turns_used: 4,
+                status: GoalStatus::Active,
+                last_gate_summary: Some("1/1 gates passed".to_owned()),
+                created_at: now - ChronoDuration::hours(1),
+                updated_at: now - ChronoDuration::minutes(9),
+            },
+        );
         self.kanban_tasks = vec![
             KanbanTask {
                 id: kb1,
@@ -1190,6 +1227,28 @@ impl AppState {
                 last_error: None,
                 created_at: now - ChronoDuration::hours(1),
                 updated_at: now - ChronoDuration::minutes(12),
+            },
+            KanbanTask {
+                id: kb4,
+                board: DEFAULT_KANBAN_BOARD.to_owned(),
+                title: "Audit WebSocket auth middleware".to_owned(),
+                body: "Overnight run; waits out the usage limit and continues.".to_owned(),
+                status: KanbanStatus::Running,
+                assignee_bot_id: Some(bot1_id),
+                reviewer_bot_id: None,
+                workspace_mode: KanbanWorkspaceMode::BotCwd,
+                worktree_path: None,
+                session_id: Some(tasks_thread),
+                pr_url: None,
+                goal_mode: true,
+                quality_gate_cmd: None,
+                parent_ids: Vec::new(),
+                artifacts: Vec::new(),
+                retries: 0,
+                max_retries: 2,
+                last_error: None,
+                created_at: now - ChronoDuration::hours(1),
+                updated_at: now - ChronoDuration::minutes(9),
             },
             KanbanTask {
                 id: kb3,

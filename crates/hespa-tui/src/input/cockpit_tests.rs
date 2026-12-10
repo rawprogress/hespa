@@ -338,6 +338,7 @@ fn mission_snapshot() -> (MissionSnapshot, Uuid, Uuid) {
                 contract: Default::default(),
                 subgoals: Vec::new(),
                 quality_gates: Vec::new(),
+                staged_gates: Vec::new(),
                 max_turns: 10,
                 turns_used: 1,
                 status: GoalStatus::Active,

@@ -150,6 +150,7 @@ fn config(state_dir: &Path, mode: PermissionMode) -> LaunchConfig {
         session_name: None,
         state_dir: Some(state_dir.to_path_buf()),
         acp: None,
+        extra_env: Vec::new(),
         extra_mcp_servers: [(
             "github".to_owned(),
             json!({ "command": "npx", "args": ["github-mcp"], "env": { "GITHUB_TOKEN": "gh" } }),

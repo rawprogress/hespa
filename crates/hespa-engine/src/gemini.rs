@@ -713,6 +713,7 @@ impl EngineHandle for GeminiHandle {
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
             GeminiEngineFactory::configure_env(&mut cmd, &self.config.auth_mode)?;
+            cmd.envs(self.config.extra_env.iter().map(|(k, v)| (k, v)));
             for (key, value) in token_env {
                 cmd.env(key, value);
             }
@@ -786,6 +787,7 @@ mod tests {
     fn sample_gemini_config(resume: bool, permissions: PermissionMode) -> LaunchConfig {
         LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Gemini,
             engine_session_id: Uuid::new_v4(),
             resume,

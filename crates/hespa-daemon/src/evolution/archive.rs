@@ -560,6 +560,7 @@ impl SessionManager {
 
         let config = LaunchConfig {
             acp: bot.acp.clone(),
+            extra_env: Vec::new(),
             engine: bot.engine,
             engine_session_id: Uuid::new_v4(),
             resume: false,

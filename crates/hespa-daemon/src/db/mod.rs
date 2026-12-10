@@ -3,6 +3,7 @@
 
 mod attendance;
 mod audit;
+mod autopilot;
 mod bots;
 mod cockpit;
 mod evolution;
@@ -28,6 +29,7 @@ use rusqlite::Connection;
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use autopilot::ParkedJobRunRow;
 pub use bots::persona_filename;
 pub use kanban::{CreateKanbanSpec, UpdateKanbanPatch};
 

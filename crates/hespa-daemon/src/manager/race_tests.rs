@@ -14,10 +14,10 @@ use tokio::sync::oneshot;
 use super::*;
 
 #[derive(Debug, Clone)]
-struct Sent {
-    process: usize,
-    delivery_id: Uuid,
-    text: String,
+pub(super) struct Sent {
+    pub(super) process: usize,
+    pub(super) delivery_id: Uuid,
+    pub(super) text: String,
 }
 
 #[derive(Default)]
@@ -30,12 +30,12 @@ struct ManualState {
 }
 
 #[derive(Clone, Default)]
-struct ManualFactory {
+pub(super) struct ManualFactory {
     state: Arc<Mutex<ManualState>>,
 }
 
 impl ManualFactory {
-    async fn emit(&self, process: usize, payload: EventPayload) {
+    pub(super) async fn emit(&self, process: usize, payload: EventPayload) {
         let tx = self.state.lock().await.procs[process].clone();
         tx.expect("process already exited")
             .send(payload)
@@ -43,7 +43,7 @@ impl ManualFactory {
             .expect("reader loop gone");
     }
 
-    async fn reply(&self, process: usize, text: &str) {
+    pub(super) async fn reply(&self, process: usize, text: &str) {
         self.emit(
             process,
             EventPayload::AssistantText {
@@ -68,11 +68,11 @@ impl ManualFactory {
         self.state.lock().await.procs[process].take();
     }
 
-    async fn sends(&self) -> Vec<Sent> {
+    pub(super) async fn sends(&self) -> Vec<Sent> {
         self.state.lock().await.sends.clone()
     }
 
-    async fn launches(&self) -> Vec<LaunchConfig> {
+    pub(super) async fn launches(&self) -> Vec<LaunchConfig> {
         self.state.lock().await.launches.clone()
     }
 
@@ -201,7 +201,7 @@ impl EngineFactory for RecordingReplayFactory {
     }
 }
 
-async fn wait_until<F, Fut>(what: &str, mut check: F)
+pub(super) async fn wait_until<F, Fut>(what: &str, mut check: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
@@ -221,7 +221,7 @@ struct Harness {
     session: Session,
 }
 
-fn bot_spec(tmp: &tempfile::TempDir) -> CreateBotSpec {
+pub(super) fn bot_spec(tmp: &tempfile::TempDir) -> CreateBotSpec {
     CreateBotSpec {
         acp: None,
         name: "racer".to_owned(),
@@ -459,7 +459,7 @@ async fn forked_claude_session_resumes_its_own_transcript_after_restart() {
     assert!(!resume_args.iter().any(|a| a == "--fork-session"));
 }
 
-async fn wait_for_sends(factory: &ManualFactory, count: usize) -> Vec<Sent> {
+pub(super) async fn wait_for_sends(factory: &ManualFactory, count: usize) -> Vec<Sent> {
     let f = factory.clone();
     wait_until(&format!("{count} messages reached the engine"), || {
         let f = f.clone();

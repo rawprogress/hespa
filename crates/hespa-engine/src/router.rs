@@ -447,6 +447,7 @@ fi
             sandbox_network_none: false,
             session_name: None,
             acp: None,
+            extra_env: Vec::new(),
             state_dir: None,
             extra_mcp_servers: Default::default(),
         }
@@ -489,6 +490,7 @@ fi
 
         let claude_cfg = LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::ClaudeCode,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -515,6 +517,7 @@ fi
 
         let codex_cfg = LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Codex,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -538,6 +541,7 @@ fi
 
         let gemini_cfg = LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Gemini,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -565,6 +569,7 @@ fi
 
         let agy_cfg = LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Antigravity,
             engine_session_id: Uuid::new_v4(),
             resume: false,

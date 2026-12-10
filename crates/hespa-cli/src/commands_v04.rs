@@ -11,7 +11,7 @@ use hespa_proto::{
     ClientFrame, DEFAULT_GOAL_MAX_TURNS, DEFAULT_HOOK_TIMEOUT_SECS, DEFAULT_LOOP_MAX_TICKS,
     ExportFormat, GoalActionKind, GoalContract, HandoffTarget, HookAction, HookConfig, HookEvent,
     KanbanStatus, KanbanTask, KanbanWorkspaceMode, LoopActionKind, ServerFrame, SessionGoal,
-    SessionLoop,
+    SessionLoop, SessionPark,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -451,7 +451,42 @@ fn workspace_mode_from_args(worktree: bool, dir: Option<String>) -> KanbanWorksp
     }
 }
 
-fn print_kanban_tasks(board: &str, tasks: &[KanbanTask]) {
+/// Parked sessions (rate-limit sit-out) of the bots running `tasks`, by session id.
+async fn parked_task_sessions(
+    ws: &mut crate::client::WsStream,
+    tasks: &[KanbanTask],
+) -> std::collections::HashMap<Uuid, SessionPark> {
+    let mut bots: Vec<Uuid> = tasks
+        .iter()
+        .filter(|t| t.status == KanbanStatus::Running && t.session_id.is_some())
+        .filter_map(|t| t.assignee_bot_id)
+        .collect();
+    bots.sort_unstable();
+    bots.dedup();
+    let mut parked = std::collections::HashMap::new();
+    for bot_id in bots {
+        if send_frame(ws, &ClientFrame::ListSessions { bot_id })
+            .await
+            .is_err()
+        {
+            break;
+        }
+        if let Ok(ServerFrame::Sessions { sessions, .. }) = recv_frame(ws).await {
+            for s in sessions {
+                if let Some(park) = s.parked {
+                    parked.insert(s.id, park);
+                }
+            }
+        }
+    }
+    parked
+}
+
+fn print_kanban_tasks(
+    board: &str,
+    tasks: &[KanbanTask],
+    parked: &std::collections::HashMap<Uuid, SessionPark>,
+) {
     if tasks.is_empty() {
         println!("Kanban board `{board}` has no tasks.");
         return;
@@ -464,13 +499,19 @@ fn print_kanban_tasks(board: &str, tasks: &[KanbanTask]) {
             KanbanWorkspaceMode::Dir { .. } => "dir",
         };
         let goal_flag = if t.goal_mode { " [goal]" } else { "" };
+        let waiting = t
+            .session_id
+            .and_then(|sid| parked.get(&sid))
+            .map(|p| format!("  [{}]", p.status_line()))
+            .unwrap_or_default();
         println!(
-            "{} [{:<8}] {:<8} {}{}",
+            "{} [{:<8}] {:<8} {}{}{}",
             t.id,
             t.status.as_str(),
             ws,
             t.title,
-            goal_flag
+            goal_flag,
+            waiting
         );
     }
 }
@@ -499,7 +540,8 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
                             }))?
                         );
                     } else {
-                        print_kanban_tasks(&board, &tasks);
+                        let parked = parked_task_sessions(&mut ws, &tasks).await;
+                        print_kanban_tasks(&board, &tasks, &parked);
                     }
                 }
                 ServerFrame::Error { message, .. } => bail!("{message}"),
@@ -547,6 +589,13 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
                         task.quality_gate_cmd.as_deref().unwrap_or("-")
                     );
                     println!("Retries  : {}/{}", task.retries, task.max_retries);
+                    if let Some(park) = parked_task_sessions(&mut ws, std::slice::from_ref(&task))
+                        .await
+                        .values()
+                        .next()
+                    {
+                        println!("Autopilot: {} ({})", park.status_line(), park.reason);
+                    }
                     if !task.parent_ids.is_empty() {
                         let parents: Vec<String> =
                             task.parent_ids.iter().map(Uuid::to_string).collect();
@@ -735,7 +784,7 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
             loop {
                 match recv_frame(&mut ws).await? {
                     ServerFrame::KanbanBoard { board, tasks } => {
-                        print_kanban_tasks(&board, &tasks);
+                        print_kanban_tasks(&board, &tasks, &std::collections::HashMap::new());
                         printed = true;
                     }
                     ServerFrame::KanbanTaskUpdated { task } => {
@@ -1016,6 +1065,12 @@ fn print_goal(session_id: Uuid, goal: Option<SessionGoal>) {
         println!("  gates ({}):", g.quality_gates.len());
         for (idx, cmd) in g.quality_gates.iter().enumerate() {
             println!("    {idx}: {cmd}");
+        }
+    }
+    if !g.staged_gates.is_empty() {
+        println!("  repo gates (.hespa.toml, {}):", g.staged_gates.len());
+        for gate in &g.staged_gates {
+            println!("    - {}", gate.label());
         }
     }
     if let Some(summary) = &g.last_gate_summary {

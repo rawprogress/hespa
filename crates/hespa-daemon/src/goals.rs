@@ -1,23 +1,26 @@
 //! Autonomous Goal-Driven Ralph-Loop (`/goal`) runtime and Shell Quality Gates.
 //!
 //! When a session has an `Active` [`SessionGoal`], every turn completion runs
-//! each configured shell quality gate (`sh -c <cmd>` inside the session cwd or
-//! worktree, 60s timeout; inside the bot's container when it is sandboxed, see
-//! [`crate::shell_exec`]). Failed gates auto-enqueue a diagnostic continuation
-//! turn (up to `max_turns`). Completion requires all gates passing AND either a
-//! trailing `GOAL_COMPLETE` marker or the `goal_complete` MCP tool.
+//! each configured turn-stage shell quality gate (`sh -c <cmd>` inside the session cwd
+//! or worktree, per-gate timeout, default 60s; inside the bot's container when it is
+//! sandboxed, see [`crate::shell_exec`]). Final-stage gates (`.hespa.toml` `[[gates]]`
+//! with `stage = "final"`) only run when the agent declares completion. Failed gates
+//! auto-enqueue a diagnostic continuation turn (up to `max_turns`) that carries the
+//! END of the gate output, where failure summaries live. Completion requires all gates
+//! passing AND either a trailing `GOAL_COMPLETE` marker or the `goal_complete` MCP tool.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use hespa_proto::SessionGoal;
+use hespa_proto::{GateStage, QualityGate, SessionGoal};
 use tokio::time::timeout;
 
 use crate::hooks::sha256_hex;
 use crate::shell_exec::ShellExec;
 
-const QUALITY_GATE_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_GATE_OUTPUT_CHARS: usize = 2500;
+/// Characters of gate output kept per failed gate: the tail, where test runners,
+/// compilers and linters print their failure summary.
+const MAX_GATE_OUTPUT_CHARS: usize = 4000;
 
 /// Aggregate outcome of running all shell quality gates for a goal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,12 +46,23 @@ impl GateRunOutcome {
     }
 }
 
-/// Runs every shell command in `gates` sequentially inside `workspace` with a 60s timeout,
-/// on the host or in the bot's sandbox container depending on `exec`.
+/// Selects the gates to run: turn-stage gates always, final-stage gates only when
+/// `completing` (the agent declared the work done).
+pub fn gates_for_stage(gates: &[QualityGate], completing: bool) -> Vec<QualityGate> {
+    gates
+        .iter()
+        .filter(|g| completing || g.stage == GateStage::Turn)
+        .cloned()
+        .collect()
+}
+
+/// Runs every gate sequentially inside `workspace` with its own timeout, on the host or
+/// in the bot's sandbox container depending on `exec`, with `env` (worktree resources).
 pub async fn run_quality_gates(
     exec: &ShellExec,
     workspace: &Path,
-    gates: &[String],
+    gates: &[QualityGate],
+    env: &[(String, String)],
 ) -> GateRunOutcome {
     let started = Instant::now();
     if gates.is_empty() {
@@ -64,12 +78,13 @@ pub async fn run_quality_gates(
     let mut passed = 0usize;
     let mut failed_sections: Vec<String> = Vec::new();
 
-    for raw_cmd in gates {
-        let cmd_str = raw_cmd.trim();
+    for gate in gates {
+        let cmd_str = gate.cmd.trim();
         if cmd_str.is_empty() {
             continue;
         }
-        let mut cmd = match exec.command(workspace, cmd_str, &[]) {
+        let gate_timeout = Duration::from_secs(gate.effective_timeout_secs());
+        let mut cmd = match exec.command(workspace, cmd_str, env) {
             Ok(cmd) => cmd,
             Err(err) => {
                 failed_sections.push(format!("Gate `{cmd_str}` FAILED to launch: {err}"));
@@ -77,12 +92,7 @@ pub async fn run_quality_gates(
             }
         };
 
-        match timeout(
-            QUALITY_GATE_TIMEOUT,
-            hespa_engine::output_with_busy_retry(&mut cmd),
-        )
-        .await
-        {
+        match timeout(gate_timeout, hespa_engine::output_with_busy_retry(&mut cmd)).await {
             Ok(Ok(out)) if out.status.success() => {
                 passed += 1;
             }
@@ -109,7 +119,7 @@ pub async fn run_quality_gates(
                 } else {
                     format!(
                         "exit code {code}:\n{}",
-                        truncate_chars(&combined, MAX_GATE_OUTPUT_CHARS)
+                        tail_chars(&combined, MAX_GATE_OUTPUT_CHARS)
                     )
                 };
                 failed_sections.push(format!("Gate `{cmd_str}` FAILED ({detail})"));
@@ -119,8 +129,8 @@ pub async fn run_quality_gates(
             }
             Err(_) => {
                 failed_sections.push(format!(
-                    "Gate `{cmd_str}` TIMED OUT after {}s",
-                    QUALITY_GATE_TIMEOUT.as_secs()
+                    "Gate `{cmd_str}` TIMED OUT after {}s (raise `timeout_secs` in `.hespa.toml` `[[gates]]` if it needs longer)",
+                    gate_timeout.as_secs()
                 ));
             }
         }
@@ -252,21 +262,29 @@ fn append_contract_and_gates(out: &mut String, goal: &SessionGoal) {
             out.push_str(&format!("  {}. {sg}\n", idx + 1));
         }
     }
-    if !goal.quality_gates.is_empty() {
+    let gates = goal.all_gates();
+    if !gates.is_empty() {
         out.push_str("Shell quality gates (all must exit 0):\n");
-        for gate in &goal.quality_gates {
-            out.push_str(&format!("  - `{gate}`\n"));
+        for gate in &gates {
+            let stage = if gate.stage == GateStage::Final {
+                " — final: runs when you declare completion"
+            } else {
+                ""
+            };
+            out.push_str(&format!("  - `{}`{stage}\n", gate.cmd));
         }
     }
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
+/// Keeps the last `max_chars` characters (failure summaries are printed last).
+fn tail_chars(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
         return text.to_owned();
     }
-    let mut out: String = text.chars().take(max_chars).collect();
-    out.push_str("\n… [truncated]");
-    out
+    let skipped = total - max_chars;
+    let tail: String = text.chars().skip(skipped).collect();
+    format!("[… {skipped} earlier characters truncated]\n{tail}")
 }
 
 #[cfg(test)]
@@ -291,7 +309,8 @@ mod tests {
         let ok = run_quality_gates(
             &host,
             tmp.path(),
-            &["true".to_owned(), "echo ok".to_owned()],
+            &[QualityGate::turn("true"), QualityGate::turn("echo ok")],
+            &[],
         )
         .await;
         assert!(ok.all_passed);
@@ -302,9 +321,10 @@ mod tests {
             &host,
             tmp.path(),
             &[
-                "true".to_owned(),
-                "echo 'lint failed' >&2; exit 1".to_owned(),
+                QualityGate::turn("true"),
+                QualityGate::turn("echo 'lint failed' >&2; exit 1"),
             ],
+            &[],
         )
         .await;
         assert!(!fail.all_passed);
@@ -316,6 +336,60 @@ mod tests {
                 .contains("lint failed")
         );
         assert!(ok.duration_ms < 5_000);
+    }
+
+    #[tokio::test]
+    async fn gate_failures_keep_the_output_tail_and_honor_timeouts_and_env() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = ShellExec::host();
+        // 6000 lines of noise, then the summary a test runner prints last.
+        let noisy = "i=0; while [ $i -lt 6000 ]; do echo \"ok line $i\"; i=$((i+1)); done; \
+                     echo 'test result: FAILED. 1 failed; 41 passed' >&2; exit 101";
+        let out = run_quality_gates(&host, tmp.path(), &[QualityGate::turn(noisy)], &[]).await;
+        let detail = out.failure_detail.unwrap();
+        assert!(
+            detail.contains("test result: FAILED. 1 failed; 41 passed"),
+            "{detail}"
+        );
+        assert!(detail.contains("earlier characters truncated"));
+        assert!(!detail.contains("ok line 0\n"));
+
+        let slow = QualityGate {
+            cmd: "sleep 5".to_owned(),
+            timeout_secs: Some(1),
+            stage: GateStage::Turn,
+        };
+        let started = Instant::now();
+        let out = run_quality_gates(&host, tmp.path(), &[slow], &[]).await;
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(out.failure_detail.unwrap().contains("TIMED OUT after 1s"));
+
+        let env = [("HESPA_PORT".to_owned(), "20010".to_owned())];
+        let out = run_quality_gates(
+            &host,
+            tmp.path(),
+            &[QualityGate::turn("test \"$HESPA_PORT\" = 20010")],
+            &env,
+        )
+        .await;
+        assert!(out.all_passed, "{:?}", out.failure_detail);
+    }
+
+    #[test]
+    fn final_gates_only_run_when_completing() {
+        let gates = vec![
+            QualityGate::turn("cargo check"),
+            QualityGate {
+                cmd: "cargo test".to_owned(),
+                timeout_secs: Some(900),
+                stage: GateStage::Final,
+            },
+        ];
+        assert_eq!(
+            gates_for_stage(&gates, false),
+            vec![QualityGate::turn("cargo check")]
+        );
+        assert_eq!(gates_for_stage(&gates, true).len(), 2);
     }
 
     #[cfg(unix)]
@@ -330,7 +404,8 @@ mod tests {
             network_none: false,
         })
         .with_runtime(&runtime);
-        let out = run_quality_gates(&exec, tmp.path(), &["cargo test".to_owned()]).await;
+        let out =
+            run_quality_gates(&exec, tmp.path(), &[QualityGate::turn("cargo test")], &[]).await;
         assert!(!out.all_passed);
         assert!(!out.refused);
         let detail = out.failure_detail.unwrap_or_default();
@@ -350,7 +425,7 @@ mod tests {
             network_none: true,
         })
         .with_runtime("definitely-missing-hespa-container-runtime-xyz");
-        let out = run_quality_gates(&missing, tmp.path(), &["true".to_owned()]).await;
+        let out = run_quality_gates(&missing, tmp.path(), &[QualityGate::turn("true")], &[]).await;
         assert!(!out.all_passed, "missing runtime must fail closed");
         assert!(
             out.failure_detail
@@ -375,6 +450,7 @@ mod tests {
             contract: hespa_proto::GoalContract::default(),
             subgoals: Vec::new(),
             quality_gates: vec!["cargo test".to_owned()],
+            staged_gates: Vec::new(),
             status: hespa_proto::GoalStatus::Active,
             turns_used: 3,
             max_turns: 20,

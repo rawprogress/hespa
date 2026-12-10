@@ -297,7 +297,30 @@ check = true     # set to false to never contact GitHub for updates
 # per turn). "app-server" falls back to "exec" by itself when it cannot start.
 # [engine.codex]
 # transport = "app-server"
+
+# Autopilot resilience for unattended runs (Kanban tasks, goals, scheduled jobs).
+# All keys are optional; the values shown are the defaults.
+# [autopilot]
+# resume_after_restart = true      # continue running tasks/goals after a daemon restart
+# max_restart_resumes = 3          # consecutive restart resumes before a task is blocked
+# sit_out_rate_limits = true       # park on engine rate/usage limits until the reset
+# rate_limit_fallback_minutes = 15 # wait this long when the engine names no reset time
+# rate_limit_jitter_secs = 90      # random delay added to the reset time
+# turn_stall_minutes = 20          # interrupt + continue autonomous turns silent this long (0 = off)
+# watchdog_interactive = false     # also watch turns started by a person
+# max_stall_retries = 2            # stalls per run before it goes to the Inbox
+# worktree_port_base = 20000       # first port of the per-worktree port blocks
+# worktree_port_block = 10         # ports per worktree
+# [autopilot.bots.coder]           # per-bot watchdog overrides
+# turn_stall_minutes = 60
+# watchdog_interactive = true
 ```
+
+#### Autopilot resilience
+
+- **Restart resume**: when the daemon restarts in the middle of an unattended turn, running Kanban tasks and active goals get a continuation prompt ("resumed after restart") instead of being blocked. Resuming is idempotent (nothing is queued twice) and limited to `max_restart_resumes` consecutive restarts; a successful turn resets the counter. With `resume_after_restart = false` the previous behavior (block with "Daemon restarted") stays.
+- **Rate limits**: when an unattended turn fails on an engine rate or usage limit (Claude `rate_limit_event` / "usage limit reached", Codex `account/rateLimits/updated`, ACP 429/quota errors), the session is parked until the reported reset time plus jitter. The run uses up no Kanban retry and no goal turn, the park survives restarts, and the run continues by itself. TUI, Web and CLI (`hespa session list`, `hespa kanban list/show`) show `Waiting for rate limit reset at HH:MM`. Plain chat turns are not parked.
+- **Turn watchdog**: an autonomous turn without any engine event for `turn_stall_minutes` is interrupted and continued with a watchdog prompt; after `max_stall_retries` stalls the run is escalated to the Inbox ("Autonomous run stalled"), its Kanban task is blocked and its goal paused. Turns started by a person are not watched unless `watchdog_interactive` is set.
 
 ### ACP Agents and Gemini / Antigravity Routing
 
@@ -326,7 +349,29 @@ reviewer_bot = "reviewer"
 github_label = "hespa"
 playbooks = ["rust", "postgres"]
 # preview_cmd = "pnpm dev --port $HESPA_PORT"
+
+# Gates with their own timeout and stage. "turn" (default) runs after every goal turn,
+# "final" only when the agent declares the goal complete.
+[[gates]]
+cmd = "cargo test --workspace"
+timeout_secs = 900
+stage = "final"
 ```
+
+Repository gates (`default_gates` as turn gates plus `[[gates]]`) and a Kanban task's own gate are combined; each gate has a 60-second timeout unless `timeout_secs` says otherwise, and a failing gate reports the last 4,000 characters of its output.
+
+**Per-worktree resources.** Each Hespa worktree gets its own block of `worktree_port_block` ports and identifiers, exported to the engine, `worktree_setup`, quality gates and `preview_cmd`:
+
+| Variable | Value |
+| :--- | :--- |
+| `HESPA_PORT`, `PORT_BASE`, `PORT` | First port of the worktree's block (`20000`, `20010`, …) |
+| `HESPA_PORT_COUNT` | Ports in the block |
+| `HESPA_WORKTREE` | Absolute worktree path |
+| `HESPA_WORKTREE_ID` | Sanitized worktree name |
+| `COMPOSE_PROJECT_NAME` | `hespa_<worktree id>` (separate Docker Compose stacks) |
+| `HESPA_DB_SUFFIX` | `_<worktree id>`, e.g. for per-worktree database names |
+
+Port blocks are released when the worktree is merged or discarded. `preview_cmd` is started in the background for every new worktree (log: `<data_dir>/run/previews/<worktree>.log`) and stopped with it.
 
 `worktree_setup`, `default_gates`, quality gates and job pre-checks run inside the bot's container when it has a `docker`/`podman` sandbox. On the host, commands written by an agent (MCP or `.hespa.toml`) are refused for sessions that ingested untrusted content, unless the bot runs in `bypassPermissions` (job pre-checks written by such a session are always refused).
 

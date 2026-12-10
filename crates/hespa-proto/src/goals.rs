@@ -86,6 +86,33 @@ impl GoalContract {
     }
 }
 
+impl SessionGoal {
+    /// Every gate of this goal: `quality_gates` as turn-stage gates with the default
+    /// timeout, followed by `staged_gates` (duplicates of a plain gate are skipped).
+    pub fn all_gates(&self) -> Vec<crate::QualityGate> {
+        let mut out: Vec<crate::QualityGate> = self
+            .quality_gates
+            .iter()
+            .map(|c| c.trim())
+            .filter(|c| !c.is_empty())
+            .map(crate::QualityGate::turn)
+            .collect();
+        for gate in &self.staged_gates {
+            if gate.cmd.trim().is_empty() || out.iter().any(|g| g.cmd == gate.cmd) {
+                continue;
+            }
+            out.push(gate.clone());
+        }
+        out
+    }
+
+    /// Whether the goal has any shell quality gate.
+    pub fn has_gates(&self) -> bool {
+        self.quality_gates.iter().any(|c| !c.trim().is_empty())
+            || self.staged_gates.iter().any(|g| !g.cmd.trim().is_empty())
+    }
+}
+
 /// Persistent Ralph-loop goal state bound to a single session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionGoal {
@@ -98,6 +125,10 @@ pub struct SessionGoal {
     pub subgoals: Vec<String>,
     #[serde(default)]
     pub quality_gates: Vec<String>,
+    /// Gates with a stage or timeout (`.hespa.toml` `[[gates]]`), run in addition to
+    /// `quality_gates` (which are turn-stage gates with the default timeout).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub staged_gates: Vec<crate::QualityGate>,
     #[serde(default = "default_goal_max_turns")]
     pub max_turns: u32,
     #[serde(default)]

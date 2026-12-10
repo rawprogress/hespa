@@ -11,6 +11,7 @@ import {
   GitPullRequest,
   Link2,
   MessageSquare,
+  PauseCircle,
   Play,
   Plus,
   RefreshCw,
@@ -33,9 +34,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatTime, parkStatusLine } from "@/lib/format";
 import { useHespa } from "@/lib/store";
-import type { KanbanStatus, KanbanTask, KanbanWorkspaceMode } from "@/lib/types";
+import type { KanbanStatus, KanbanTask, KanbanWorkspaceMode, SessionPark } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const BOARD_COLUMNS: { id: KanbanStatus; label: string; dot: string }[] = [
@@ -57,6 +58,7 @@ export function KanbanView() {
     selectedKanbanTask,
     setSelectedKanbanTask,
     bots,
+    sessionsByBot,
     sendFrame,
     selectSession,
     openDiffReview,
@@ -87,6 +89,17 @@ export function KanbanView() {
   const [focusReplyNonce, setFocusReplyNonce] = useState(0);
   const focusReplyPendingRef = useRef(false);
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Autopilot: tasks whose session sits out an engine rate limit.
+  const parkedBySession = useMemo(() => {
+    const out: Record<string, SessionPark> = {};
+    for (const list of Object.values(sessionsByBot)) {
+      for (const s of list) if (s.parked) out[s.id] = s.parked;
+    }
+    return out;
+  }, [sessionsByBot]);
+  const parkOf = (task: KanbanTask): SessionPark | null =>
+    task.session_id ? parkedBySession[task.session_id] || null : null;
 
   const selectedTaskId = selectedKanbanTask?.task.id || null;
   const selectedTaskContract = selectedTaskId ? kanbanContracts[selectedTaskId] || "" : "";
@@ -397,6 +410,12 @@ export function KanbanView() {
                             <Badge variant="success">
                               <ShieldCheck className="h-3 w-3" />
                               gate
+                            </Badge>
+                          )}
+                          {parkOf(task) && (
+                            <Badge variant="warning" title={parkStatusLine(parkOf(task)!)}>
+                              <PauseCircle className="h-3 w-3" />
+                              {formatTime(parkOf(task)!.until)}
                             </Badge>
                           )}
                           {kanbanContracts[task.id] && (
@@ -1007,6 +1026,20 @@ export function KanbanView() {
                           </button>
                         );
                       })}
+                    </div>
+                  </div>
+                )}
+
+                {parkOf(selectedKanbanTask.task) && (
+                  <div className="flex items-start gap-2 rounded-lg border border-border bg-card p-2.5 text-xs">
+                    <PauseCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0">
+                      <div className="font-medium text-foreground">
+                        {parkStatusLine(parkOf(selectedKanbanTask.task)!)}
+                      </div>
+                      <div className="text-muted-foreground">
+                        {parkOf(selectedKanbanTask.task)!.reason} · continues automatically
+                      </div>
                     </div>
                   </div>
                 )}

@@ -21,7 +21,8 @@ use crate::app::{
 pub(super) fn goal_loop_dock_height(state: &AppState) -> u16 {
     let goal_row = usize::from(state.active_goal().is_some_and(|g| !g.status.is_terminal()));
     let loop_row = usize::from(state.active_loop().is_some_and(|l| !l.status.is_terminal()));
-    (goal_row + loop_row) as u16
+    let park_row = usize::from(state.active_session().is_some_and(|s| s.parked.is_some()));
+    (goal_row + loop_row + park_row) as u16
 }
 
 /// Renders the compact Goal & Loop live dock right above the composer status strip.
@@ -29,6 +30,30 @@ pub(super) fn draw_goal_loop_dock(frame: &mut Frame<'_>, area: Rect, state: &App
     let t = &state.theme;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let max_obj = (area.width as usize).saturating_sub(54).clamp(16, 48);
+
+    // Autopilot: the unattended run of this session waits for an engine limit reset.
+    if let Some(park) = state.active_session().and_then(|s| s.parked.as_ref()) {
+        let max_reason = (area.width as usize).saturating_sub(60).clamp(12, 80);
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                " WAITING ",
+                Style::default()
+                    .fg(t.bg)
+                    .bg(t.warning)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                park.status_line(),
+                Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {}", truncate(&park.reason, max_reason)),
+                Style::default().fg(t.text_muted),
+            ),
+        ]));
+    }
 
     if let Some(goal) = state.active_goal()
         && !goal.status.is_terminal()
@@ -39,10 +64,15 @@ pub(super) fn draw_goal_loop_dock(frame: &mut Frame<'_>, area: Rect, state: &App
             GoalStatus::Achieved => ("GOAL DONE", t.success),
             GoalStatus::Failed | GoalStatus::Cancelled => ("GOAL", t.danger),
         };
-        let gates_part = if goal.quality_gates.is_empty() {
-            String::new()
-        } else {
-            format!(" · {} gates", goal.quality_gates.len())
+        let all_gates = goal.all_gates();
+        let final_gates = all_gates
+            .iter()
+            .filter(|g| g.stage == hespa_proto::GateStage::Final)
+            .count();
+        let gates_part = match (all_gates.len(), final_gates) {
+            (0, _) => String::new(),
+            (n, 0) => format!(" · {n} gates"),
+            (n, f) => format!(" · {n} gates ({f} final)"),
         };
         let ratio = if goal.max_turns == 0 {
             0.0

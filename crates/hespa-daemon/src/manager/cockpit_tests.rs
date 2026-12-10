@@ -143,6 +143,7 @@ async fn needs_you_aggregates_every_kind_sorted_and_answers_items_in_place() {
             contract: hespa_proto::GoalContract::default(),
             subgoals: Vec::new(),
             quality_gates: Vec::new(),
+            staged_gates: Vec::new(),
             max_turns: 10,
             turns_used: 3,
             status: GoalStatus::Paused,

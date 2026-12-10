@@ -265,6 +265,7 @@ impl ClaudeEngineFactory {
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
             Self::configure_env(&mut cmd, &config.auth_mode)?;
+            cmd.envs(config.extra_env.iter().map(|(k, v)| (k, v)));
             (self.binary.clone(), cmd)
         };
 
@@ -1329,6 +1330,7 @@ mod tests {
         let sid = Uuid::new_v4();
         let cfg = LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::ClaudeCode,
             engine_session_id: sid,
             resume: false,
@@ -1381,6 +1383,7 @@ mod tests {
         for (effort, expected) in cases {
             let cfg = LaunchConfig {
                 acp: None,
+                extra_env: Vec::new(),
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: Uuid::new_v4(),
                 resume: false,
@@ -1413,6 +1416,7 @@ mod tests {
         let parent_id = Uuid::new_v4();
         let mut cfg = LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::ClaudeCode,
             engine_session_id: sid,
             resume: false,
@@ -1624,6 +1628,7 @@ echo '{"type":"system","subtype":"init","model":"claude-sonnet-4-6","claude_code
         let (handle, mut rx) = factory
             .spawn(LaunchConfig {
                 acp: None,
+                extra_env: Vec::new(),
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: Uuid::new_v4(),
                 resume: false,
@@ -1742,6 +1747,7 @@ cat > /dev/null
             .spawn_with_tool_hooks(
                 LaunchConfig {
                     acp: None,
+                    extra_env: Vec::new(),
                     engine: EngineKind::ClaudeCode,
                     engine_session_id: Uuid::new_v4(),
                     resume: false,
@@ -1918,6 +1924,7 @@ cat > /dev/null
     fn session_name_is_passed_as_single_line_name() {
         let mut cfg = LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::ClaudeCode,
             engine_session_id: Uuid::nil(),
             resume: false,
@@ -1973,6 +1980,7 @@ cat > /dev/null
         let (handle, mut rx) = factory
             .spawn(LaunchConfig {
                 acp: None,
+                extra_env: Vec::new(),
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: Uuid::new_v4(),
                 resume: false,
@@ -2086,6 +2094,7 @@ echo '{{"type":"system","subtype":"init","model":"claude-opus-5-5","claude_code_
         let (handle, mut rx) = factory
             .spawn(LaunchConfig {
                 acp: None,
+                extra_env: Vec::new(),
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: sid,
                 resume: true,
@@ -2191,6 +2200,7 @@ esac
         let (handle, mut rx) = factory
             .spawn(LaunchConfig {
                 acp: None,
+                extra_env: Vec::new(),
                 engine: EngineKind::ClaudeCode,
                 engine_session_id: sid,
                 resume: true,

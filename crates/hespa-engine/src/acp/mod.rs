@@ -266,6 +266,7 @@ impl AcpEngineFactory {
                 crate::env::inherit_prefixes(&mut cmd, preset.env_prefixes);
             }
             configure_loopback_no_proxy(&mut cmd);
+            cmd.envs(config.extra_env.iter().map(|(k, v)| (k, v)));
             for (k, v) in auth_env.iter().chain(token_env.iter()) {
                 cmd.env(k, v);
             }

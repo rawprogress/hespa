@@ -542,8 +542,13 @@ impl Store {
 
     /// Fails every job run still `running` from a previous daemon process (it crashed or
     /// was killed mid-run, so no turn will ever finish it). Call once on boot, before
-    /// any new run starts. Returns the runs that were closed.
-    pub fn fail_orphaned_job_runs(&self, summary: &str) -> Result<Vec<JobRun>, DbError> {
+    /// any new run starts. Runs in `keep` (parked on a rate limit, resumed later) stay
+    /// open. Returns the runs that were closed.
+    pub fn fail_orphaned_job_runs(
+        &self,
+        summary: &str,
+        keep: &[Uuid],
+    ) -> Result<Vec<JobRun>, DbError> {
         let now = Utc::now();
         let conn = self.lock_conn();
         let tx = conn.unchecked_transaction()?;
@@ -551,7 +556,11 @@ impl Store {
             let mut stmt =
                 tx.prepare("SELECT id, started_at FROM job_runs WHERE outcome = 'running'")?;
             let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            rows.collect::<Result<_, _>>()?
+            let all: Vec<(String, String)> = rows.collect::<Result<_, _>>()?;
+            let keep: Vec<String> = keep.iter().map(Uuid::to_string).collect();
+            all.into_iter()
+                .filter(|(id, _)| !keep.contains(id))
+                .collect()
         };
         for (id, started_at) in &orphaned {
             let duration_ms = DateTime::parse_from_rfc3339(started_at)

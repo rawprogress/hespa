@@ -126,6 +126,10 @@ pub struct LaunchConfig {
     pub extra_mcp_servers: BTreeMap<String, Value>,
     /// ACP agent launch settings (`EngineKind::Acp`).
     pub acp: Option<AcpAgentConfig>,
+    /// Explicit, non-secret variables for the engine process (and its tools), e.g. the
+    /// per-worktree port block (`HESPA_PORT`, `COMPOSE_PROJECT_NAME`). Applied after the
+    /// filtered environment; forwarded with `-e NAME` into sandbox containers.
+    pub extra_env: Vec<(String, String)>,
 }
 
 /// Handle to a running engine process for one active session.

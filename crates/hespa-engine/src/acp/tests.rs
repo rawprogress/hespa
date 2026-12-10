@@ -405,6 +405,7 @@ fn launch(ws: &Path, caps: &str, permissions: PermissionMode) -> LaunchConfig {
         sandbox_network_none: false,
         session_name: None,
         acp: Some(agent_config(caps)),
+        extra_env: Vec::new(),
         state_dir: None,
         extra_mcp_servers: BTreeMap::new(),
     }
