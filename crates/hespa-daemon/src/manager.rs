@@ -186,6 +186,13 @@ pub enum DaemonBroadcast {
         auth_token_env: Option<String>,
     },
     PairingCodes(Vec<ChannelPairingCode>),
+    IdentityLinks(Vec<hespa_proto::IdentityGroup>),
+    ChatRetargeted {
+        channel: hespa_proto::ChannelKind,
+        chat_id: String,
+        bot_id: Uuid,
+        session_id: Uuid,
+    },
     PairingResolved {
         code: String,
         approved: bool,

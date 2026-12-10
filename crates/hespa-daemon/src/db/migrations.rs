@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 23;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 24;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -825,6 +825,20 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
                 updated_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_kanban_plans_session ON kanban_plans(session_id);",
+        )?;
+    }
+
+    if user_version < 24 {
+        // Cross-channel identity links (`hespa identity link telegram:1 slack:U2`).
+        apply_step(
+            conn,
+            24,
+            "CREATE TABLE IF NOT EXISTS identity_links (
+                identity TEXT PRIMARY KEY,
+                group_id TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_identity_links_group ON identity_links(group_id);",
         )?;
     }
 

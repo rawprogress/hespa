@@ -20,8 +20,9 @@ use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::{
     ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_CHANNEL_DELIVERY,
-    FEATURE_CHANNEL_STATUS, FEATURE_INTERACTIVE_PROMPTS, FEATURE_NEEDS_YOU, FEATURE_UPDATE_STATUS,
-    GoalActionKind, InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
+    FEATURE_CHANNEL_STATUS, FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS, FEATURE_NEEDS_YOU,
+    FEATURE_UPDATE_STATUS, GoalActionKind, InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION,
+    PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -757,6 +758,7 @@ async fn handle_socket(
                                     needs_you: wants_needs_you,
                                     channel_delivery: wants_channel_delivery,
                                     channel_status: wants_channel_status,
+                                    identity_links: wants_identity_links,
                                 },
                             ));
                         }
@@ -960,6 +962,8 @@ struct ClientPushes {
     channel_delivery: bool,
     /// Channel status view (`channel_statuses`).
     channel_status: bool,
+    /// `identity_links` / `chat_retargeted` pushes (channel bridges).
+    identity_links: bool,
 }
 
 fn spawn_broadcast_forwarder(
@@ -1224,6 +1228,36 @@ fn spawn_broadcast_forwarder(
                 Ok(DaemonBroadcast::PairingCodes(codes)) => {
                     if out_bcast
                         .send(ServerFrame::PairingCodes { codes })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(DaemonBroadcast::IdentityLinks(groups)) => {
+                    if pushes.identity_links
+                        && out_bcast
+                            .send(ServerFrame::IdentityLinks { groups })
+                            .await
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(DaemonBroadcast::ChatRetargeted {
+                    channel,
+                    chat_id,
+                    bot_id,
+                    session_id,
+                }) => {
+                    if pushes.identity_links
+                        && out_bcast
+                            .send(ServerFrame::ChatRetargeted {
+                            channel,
+                            chat_id,
+                            bot_id,
+                            session_id,
+                        })
                         .await
                         .is_err()
                     {
@@ -2738,6 +2772,20 @@ async fn dispatch_frame(
         ClientFrame::RejectPairingCode { code } => manager
             .resolve_pairing_code(&code, false)
             .map(|_| None)
+            .map_err(|e| e.to_string()),
+        ClientFrame::ListIdentityLinks => manager
+            .list_identity_links()
+            .map(|groups| Some(ServerFrame::IdentityLinks { groups }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::LinkIdentities { identities } => manager
+            .link_identities(&identities)
+            .and_then(|_| manager.list_identity_links())
+            .map(|groups| Some(ServerFrame::IdentityLinks { groups }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::UnlinkIdentity { identity } => manager
+            .unlink_identity(&identity)
+            .and_then(|_| manager.list_identity_links())
+            .map(|groups| Some(ServerFrame::IdentityLinks { groups }))
             .map_err(|e| e.to_string()),
         ClientFrame::ReportOutboundDeadLetter {
             channel,

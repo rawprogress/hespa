@@ -257,7 +257,7 @@ pub async fn deliver_handoff(
     recap: &str,
     telegram: Option<&TelegramConfig>,
     discord: Option<&DiscordConfig>,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     deliver_handoff_with_bases(
         client,
         target,
@@ -281,7 +281,7 @@ pub async fn deliver_handoff_with_bases(
     discord: Option<&DiscordConfig>,
     telegram_base: &str,
     discord_base: &str,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     match target {
         HandoffTarget::Telegram => {
             let cfg = telegram.ok_or_else(|| {
@@ -324,7 +324,10 @@ pub async fn deliver_handoff_with_bases(
                 .await
                 .map_err(|err| format!("Telegram HTTP request failed: {err}"))?;
             if resp.status().is_success() {
-                Ok(format!("Handed off recap to Telegram chat `{chat_id}`."))
+                Ok((
+                    format!("Handed off recap to Telegram chat `{chat_id}`; the chat now continues this session."),
+                    chat_id,
+                ))
             } else {
                 Err(format!(
                     "Telegram API returned HTTP {}",
@@ -374,8 +377,11 @@ pub async fn deliver_handoff_with_bases(
                 .await
                 .map_err(|err| format!("Discord HTTP request failed: {err}"))?;
             if resp.status().is_success() {
-                Ok(format!(
-                    "Handed off recap to Discord channel `{channel_id}`."
+                Ok((
+                    format!(
+                        "Handed off recap to Discord channel `{channel_id}`; the channel now continues this session."
+                    ),
+                    channel_id,
                 ))
             } else {
                 Err(format!(

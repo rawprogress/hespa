@@ -18,6 +18,7 @@ pub mod delivery;
 pub mod evolution;
 pub mod goals;
 pub mod hooks;
+pub mod identity;
 pub mod kanban;
 pub mod playbooks;
 pub mod prompts;
@@ -60,6 +61,7 @@ pub use goals::{
     LoopActionKind, LoopStatus, SessionGoal, SessionLoop,
 };
 pub use hooks::{DEFAULT_HOOK_TIMEOUT_SECS, HookAction, HookConfig, HookEvent};
+pub use identity::{IdentityGroup, IdentityRef, link_into, unlink_from};
 pub use kanban::{
     DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, EpicReport, EpicReportItem,
     KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState, KanbanPlan,
@@ -97,6 +99,10 @@ pub const FEATURE_UPDATE_STATUS: &str = "update_status";
 /// Client capability: understands `permission_cancelled` events (engine-withdrawn
 /// permission prompts, questions and plan reviews). Clients without it never receive them.
 pub const FEATURE_INTERACTIVE_PROMPTS: &str = "interactive_prompts";
+
+/// Client capability: receives `identity_links` (after the handshake and on changes) and
+/// `chat_retargeted` pushes. Channel bridges use them for cross-channel continuity.
+pub const FEATURE_IDENTITY_LINKS: &str = "identity_links";
 
 /// Minimum wire protocol version accepted by the daemon.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
@@ -237,7 +243,7 @@ pub struct BotSandboxConfig {
 }
 
 /// Supported interactive messaging channel platforms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(
     feature = "ts",
     derive(ts_rs::TS),
@@ -3637,6 +3643,16 @@ pub enum ClientFrame {
     RejectPairingCode {
         code: String,
     },
+    /// Lists cross-channel identity links (answered with `IdentityLinks`).
+    ListIdentityLinks,
+    /// Links identities into one group (existing groups of any of them are merged).
+    LinkIdentities {
+        identities: Vec<IdentityRef>,
+    },
+    /// Removes one identity from its group (a group left with one member is deleted).
+    UnlinkIdentity {
+        identity: IdentityRef,
+    },
     /// Sent by a channel bridge when a queued outbound message exhausted its retry window;
     /// the daemon records it as an Inbox entry so the operator learns about the loss.
     ReportOutboundDeadLetter {
@@ -4130,6 +4146,18 @@ pub enum ServerFrame {
     },
     PairingCodes {
         codes: Vec<ChannelPairingCode>,
+    },
+    /// All identity link groups (reply to `ListIdentityLinks`; broadcast after changes).
+    IdentityLinks {
+        groups: Vec<IdentityGroup>,
+    },
+    /// A session was handed off to a chat (`/handoff`): the chat now routes to the session
+    /// and receives its replies. Broadcast to every client (channel bridges act on it).
+    ChatRetargeted {
+        channel: ChannelKind,
+        chat_id: String,
+        bot_id: Uuid,
+        session_id: Uuid,
     },
     PairingResolved {
         code: String,
