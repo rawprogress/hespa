@@ -29,6 +29,13 @@ import {
 } from "@/lib/format";
 import { HESPA_SLASH_COMMANDS, useHespa, type BuiltinSlashCommand } from "@/lib/store";
 import { useCoarsePointer } from "@/lib/utils";
+import {
+  type HistoryCursor,
+  historyNext,
+  historyPrev,
+  loadHistory,
+  recordPrompt,
+} from "@/lib/promptHistory";
 import type {
   Attachment,
   PendingAttachment,
@@ -81,6 +88,16 @@ export function Composer({
   } = useHespa();
 
   const [text, setText] = useState("");
+  // ArrowUp / ArrowDown prompt history (per thread, persisted locally).
+  const historyCursorRef = useRef<HistoryCursor>(null);
+  const historyKeyId = activeRoomId
+    ? `room:${activeRoomId}`
+    : activeRemote
+      ? `remote:${activeRemote.hostName}:${activeRemote.sessionId ?? ""}`
+      : activeSessionId;
+  useEffect(() => {
+    historyCursorRef.current = null;
+  }, [historyKeyId]);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [pastedBlocks, setPastedBlocks] = useState<PastedTextBlock[]>([]);
   const [previewPasteId, setPreviewPasteId] = useState<number | null>(null);
@@ -353,6 +370,8 @@ export function Composer({
     // Keep the draft (text, attachments, pasted blocks) when nothing was sent, e.g. while
     // the daemon connection is down, so the user can simply retry.
     if (!sendChatInput(expandedText, readyAtts)) return;
+    if (historyKeyId && expandedText.trim()) recordPrompt(historyKeyId, expandedText);
+    historyCursorRef.current = null;
     for (const att of attachments) revokePreviewUrl(att.previewUrl);
     setText("");
     setAttachments([]);
@@ -364,7 +383,59 @@ export function Composer({
 
   const touchInput = useCoarsePointer();
 
+  const recallHistory = (dir: "prev" | "next"): boolean => {
+    if (!historyKeyId) return false;
+    const history = loadHistory(historyKeyId);
+    const step =
+      dir === "prev"
+        ? historyPrev(history, historyCursorRef.current, text)
+        : historyNext(history, historyCursorRef.current);
+    if (!step) return false;
+    historyCursorRef.current = step.cursor;
+    setText(step.text);
+    const el = textareaRef.current;
+    window.requestAnimationFrame(() => {
+      if (!el) return;
+      const pos = dir === "prev" ? 0 : el.value.length;
+      el.setSelectionRange(pos, pos);
+    });
+    return true;
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // Prompt history: ArrowUp in an empty composer (or on the first line of a recalled
+    // prompt) goes back; ArrowDown walks forward and finally restores the draft.
+    if (
+      (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.nativeEvent.isComposing
+    ) {
+      const el = textareaRef.current;
+      const walking = historyCursorRef.current !== null;
+      const caret = el ? el.selectionStart : 0;
+      const onFirstLine = !text.slice(0, caret).includes("\n");
+      const onLastLine = !text.slice(el ? el.selectionEnd : text.length).includes("\n");
+      if (e.key === "ArrowUp" && (text.length === 0 || (walking && onFirstLine))) {
+        if (recallHistory("prev")) {
+          e.preventDefault();
+          return;
+        }
+        if (walking) {
+          e.preventDefault();
+          return;
+        }
+      }
+      if (e.key === "ArrowDown" && walking && onLastLine) {
+        if (recallHistory("next")) {
+          e.preventDefault();
+          return;
+        }
+      }
+    }
+
     if (showAtRefPopup) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -789,6 +860,7 @@ export function Composer({
             disabled={!hasTarget}
             onChange={(e) => {
               const nextVal = e.target.value;
+              historyCursorRef.current = null;
               setText(nextVal);
               setPastedBlocks((prev) => {
                 if (prev.length === 0) return prev;

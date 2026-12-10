@@ -18,7 +18,8 @@ use super::chat_tasks::{
 use super::widgets::fill_surface;
 use super::{SPINNER_FRAMES, attachment_label, summarize_tool_input};
 use crate::app::{
-    AppState, ChatCacheKey, ChatRowTarget, EmptyChatAction, Focus, format_file_size, is_agent_tool,
+    AppState, ChatCacheKey, ChatHighlight, ChatRowTarget, EmptyChatAction, Focus, JumpTarget,
+    format_file_size, is_agent_tool,
 };
 use crate::fx::apply_shimmer_band;
 use crate::markdown::{render_markdown_rich_with_copied, wrap_lines_with_tag};
@@ -58,7 +59,7 @@ fn more_lines_entry(
 
 /// Builds logical chat lines paired with optional click hit-test targets.
 pub(super) fn build_chat_entries(state: &AppState) -> Vec<(Line<'static>, Option<ChatRowTarget>)> {
-    let (mut entries, hist_blocks) = build_history_entries(state, None);
+    let (mut entries, hist_blocks, _) = build_history_entries(state, None);
     let (tail, _) = build_live_tail_entries(state, None, hist_blocks.len());
     entries.extend(tail);
     entries
@@ -66,18 +67,23 @@ pub(super) fn build_chat_entries(state: &AppState) -> Vec<(Line<'static>, Option
 
 /// Builds logical historical chat entries (persisted session events or empty state)
 /// along with all extracted fenced code blocks.
-fn build_history_entries(
-    state: &AppState,
-    wrap_width: Option<usize>,
-) -> (Vec<(Line<'static>, Option<ChatRowTarget>)>, Vec<String>) {
+/// The third element maps each event `seq` to the index of its first entry.
+type HistoryEntries = (
+    Vec<(Line<'static>, Option<ChatRowTarget>)>,
+    Vec<String>,
+    Vec<(i64, usize)>,
+);
+
+fn build_history_entries(state: &AppState, wrap_width: Option<usize>) -> HistoryEntries {
     let t = &state.theme;
     let spinner = SPINNER_FRAMES[(state.tick as usize) % SPINNER_FRAMES.len()];
     let mut entries: Vec<(Line<'static>, Option<ChatRowTarget>)> = Vec::new();
     let mut code_blocks: Vec<String> = Vec::new();
+    let mut seq_starts: Vec<(i64, usize)> = Vec::new();
 
     let Some(sid) = state.active_session_id() else {
         push_no_session_empty_state(&mut entries, state);
-        return (entries, code_blocks);
+        return (entries, code_blocks, seq_starts);
     };
 
     let active_assistant_name = state
@@ -108,7 +114,7 @@ fn build_history_entries(
 
     if !has_events && !has_stream && !has_thinking && !is_running {
         push_empty_chat_actions(&mut entries, state, active_assistant_name);
-        return (entries, code_blocks);
+        return (entries, code_blocks, seq_starts);
     }
 
     if let Some(events) = state.events_by_session.get(&sid) {
@@ -141,6 +147,7 @@ fn build_history_entries(
             .unwrap_or("claude");
 
         for (ev_idx, ev) in events.iter().enumerate() {
+            seq_starts.push((ev.seq, entries.len()));
             match &ev.payload {
                 EventPayload::UserMessage {
                     text, attachments, ..
@@ -750,7 +757,7 @@ fn build_history_entries(
         }
     }
 
-    (entries, code_blocks)
+    (entries, code_blocks, seq_starts)
 }
 
 /// Builds ONLY the live streaming/thinking/working tail entries for the active session,
@@ -1121,8 +1128,20 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             cache.hits = cache.hits.saturating_add(1);
         } else {
             cache.misses = cache.misses.saturating_add(1);
-            let (hist_entries, hist_blocks) = build_history_entries(state, Some(wrap_width));
-            cache.wrapped_history = wrap_lines_with_tag(hist_entries, wrap_width);
+            let (hist_entries, hist_blocks, seq_starts) =
+                build_history_entries(state, Some(wrap_width));
+            let entry_count = hist_entries.len();
+            let tagged: Vec<_> = hist_entries
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (line, hit))| (line, (hit, idx)))
+                .collect();
+            let wrapped = wrap_lines_with_tag(tagged, wrap_width);
+            cache.seq_rows = seq_rows_from_wrapped(&wrapped, entry_count, &seq_starts);
+            cache.wrapped_history = wrapped
+                .into_iter()
+                .map(|(line, (hit, _))| (line, hit))
+                .collect();
             cache.history_code_blocks = hist_blocks;
             cache.key = Some(cache_key);
         }
@@ -1146,7 +1165,10 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         .last_max_scroll
         .set(max_scroll.min(u16::MAX as usize) as u16);
 
-    let effective_offset = (state.scroll_offset as usize).min(max_scroll);
+    let jump_offset = resolve_pending_chat_jump(state, inner_height, max_scroll);
+    let effective_offset = jump_offset
+        .unwrap_or(state.scroll_offset as usize)
+        .min(max_scroll);
     let top = max_scroll.saturating_sub(effective_offset);
 
     // Floating scroll-position pill pinned cleanly at the top-right edge when scrolled up.
@@ -1201,6 +1223,7 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Paragraph::new(visible_lines).style(Style::default().bg(t.bg)),
         text_area,
     );
+    paint_chat_highlight(frame, area, text_area, state, top, total_lines);
 
     // Subtle specular shimmer sweep over the active bottom row when an agent is thinking/working.
     let is_live_thinking = state.active_session_id().is_some_and(|sid| {
@@ -1246,5 +1269,127 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             .thumb_symbol("┃")
             .thumb_style(Style::default().fg(if focused { t.text } else { t.text_muted }));
         frame.render_stateful_widget(scrollbar, sb_area, &mut sb_state);
+    }
+}
+
+/// First wrapped row of every event (`seq_starts` holds entry indexes).
+fn seq_rows_from_wrapped<L, H>(
+    wrapped: &[(L, (H, usize))],
+    entry_count: usize,
+    seq_starts: &[(i64, usize)],
+) -> Vec<(i64, usize)> {
+    let mut first_row = vec![wrapped.len(); entry_count + 1];
+    for (row, (_, (_, idx))) in wrapped.iter().enumerate().rev() {
+        if let Some(slot) = first_row.get_mut(*idx) {
+            *slot = row;
+        }
+    }
+    // An entry index without rows (an event that rendered nothing) maps to the next row.
+    for idx in (0..entry_count).rev() {
+        if first_row[idx] == wrapped.len() {
+            first_row[idx] = first_row[idx + 1];
+        }
+    }
+    seq_starts
+        .iter()
+        .map(|(seq, idx)| (*seq, first_row.get(*idx).copied().unwrap_or(wrapped.len())))
+        .collect()
+}
+
+/// Resolves a pending search jump for the active session into a scroll offset and starts
+/// the highlight. Returns the offset to use for this frame.
+fn resolve_pending_chat_jump(
+    state: &AppState,
+    inner_height: usize,
+    max_scroll: usize,
+) -> Option<usize> {
+    let jump = state.pending_chat_jump.get()?;
+    if Some(jump.session_id) != state.active_session_id() {
+        return None;
+    }
+    let target = {
+        let cache = state.chat_cache.borrow();
+        crate::app::chat_jump::resolve_jump(&cache.seq_rows, jump.seq)
+    };
+    match target {
+        JumpTarget::Wait => {
+            if jump.requested_at.elapsed() > crate::app::chat_jump::CHAT_JUMP_WAIT {
+                state.pending_chat_jump.set(None);
+                *state.chat_jump_notice.borrow_mut() =
+                    Some(format!("Message #{} is not loaded", jump.seq));
+            }
+            None
+        }
+        JumpTarget::Row { row, seq, exact } => {
+            let offset =
+                crate::app::chat_jump::scroll_offset_for_row(row, inner_height, max_scroll);
+            state.pending_chat_jump.set(None);
+            state
+                .chat_jump_scroll
+                .set(Some(offset.min(usize::from(u16::MAX)) as u16));
+            state.chat_highlight.set(Some(ChatHighlight {
+                session_id: jump.session_id,
+                seq,
+                since: std::time::Instant::now(),
+            }));
+            *state.chat_jump_notice.borrow_mut() = Some(if exact {
+                format!("Jumped to message #{seq}")
+            } else {
+                format!(
+                    "Message #{} is no longer in the transcript; showing #{seq}",
+                    jump.seq
+                )
+            });
+            Some(offset)
+        }
+    }
+}
+
+/// Paints the jumped-to message: an accent bar left of the column and an elevated
+/// background, softened during the last third (static with reduced motion).
+fn paint_chat_highlight(
+    frame: &mut Frame<'_>,
+    chat_area: Rect,
+    text_area: Rect,
+    state: &AppState,
+    top: usize,
+    total_lines: usize,
+) {
+    let now = std::time::Instant::now();
+    let Some(hl) = state.active_chat_highlight(now) else {
+        return;
+    };
+    let rows = {
+        let cache = state.chat_cache.borrow();
+        crate::app::chat_jump::rows_for_seq(&cache.seq_rows, hl.seq, total_lines)
+    };
+    let Some((start, end)) = rows else {
+        return;
+    };
+    let t = &state.theme;
+    let elapsed = now.saturating_duration_since(hl.since);
+    let fading = state.motion.animations_enabled && elapsed * 3 > crate::app::CHAT_HIGHLIGHT * 2;
+    let bg = if fading {
+        t.surface
+    } else {
+        t.surface_elevated
+    };
+    let height = usize::from(text_area.height);
+    let buf = frame.buffer_mut();
+    for row in start.max(top)..end.min(top + height) {
+        let y = text_area.y + (row - top) as u16;
+        for x in text_area.x..text_area.x.saturating_add(text_area.width) {
+            if let Some(cell) = buf.cell_mut((x, y))
+                && cell.bg == t.bg
+            {
+                cell.set_bg(bg);
+            }
+        }
+        if text_area.x > chat_area.x
+            && let Some(cell) = buf.cell_mut((text_area.x - 1, y))
+        {
+            cell.set_symbol("▎");
+            cell.set_fg(t.accent);
+        }
     }
 }

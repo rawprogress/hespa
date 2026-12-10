@@ -1510,7 +1510,13 @@ fn task_event_line(payload: &EventPayload) -> Option<String> {
     }
 }
 
-pub async fn run_search(url: &str, query: &str, limit: u32, json_output: bool) -> Result<()> {
+pub async fn run_search(
+    url: &str,
+    web_base: &str,
+    query: &str,
+    limit: u32,
+    json_output: bool,
+) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
     send_frame(
         &mut ws,
@@ -1521,28 +1527,166 @@ pub async fn run_search(url: &str, query: &str, limit: u32, json_output: bool) -
         },
     )
     .await?;
-    match recv_frame(&mut ws).await? {
-        ServerFrame::SearchResults { hits, .. } => {
-            if json_output {
-                println!("{}", serde_json::to_string_pretty(&hits)?);
-            } else if hits.is_empty() {
-                println!("No matching events.");
-            } else {
-                for hit in hits {
-                    println!(
-                        "[{} | session {} #{}] {}",
-                        hit.ts.format("%Y-%m-%d %H:%M"),
-                        &hit.session_id.to_string()[..8],
-                        hit.seq,
-                        hit.snippet
-                    );
-                }
-            }
-        }
+    let hits = match recv_frame(&mut ws).await? {
+        ServerFrame::SearchResults { hits, .. } => hits,
         ServerFrame::Error { message, .. } => bail!("{message}"),
         other => bail!("unexpected reply: {other:?}"),
+    };
+    // Bot names make readable links; the Web PWA also accepts the bot id.
+    let bot_names: std::collections::HashMap<Uuid, String> = if hits.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        send_frame(&mut ws, &ClientFrame::ListBots).await?;
+        loop {
+            match recv_frame(&mut ws).await? {
+                ServerFrame::Bots { bots } => {
+                    break bots.into_iter().map(|b| (b.id, b.name)).collect();
+                }
+                ServerFrame::Error { .. } => break std::collections::HashMap::new(),
+                _ => {}
+            }
+        }
+    };
+    let link = |hit: &hespa_proto::SearchHit| {
+        let bot = bot_names
+            .get(&hit.bot_id)
+            .cloned()
+            .unwrap_or_else(|| hit.bot_id.to_string());
+        session_deep_link(web_base, &bot, hit.session_id, Some(hit.seq))
+    };
+    if json_output {
+        let rows: Vec<serde_json::Value> = hits
+            .iter()
+            .map(|hit| {
+                let mut value = serde_json::to_value(hit).unwrap_or_else(|_| json!({}));
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("url".to_owned(), json!(link(hit)));
+                }
+                value
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+    } else if hits.is_empty() {
+        println!("No matching events.");
+    } else {
+        for hit in &hits {
+            println!(
+                "[{} | session {} #{}] {}",
+                hit.ts.format("%Y-%m-%d %H:%M"),
+                &hit.session_id.to_string()[..8],
+                hit.seq,
+                hit.snippet
+            );
+            println!("    {}", link(hit));
+        }
     }
     Ok(())
+}
+
+/// Base URL of the Web PWA for links: `[remote] public_url` when set, otherwise the
+/// daemon's own address derived from its WebSocket URL (`ws://host:port/ws` →
+/// `http://host:port`; wildcard binds are already loopback in the local WebSocket URL).
+pub fn web_base_url(public_url: Option<&str>, ws_url: &str) -> String {
+    if let Some(url) = public_url.map(str::trim).filter(|u| !u.is_empty()) {
+        return url.trim_end_matches('/').to_owned();
+    }
+    let (scheme, rest) = if let Some(rest) = ws_url.strip_prefix("wss://") {
+        ("https", rest)
+    } else if let Some(rest) = ws_url.strip_prefix("ws://") {
+        ("http", rest)
+    } else {
+        ("http", ws_url)
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let authority = match authority.parse::<std::net::SocketAddr>() {
+        Ok(addr) if addr.ip().is_unspecified() => {
+            let ip: std::net::IpAddr = if addr.is_ipv6() {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            } else {
+                std::net::Ipv4Addr::LOCALHOST.into()
+            };
+            std::net::SocketAddr::new(ip, addr.port()).to_string()
+        }
+        _ => authority.to_owned(),
+    };
+    format!("{scheme}://{authority}")
+}
+
+/// Web PWA deep link to a session (`<base>/b/<bot>/s/<session>#seq-<n>`), the same
+/// shape the Web PWA router uses. `bot` is a bot name or id.
+pub fn session_deep_link(base: &str, bot: &str, session_id: Uuid, seq: Option<i64>) -> String {
+    let base = base.trim_end_matches('/');
+    let path = format!("{base}/b/{}/s/{session_id}", encode_uri_component(bot));
+    match seq {
+        Some(seq) => format!("{path}#seq-{seq}"),
+        None => path,
+    }
+}
+
+/// Percent-encodes like JavaScript's `encodeURIComponent`.
+fn encode_uri_component(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if unreserved {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod deep_link_tests {
+    use super::*;
+
+    #[test]
+    fn deep_links_encode_bot_names_like_encode_uri_component() {
+        let sid = Uuid::nil();
+        assert_eq!(
+            session_deep_link("http://127.0.0.1:7420", "coder", sid, Some(42)),
+            format!("http://127.0.0.1:7420/b/coder/s/{sid}#seq-42")
+        );
+        assert_eq!(
+            session_deep_link("https://box.example/", "my bot/ä", sid, None),
+            format!("https://box.example/b/my%20bot%2F%C3%A4/s/{sid}")
+        );
+        assert_eq!(
+            encode_uri_component("a-b_c.d!e~f*g'h(i)"),
+            "a-b_c.d!e~f*g'h(i)"
+        );
+        assert_eq!(encode_uri_component("#?&="), "%23%3F%26%3D");
+    }
+
+    #[test]
+    fn web_base_prefers_public_url_then_daemon_address() {
+        assert_eq!(
+            web_base_url(
+                Some("https://box.tailnet.ts.net/"),
+                "ws://127.0.0.1:7420/ws"
+            ),
+            "https://box.tailnet.ts.net"
+        );
+        assert_eq!(
+            web_base_url(Some("  "), "ws://127.0.0.1:7420/ws"),
+            "http://127.0.0.1:7420"
+        );
+        assert_eq!(
+            web_base_url(None, "wss://host.example:8443/ws"),
+            "https://host.example:8443"
+        );
+        assert_eq!(
+            web_base_url(None, "ws://0.0.0.0:7420/ws"),
+            "http://127.0.0.1:7420"
+        );
+        assert_eq!(web_base_url(None, "ws://[::]:7420/ws"), "http://[::1]:7420");
+    }
 }
 
 fn build_proto_job_action(

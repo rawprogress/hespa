@@ -78,7 +78,7 @@ pub fn web_router<S>() -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    Router::new()
+    let mut router = Router::new()
         .route("/", get(index_handler))
         .route("/app.css", get(css_handler))
         .route("/app.js", get(js_handler))
@@ -89,7 +89,34 @@ where
             "/upload",
             post(upload_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
+        // Client-side routes (see `frontend/src/lib/router.ts`): reloads and deep links get
+        // the app shell, which then renders the view for the URL.
+        .route("/b/{*rest}", get(index_handler))
+        .route("/room/{id}", get(index_handler));
+    for path in CLIENT_VIEW_ROUTES {
+        router = router.route(path, get(index_handler));
+    }
+    router
 }
+
+/// Single-segment client routes of the Web PWA (workspace views and overlays). Kept in sync
+/// with `VIEW_PATHS` / overlays in `frontend/src/lib/router.ts`; none of them may collide
+/// with a daemon route.
+pub const CLIENT_VIEW_ROUTES: &[&str] = &[
+    "/kanban",
+    "/playbooks",
+    "/memory",
+    "/jobs",
+    "/hooks",
+    "/library",
+    "/knowledge",
+    "/audit",
+    "/quota",
+    "/needs",
+    "/running",
+    "/inbox",
+    "/settings",
+];
 
 /// Validates a Web PWA session cookie (`hespa_session`) for a request; supplied by the
 /// daemon, which owns the session store.
@@ -912,6 +939,57 @@ mod tests {
             !res.body.contains("Alt+"),
             "index.html must not contain Alt+"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_routes_serve_the_app_shell() -> Result<(), Box<dyn Error>> {
+        let mut paths: Vec<String> = CLIENT_VIEW_ROUTES.iter().map(|p| (*p).to_owned()).collect();
+        paths.extend(
+            [
+                "/b/coder",
+                "/b/My%20Bot/s/0b7f6c1e-3c47-4d55-9a57-1e8d1d2f5a10",
+                "/room/0b7f6c1e-3c47-4d55-9a57-1e8d1d2f5a10",
+            ]
+            .map(str::to_owned),
+        );
+        for path in paths {
+            let res = http_get(web_router(), &path).await?;
+            assert!(
+                res.status_line.contains("200 OK"),
+                "{path}: {}",
+                res.status_line
+            );
+            assert!(
+                res.headers.contains("content-type: text/html"),
+                "{path}: {}",
+                res.headers
+            );
+            assert!(
+                res.body.contains("/app.js"),
+                "{path}: shell must load /app.js"
+            );
+        }
+        // Assets are referenced with absolute paths so nested routes load them.
+        assert!(INDEX_HTML.contains("src=\"/app.js\""));
+        assert!(INDEX_HTML.contains("href=\"/app.css\""));
+        // Daemon and unknown paths are not swallowed by the shell.
+        for path in [
+            "/ws",
+            "/health",
+            "/mcp",
+            "/v1/models",
+            "/b",
+            "/kanban/extra",
+            "/unknown",
+        ] {
+            let res = http_get(web_router(), path).await?;
+            assert!(
+                res.status_line.contains("404"),
+                "{path}: {}",
+                res.status_line
+            );
+        }
         Ok(())
     }
 

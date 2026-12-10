@@ -612,6 +612,30 @@ Hespa uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts, 
 
 Useful slash commands inside the composer include `/goal`, `/loop`, `/kanban`, `/playbooks`, `/hooks`, `/btw`, `/bg`, `/handoff`, `/save`, `/model`, `/effort`, `/mode`, `/theme`, `/worktree`, `/rewind`, `/memory`, `/remember` (`<note>` or `<subject> | <predicate> | <object>`), `/room`, `/audit`, `/quota`, `/tasks`, `/image`, `/output`, `/hosts`, `/inbox`, `/jobs`, `/knowledge`, `/library`, and any native CLI slash commands reported on session init. `/rewind` first saves the current state, including uncommitted and untracked files, as `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can always be undone with `git restore --source=<ref> --worktree -- .`.
 
+## Web PWA Links & Shortcuts
+
+Every view has its own URL, so browser back/forward, reload, bookmarks and the installed PWA land where you left off:
+
+| Path | View |
+|---|---|
+| `/b/<bot>` | A bot's main thread (`<bot>` = bot name or id) |
+| `/b/<bot>/s/<session>#seq-<n>` | A thread, scrolled to message `n` and briefly highlighted |
+| `/room/<id>` | A War-Room |
+| `/kanban`, `/playbooks`, `/memory`, `/jobs`, `/hooks`, `/library`, `/knowledge`, `/audit`, `/quota` | Workspace views |
+| `/needs`, `/running` | Needs You, Mission Control |
+| `/inbox`, `/settings` | Inbox, Devices & notifications |
+
+`hespa search` prints such a link for every hit (based on `[remote] public_url`, else the daemon address); clicking a search result in the Web PWA or pressing `Enter` on one in the TUI opens the thread at that message.
+
+| Shortcut | Action |
+|---|---|
+| `⌘/Ctrl+K` | Command palette |
+| `⌘/Ctrl+1`–`9` (`Alt+1`–`9` in a browser tab) | Switch to bot 1–9 |
+| `⌘/Ctrl+N` (`Alt+N` in a browser tab) | New thread |
+| `⌘/Ctrl+.` | Interrupt the running turn |
+| `⌘/Ctrl+/` or `/help` | Keyboard shortcuts & slash commands |
+| `↑` / `↓` in an empty composer | Previous / next prompt of this thread (kept in the browser's local storage) |
+
 ---
 
 ## Anthropic Subscription vs. API Key Usage

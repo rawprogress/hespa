@@ -5867,3 +5867,123 @@ async fn pair_and_devices_commands_open_the_modal_and_send_frames() {
     .await;
     assert_eq!(state.modal, Modal::None);
 }
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn search_hit_opens_the_session_and_jumps_to_the_message_after_replay() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    // The longest demo transcript, whose events are not loaded yet.
+    let (bot_id, session_id) = state
+        .sessions_by_bot
+        .iter()
+        .flat_map(|(bot, list)| list.iter().map(move |s| (*bot, s.id)))
+        .max_by_key(|(_, sid)| state.events_by_session.get(sid).map_or(0, Vec::len))
+        .unwrap();
+    let events = state.events_by_session.remove(&session_id).unwrap();
+    let target = events
+        .iter()
+        .find(|e| matches!(e.payload, EventPayload::UserMessage { .. }))
+        .unwrap()
+        .seq;
+    state.search_hits = vec![hespa_proto::SearchHit {
+        session_id,
+        bot_id,
+        seq: target,
+        ts: chrono::Utc::now(),
+        snippet: "hit".to_owned(),
+    }];
+    state.modal = Modal::Search {
+        query: "hit".to_owned(),
+        selected: 0,
+    };
+
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+    assert_eq!(state.active_session_id(), Some(session_id));
+    let mut subscribed = false;
+    while let Ok(frame) = rx.try_recv() {
+        subscribed |=
+            matches!(frame, ClientFrame::Subscribe { session_id: s, .. } if s == session_id);
+    }
+    assert!(subscribed);
+    assert_eq!(state.pending_chat_jump.get().map(|j| j.seq), Some(target));
+
+    // Before the replay arrives the jump waits.
+    draw_frame(100, 24, &state);
+    state.apply_chat_jump_results();
+    assert!(state.pending_chat_jump.get().is_some());
+    assert!(state.chat_highlight.get().is_none());
+
+    state.apply_server_frame(ServerFrame::Replay {
+        session_id,
+        events,
+        pending_permissions: Vec::new(),
+    });
+    draw_frame(100, 24, &state);
+    state.apply_chat_jump_results();
+    assert!(state.pending_chat_jump.get().is_none());
+    let hl = state.chat_highlight.get().unwrap();
+    assert_eq!((hl.session_id, hl.seq), (session_id, target));
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some(format!("Jumped to message #{target}").as_str())
+    );
+    // The first prompt of a long transcript is above the bottom: the view scrolled up
+    // and the highlight bar is drawn next to it.
+    assert!(state.scroll_offset > 0);
+    assert!(draw_frame(100, 24, &state).contains('▎'));
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn clicking_a_demo_search_result_jumps_to_it() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let listed: Vec<Uuid> = state
+        .sessions_by_bot
+        .values()
+        .flat_map(|list| list.iter().map(|s| s.id))
+        .collect();
+    let (sid, seq, needle) = listed
+        .iter()
+        .filter_map(|sid| state.events_by_session.get(sid).map(|evs| (sid, evs)))
+        .find_map(|(sid, evs)| {
+            evs.iter().find_map(|e| match &e.payload {
+                EventPayload::UserMessage { text, .. } if text.len() > 12 => {
+                    Some((*sid, e.seq, text[..12].to_owned()))
+                }
+                _ => None,
+            })
+        })
+        .unwrap();
+    state.run_demo_search(&needle);
+    let idx = state
+        .search_hits
+        .iter()
+        .position(|h| h.session_id == sid && h.seq == seq)
+        .unwrap();
+    assert!(idx < 12);
+    state.modal = Modal::Search {
+        query: needle,
+        selected: 0,
+    };
+    draw_frame(120, 40, &state);
+    let rect = state.last_floating_modal_rect.get();
+    handle_mouse(
+        left_click(rect.x + 4, rect.y + 3 + idx as u16),
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(state.active_session_id(), Some(sid));
+    draw_frame(120, 40, &state);
+    state.apply_chat_jump_results();
+    assert_eq!(state.chat_highlight.get().map(|h| h.seq), Some(seq));
+}

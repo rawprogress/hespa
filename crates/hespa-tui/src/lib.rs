@@ -186,6 +186,8 @@ async fn event_loop(
         // Flicker-free atomic frame paint via DECSET 2026 Synchronized Output.
         let _ = queue!(terminal.backend_mut(), BeginSynchronizedUpdate);
         terminal.draw(|f| ui::draw(f, state))?;
+        // A search jump resolved while drawing: apply its scroll offset and notice.
+        state.apply_chat_jump_results();
         let _ = queue!(terminal.backend_mut(), EndSynchronizedUpdate);
         let _ = terminal.backend_mut().flush();
 

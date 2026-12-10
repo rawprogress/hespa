@@ -54,7 +54,7 @@ resolve_os_data_dir() {
 cmd_check() {
   log "1/4 Frontend typecheck & Web PWA build..."
   if command -v pnpm >/dev/null 2>&1; then
-    (cd crates/hespa-web/frontend && pnpm run typecheck && pnpm run build)
+    (cd crates/hespa-web/frontend && pnpm run typecheck && pnpm run test && pnpm run build)
   else
     warn "pnpm not found on PATH; skipping frontend rebuild (using committed crates/hespa-web/assets/)."
   fi
