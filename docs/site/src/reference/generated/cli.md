@@ -925,6 +925,7 @@ Commands:
   from-recipe  Create a routine from a recipe (see `hespa job recipes`) on a bot
   create
   update       Update an existing scheduled job / routine in place
+  remind       Schedule a one-shot reminder that sends a fixed text (no LLM call)
   run          Trigger a scheduled job / routine immediately and print its execution outcome
   runs         List durable run history for a specific routine or across all routines
   delete
@@ -997,18 +998,21 @@ Options:
           [possible values: cron, every, at, heartbeat, webhook, file-watch]
 
       --spec <SPEC>
-          Cron expression, interval seconds, RFC3339 timestamp, webhook label, or directory path (for file-watch)
+          Cron expression, interval seconds, one-shot time for `at` (`+2h`, `tomorrow 09:00`, `fri 18:00`, ISO 8601), webhook label, or directory path (for file-watch)
 
       --prompt <PROMPT>
-          Prompt text for `bot-prompt` actions (optional/empty for system actions)
+          Prompt text for `bot-prompt` actions, reminder text for `reminder`, extra instructions for `digest --summarize` (optional/empty for system actions)
 
           [default: ""]
 
       --action <ACTION>
-          Routine action (`bot-prompt`, `evolve-a`, `evolve-b`, `backup`, `playbook-queue`, `epic-report`)
+          Routine action (`bot-prompt`, `reminder`, `digest`, `evolve-a`, `evolve-b`, `backup`, `playbook-queue`, `epic-report`)
 
           [default: bot-prompt]
-          [possible values: bot-prompt, evolve-a, evolve-b, backup, playbook-queue, epic-report]
+          [possible values: bot-prompt, reminder, digest, evolve-a, evolve-b, backup, playbook-queue, epic-report]
+
+      --summarize
+          Let the bot summarize the digest instead of sending the plain list (for `--action digest`)
 
       --campaign <CAMPAIGN>
           Evolution Layer-B campaign UUID (required for `--action evolve-b`)
@@ -1026,10 +1030,16 @@ Options:
           Number of automatic backup snapshots to retain (for `--action backup`)
 
       --delivery <DELIVERY>
-          Output delivery policy (`silent`, `inbox-on-output`, `inbox-always`, `channel-push`)
+          Output delivery policy (`silent`, `inbox-on-output`, `inbox-always`, `channel-push`, `digest`)
 
           [default: inbox-on-output]
-          [possible values: silent, inbox-on-output, inbox-always, channel-push]
+          [possible values: silent, inbox-on-output, inbox-always, channel-push, digest]
+
+      --to <TARGET>
+          Delivery targets (repeatable or comma-separated): `inbox`, `ntfy`, `telegram[:chat_id]`, `discord[:channel_id]`, `slack[:channel_id]`. Default: Inbox
+
+      --timezone <TIMEZONE>
+          IANA time zone for cron, active-hours and `at` times (e.g. `Europe/Berlin`)
 
       --utc
           Evaluate cron expressions and active-hours in UTC instead of the host local timezone
@@ -1092,7 +1102,19 @@ Options:
 
 
       --delivery <DELIVERY>
-          [possible values: silent, inbox-on-output, inbox-always, channel-push]
+          [possible values: silent, inbox-on-output, inbox-always, channel-push, digest]
+
+      --to <TARGET>
+          Replace the delivery targets (repeatable or comma-separated)
+
+      --clear-to
+          Remove all delivery targets (deliver to the Inbox again)
+
+      --timezone <TIMEZONE>
+          Set the IANA time zone (e.g. `America/New_York`)
+
+      --clear-timezone
+          Remove the job's time zone (use the host or UTC setting again)
 
       --enable
 
@@ -1108,6 +1130,39 @@ Options:
 
   -h, --help
           Print help
+```
+
+#### `hespa job remind`
+
+```text
+Schedule a one-shot reminder that sends a fixed text (no LLM call).
+
+Examples: `hespa job remind +2h "Stretch"`, `hespa job remind "tomorrow 09:00" "Call the bank" --to telegram:123456`, `hespa job remind "fri 18:00" "Weekly review"`.
+
+Usage: hespa job remind [OPTIONS] <WHEN> <TEXT>
+
+Arguments:
+  <WHEN>
+          When: `+2h`, `+30m`, `in 45 minutes`, `tomorrow 09:00`, `morgen 9:00`, `fri 18:00`, `18:00`, or ISO 8601
+
+  <TEXT>
+          Reminder text
+
+Options:
+      --to <TARGET>
+          Delivery targets (repeatable or comma-separated); default: Inbox
+
+      --bot <BOT>
+          Bot that owns the reminder (default: the first bot)
+
+      --timezone <TIMEZONE>
+          IANA time zone for the time expression (default: host time zone)
+
+      --name <NAME>
+          Job name (default: derived from the text)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 #### `hespa job run`

@@ -7,9 +7,9 @@ trigger. Most jobs send a prompt; some run built-in system actions.
 
 | Kind | `--spec` | Example |
 |---|---|---|
-| `cron` | Cron expression (local time, `--utc` for UTC) | `0 8 * * 1-5` |
+| `cron` | Cron expression (local time, `--timezone <IANA>` or `--utc`) | `0 8 * * 1-5` |
 | `every` | Interval in seconds | `1800` |
-| `at` | One-shot RFC 3339 timestamp | `2026-12-24T09:00:00+01:00` |
+| `at` | One-shot time: `+2h`, `tomorrow 09:00`, `fri 18:00` or ISO 8601 | `tomorrow 09:00` |
 | `heartbeat` | Interval in seconds; the bot calls `nothing_to_do` when nothing needs attention | `3600` |
 | `webhook` | Label; triggered by `POST /hooks/<job-id>` with the job's Bearer secret | `pr-review` |
 | `file-watch` | Directory to watch | `./incoming` |
@@ -23,9 +23,10 @@ hespa job toggle <job-id> --enabled false
 
 ## Actions
 
-`--action` picks what runs: `bot-prompt` (default), `backup`, `playbook-queue`,
-`epic-report` (the autopilot morning digest), and the experimental `evolve-a` /
-`evolve-b`.
+`--action` picks what runs: `bot-prompt` (default), `reminder` (a fixed text, no LLM call;
+`hespa job remind`), `digest` (one summary of unread Inbox items), `backup`,
+`playbook-queue`, `epic-report` (the autopilot morning digest), and the experimental
+`evolve-a` / `evolve-b`.
 
 ## Pre-checks
 
@@ -36,7 +37,10 @@ one.
 ## Delivery
 
 `--delivery` decides where the output goes: `silent`, `inbox-on-output` (default),
-`inbox-always`, or `channel-push` (Inbox plus push notification and chat channels).
+`inbox-always`, `channel-push` (straight to chat channels), or `digest` (collected
+quietly for a digest job). `--to` names explicit targets: `inbox`, `ntfy`,
+`telegram[:chat]`, `discord[:channel]`, `slack[:channel]`. Job threads that end with
+`nothing_to_do` are archived automatically.
 
 ## Scratchpads
 

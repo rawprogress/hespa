@@ -30,7 +30,7 @@ Talk to your bots from Telegram, Discord or Slack: send prompts and voice memos,
    bot_token_env = "HESPA_TELEGRAM_TOKEN"
    allowed_chat_ids = []
    default_bot = "coder"
-   push_postfach = true                 # send Inbox items to the allowed chats
+   push_postfach = true                 # push Inbox items to direct-message chats (see Routes)
    # whisper_cmd = "whisper-cli -m /path/to/ggml-base.bin"   # transcribe voice memos locally
 
    [discord]
@@ -68,7 +68,8 @@ Talk to your bots from Telegram, Discord or Slack: send prompts and voice memos,
 
 ## Using a bot from chat
 
-Plain messages go to the `default_bot`. Prefix a message with `@bot` to address another bot. Built-in commands:
+Plain messages go to the `default_bot`, or to the bot a [route](#routes) assigns to the chat.
+Prefix a message with `@bot` to address another bot. Built-in commands:
 
 | Command | Effect |
 |---|---|
@@ -84,6 +85,32 @@ Plain messages go to the `default_bot`. Prefix a message with `@bot` to address 
 Other slash commands are passed through to the engine. Permission prompts, questions and plan reviews arrive as messages with buttons. Files the agent produces (deliverables) are uploaded to the chat.
 
 To continue a session from the terminal in a chat, hand it off: `hespa handoff <session> telegram` (or `/handoff telegram` in the TUI).
+
+## Routes
+
+`[[routes]]` in `config.toml` decide which bot (and thread) answers plain messages in a
+chat, and which chats receive Inbox pushes:
+
+```toml
+[[routes]]
+channel = "telegram"        # telegram | discord | slack
+chat = "-1001234567890"     # chat / channel id; must be in the bridge allowlist
+bot = "research"
+session = "main"            # optional: main, a thread title or a session id
+inbox = true                # push Inbox items into this chat
+
+[[routes]]
+channel = "slack"
+chat = "C0123456789"
+user = "U0123456789"        # optional: only messages from this sender
+bot = "coder"
+```
+
+An `@bot` prefix still wins over a route, and a user-specific route beats a chat-wide one.
+Inbox pushes go to direct-message chats (Telegram private chats, Slack `D…` channels,
+Discord DMs) unless routes mark chats with `inbox = true`; then they go only to those chats.
+Routines can also send to a specific chat with `--to telegram:<chat_id>` (see
+[Reminders and routines](reminders-and-routines.md#delivery)).
 
 ## How it works
 
