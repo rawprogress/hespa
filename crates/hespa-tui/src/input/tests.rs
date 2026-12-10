@@ -5990,9 +5990,6 @@ async fn clicking_a_demo_search_result_jumps_to_it() {
     state.apply_chat_jump_results();
     assert_eq!(state.chat_highlight.get().map(|h| h.seq), Some(seq));
 }
-    .await;
-    assert_eq!(state.modal, Modal::None);
-}
 
 fn ship_test_task(title: &str, status: hespa_proto::KanbanStatus) -> hespa_proto::KanbanTask {
     let now = chrono::Utc::now();
