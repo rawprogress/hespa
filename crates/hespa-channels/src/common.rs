@@ -3014,8 +3014,43 @@ mod platform_status_tests {
 }
 
 #[cfg(test)]
-mod daemon_ws_tests {
+pub(crate) mod daemon_ws_tests {
     use super::*;
+
+    /// A fake daemon for supervisor shutdown tests: records the `type` of every client frame
+    /// (and `close` for a close frame) until the connection ends. Returns `(ws_url, records)`.
+    pub(crate) async fn recording_daemon() -> (String, tokio::task::JoinHandle<Vec<String>>) {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut seen = Vec::new();
+            while let Some(Ok(msg)) = ws.next().await {
+                match msg {
+                    Message::Text(txt) => {
+                        let value: Value = serde_json::from_str(txt.as_str()).unwrap();
+                        seen.push(value["type"].as_str().unwrap_or_default().to_owned());
+                    }
+                    Message::Close(_) => seen.push("close".to_owned()),
+                    _ => {}
+                }
+            }
+            seen
+        });
+        (url, task)
+    }
+
+    /// The last two records of a supervisor shutdown test: the frame queued right before
+    /// shutdown must arrive, followed by the close handshake.
+    pub(crate) fn tail(seen: &[String]) -> Vec<&str> {
+        let mut tail: Vec<&str> = seen.iter().rev().take(2).map(String::as_str).collect();
+        tail.reverse();
+        tail
+    }
 
     /// A daemon answer the bridge never read must not turn the bridge's close into a TCP reset
     /// that discards the bridge's last frames before the daemon read them.
