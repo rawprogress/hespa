@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
+import { HespaMark } from "@/components/HespaMark";
 import { Button } from "@/components/ui/button";
 import {
   AuthRequestError,
@@ -40,30 +41,6 @@ const REASON_TEXT: Record<SignInReason, { title: string; body: string }> = {
   },
 };
 
-function HespaMark() {
-  return (
-    <svg viewBox="0 0 64 64" className="h-10 w-10" aria-hidden="true">
-      <rect width="64" height="64" rx="14" className="fill-foreground/5" />
-      <rect
-        x="4"
-        y="4"
-        width="56"
-        height="56"
-        rx="10"
-        className="fill-card stroke-border"
-        strokeWidth="2"
-      />
-      <path
-        d="M20 18v28M44 18v28M20 32h24"
-        className="stroke-foreground"
-        strokeWidth="5.5"
-        strokeLinecap="round"
-        fill="none"
-      />
-    </svg>
-  );
-}
-
 function SignInScreen({
   reason,
   detail,
@@ -103,7 +80,9 @@ function SignInScreen({
     <div className="flex min-h-full w-full items-center justify-center bg-background px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] text-foreground">
       <div className="w-full max-w-sm">
         <div className="mb-6 flex items-center gap-3">
-          <HespaMark />
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-border bg-card text-foreground">
+            <HespaMark className="h-7 w-7" />
+          </span>
           <div>
             <h1 className="text-base font-semibold tracking-tight">{text.title}</h1>
             <p className="text-xs text-muted-foreground">Hespa Web</p>

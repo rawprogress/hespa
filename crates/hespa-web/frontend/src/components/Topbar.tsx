@@ -1,4 +1,5 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { HespaMark } from "@/components/HespaMark";
 import {
   BarChart3,
   Box,
@@ -259,7 +260,10 @@ export function Topbar() {
             )}
           </div>
         ) : (
-          <span className="text-[13.5px] font-semibold text-foreground">Hespa</span>
+          <span className="flex items-center gap-2 text-[13.5px] font-semibold text-foreground">
+            <HespaMark className="h-5 w-5 lg:hidden" />
+            Hespa
+          </span>
         )}
       </div>
 

@@ -21,6 +21,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { DiffBlock } from "@/components/DiffBlock";
+import { HespaMark } from "@/components/HespaMark";
 import { PromptStack } from "@/components/PromptCards";
 import { TaskStatusIcon, statusTextClass, useNowTicker } from "@/components/BackgroundTasks";
 import { Badge } from "@/components/ui/badge";
@@ -1079,8 +1080,8 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
           ) : !activeBot && !activeRemote ? (
             /* No bots / guided onboarding with engine readiness */
             <div className="mx-auto mt-12 flex w-full max-w-xl flex-col items-center gap-4 text-center">
-              <div className="grid h-10 w-10 place-items-center rounded-xl border border-border bg-card font-mono text-sm font-bold text-foreground">
-                H
+              <div className="grid h-12 w-12 place-items-center rounded-xl border border-border bg-card text-foreground">
+                <HespaMark className="h-8 w-8" />
               </div>
               <div className="space-y-1.5">
                 <h2 className="text-base font-semibold tracking-tight text-foreground">

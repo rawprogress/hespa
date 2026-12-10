@@ -122,7 +122,7 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
         modals_v04::draw_btw_overlay(frame, area, overlay, state);
     }
 
-    // 4-phase HESPA startup intro sequence morphing seamlessly into the live rendered UI.
+    // Jellyfish + HESPA startup intro sequence morphing seamlessly into the live rendered UI.
     if let Some(intro) = &state.motion.intro {
         let ctx = IntroContext {
             version: state.daemon_version.clone(),
@@ -135,6 +135,7 @@ pub fn draw(frame: &mut Frame<'_>, state: &AppState) {
                 .map(|e| (engine_short_tag(e.engine).to_owned(), e.available))
                 .collect(),
             sidebar_width: if show_sidebar { SIDEBAR_WIDTH } else { 0 },
+            color_caps: state.color_caps,
         };
         render_intro_overlay(frame.buffer_mut(), area, intro, theme, &ctx);
     }

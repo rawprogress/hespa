@@ -1216,7 +1216,7 @@ fn renders_mini_gauge_braille_sparkline_and_four_phase_intro_morph() {
     state.advance_motion(1500);
     let intro_frame = render_to_string(120, 34, &state);
     assert!(intro_frame.contains("██"));
-    assert!(intro_frame.contains("multi-engine agent harness"));
+    assert!(intro_frame.contains("autonomous agents · while you sleep"));
     assert!(intro_frame.contains("press any key to skip"));
     assert_clean_macos_ui(&intro_frame);
 
