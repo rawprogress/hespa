@@ -24,6 +24,19 @@ pub struct TailWindow {
     pub context: Vec<SessionEvent>,
 }
 
+/// A window of a session's history around a seq (see [`Store::events_around`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AroundWindow {
+    pub events: Vec<SessionEvent>,
+    /// Lowest seq in `events`, or the requested seq when it is empty.
+    pub start_seq: i64,
+    pub has_older: bool,
+    /// Durable events after the last one in `events` exist.
+    pub has_newer: bool,
+    /// The latest `session_init` before `start_seq` (at most one event).
+    pub context: Vec<SessionEvent>,
+}
+
 /// `(interrupted (session_id, bot_id) pairs, running Kanban task ids)` found at boot.
 pub type BootRecoveryRows = (Vec<(Uuid, Uuid)>, Vec<Uuid>);
 
@@ -573,6 +586,69 @@ impl Store {
         let first = events.first().map_or(before_seq.min(floor), |e| e.seq);
         let has_older = events_exist_between(&conn, &sid, i64::MIN, first)?;
         Ok((events, has_older))
+    }
+
+    /// A page of durable events newer than `after_seq`, ascending: the oldest `limit` of
+    /// them. Returns the events and whether even newer ones exist.
+    pub fn events_after(
+        &self,
+        session_id: Uuid,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<(Vec<SessionEvent>, bool), DbError> {
+        let sid = session_id.to_string();
+        let conn = self.lock_conn();
+        if limit == 0 {
+            let has_newer = events_exist_between(&conn, &sid, after_seq, i64::MAX)?;
+            return Ok((Vec::new(), has_newer));
+        }
+        // The first seq past the page: it exists exactly when newer events follow.
+        let page_ceiling: Option<i64> = conn
+            .query_row(
+                "SELECT seq FROM events WHERE session_id = ?1 AND seq > ?2
+                 ORDER BY seq ASC LIMIT 1 OFFSET ?3",
+                params![sid, after_seq, i64::from(limit)],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let events = query_events(
+            &conn,
+            session_id,
+            after_seq.saturating_add(1),
+            page_ceiling.unwrap_or(i64::MAX),
+        )?;
+        let has_newer = page_ceiling.is_some();
+        Ok((events, has_newer))
+    }
+
+    /// A window of durable events around `seq`: up to `radius` before it and `radius`
+    /// from it on (for jumps to a message outside the loaded history).
+    pub fn events_around(
+        &self,
+        session_id: Uuid,
+        seq: i64,
+        radius: u32,
+    ) -> Result<AroundWindow, DbError> {
+        let (mut events, has_older) = self.events_before(session_id, seq, radius, None)?;
+        let (newer, has_newer) =
+            self.events_after(session_id, seq.saturating_sub(1), radius.max(1))?;
+        events.extend(newer);
+        let start_seq = events.first().map_or(seq, |e| e.seq);
+        let context = if has_older {
+            let conn = self.lock_conn();
+            latest_event_of_kind(&conn, session_id, "session_init", start_seq)?
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(AroundWindow {
+            events,
+            start_seq,
+            has_older,
+            has_newer,
+            context,
+        })
     }
 
     /// Inserts an idempotent inbox entry. Returns `Ok(Some(item))` if newly

@@ -165,6 +165,39 @@ pub(super) async fn dispatch_frame(
                 })
             })
             .map_err(|e| e.to_string()),
+        ClientFrame::LoadNewerEvents {
+            session_id,
+            after_seq,
+            limit,
+        } => manager
+            .newer_events(session_id, after_seq, limit)
+            .map(|(events, has_newer)| {
+                Some(ServerFrame::NewerEvents {
+                    session_id,
+                    after_seq,
+                    events,
+                    has_newer,
+                })
+            })
+            .map_err(|e| e.to_string()),
+        ClientFrame::LoadEventsAround {
+            session_id,
+            seq,
+            radius,
+        } => manager
+            .events_around(session_id, seq, radius)
+            .map(|w| {
+                Some(ServerFrame::EventsAround {
+                    session_id,
+                    seq,
+                    events: w.events,
+                    start_seq: w.start_seq,
+                    has_older: w.has_older,
+                    has_newer: w.has_newer,
+                    context: w.context,
+                })
+            })
+            .map_err(|e| e.to_string()),
         ClientFrame::Unsubscribe { session_id } => {
             subscriptions.write().await.remove(&session_id);
             let mut proxies = remote_proxies.write().await;
@@ -511,8 +544,14 @@ pub(super) async fn dispatch_frame(
             host_name,
             session_id,
             after_seq,
+            tail,
         } => match manager
-            .open_remote_stream(&host_name, session_id, after_seq)
+            .open_remote_stream(
+                &host_name,
+                session_id,
+                after_seq,
+                tail.filter(|_| paged_history),
+            )
             .await
         {
             Ok((cmd_tx, mut evt_rx)) => {
@@ -529,7 +568,7 @@ pub(super) async fn dispatch_frame(
                                 session_id,
                                 events,
                                 pending_permissions,
-                                ..
+                                window,
                             } => {
                                 if out_relay
                                     .send(ServerFrame::RemoteReplay {
@@ -537,6 +576,27 @@ pub(super) async fn dispatch_frame(
                                         session_id,
                                         events,
                                         pending_permissions,
+                                        window,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            ServerFrame::OlderEvents {
+                                session_id,
+                                before_seq,
+                                events,
+                                has_older,
+                            } => {
+                                if out_relay
+                                    .send(ServerFrame::RemoteOlderEvents {
+                                        host_name: host_for_relay.clone(),
+                                        session_id,
+                                        before_seq,
+                                        events,
+                                        has_older,
                                     })
                                     .await
                                     .is_err()
@@ -672,6 +732,36 @@ pub(super) async fn dispatch_frame(
             )
             .await
             .map(|()| None)
+        }
+        ClientFrame::RemoteLoadOlderEvents {
+            host_name,
+            session_id,
+            before_seq,
+            limit,
+            down_to_seq,
+        } => {
+            // The page comes back over the open stream, so it needs one.
+            let key = (host_name.to_ascii_lowercase(), session_id);
+            let cmd_tx = remote_proxies
+                .read()
+                .await
+                .get(&key)
+                .map(|p| p.cmd_tx.clone());
+            match cmd_tx {
+                Some(tx) => tx
+                    .send(ClientFrame::LoadOlderEvents {
+                        session_id,
+                        before_seq,
+                        limit,
+                        down_to_seq,
+                    })
+                    .await
+                    .map(|()| None)
+                    .map_err(|_| format!("remote session stream to `{host_name}` is closed")),
+                None => Err(format!(
+                    "remote session is not subscribed on `{host_name}`"
+                )),
+            }
         }
         ClientFrame::GetQuotaStats => manager
             .quota_stats()

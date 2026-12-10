@@ -419,6 +419,34 @@ impl SessionManager {
         )?)
     }
 
+    /// A page of history newer than `after_seq` (see [`crate::db::Store::events_after`]).
+    pub fn newer_events(
+        &self,
+        session_id: Uuid,
+        after_seq: i64,
+        limit: u32,
+    ) -> Result<(Vec<SessionEvent>, bool), ManagerError> {
+        Ok(self.store.events_after(
+            session_id,
+            after_seq,
+            limit.clamp(1, hespa_proto::MAX_HISTORY_PAGE),
+        )?)
+    }
+
+    /// A window of history around `seq` (see [`crate::db::Store::events_around`]).
+    pub fn events_around(
+        &self,
+        session_id: Uuid,
+        seq: i64,
+        radius: u32,
+    ) -> Result<crate::db::AroundWindow, ManagerError> {
+        Ok(self.store.events_around(
+            session_id,
+            seq,
+            radius.clamp(1, hespa_proto::MAX_HISTORY_PAGE / 2),
+        )?)
+    }
+
     pub fn mark_read(&self, session_id: Uuid) -> Result<Session, ManagerError> {
         let session = self.store.mark_read(session_id)?;
         let _ = self

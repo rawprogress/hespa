@@ -1052,6 +1052,7 @@ mod tests {
                 host_name: "dgx".to_owned(),
                 session_id: peer_main.id,
                 after_seq: 0,
+                tail: None,
             },
         )
         .await;
@@ -1102,6 +1103,169 @@ mod tests {
         }
         assert!(saw_remote_user);
         assert!(saw_remote_tool);
+
+        local_task.abort();
+        peer_task.abort();
+    }
+
+    /// A remote session pages its history when the peer does: the tail window and older
+    /// pages travel through the mesh stream. Clients without `paged_history` still get the
+    /// whole remote history.
+    #[tokio::test]
+    async fn remote_sessions_page_history_through_the_mesh_stream() {
+        let peer_tmp = tempfile::tempdir().unwrap();
+        let peer_store = Arc::new(Store::open(peer_tmp.path()).unwrap());
+        let peer_mgr = SessionManager::new(
+            Arc::clone(&peer_store),
+            Arc::new(ReplayEngineFactory::builtin_fixture()),
+            None,
+            "peer-box".to_owned(),
+        );
+        let (peer_bot, peer_main) = peer_mgr
+            .create_bot(&CreateBotSpec {
+                acp: None,
+                name: "pager".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: peer_tmp.path().join("ws").to_string_lossy().into_owned(),
+                persona: String::new(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        for i in 1..=30 {
+            peer_store
+                .append_event(
+                    peer_main.id,
+                    peer_bot.id,
+                    EventPayload::AssistantText {
+                        text: format!("reply {i}"),
+                        thinking_duration_ms: None,
+                    },
+                )
+                .unwrap();
+        }
+        let peer_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = peer_listener.local_addr().unwrap();
+        let peer_task = tokio::spawn(async move {
+            let _ = axum::serve(peer_listener, build_router(peer_mgr)).await;
+        });
+
+        let local_tmp = tempfile::tempdir().unwrap();
+        let local_mgr = SessionManager::new(
+            Arc::new(Store::open(local_tmp.path()).unwrap()),
+            Arc::new(ReplayEngineFactory::builtin_fixture()),
+            None,
+            "local-box".to_owned(),
+        );
+        local_mgr
+            .add_host("box", &format!("ws://{peer_addr}/ws"), None)
+            .unwrap();
+        let local_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local_addr = local_listener.local_addr().unwrap();
+        let local_task = tokio::spawn(async move {
+            let _ = axum::serve(local_listener, build_router(local_mgr)).await;
+        });
+
+        let connect = |features: Vec<String>| async move {
+            let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{local_addr}/ws"))
+                .await
+                .unwrap();
+            send(
+                &mut ws,
+                &ClientFrame::Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    client_name: "test-remote-paging".to_owned(),
+                    client_version: "0.0.0".to_owned(),
+                    features,
+                },
+            )
+            .await;
+            assert!(matches!(recv(&mut ws).await, ServerFrame::HelloAck { .. }));
+            ws
+        };
+        let subscribe = ClientFrame::RemoteSubscribe {
+            host_name: "box".to_owned(),
+            session_id: peer_main.id,
+            after_seq: 0,
+            tail: Some(5),
+        };
+        let seqs = |events: &[hespa_proto::SessionEvent]| -> Vec<i64> {
+            events.iter().map(|e| e.seq).collect()
+        };
+
+        // A paging client: the newest 5 events, then an older page through the stream.
+        let mut ws = connect(vec![hespa_proto::FEATURE_PAGED_HISTORY.to_owned()]).await;
+        send(&mut ws, &subscribe).await;
+        match recv_until(&mut ws, |f| matches!(f, ServerFrame::RemoteReplay { .. })).await {
+            ServerFrame::RemoteReplay {
+                host_name,
+                events,
+                window: Some(window),
+                ..
+            } => {
+                assert_eq!(host_name, "box");
+                assert_eq!(seqs(&events), vec![26, 27, 28, 29, 30]);
+                assert_eq!((window.start_seq, window.has_older), (26, true));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        send(
+            &mut ws,
+            &ClientFrame::RemoteLoadOlderEvents {
+                host_name: "box".to_owned(),
+                session_id: peer_main.id,
+                before_seq: 26,
+                limit: 10,
+                down_to_seq: None,
+            },
+        )
+        .await;
+        match recv_until(&mut ws, |f| matches!(f, ServerFrame::RemoteOlderEvents { .. })).await
+        {
+            ServerFrame::RemoteOlderEvents {
+                host_name,
+                session_id,
+                before_seq,
+                events,
+                has_older,
+            } => {
+                assert_eq!((host_name.as_str(), session_id), ("box", peer_main.id));
+                assert_eq!(before_seq, 26);
+                assert_eq!(seqs(&events), (16..=25).collect::<Vec<_>>());
+                assert!(has_older);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Without a stream there is nothing to page.
+        send(
+            &mut ws,
+            &ClientFrame::RemoteLoadOlderEvents {
+                host_name: "box".to_owned(),
+                session_id: Uuid::new_v4(),
+                before_seq: 10,
+                limit: 10,
+                down_to_seq: None,
+            },
+        )
+        .await;
+        assert!(matches!(
+            recv_until(&mut ws, |f| matches!(f, ServerFrame::Error { .. })).await,
+            ServerFrame::Error { message, .. } if message.contains("not subscribed")
+        ));
+
+        // A client without `paged_history` gets the whole remote history.
+        let mut legacy = connect(Vec::new()).await;
+        send(&mut legacy, &subscribe).await;
+        match recv_until(&mut legacy, |f| matches!(f, ServerFrame::RemoteReplay { .. })).await {
+            ServerFrame::RemoteReplay { events, window, .. } => {
+                assert_eq!(events.len(), 30);
+                assert!(window.is_none());
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
 
         local_task.abort();
         peer_task.abort();
