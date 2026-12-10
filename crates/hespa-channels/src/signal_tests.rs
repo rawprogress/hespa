@@ -36,7 +36,6 @@ fn fast_timing() -> Timing {
         backoff: vec![Duration::from_millis(50), Duration::from_millis(100)],
         call_timeout: Duration::from_secs(5),
         stable_after: Duration::from_secs(60),
-        fatal_grace: Duration::from_millis(50),
     }
 }
 
@@ -896,10 +895,7 @@ async fn missing_signal_cli_fails_cleanly() {
     let (mut daemon, _, _) = FakeDaemon::start("coder").await;
     let tmp = TempDir::new().unwrap();
     let empty = TempDir::new().unwrap();
-    let timing = Timing {
-        fatal_grace: Duration::from_secs(2),
-        ..fast_timing()
-    };
+    let timing = fast_timing();
     let mut running = start_bridge_with(
         &daemon,
         &tmp,

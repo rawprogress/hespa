@@ -1380,3 +1380,41 @@ async fn run_until_talks_to_a_daemon_end_to_end() {
     drop(shutdown_tx);
     let _: FakeOutbox = outbox;
 }
+
+#[tokio::test]
+async fn a_fatal_error_before_the_daemon_connection_is_still_reported() {
+    let (mut daemon, _bot, _main) = FakeDaemon::start("coder").await;
+    let tmp = TempDir::new().unwrap();
+    let options = BridgeOptions {
+        ws_url: daemon.url.clone(),
+        data_dir: tmp.path().to_path_buf(),
+        routes: Vec::new(),
+        collect_debounce_ms: 0,
+        voice: testkit::test_voice(None),
+    };
+    let cfg = CoreConfig::new(ChannelKind::Matrix, &options, "coder");
+    let (transport, _outbox) = FakeTransport::new(ChannelKind::Matrix, caps());
+    let (handle, events) = channel();
+    // The transport fails and goes away before the core even started its daemon connection.
+    assert!(
+        handle
+            .fatal(ChannelError::Config("bad homeserver".to_owned()))
+            .await
+    );
+    drop(handle);
+    let (_tx, rx) = watch::channel(false);
+    let result = tokio::time::timeout(testkit::WAIT, run_until(cfg, transport, events, rx));
+    let core = tokio::spawn(result);
+    daemon
+        .expect("failed status", |f| {
+            matches!(f, ClientFrame::ReportChannelStatus { report }
+                if report.state == ChannelState::Failed
+                    && report.detail.as_deref().is_some_and(|d| d.contains("bad homeserver")))
+        })
+        .await;
+    let result = core
+        .await
+        .unwrap()
+        .expect("the core stops once the failure is reported");
+    assert!(matches!(result, Err(ChannelError::Config(ref m)) if m == "bad homeserver"));
+}

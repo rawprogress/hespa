@@ -102,9 +102,6 @@ pub(crate) struct Timing {
     pub(crate) call_timeout: Duration,
     /// A `signal-cli` process or event stream that lived this long resets the backoff.
     pub(crate) stable_after: Duration,
-    /// Delay between reporting `Failed` and stopping the bridge, so the status reaches the
-    /// daemon even when the WebSocket was not connected yet.
-    pub(crate) fatal_grace: Duration,
 }
 
 impl Default for Timing {
@@ -116,7 +113,6 @@ impl Default for Timing {
                 .collect(),
             call_timeout: Duration::from_secs(120),
             stable_after: Duration::from_secs(60),
-            fatal_grace: Duration::from_secs(3),
         }
     }
 }
@@ -260,7 +256,7 @@ pub(crate) async fn run_with(
                 }
                 Err(err) => {
                     tasks.push(tokio::spawn(async move {
-                        fail_config(&handle, err, timing.fatal_grace).await;
+                        fail_config(&handle, err).await;
                     }));
                 }
             }
@@ -280,14 +276,10 @@ pub(crate) async fn run_with(
     result
 }
 
-/// Reports `Failed` with `err`, waits `grace` so the status reaches the daemon, then stops
-/// the bridge.
-async fn fail_config(handle: &CoreHandle, err: ChannelError, grace: Duration) {
+/// Stops the bridge with a configuration error. The core reports `failed` to the daemon
+/// before it stops, also when the daemon connection was not up yet.
+async fn fail_config(handle: &CoreHandle, err: ChannelError) {
     warn!(error = %err, "signal bridge cannot start");
-    let _ = handle
-        .status(ChannelState::Failed, Some(err.to_string()))
-        .await;
-    tokio::time::sleep(grace).await;
     let _ = handle.fatal(err).await;
 }
 
@@ -1199,7 +1191,7 @@ impl StdioSupervisor {
                         "cannot start signal-cli at {}: {err}",
                         self.program.display()
                     ));
-                    fail_config(&self.handle, err, self.timing.fatal_grace).await;
+                    fail_config(&self.handle, err).await;
                     return;
                 }
                 Err(err) => {
@@ -1268,12 +1260,7 @@ impl StdioSupervisor {
             // Only a process that never became ready failed because of its account (a running
             // one may log "not registered" about a recipient).
             if let Some(reason) = hint.filter(|_| !ready.load(Ordering::SeqCst)) {
-                fail_config(
-                    &self.handle,
-                    ChannelError::Config(reason),
-                    self.timing.fatal_grace,
-                )
-                .await;
+                fail_config(&self.handle, ChannelError::Config(reason)).await;
                 return;
             }
             if started.elapsed() >= self.timing.stable_after {
@@ -1553,7 +1540,7 @@ async fn supervise_http(
             "account {account} is not registered with the signal-cli daemon at {}",
             endpoints.base
         ));
-        fail_config(&handle, err, timing.fatal_grace).await;
+        fail_config(&handle, err).await;
         return;
     }
 

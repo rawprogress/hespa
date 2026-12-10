@@ -114,6 +114,8 @@ const QUEUE_FALLBACK_CHUNK: usize = 4_000;
 
 /// Time the core waits for queued daemon frames / sends to flush on shutdown.
 const SHUTDOWN_FLUSH: Duration = Duration::from_secs(2);
+/// How long a bridge that failed before reaching the daemon waits to report `failed`.
+const FATAL_REPORT_WAIT: Duration = Duration::from_secs(10);
 
 const DISCONNECTED: &str = "Hespa daemon is currently disconnected.";
 
@@ -554,8 +556,21 @@ pub async fn run_until<T: ChatTransport>(
     let mut status_tick = tokio::time::interval(STATUS_TICK);
     status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut result = Ok(());
+    // A fatal error that arrived before the daemon connection: the core keeps running until
+    // the `failed` status reached the daemon (or this deadline passes), then stops.
+    let mut fatal_deadline: Option<tokio::time::Instant> = None;
+    let mut events_closed = false;
 
     loop {
+        if fatal_deadline.is_some() && state.failure_reported() {
+            break;
+        }
+        let fatal_wait = async {
+            match fatal_deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         let debounce_sleep = async {
             match state.debouncer.next_deadline() {
                 Some(deadline) => {
@@ -571,19 +586,31 @@ pub async fn run_until<T: ChatTransport>(
                 }
             }
             () = debounce_sleep => state.flush_debounced(Instant::now()).await,
+            () = fatal_wait => {
+                warn!(
+                    channel = kind.as_str(),
+                    "stopping without reaching the daemon to report the failure"
+                );
+                break;
+            }
             maybe_ws = ws_ev_rx.recv() => match maybe_ws {
                 Some(ev) => state.handle_ws_event(ev).await,
                 None => break,
             },
-            maybe_ev = events.rx.recv() => match maybe_ev {
+            maybe_ev = events.rx.recv(), if !events_closed => match maybe_ev {
                 Some(CoreEvent::Fatal(err)) => {
                     warn!(channel = kind.as_str(), error = %err, "channel bridge failed");
                     state.status.set(ChannelState::Failed, Some(err.to_string()));
                     state.report_status(true).await;
                     result = Err(err);
-                    break;
+                    if state.failure_reported() {
+                        break;
+                    }
+                    fatal_deadline = Some(tokio::time::Instant::now() + FATAL_REPORT_WAIT);
                 }
                 Some(ev) => state.handle_core_event(ev).await,
+                // The transport is gone; with a pending failure keep going until it is reported.
+                None if fatal_deadline.is_some() => events_closed = true,
                 None => break,
             },
             maybe_internal = internal_rx.recv() => {
@@ -1164,6 +1191,14 @@ impl<T: ChatTransport> CoreState<T> {
     }
 
     // ---------------------------------------------------------------- status
+
+    /// Whether the daemon has been told that the bridge failed (`failed` status sent).
+    fn failure_reported(&self) -> bool {
+        self.status
+            .last_sent
+            .as_ref()
+            .is_some_and(|r| r.state == ChannelState::Failed)
+    }
 
     pub(crate) async fn report_status(&mut self, force: bool) {
         if !self.connected {
