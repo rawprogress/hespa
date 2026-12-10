@@ -264,23 +264,36 @@ main() {
   esac
 
   if [ "$RUN_ONBOARD" -eq 1 ]; then
-    if [ "$NON_INTERACTIVE" -eq 1 ]; then
-      say "Running non-interactive onboarding..."
-      "${INSTALL_DIR}/hespa" onboard --yes || true
-    elif [ -r /dev/tty ]; then
-      printf '\nLaunch the interactive Hespa onboarding wizard now? [Y/n]: ' > /dev/tty
-      read -r answer < /dev/tty || answer="n"
-      case "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" in
-        ""|y|yes)
-          exec "${INSTALL_DIR}/hespa" onboard < /dev/tty
-          ;;
-        *)
-          say "Skipped onboarding. Run '${INSTALL_DIR}/hespa onboard' anytime to configure Hespa."
-          ;;
-      esac
-    else
-      say "Next step: run '${INSTALL_DIR}/hespa onboard' to configure your CLIs and launch Hespa."
-    fi
+    offer_onboarding
+  fi
+}
+
+# True when a controlling terminal can actually be opened. `[ -r /dev/tty ]` is also
+# true without one (CI, cron, `setsid`, some IDE terminals), and redirecting from it
+# then fails with "Device not configured" / "No such device or address".
+have_tty() {
+  ( : </dev/tty ) 2>/dev/null
+}
+
+# Offers the onboarding wizard after an install: `--yes` runs it non-interactively,
+# a usable terminal gets a prompt, anything else just prints the next step.
+offer_onboarding() {
+  if [ "$NON_INTERACTIVE" -eq 1 ]; then
+    say "Running non-interactive onboarding..."
+    "${INSTALL_DIR}/hespa" onboard --yes || true
+  elif have_tty; then
+    printf '\nLaunch the interactive Hespa onboarding wizard now? [Y/n]: ' > /dev/tty
+    read -r answer < /dev/tty || answer="n"
+    case "$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')" in
+      ""|y|yes)
+        exec "${INSTALL_DIR}/hespa" onboard < /dev/tty
+        ;;
+      *)
+        say "Skipped onboarding. Run '${INSTALL_DIR}/hespa onboard' anytime to configure Hespa."
+        ;;
+    esac
+  else
+    say "Next step: run '${INSTALL_DIR}/hespa onboard' to configure your CLIs and launch Hespa."
   fi
 }
 

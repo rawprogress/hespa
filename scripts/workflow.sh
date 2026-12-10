@@ -68,6 +68,9 @@ cmd_check() {
   log "4/4 Running full workspace test suite..."
   cargo test --workspace
 
+  log "Installer smoke tests (offline)..."
+  sh scripts/test-install.sh
+
   if command -v cargo-deny >/dev/null 2>&1; then
     log "Supply chain: cargo deny check (advisories, licenses, bans, sources)..."
     cargo deny check advisories licenses bans sources
