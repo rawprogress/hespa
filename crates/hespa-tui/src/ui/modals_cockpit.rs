@@ -360,6 +360,15 @@ fn mission_row_text(
                 runtime(now, turn.started_at),
             )
         }
+        MissionRow::Waiting(i) => {
+            let w = snapshot.waiting.get(i)?;
+            (
+                "⏸",
+                w.title.clone(),
+                format!("{} · {} · {}", w.bot_name, w.origin, w.park.reason),
+                w.waiting_label(),
+            )
+        }
         MissionRow::Goal(i) => {
             let g = snapshot.goals.get(i)?;
             let paused = g.goal.status == GoalStatus::Paused;
@@ -455,6 +464,7 @@ fn mission_row_text(
 const fn mission_section(row: MissionRow) -> &'static str {
     match row {
         MissionRow::Turn(_) => "ACTIVE TURNS",
+        MissionRow::Waiting(_) => "WAITING FOR RATE LIMIT RESET",
         MissionRow::Goal(_) => "GOALS",
         MissionRow::Loop(_) => "LOOPS",
         MissionRow::Job(_) => "JOBS RUNNING",
@@ -466,6 +476,7 @@ const fn mission_section(row: MissionRow) -> &'static str {
 fn mission_section_len(row: MissionRow, s: &MissionSnapshot) -> usize {
     match row {
         MissionRow::Turn(_) => s.turns.len(),
+        MissionRow::Waiting(_) => s.waiting.len(),
         MissionRow::Goal(_) => s.goals.len(),
         MissionRow::Loop(_) => s.loops.len(),
         MissionRow::Job(_) => s.jobs.len(),
@@ -478,6 +489,9 @@ fn mission_hint(row: Option<MissionRow>) -> &'static str {
     match row {
         Some(MissionRow::Goal(_) | MissionRow::Loop(_)) => {
             "p pause/resume   x stop   Enter open   R refresh   Esc close"
+        }
+        Some(MissionRow::Waiting(_)) => {
+            "y resume now   x cancel wait   Enter open   R refresh   Esc close"
         }
         Some(_) => "x interrupt   Enter open session   R refresh   Esc close",
         None => "R refresh   Esc close",
@@ -578,6 +592,7 @@ fn draw_mission(frame: &mut Frame<'_>, area: Rect, state: &AppState, selected: u
                 t.warning
             }
             MissionRow::Turn(_) | MissionRow::Background(_) => t.accent,
+            MissionRow::Waiting(_) => t.warning,
             _ => t.accent_secondary,
         };
         let title_w = width.saturating_sub(3 + 2 + 10).max(12) / 2;

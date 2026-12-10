@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use hespa_proto::{JobDelivery, Session, SessionPark};
+use hespa_proto::{AutopilotStop, AutopilotStopKind, JobDelivery, Session, SessionPark};
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
@@ -150,6 +150,99 @@ impl Store {
             if due && let Ok(id) = Uuid::parse_str(&id) {
                 out.push(id);
             }
+        }
+        Ok(out)
+    }
+
+    /// Every parked session id (earliest resume first).
+    pub fn list_parked_session_ids(&self) -> Result<Vec<Uuid>, DbError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM sessions WHERE parked_until IS NOT NULL ORDER BY parked_until ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(id) = Uuid::parse_str(&row?) {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Records (or clears with `None`) why the autopilot stopped `session_id`'s run.
+    pub fn set_autopilot_stop(
+        &self,
+        session_id: Uuid,
+        stop: Option<&AutopilotStop>,
+    ) -> Result<(), DbError> {
+        let affected = self.lock_conn().execute(
+            "UPDATE sessions SET autopilot_stop = ?1, autopilot_stop_detail = ?2,
+                                 autopilot_stop_at = ?3
+             WHERE id = ?4",
+            params![
+                stop.map(|s| s.kind.as_str()),
+                stop.map(|s| s.detail.clone()),
+                stop.map(|s| s.at.to_rfc3339()),
+                session_id.to_string(),
+            ],
+        )?;
+        if affected == 0 {
+            return Err(DbError::SessionNotFound(session_id));
+        }
+        Ok(())
+    }
+
+    /// The recorded autopilot stop of `session_id`, if any.
+    pub fn autopilot_stop(&self, session_id: Uuid) -> Result<Option<AutopilotStop>, DbError> {
+        Ok(self
+            .list_autopilot_stops_where(Some(session_id))?
+            .into_iter()
+            .next()
+            .map(|(_, stop)| stop))
+    }
+
+    /// Every session with a recorded autopilot stop, oldest first.
+    pub fn list_autopilot_stops(&self) -> Result<Vec<(Uuid, AutopilotStop)>, DbError> {
+        self.list_autopilot_stops_where(None)
+    }
+
+    fn list_autopilot_stops_where(
+        &self,
+        session_id: Option<Uuid>,
+    ) -> Result<Vec<(Uuid, AutopilotStop)>, DbError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, autopilot_stop, autopilot_stop_detail, autopilot_stop_at FROM sessions
+             WHERE autopilot_stop IS NOT NULL AND (?1 IS NULL OR id = ?1)
+             ORDER BY autopilot_stop_at ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id.map(|s| s.to_string())], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, kind, detail, at) = row?;
+            let (Ok(id), Some(kind)) = (Uuid::parse_str(&id), AutopilotStopKind::parse_str(&kind))
+            else {
+                continue;
+            };
+            let at = at
+                .and_then(|t| DateTime::parse_from_rfc3339(&t).ok())
+                .map_or_else(Utc::now, |t| t.with_timezone(&Utc));
+            out.push((
+                id,
+                AutopilotStop {
+                    kind,
+                    detail: detail.unwrap_or_default(),
+                    at,
+                },
+            ));
         }
         Ok(out)
     }

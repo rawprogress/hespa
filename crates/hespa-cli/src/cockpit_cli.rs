@@ -8,7 +8,7 @@ use clap::{Args, Subcommand};
 use hespa_proto::cockpit::{find_needs_you_item, needs_you_short_ids};
 use hespa_proto::{
     ClientFrame, MissionSnapshot, NeedsYouAction, NeedsYouActionKind, NeedsYouItem,
-    NeedsYouSnapshot, NeedsYouUrgency, PermissionBehavior, ServerFrame, compact_age,
+    NeedsYouSnapshot, NeedsYouUrgency, ParkAction, PermissionBehavior, ServerFrame, compact_age,
     compact_duration,
 };
 use serde_json::json;
@@ -108,6 +108,10 @@ pub enum PsAction {
     List,
     /// Interrupt the running turn of a session (UUID, id prefix, title, `bot/title` or bot name).
     Stop { session: String },
+    /// Continue a run waiting for a rate-limit reset right now.
+    Resume { session: String },
+    /// Stop waiting: blocks the Kanban card, pauses the goal, fails the job run.
+    Cancel { session: String },
 }
 
 /// CLI verb of an action (`hespa needs <verb> <id>`).
@@ -311,8 +315,13 @@ pub fn format_mission(snapshot: &MissionSnapshot) -> String {
     let now = snapshot.generated_at;
     let plural =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let waiting = if snapshot.waiting.is_empty() {
+        String::new()
+    } else {
+        format!(" · {} waiting", snapshot.waiting.len())
+    };
     let mut lines = vec![format!(
-        "Mission Control: {} · {} · {} · {} · {} · {}",
+        "Mission Control: {} · {} · {} · {} · {} · {}{waiting}",
         plural(snapshot.turns.len(), "turn", "turns"),
         plural(snapshot.goals.len(), "goal", "goals"),
         plural(snapshot.loops.len(), "loop", "loops"),
@@ -367,6 +376,25 @@ pub fn format_mission(snapshot: &MissionSnapshot) -> String {
                         .map_or_else(|| "-".to_owned(), |p| format!("{p}%")),
                     t.queued.to_string(),
                     truncate(&t.session_title, TITLE_MAX_CHARS),
+                ]
+            })
+            .collect(),
+    );
+
+    section(
+        "Waiting (rate limit)",
+        &["SESSION", "BOT", "ORIGIN", "RESUMES", "REASON", "TITLE"],
+        snapshot
+            .waiting
+            .iter()
+            .map(|w| {
+                vec![
+                    short_uuid(w.session_id),
+                    w.bot_name.clone(),
+                    w.origin.clone(),
+                    w.waiting_label(),
+                    truncate(&w.park.reason, 32),
+                    truncate(&w.title, TITLE_MAX_CHARS),
                 ]
             })
             .collect(),
@@ -488,9 +516,18 @@ pub fn format_mission(snapshot: &MissionSnapshot) -> String {
             .collect(),
     );
 
-    if !snapshot.turns.is_empty() {
+    if !snapshot.turns.is_empty() || !snapshot.waiting.is_empty() {
         lines.push(String::new());
+    }
+    if !snapshot.turns.is_empty() {
         lines.push("Stop a turn with `hespa ps stop <session>`.".to_owned());
+    }
+    if !snapshot.waiting.is_empty() {
+        lines.push(
+            "Continue a waiting run now with `hespa ps resume <session>`, or stop waiting with \
+             `hespa ps cancel <session>`."
+                .to_owned(),
+        );
     }
     lines.join("\n")
 }
@@ -713,6 +750,48 @@ pub async fn run_ps_command(url: &str, action: PsAction, json_output: bool) -> R
         PsAction::Stop { session } => {
             commands::run_session_command(url, SessionAction::Interrupt { session }, json_output)
                 .await
+        }
+        PsAction::Resume { session } => {
+            run_park_act(url, &session, ParkAction::ResumeNow, json_output).await
+        }
+        PsAction::Cancel { session } => {
+            run_park_act(url, &session, ParkAction::Cancel, json_output).await
+        }
+    }
+}
+
+/// `hespa ps resume|cancel <session>`.
+async fn run_park_act(
+    url: &str,
+    session: &str,
+    action: ParkAction,
+    json_output: bool,
+) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    let session_id = crate::resolve::resolve_session(&mut ws, session)
+        .await?
+        .session
+        .id;
+    send_frame(&mut ws, &ClientFrame::ParkAct { session_id, action }).await?;
+    loop {
+        match recv_frame(&mut ws).await? {
+            ServerFrame::ParkActed { detail, .. } => {
+                if json_output {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json!({
+                            "session_id": session_id,
+                            "action": action.as_str(),
+                            "detail": detail,
+                        }))?
+                    );
+                } else {
+                    println!("{detail}");
+                }
+                return Ok(());
+            }
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
         }
     }
 }
@@ -1020,6 +1099,7 @@ mod tests {
                     start_time_ms: u64::try_from(now().timestamp_millis() - 90_000).ok(),
                 },
             }],
+            waiting: Vec::new(),
             generated_at: now(),
         }
     }
@@ -1053,6 +1133,51 @@ mod tests {
         assert!(out.contains("Refactor auth") && out.contains("1m ago"));
         assert!(out.contains("local_agent:Explore") && out.contains("1m"));
         assert!(out.contains("hespa ps stop <session>"));
+    }
+
+    #[test]
+    fn mission_overview_lists_waiting_runs_with_their_actions() {
+        let mut snapshot = sample_mission();
+        snapshot.turns.clear();
+        snapshot.waiting.push(hespa_proto::MissionParked {
+            session_id: Uuid::from_u128(0xbbbb_bbbb_0000_0000_0000_0000_0000_0001),
+            session_title: "night".to_owned(),
+            bot_id: Uuid::nil(),
+            bot_name: "coder".to_owned(),
+            origin: "kanban".to_owned(),
+            title: "Overnight refactor".to_owned(),
+            task_id: None,
+            park: hespa_proto::SessionPark {
+                kind: hespa_proto::ParkKind::RateLimit,
+                until: now() + Duration::minutes(47),
+                reason: "five_hour usage limit reached".to_owned(),
+            },
+        });
+        let out = format_mission(&snapshot);
+        assert!(
+            out.lines()
+                .next()
+                .unwrap_or_default()
+                .ends_with(" · 1 waiting"),
+            "{out}"
+        );
+        assert!(out.contains("\nWaiting (rate limit)\n"), "{out}");
+        let row = out
+            .lines()
+            .find(|l| l.contains("bbbbbbbb"))
+            .unwrap_or_default();
+        for cell in [
+            "coder",
+            "kanban",
+            "waiting until ",
+            "five_hour",
+            "Overnight refactor",
+        ] {
+            assert!(row.contains(cell), "waiting row lacks {cell}: {row}");
+        }
+        assert!(out.contains("hespa ps resume <session>"));
+        assert!(out.contains("hespa ps cancel <session>"));
+        assert!(!out.contains("hespa ps stop <session>"));
     }
 
     #[test]

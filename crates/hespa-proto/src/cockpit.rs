@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::autopilot::SessionPark;
 use crate::goals::{SessionGoal, SessionLoop};
 use crate::{
     BackgroundTaskInfo, ContextUsage, EngineKind, PendingPermission, PermissionBehavior,
@@ -47,6 +48,10 @@ pub enum NeedsYouKind {
     Proposal,
     /// An unread Inbox digest.
     InboxItem,
+    /// The turn watchdog gave up on an unattended run after repeated stalls.
+    RunStalled,
+    /// An unattended run was stopped after too many consecutive restart resumes.
+    ResumeExhausted,
 }
 
 impl NeedsYouKind {
@@ -64,6 +69,8 @@ impl NeedsYouKind {
             Self::KanbanReview => "kanban_review",
             Self::Proposal => "proposal",
             Self::InboxItem => "inbox_item",
+            Self::RunStalled => "run_stalled",
+            Self::ResumeExhausted => "resume_exhausted",
         }
     }
 
@@ -81,6 +88,8 @@ impl NeedsYouKind {
             Self::KanbanReview => "Review",
             Self::Proposal => "Proposal",
             Self::InboxItem => "Inbox",
+            Self::RunStalled => "Stalled",
+            Self::ResumeExhausted => "Restart loop",
         }
     }
 
@@ -92,7 +101,9 @@ impl NeedsYouKind {
             | Self::KanbanBlocked
             | Self::GoalPaused
             | Self::JobFailed
-            | Self::DeadLetter => NeedsYouUrgency::Normal,
+            | Self::DeadLetter
+            | Self::RunStalled
+            | Self::ResumeExhausted => NeedsYouUrgency::Normal,
             Self::KanbanReview | Self::Proposal | Self::InboxItem => NeedsYouUrgency::Low,
         }
     }
@@ -422,6 +433,57 @@ pub struct MissionBackgroundTask {
     pub task: BackgroundTaskInfo,
 }
 
+/// An unattended run that sits out an engine rate limit and continues by itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MissionParked {
+    pub session_id: Uuid,
+    pub session_title: String,
+    pub bot_id: Uuid,
+    pub bot_name: String,
+    /// What waits: `kanban`, `goal` or `job`.
+    #[serde(default)]
+    pub origin: String,
+    /// Kanban card title, goal objective or job name.
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<Uuid>,
+    pub park: SessionPark,
+}
+
+impl MissionParked {
+    /// `waiting until HH:MM` (local time; with the weekday when not today).
+    pub fn waiting_label(&self) -> String {
+        self.park.waiting_label()
+    }
+}
+
+/// What a client can do with a parked (waiting) run in Mission Control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParkAction {
+    /// Lift the park and continue the run immediately.
+    ResumeNow,
+    /// Stop waiting: the Kanban card is blocked, the goal paused, the job run failed.
+    Cancel,
+}
+
+impl ParkAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ResumeNow => "resume_now",
+            Self::Cancel => "cancel",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ResumeNow => "Resume now",
+            Self::Cancel => "Cancel",
+        }
+    }
+}
+
 /// Live overview of everything running on one daemon.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MissionSnapshot {
@@ -437,6 +499,9 @@ pub struct MissionSnapshot {
     pub kanban: Vec<MissionKanbanTask>,
     #[serde(default)]
     pub background: Vec<MissionBackgroundTask>,
+    /// Unattended runs waiting for an engine rate-limit reset.
+    #[serde(default)]
+    pub waiting: Vec<MissionParked>,
     pub generated_at: DateTime<Utc>,
 }
 
@@ -449,6 +514,7 @@ impl MissionSnapshot {
             + self.jobs.len()
             + self.kanban.len()
             + self.background.len()
+            + self.waiting.len()
     }
 
     pub fn is_empty(&self) -> bool {

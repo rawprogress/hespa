@@ -2829,6 +2829,17 @@ async fn dispatch_frame(
             .await
             .map(|snapshot| Some(ServerFrame::MissionControl { snapshot }))
             .map_err(|e| e.to_string()),
+        ClientFrame::ParkAct { session_id, action } => manager
+            .park_act(session_id, action)
+            .await
+            .map(|detail| {
+                Some(ServerFrame::ParkActed {
+                    session_id,
+                    action,
+                    detail,
+                })
+            })
+            .map_err(|e| e.to_string()),
     };
 
     match result {

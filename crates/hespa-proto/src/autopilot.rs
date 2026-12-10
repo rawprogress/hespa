@@ -141,17 +141,63 @@ impl SessionPark {
     /// One-line status, e.g. `Waiting for rate limit reset at 14:05`, with `until`
     /// rendered in the caller's local timezone.
     pub fn status_line(&self) -> String {
-        let local = self.until.with_timezone(&chrono::Local);
-        let today = Utc::now().with_timezone(&chrono::Local).date_naive();
-        let when = if local.date_naive() == today {
-            local.format("%H:%M").to_string()
-        } else {
-            local.format("%a %H:%M").to_string()
-        };
+        let when = self.until_label();
         match self.kind {
             ParkKind::RateLimit => format!("Waiting for rate limit reset at {when}"),
         }
     }
+
+    /// Compact form for overviews: `waiting until 14:05`.
+    pub fn waiting_label(&self) -> String {
+        format!("waiting until {}", self.until_label())
+    }
+
+    /// `until` as `HH:MM` local time, with the weekday when it is not today.
+    pub fn until_label(&self) -> String {
+        let local = self.until.with_timezone(&chrono::Local);
+        let today = Utc::now().with_timezone(&chrono::Local).date_naive();
+        if local.date_naive() == today {
+            local.format("%H:%M").to_string()
+        } else {
+            local.format("%a %H:%M").to_string()
+        }
+    }
+}
+
+/// Why the autopilot stopped an unattended run and handed it to a person (shown in
+/// Needs-You until the run continues).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutopilotStopKind {
+    /// The turn watchdog gave up after repeated stalls.
+    Stalled,
+    /// Too many consecutive restart resumes.
+    ResumeExhausted,
+}
+
+impl AutopilotStopKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stalled => "stalled",
+            Self::ResumeExhausted => "resume_exhausted",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "stalled" => Some(Self::Stalled),
+            "resume_exhausted" => Some(Self::ResumeExhausted),
+            _ => None,
+        }
+    }
+}
+
+/// A stopped unattended run waiting for a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutopilotStop {
+    pub kind: AutopilotStopKind,
+    pub detail: String,
+    pub at: DateTime<Utc>,
 }
 
 /// When a shell quality gate runs.

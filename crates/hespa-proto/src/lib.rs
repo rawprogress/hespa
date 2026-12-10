@@ -24,8 +24,8 @@ pub mod update;
 
 pub use acp::{AcpAgentConfig, AcpPresetInfo, acp_config_from_command_line, split_command_line};
 pub use autopilot::{
-    AutopilotBotOverride, AutopilotConfig, DEFAULT_GATE_TIMEOUT_SECS, GateStage, ParkKind,
-    QualityGate, SessionPark,
+    AutopilotBotOverride, AutopilotConfig, AutopilotStop, AutopilotStopKind,
+    DEFAULT_GATE_TIMEOUT_SECS, GateStage, ParkKind, QualityGate, SessionPark,
 };
 pub use catalog::{
     CatalogEntry, CatalogRecipe, GalleryEntry, GalleryRecipe, builtin_catalog, builtin_gallery,
@@ -33,9 +33,9 @@ pub use catalog::{
 };
 pub use cockpit::{
     FEATURE_NEEDS_YOU, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask,
-    MissionLoop, MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind,
-    NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot, NeedsYouUrgency, compact_age,
-    compact_duration, sort_needs_you,
+    MissionLoop, MissionParked, MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind,
+    NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot, NeedsYouUrgency, ParkAction,
+    compact_age, compact_duration, sort_needs_you,
 };
 pub use evolution::{
     CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,
@@ -2956,6 +2956,12 @@ pub enum ClientFrame {
     /// Live overview of running turns, goals, loops, jobs, Kanban cards and background
     /// tasks (replies with `mission_control`).
     ListRunning,
+    /// Resumes or cancels a run waiting for a rate-limit reset (replies with
+    /// `park_acted`).
+    ParkAct {
+        session_id: Uuid,
+        action: ParkAction,
+    },
 }
 
 const fn default_playbook_search_limit() -> u32 {
@@ -3383,6 +3389,13 @@ pub enum ServerFrame {
     /// Reply to `list_running`.
     MissionControl {
         snapshot: MissionSnapshot,
+    },
+    /// Reply to `park_act`.
+    ParkActed {
+        session_id: Uuid,
+        action: ParkAction,
+        #[serde(default)]
+        detail: String,
     },
     Error {
         code: String,

@@ -7,7 +7,7 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hespa_proto::{
     ClientFrame, GoalActionKind, GoalStatus, LoopActionKind, LoopStatus, NeedsYouAction,
-    NeedsYouActionKind, NeedsYouItem, NeedsYouKind, PermissionBehavior,
+    NeedsYouActionKind, NeedsYouItem, NeedsYouKind, ParkAction, PermissionBehavior,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -465,9 +465,18 @@ async fn handle_mission_key(
                 toggle_pause(row, state, client_tx).await;
             }
         }
+        KeyCode::Char('y') => match row {
+            Some(MissionRow::Waiting(i)) => {
+                park_act(i, ParkAction::ResumeNow, state, client_tx).await;
+            }
+            _ => state.status_banner = Some("Only waiting runs can be resumed now".to_owned()),
+        },
         KeyCode::Char('x') => {
             let Some(row) = row else { return };
-            let needs_confirm = matches!(row, MissionRow::Goal(_) | MissionRow::Loop(_));
+            let needs_confirm = matches!(
+                row,
+                MissionRow::Goal(_) | MissionRow::Loop(_) | MissionRow::Waiting(_)
+            );
             if needs_confirm && confirm_stop != Some(row) {
                 state.modal = Modal::Mission {
                     selected: idx,
@@ -475,6 +484,10 @@ async fn handle_mission_key(
                 };
                 state.status_banner = Some(match row {
                     MissionRow::Goal(_) => "Press x again to stop (clear) this goal".to_owned(),
+                    MissionRow::Waiting(_) => {
+                        "Press x again to cancel the wait (blocks the card / pauses the goal)"
+                            .to_owned()
+                    }
                     _ => "Press x again to stop this loop".to_owned(),
                 });
                 return;
@@ -483,9 +496,33 @@ async fn handle_mission_key(
                 selected: idx,
                 confirm_stop: None,
             };
-            stop_row(row, state, client_tx).await;
+            if let MissionRow::Waiting(i) = row {
+                park_act(i, ParkAction::Cancel, state, client_tx).await;
+            } else {
+                stop_row(row, state, client_tx).await;
+            }
         }
         _ => {}
+    }
+}
+
+/// Resumes a waiting run now or cancels its wait.
+async fn park_act(
+    idx: usize,
+    action: ParkAction,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(session_id) = state.mission.waiting.get(idx).map(|w| w.session_id) else {
+        return;
+    };
+    if state.demo_mode {
+        state.demo_park_act(session_id, action);
+        return;
+    }
+    state.status_banner = Some(format!("{}…", action.label()));
+    if let Some(tx) = client_tx {
+        let _ = tx.send(ClientFrame::ParkAct { session_id, action }).await;
     }
 }
 
@@ -594,6 +631,7 @@ async fn stop_row(
     if state.demo_mode {
         match row {
             MissionRow::Turn(i) => remove_at(&mut state.mission.turns, i),
+            MissionRow::Waiting(i) => remove_at(&mut state.mission.waiting, i),
             MissionRow::Goal(i) => remove_at(&mut state.mission.goals, i),
             MissionRow::Loop(i) => remove_at(&mut state.mission.loops, i),
             MissionRow::Job(i) => remove_at(&mut state.mission.jobs, i),

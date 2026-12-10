@@ -1075,6 +1075,11 @@ impl AppState {
                 self.mission = snapshot;
                 self.mission_loaded = true;
             }
+            ServerFrame::ParkActed {
+                session_id, detail, ..
+            } => {
+                self.apply_park_acted(session_id, &detail);
+            }
             ServerFrame::DatabasesBackedUp { dir, files } => {
                 self.status_banner = Some(format!(
                     "Database snapshot ({}) written to {dir}",

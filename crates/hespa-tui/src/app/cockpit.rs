@@ -8,9 +8,9 @@ use chrono::{Duration as ChronoDuration, Utc};
 use hespa_proto::{
     BackgroundTaskInfo, ContextUsage, EngineKind, GoalStatus, JobRunOutcome, KanbanStatus,
     LoopStatus, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask, MissionLoop,
-    MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind, NeedsYouHostStatus,
-    NeedsYouItem, NeedsYouKind, NeedsYouSnapshot, PendingPermission, ProposalStatus, SessionStatus,
-    prompts::PromptKind, sort_needs_you,
+    MissionParked, MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind,
+    NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot, ParkAction,
+    PendingPermission, ProposalStatus, SessionStatus, prompts::PromptKind, sort_needs_you,
 };
 use uuid::Uuid;
 
@@ -63,6 +63,8 @@ impl NeedsYouInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissionRow {
     Turn(usize),
+    /// A run waiting for a rate-limit reset.
+    Waiting(usize),
     Goal(usize),
     Loop(usize),
     Job(usize),
@@ -75,6 +77,7 @@ impl MissionRow {
     pub fn session_id(self, snapshot: &MissionSnapshot) -> Option<Uuid> {
         match self {
             Self::Turn(i) => snapshot.turns.get(i).map(|t| t.session_id),
+            Self::Waiting(i) => snapshot.waiting.get(i).map(|w| w.session_id),
             Self::Goal(i) => snapshot.goals.get(i).map(|g| g.goal.session_id),
             Self::Loop(i) => snapshot.loops.get(i).map(|l| l.session_loop.session_id),
             Self::Job(i) => snapshot.jobs.get(i).and_then(|j| j.session_id),
@@ -88,6 +91,7 @@ impl MissionRow {
 pub fn mission_rows(snapshot: &MissionSnapshot) -> Vec<MissionRow> {
     let mut rows = Vec::with_capacity(snapshot.total());
     rows.extend((0..snapshot.turns.len()).map(MissionRow::Turn));
+    rows.extend((0..snapshot.waiting.len()).map(MissionRow::Waiting));
     rows.extend((0..snapshot.goals.len()).map(MissionRow::Goal));
     rows.extend((0..snapshot.loops.len()).map(MissionRow::Loop));
     rows.extend((0..snapshot.jobs.len()).map(MissionRow::Job));
@@ -242,11 +246,43 @@ impl AppState {
             NeedsYouAction::Answer { .. } => "Answered.",
             NeedsYouAction::Approve { .. } => "Approved.",
             NeedsYouAction::Reject { .. } => "Rejected.",
-            NeedsYouAction::Resume => "Goal resumed.",
+            NeedsYouAction::Resume => match item.kind {
+                NeedsYouKind::RunStalled | NeedsYouKind::ResumeExhausted => "Run resumed.",
+                _ => "Goal resumed.",
+            },
             NeedsYouAction::Reply { .. } => "Reply posted; the card resumes.",
             NeedsYouAction::Ack => "Acknowledged.",
         };
         self.apply_needs_you_acted(item_id, item.host.as_deref(), detail);
+    }
+
+    /// Demo mode: resumes or cancels a waiting run locally.
+    pub fn demo_park_act(&mut self, session_id: Uuid, action: ParkAction) {
+        self.mission.waiting.retain(|w| w.session_id != session_id);
+        for sessions in self.sessions_by_bot.values_mut() {
+            for s in sessions.iter_mut().filter(|s| s.id == session_id) {
+                s.parked = None;
+            }
+        }
+        self.status_banner = Some(
+            match action {
+                ParkAction::ResumeNow => "Resumed; the run continues now.",
+                ParkAction::Cancel => "Wait cancelled.",
+            }
+            .to_owned(),
+        );
+    }
+
+    /// Applies the daemon's answer to a resume-now / cancel request.
+    pub fn apply_park_acted(&mut self, session_id: Uuid, detail: &str) {
+        self.mission.waiting.retain(|w| w.session_id != session_id);
+        self.mission_refreshed_at = None;
+        let detail = detail.trim();
+        self.status_banner = Some(if detail.is_empty() {
+            "Done".to_owned()
+        } else {
+            detail.to_owned()
+        });
     }
 
     /// Demo samples for both cockpit views, derived from the demo fixtures where they
@@ -424,6 +460,27 @@ impl AppState {
             goal.bot_name = name.clone();
         }
         items.push(goal);
+
+        // Autopilot: the turn watchdog gave up on an overnight run.
+        let mut stalled = blank(
+            "autopilot:demo-stalled".to_owned(),
+            NeedsYouKind::RunStalled,
+            "Stalled: Benchmark Tailscale mesh relay",
+            18,
+        );
+        stalled.detail = "Turn watchdog: no engine activity for 20 minutes, 3 stalls in a row — \
+                          stopped retrying. Inspect the session and continue it manually."
+            .to_owned();
+        stalled.actions = vec![
+            NeedsYouActionKind::Resume,
+            NeedsYouActionKind::Reply,
+            NeedsYouActionKind::Ack,
+        ];
+        if let Some((id, name)) = &first_bot {
+            stalled.bot_id = Some(*id);
+            stalled.bot_name = name.clone();
+        }
+        items.push(stalled);
 
         for run in self
             .job_runs
@@ -643,6 +700,33 @@ impl AppState {
                 session_id: task.session_id,
                 updated_at: task.updated_at,
             });
+        }
+        // Runs waiting for a rate-limit reset (the demo's parked session).
+        for (bot_id, sessions) in &self.sessions_by_bot {
+            for s in sessions {
+                let Some(park) = s.parked.clone() else {
+                    continue;
+                };
+                let task = self
+                    .kanban_tasks
+                    .iter()
+                    .find(|t| t.session_id == Some(s.id) && t.status == KanbanStatus::Running);
+                snapshot.waiting.push(MissionParked {
+                    session_id: s.id,
+                    session_title: s.title.clone(),
+                    bot_id: *bot_id,
+                    bot_name: self
+                        .bots
+                        .iter()
+                        .find(|b| b.id == *bot_id)
+                        .map(|b| b.name.clone())
+                        .unwrap_or_default(),
+                    origin: if task.is_some() { "kanban" } else { "session" }.to_owned(),
+                    title: task.map_or_else(|| s.title.clone(), |t| t.title.clone()),
+                    task_id: task.map(|t| t.id),
+                    park,
+                });
+            }
         }
         // Keep paused / stopped loops and goals out of "running" except paused ones,
         // which Mission Control lists so they can be resumed.

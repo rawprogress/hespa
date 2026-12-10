@@ -21,8 +21,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
 use hespa_proto::{
-    AutopilotConfig, EventPayload, GoalStatus, InboxMode, KanbanStatus, ParkKind, RateLimitStatus,
-    SessionGoal, SessionPark, SessionStatus,
+    AutopilotConfig, AutopilotStop, AutopilotStopKind, EventPayload, GoalActionKind, GoalStatus,
+    InboxMode, JobRunOutcome, KanbanStatus, ParkAction, ParkKind, RateLimitStatus, SessionGoal,
+    SessionPark, SessionStatus,
 };
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -428,6 +429,20 @@ pub fn watchdog_resume_prompt(
     )
 }
 
+/// Inbox title prefix of a watchdog escalation (Needs-You folds it into the stall item).
+pub const STALLED_INBOX_PREFIX: &str = "Autonomous run stalled: ";
+
+/// Continuation sent when a person resumes a run the autopilot had stopped.
+pub fn manual_resume_prompt(goal: Option<&SessionGoal>) -> String {
+    format!(
+        "[Hespa Autopilot — resumed by a person]\n\
+         The autopilot had stopped this run (repeated stalls or restarts). A person asked \
+         you to continue: check the current state of the work, avoid commands that hang, \
+         and carry on with the task.{}",
+        goal_reminder(goal)
+    )
+}
+
 // =============================================================================
 // Worktree resources
 // =============================================================================
@@ -570,7 +585,22 @@ impl SessionManager {
         {
             let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
         }
+        // The run continues, so it no longer needs a person.
+        if self
+            .store
+            .autopilot_stop(session_id)
+            .is_ok_and(|s| s.is_some())
+        {
+            let _ = self.store.set_autopilot_stop(session_id, None);
+        }
         self.take_parked_job_run(session_id)
+    }
+
+    /// Name of the job whose run waits in `session_id`, if any.
+    pub(crate) fn parked_job_name(&self, session_id: Uuid) -> Option<String> {
+        lock(&self.autopilot.parked_job_runs)
+            .get(&session_id)
+            .map(|run| run.job_name().to_owned())
     }
 
     /// Removes the parked job run of `session_id` from memory and the database.
@@ -727,49 +757,207 @@ impl SessionManager {
         };
         let mut resumed = 0;
         for session_id in due {
-            let Ok(session) = self.store.get_session(session_id) else {
-                continue;
-            };
-            let Some(park) = session.parked.clone() else {
-                continue;
-            };
-            if let Ok(updated) = self.store.set_session_park(session_id, None) {
-                let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
-            }
-            // Work the user stopped meanwhile stays stopped.
-            let goal = self.store.get_session_goal(session_id).ok().flatten();
-            let goal_active = goal
-                .as_ref()
-                .is_some_and(|g| g.status == GoalStatus::Active);
-            let task_running = self
-                .store
-                .get_kanban_task_by_session(session_id)
-                .ok()
-                .flatten()
-                .is_some_and(|t| t.status == KanbanStatus::Running);
-            let job_run = self.take_parked_job_run(session_id);
-            if !goal_active && !task_running && job_run.is_none() {
-                continue;
-            }
-            let prompt = rate_limit_resume_prompt(&park.reason, goal.as_ref());
-            let delivery_id = Uuid::new_v4();
-            if let Some(run) = job_run {
-                self.register_job_run_delivery(delivery_id, run).await;
-            }
-            match self.enqueue_autopilot_turn(session_id, delivery_id, prompt) {
-                Ok(()) => {
-                    resumed += 1;
-                    self.record_audit(
-                        Some(session.bot_id),
-                        Some(session_id),
-                        "rate_limit_resume",
-                        "rate limit reset; continuing the parked run",
-                    );
-                }
+            match self.resume_parked_session(session_id, false).await {
+                Ok(true) => resumed += 1,
+                Ok(false) => {}
                 Err(err) => warn!(%session_id, error = %err, "failed resuming parked session"),
             }
         }
         resumed
+    }
+
+    /// Lifts the park of `session_id` and queues the resume turn (if its run is still
+    /// wanted). `early` marks a person resuming before the reset time.
+    async fn resume_parked_session(
+        self: &Arc<Self>,
+        session_id: Uuid,
+        early: bool,
+    ) -> Result<bool, ManagerError> {
+        let session = self.store.get_session(session_id)?;
+        let Some(park) = session.parked.clone() else {
+            return Ok(false);
+        };
+        let updated = self.store.set_session_park(session_id, None)?;
+        let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
+        // Work the user stopped meanwhile stays stopped.
+        let goal = self.store.get_session_goal(session_id).ok().flatten();
+        let goal_active = goal
+            .as_ref()
+            .is_some_and(|g| g.status == GoalStatus::Active);
+        let task_running = self
+            .store
+            .get_kanban_task_by_session(session_id)
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.status == KanbanStatus::Running);
+        let job_run = self.take_parked_job_run(session_id);
+        if !goal_active && !task_running && job_run.is_none() {
+            return Ok(false);
+        }
+        let prompt = rate_limit_resume_prompt(&park.reason, goal.as_ref());
+        let delivery_id = Uuid::new_v4();
+        if let Some(run) = job_run {
+            self.register_job_run_delivery(delivery_id, run).await;
+        }
+        self.enqueue_autopilot_turn(session_id, delivery_id, prompt)?;
+        self.record_audit(
+            Some(session.bot_id),
+            Some(session_id),
+            "rate_limit_resume",
+            if early {
+                "resumed early by a person; continuing the parked run"
+            } else {
+                "rate limit reset; continuing the parked run"
+            },
+        );
+        Ok(true)
+    }
+
+    /// Mission Control: resumes a waiting run now or cancels the wait. Returns a short
+    /// human-readable result.
+    pub async fn park_act(
+        self: &Arc<Self>,
+        session_id: Uuid,
+        action: ParkAction,
+    ) -> Result<String, ManagerError> {
+        let session = self.store.get_session(session_id)?;
+        if session.parked.is_none() {
+            return Err(ManagerError::NeedsYou(format!(
+                "`{}` is not waiting for a rate-limit reset",
+                session.title
+            )));
+        }
+        let detail = match action {
+            ParkAction::ResumeNow => {
+                if self.resume_parked_session(session_id, true).await? {
+                    "Resumed; the run continues now.".to_owned()
+                } else {
+                    "Wait lifted; nothing was left to continue.".to_owned()
+                }
+            }
+            ParkAction::Cancel => {
+                self.cancel_park(session_id, session.bot_id)?;
+                "Wait cancelled.".to_owned()
+            }
+        };
+        self.publish_needs_you_if_changed().await;
+        Ok(detail)
+    }
+
+    /// Stops waiting: lifts the park, fails the parked job run, blocks the Kanban card
+    /// and pauses the goal (so they show up in Needs-You).
+    fn cancel_park(&self, session_id: Uuid, bot_id: Uuid) -> Result<(), ManagerError> {
+        const REASON: &str = "Rate-limit wait cancelled by a person.";
+        let updated = self.store.set_session_park(session_id, None)?;
+        let _ = self.tx.send(DaemonBroadcast::SessionUpdated(updated));
+        if let Some(run) = self.take_parked_job_run(session_id) {
+            let _ = self.finish_job_run(
+                run.run_id(),
+                JobRunOutcome::Failed,
+                Some(session_id),
+                REASON,
+                run.elapsed_ms(),
+            );
+        }
+        self.on_kanban_task_blocked(session_id, REASON);
+        self.pause_goal(session_id, bot_id, REASON);
+        let _ = self.record_event_quiet(
+            session_id,
+            bot_id,
+            EventPayload::SystemNotice {
+                message: REASON.to_owned(),
+            },
+        );
+        self.record_audit(Some(bot_id), Some(session_id), "rate_limit_cancel", REASON);
+        Ok(())
+    }
+
+    /// Pauses the active goal of `session_id` with `detail` (no-op otherwise).
+    fn pause_goal(&self, session_id: Uuid, bot_id: Uuid, detail: &str) {
+        let Some(mut goal) = self
+            .store
+            .get_session_goal(session_id)
+            .ok()
+            .flatten()
+            .filter(|g| g.status == GoalStatus::Active)
+        else {
+            return;
+        };
+        goal.status = GoalStatus::Paused;
+        goal.updated_at = Utc::now();
+        if let Ok(saved) = self.store.update_session_goal(&goal) {
+            let _ = self.record_event_quiet(
+                session_id,
+                bot_id,
+                EventPayload::GoalStatusChanged {
+                    status: GoalStatus::Paused,
+                    turns_used: saved.turns_used,
+                    max_turns: saved.max_turns,
+                    detail: detail.to_owned(),
+                },
+            );
+            let _ = self
+                .tx
+                .send(DaemonBroadcast::GoalUpdated(session_id, Some(saved)));
+        }
+    }
+
+    /// Records why the autopilot handed `session_id`'s run to a person.
+    fn record_autopilot_stop(&self, session_id: Uuid, kind: AutopilotStopKind, detail: &str) {
+        let stop = AutopilotStop {
+            kind,
+            detail: detail.to_owned(),
+            at: Utc::now(),
+        };
+        if let Err(err) = self.store.set_autopilot_stop(session_id, Some(&stop)) {
+            warn!(%session_id, error = %err, "failed recording autopilot stop");
+        }
+    }
+
+    /// Needs-You "Resume" on a stopped run: clears the stop and the retry counters and
+    /// continues the Kanban card, the goal or the session.
+    pub(crate) async fn resume_stopped_run(
+        self: &Arc<Self>,
+        session_id: Uuid,
+    ) -> Result<String, ManagerError> {
+        let session = self.store.get_session(session_id)?;
+        self.store.set_autopilot_stop(session_id, None)?;
+        self.store.set_restart_resumes(session_id, 0)?;
+        lock(&self.autopilot.stall_counts).remove(&session_id);
+        if let Some(task) = self
+            .store
+            .get_kanban_task_by_session(session_id)?
+            .filter(|t| t.status == KanbanStatus::Blocked)
+        {
+            self.reply_kanban_task(
+                task.id,
+                "Resumed from Needs-You — continue where you left off.",
+                true,
+            )
+            .await?;
+            return Ok("Card resumed.".to_owned());
+        }
+        if self
+            .store
+            .get_session_goal(session_id)?
+            .is_some_and(|g| g.status == GoalStatus::Paused)
+        {
+            self.goal_action(session_id, GoalActionKind::Resume).await?;
+            return Ok("Goal resumed.".to_owned());
+        }
+        let goal = self.store.get_session_goal(session_id).ok().flatten();
+        self.enqueue_autopilot_turn(
+            session_id,
+            Uuid::new_v4(),
+            manual_resume_prompt(goal.as_ref()),
+        )?;
+        self.record_audit(
+            Some(session.bot_id),
+            Some(session_id),
+            "autopilot_resume",
+            "stopped run resumed from Needs-You",
+        );
+        Ok("Run resumed.".to_owned())
     }
 
     /// Queues an autopilot continuation turn with a known `delivery_id`.
@@ -864,6 +1052,8 @@ impl SessionManager {
                     message: detail.clone(),
                 },
             );
+            // Recorded first so the Needs-You refresh triggered below already sees it.
+            self.record_autopilot_stop(session_id, AutopilotStopKind::Stalled, &detail);
             let title = self
                 .store
                 .get_session(session_id)
@@ -872,29 +1062,11 @@ impl SessionManager {
             let _ = self.add_postfach(
                 bot_id,
                 Some(session_id),
-                &format!("Autonomous run stalled: {title}"),
+                &format!("{STALLED_INBOX_PREFIX}{title}"),
                 &detail,
             );
             self.on_kanban_task_blocked(session_id, &detail);
-            if let Some(mut goal) = goal.filter(|g| g.status == GoalStatus::Active) {
-                goal.status = GoalStatus::Paused;
-                goal.updated_at = Utc::now();
-                if let Ok(saved) = self.store.update_session_goal(&goal) {
-                    let _ = self.record_event_quiet(
-                        session_id,
-                        bot_id,
-                        EventPayload::GoalStatusChanged {
-                            status: GoalStatus::Paused,
-                            turns_used: saved.turns_used,
-                            max_turns: saved.max_turns,
-                            detail: detail.clone(),
-                        },
-                    );
-                    let _ = self
-                        .tx
-                        .send(DaemonBroadcast::GoalUpdated(session_id, Some(saved)));
-                }
-            }
+            self.pause_goal(session_id, bot_id, &detail);
             lock(&self.autopilot.stall_counts).remove(&session_id);
             self.record_audit(
                 Some(bot_id),
@@ -974,6 +1146,16 @@ impl SessionManager {
                     to_block.push((task.id, restart_block_reason(why.as_deref())));
                     handled.insert(session_id);
                 }
+                RestartResume::Exhausted(done) => {
+                    let reason = restart_block_reason(Some(&exhausted_reason(done)));
+                    self.record_autopilot_stop(
+                        session_id,
+                        AutopilotStopKind::ResumeExhausted,
+                        &reason,
+                    );
+                    to_block.push((task.id, reason));
+                    handled.insert(session_id);
+                }
             }
         }
         for (task_id, reason) in &to_block {
@@ -993,6 +1175,21 @@ impl SessionManager {
             }
             match self.try_restart_resume(goal.session_id, None, &cfg) {
                 RestartResume::Refused(_) => {}
+                RestartResume::Exhausted(done) => {
+                    // Stop looping and hand the goal to a person instead.
+                    let detail = format!(
+                        "Daemon restarted while this goal was running and {} — resume to continue.",
+                        exhausted_reason(done)
+                    );
+                    self.record_autopilot_stop(
+                        goal.session_id,
+                        AutopilotStopKind::ResumeExhausted,
+                        &detail,
+                    );
+                    if let Ok(session) = self.store.get_session(goal.session_id) {
+                        self.pause_goal(goal.session_id, session.bot_id, &detail);
+                    }
+                }
                 _ => {
                     handled.insert(goal.session_id);
                 }
@@ -1044,9 +1241,7 @@ impl SessionManager {
         }
         let done = self.store.restart_resumes(session_id).unwrap_or(0);
         if done >= cfg.max_restart_resumes {
-            return RestartResume::Refused(Some(format!(
-                "it was already resumed {done} times in a row after restarts"
-            )));
+            return RestartResume::Exhausted(done);
         }
         let goal = self.store.get_session_goal(session_id).ok().flatten();
         let prompt = restart_resume_prompt(task, goal.as_ref());
@@ -1196,6 +1391,12 @@ enum RestartResume {
     AlreadyQueued,
     Parked,
     Refused(Option<String>),
+    /// `max_restart_resumes` consecutive resumes already happened.
+    Exhausted(u32),
+}
+
+fn exhausted_reason(done: u32) -> String {
+    format!("it was already resumed {done} times in a row after restarts")
 }
 
 fn restart_block_reason(why: Option<&str>) -> String {
