@@ -29,14 +29,14 @@ pub enum PairingAction {
     List,
     /// Approve a pending 8-char pairing code and persist the ID into `config.toml`.
     Approve {
-        /// Optional channel hint (`telegram`, `discord`, `slack`) or the 8-char pairing code directly.
+        /// Optional channel hint (`telegram`, `discord`, `slack`, `matrix`, `signal`, `email`) or the 8-char pairing code directly.
         first: String,
         /// Optional 8-char pairing code when `<channel>` is given first (`hespa pairing approve slack ABCD1234`).
         second: Option<String>,
     },
     /// Reject a pending pairing code.
     Reject {
-        /// Optional channel hint (`telegram`, `discord`, `slack`) or the 8-char pairing code directly.
+        /// Optional channel hint (`telegram`, `discord`, `slack`, `matrix`, `signal`, `email`) or the 8-char pairing code directly.
         first: String,
         /// Optional 8-char pairing code when `<channel>` is given first.
         second: Option<String>,

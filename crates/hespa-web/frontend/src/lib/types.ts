@@ -1131,7 +1131,35 @@ export interface BotSandboxConfig {
   network_none: boolean;
 }
 
-export type ChannelKind = "telegram" | "discord" | "slack";
+export type ChannelKind = "telegram" | "discord" | "slack" | "matrix" | "signal" | "email";
+
+/** Every channel, in display order (mirrors `ChannelKind::ALL`). */
+export const CHANNEL_KINDS: ChannelKind[] = [
+  "telegram",
+  "discord",
+  "slack",
+  "matrix",
+  "signal",
+  "email",
+];
+
+/** Lifecycle state of one channel bridge. */
+export type ChannelState = "not_configured" | "starting" | "connected" | "degraded" | "failed";
+
+/** Live status of one channel bridge (`channel_statuses`). */
+export interface ChannelStatus {
+  channel: ChannelKind;
+  state: ChannelState;
+  /** Platform account the bridge runs as (bot username, MXID, Signal number, address). */
+  account?: string | null;
+  /** Last error, fallback in use, … */
+  detail?: string | null;
+  allowed_chats: number;
+  routes: number;
+  outbound_pending: number;
+  last_inbound_at?: string | null;
+  updated_at: string;
+}
 
 export interface ChannelPairingCode {
   code: string;
@@ -1313,6 +1341,7 @@ export type ClientFrame =
       auth_token_env?: string | null;
     }
   | { type: "list_pairing_codes" }
+  | { type: "list_channels" }
   | {
       type: "create_pairing_code";
       channel: ChannelKind;
@@ -1398,6 +1427,7 @@ export type ServerFrame =
   | { type: "bot_sandboxes"; sandboxes: BotSandboxConfig[] }
   | { type: "host_auth_updated"; host_id: string; auth_token_env: string | null }
   | { type: "pairing_codes"; codes: ChannelPairingCode[] }
+  | { type: "channel_statuses"; channels: ChannelStatus[] }
   | {
       type: "pairing_resolved";
       code: string;

@@ -215,6 +215,7 @@ async fn send_prompt(ws: &mut Ws, session_id: Uuid, text: &str) {
             text: text.to_owned(),
             mode: InboxMode::Queue,
             attachments: Vec::new(),
+            untrusted: false,
         },
     )
     .await;

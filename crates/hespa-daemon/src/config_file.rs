@@ -138,7 +138,18 @@ pub fn with_pairing_allowlisted(
                 ("app_token_env", "HESPA_SLACK_APP_TOKEN"),
             ],
         ),
+        // These bridges only issue pairing codes while their section is configured; a
+        // section can't be created here because it needs account details.
+        ChannelKind::Matrix => ("matrix", "allowed_room_ids", &[]),
+        ChannelKind::Signal => ("signal", "allowed_chat_ids", &[]),
+        ChannelKind::Email => ("email", "allowed_senders", &[]),
     };
+    if token_defaults.is_empty() && !doc.contains_key(section) {
+        return Err(format!(
+            "add a `[{section}]` section to config.toml before approving {} pairings",
+            channel.label()
+        ));
+    }
 
     let entry = doc.entry(section).or_insert_with(|| {
         let mut table = Table::new();
@@ -225,6 +236,28 @@ mod tests {
         let discord = cfg.discord.expect("discord");
         assert_eq!(discord.allowed_channel_ids, vec!["998877"]);
         assert_eq!(discord.bot_token_env, "HESPA_DISCORD_BOT_TOKEN");
+    }
+
+    #[test]
+    fn pairing_allowlist_extends_matrix_and_signal_but_never_invents_their_sections() {
+        assert!(with_pairing_allowlisted("", ChannelKind::Matrix, "!room:example.org").is_err());
+        assert!(with_pairing_allowlisted("", ChannelKind::Signal, "+15550001").is_err());
+        let raw = "[matrix]\nhomeserver_url = \"https://m.example\"\naccess_token_env = \"MX\"\ndefault_bot = \"coder\"\n\n[signal]\naccount = \"+15550000\"\ndefault_bot = \"coder\"\n";
+        let out = with_pairing_allowlisted(raw, ChannelKind::Matrix, "!room:example.org")
+            .expect("edit")
+            .expect("changed");
+        let out = with_pairing_allowlisted(&out, ChannelKind::Signal, "+15550001")
+            .expect("edit")
+            .expect("changed");
+        let cfg: HespaConfig = toml::from_str(&out).expect("valid");
+        assert_eq!(
+            cfg.matrix.expect("matrix").allowed_room_ids,
+            vec!["!room:example.org"]
+        );
+        assert_eq!(
+            cfg.signal.expect("signal").allowed_chat_ids,
+            vec!["+15550001"]
+        );
     }
 
     #[test]

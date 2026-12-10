@@ -316,6 +316,7 @@ pub enum CommandAction {
     OpenUpdates,
     PairDevice,
     OpenDevices,
+    OpenChannels,
     ShowShortcuts,
     Quit,
 }
@@ -475,6 +476,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Devices & notifications",
         shortcut: "/devices",
         keywords: "devices sessions sign out revoke web push ntfy notifications quiet hours phone",
+    },
+    PaletteCommand {
+        category: MenuCategory::Network,
+        action: CommandAction::OpenChannels,
+        label: "Channels",
+        shortcut: "/channels",
+        keywords: "channels bridges status telegram discord slack matrix signal email mail chat",
     },
     // Automation (Right Column)
     PaletteCommand {
@@ -977,6 +985,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         takes_arg: false,
     },
     SlashCommandDef {
+        name: "/channels",
+        tooltip: "Channel bridges: Telegram, Discord, Slack, Matrix, Signal, Email",
+        takes_arg: false,
+    },
+    SlashCommandDef {
         name: "/sandbox",
         tooltip: "Container sandbox (off|docker|podman)",
         takes_arg: true,
@@ -1253,6 +1266,7 @@ pub enum SlashCommand {
     Update(String),
     PairDevice,
     Devices,
+    Channels,
     Menu,
     Clear,
     Help,
@@ -1313,6 +1327,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/pairing" => Some(SlashCommand::Pairing),
         "/pair" => Some(SlashCommand::PairDevice),
         "/devices" | "/phone" => Some(SlashCommand::Devices),
+        "/channels" | "/channel" => Some(SlashCommand::Channels),
         "/sandbox" => Some(SlashCommand::Sandbox(arg)),
         "/jobs" | "/routines" | "/routine" => Some(SlashCommand::Jobs),
         "/remind" | "/reminder" => Some(SlashCommand::Remind(arg)),

@@ -731,6 +731,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Modal::Devices { selected } => {
             super::modals_devices::draw_devices_modal(frame, area, state, *selected);
         }
+        Modal::Channels { selected } => {
+            super::modals_channels::draw_channels_modal(frame, area, state, *selected);
+        }
         Modal::RecipeGallery {
             bot_name,
             selected,
@@ -1186,13 +1189,13 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("/model /effort /mode", "Pick model, effort, mode", t),
         help_row("/goal /loop", "Ralph goals & loops", t),
         help_row("/btw /bg", "Side Q · bg thread", t),
-        help_row("/kanban /hooks", "Board · event hooks", t),
+        help_row("/kanban /hooks /room", "Board · hooks · war-rooms", t),
         help_row("/playbooks /evolve", "AI Playbooks · RSI (experimental)", t),
         help_row("/epic /save", "Epic DAG · export", t),
         help_row("/epic report|settings", "Epic digest · ship settings", t),
         help_row("@file @folder @diff", "Inline context refs", t),
         help_row("/memory /remember", "Facts · quick save", t),
-        help_row("/room /pairing", "War-rooms · pairing", t),
+        help_row("/channels /pairing", "Channel status · pairing", t),
         help_row("/audit /library", "Audit · skills & MCP", t),
         help_row("/rewind /diff", "Checkpoints · worktree", t),
         help_row("/tasks /quota", "Subagents & bg tasks · spend", t),

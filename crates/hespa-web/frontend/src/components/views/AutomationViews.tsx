@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
+import { DELIVER_TO_HELP } from "@/lib/channels";
 import { formatDateTime, formatDuration, uuidv4 } from "@/lib/format";
 import { useHespa } from "@/lib/store";
 import type {
@@ -188,13 +189,18 @@ const ROUTINE_PRESETS: RoutinePreset[] = [
 ];
 
 const AT_SPEC_HELP = "+2h, tomorrow 09:00, fri 18:00 or ISO";
-const DELIVER_TO_PLACEHOLDER = "inbox, telegram:123456";
+const DELIVER_TO_PLACEHOLDER = "inbox, telegram:123456, email:you@example.org";
 const DELIVERY_CHANNELS: Record<string, string> = {
   telegram: "telegram",
   tg: "telegram",
   discord: "discord",
   dc: "discord",
   slack: "slack",
+  matrix: "matrix",
+  mx: "matrix",
+  signal: "signal",
+  email: "email",
+  mail: "email",
 };
 
 /**
@@ -218,7 +224,7 @@ export function parseDeliverTo(raw: string): { targets: DeliveryTarget[]; error:
     } else {
       return {
         targets,
-        error: `Unknown delivery target "${part}" (use inbox, ntfy, telegram[:chat], discord[:channel] or slack[:channel])`,
+        error: `Unknown delivery target "${part}" (use ${DELIVER_TO_HELP})`,
       };
     }
     if (!targets.includes(target)) targets.push(target);
@@ -1455,8 +1461,7 @@ export function JobsView() {
                   placeholder={DELIVER_TO_PLACEHOLDER}
                 />
                 <p className="text-[11px] text-muted-foreground">
-                  Comma-separated: inbox, ntfy, telegram[:chat], discord[:channel], slack[:channel].
-                  Blank = Inbox.
+                  Comma-separated: {DELIVER_TO_HELP}. Blank = Inbox.
                 </p>
               </div>
               <div className="space-y-1">
@@ -1953,6 +1958,9 @@ export function RemindDialog() {
                 className="font-mono text-xs"
                 placeholder={DELIVER_TO_PLACEHOLDER}
               />
+              <p className="text-[11px] text-muted-foreground">
+                Comma-separated: {DELIVER_TO_HELP}. Blank = Inbox.
+              </p>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">

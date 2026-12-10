@@ -667,7 +667,7 @@ pub(super) async fn handle_v03_modal_key(
                 } else {
                     state.status_banner = Some(
                         "Routine name required (and prompt/target for selected action; \
-                         deliver-to like `inbox, telegram:123`)"
+                         deliver-to like `inbox, telegram:123, matrix, email:me@example.org`)"
                             .to_owned(),
                     );
                 }

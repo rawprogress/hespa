@@ -116,6 +116,7 @@ pub const CLIENT_VIEW_ROUTES: &[&str] = &[
     "/running",
     "/inbox",
     "/settings",
+    "/channels",
 ];
 
 /// Validates a Web PWA session cookie (`hespa_session`) for a request; supplied by the

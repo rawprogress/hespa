@@ -39,35 +39,37 @@ pub(crate) const PLAN_KEEP_PLANNING_LABEL: &str = "Keep planning";
 
 /// Text formatting flavor of a chat platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TextStyle {
-    /// Telegram (messages are sent without `parse_mode`).
+pub enum TextStyle {
+    /// Plain text (Telegram without `parse_mode`, Signal, Email).
     Plain,
     /// Discord markdown.
     Discord,
     /// Slack `mrkdwn`.
     Slack,
+    /// CommonMark (`**bold**`, `` `code` ``), e.g. Matrix with an HTML `formatted_body`.
+    Markdown,
 }
 
 impl TextStyle {
-    fn bold(self, s: &str) -> String {
+    pub(crate) fn bold(self, s: &str) -> String {
         match self {
             Self::Plain => s.to_owned(),
-            Self::Discord => format!("**{s}**"),
+            Self::Discord | Self::Markdown => format!("**{s}**"),
             Self::Slack => format!("*{s}*"),
         }
     }
 
-    fn code(self, s: &str) -> String {
+    pub(crate) fn code(self, s: &str) -> String {
         match self {
             Self::Plain => s.to_owned(),
-            Self::Discord | Self::Slack => format!("`{s}`"),
+            Self::Discord | Self::Slack | Self::Markdown => format!("`{s}`"),
         }
     }
 
     /// Escapes engine/user supplied text for the platform (Slack control characters).
     pub(crate) fn escape(self, s: &str) -> String {
         match self {
-            Self::Plain | Self::Discord => s.to_owned(),
+            Self::Plain | Self::Discord | Self::Markdown => s.to_owned(),
             Self::Slack => s
                 .replace('&', "&amp;")
                 .replace('<', "&lt;")
@@ -321,6 +323,16 @@ fn question_title(q: &QuestionSpec, index: usize) -> String {
 /// Renders the question prompt message (questions, numbered options, how to answer).
 #[must_use]
 pub(crate) fn render_question_text(questions: &[QuestionSpec], style: TextStyle) -> String {
+    render_question_text_with(questions, style, true)
+}
+
+/// [`render_question_text`] for platforms with (`buttons`) or without option buttons.
+#[must_use]
+pub(crate) fn render_question_text_with(
+    questions: &[QuestionSpec],
+    style: TextStyle,
+    buttons: bool,
+) -> String {
     let several = questions.len() > 1;
     let mut out = vec![style.bold(if several {
         "The agent has questions"
@@ -351,14 +363,15 @@ pub(crate) fn render_question_text(questions: &[QuestionSpec], style: TextStyle)
         }
         out.push(block.join("\n"));
     }
-    out.push(question_instructions(questions, style));
+    out.push(question_instructions(questions, style, buttons));
     out.join("\n\n")
 }
 
-fn question_instructions(questions: &[QuestionSpec], style: TextStyle) -> String {
-    let has_buttons = questions
-        .iter()
-        .any(|q| !q.multi_select && !q.options.is_empty());
+fn question_instructions(questions: &[QuestionSpec], style: TextStyle, buttons: bool) -> String {
+    let has_buttons = buttons
+        && questions
+            .iter()
+            .any(|q| !q.multi_select && !q.options.is_empty());
     let mut lines = Vec::new();
     if questions.len() == 1 {
         let q = &questions[0];
@@ -369,9 +382,14 @@ fn question_instructions(questions: &[QuestionSpec], style: TextStyle) -> String
                 "Reply with the numbers of your choices (e.g. {}) or with your own answer.",
                 style.code("1,3")
             ));
-        } else {
+        } else if has_buttons {
             lines.push(format!(
                 "Tap an option, or reply with its number (e.g. {}) or with your own answer.",
+                style.code("2")
+            ));
+        } else {
+            lines.push(format!(
+                "Reply with the number of your choice (e.g. {}) or with your own answer.",
                 style.code("2")
             ));
         }
@@ -400,13 +418,18 @@ fn question_instructions(questions: &[QuestionSpec], style: TextStyle) -> String
             .join("\n");
         let example = match style {
             TextStyle::Plain => example,
-            TextStyle::Discord | TextStyle::Slack => format!("```\n{example}\n```"),
+            TextStyle::Discord | TextStyle::Slack | TextStyle::Markdown => {
+                format!("```\n{example}\n```")
+            }
         };
         lines.push(example);
-        lines.push(
+        lines.push(if has_buttons {
             "Numbers pick options (several separated by commas for multiple choice); any other text is sent as your own answer. Buttons and text can be mixed."
-                .to_owned(),
-        );
+                .to_owned()
+        } else {
+            "Numbers pick options (several separated by commas for multiple choice); any other text is sent as your own answer."
+                .to_owned()
+        });
     }
     lines.push(format!(
         "While this is open, your next message here (or a reply to this message) is taken as the answer; commands starting with {} still work, and {} cancels the turn.",
@@ -867,6 +890,16 @@ impl<C: PartialEq> PromptTracker<C> {
         self.prompts
             .values()
             .filter(|p| &p.chat == chat && p.accepts_text())
+            .max_by_key(|p| p.seq)
+            .map(|p| p.request_id.clone())
+    }
+
+    /// The most recent prompt (of any kind) posted to `chat`.
+    #[must_use]
+    pub(crate) fn latest_in_chat(&self, chat: &C) -> Option<String> {
+        self.prompts
+            .values()
+            .filter(|p| &p.chat == chat)
             .max_by_key(|p| p.seq)
             .map(|p| p.request_id.clone())
     }

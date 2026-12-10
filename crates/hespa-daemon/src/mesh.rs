@@ -305,6 +305,7 @@ pub async fn send_remote_message_with_auth(
             text: text.to_owned(),
             mode: InboxMode::Queue,
             attachments: Vec::new(),
+            untrusted: false,
         },
     )
     .await?;

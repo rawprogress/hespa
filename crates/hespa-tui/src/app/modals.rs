@@ -723,6 +723,10 @@ pub enum Modal {
     Devices {
         selected: usize,
     },
+    /// Channel bridge status: Telegram, Discord, Slack, Matrix, Signal, Email (`/channels`).
+    Channels {
+        selected: usize,
+    },
     /// One-time "Hespa updated vX → vY" notice; dismissing sends `AckUpdateNotes`.
     WhatsNew {
         scroll: u16,

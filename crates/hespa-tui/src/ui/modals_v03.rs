@@ -850,7 +850,7 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                 ),
             };
             let deliver_display = if deliver_to.is_empty() && *field != 9 {
-                "(inbox · e.g. inbox, telegram:123, ntfy)".to_owned()
+                "(inbox · e.g. inbox, telegram:123, email:me@example.org, ntfy)".to_owned()
             } else {
                 deliver_to.clone()
             };
@@ -925,6 +925,16 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                 t,
             ));
             lines.push(modal_field("Deliver To", &deliver_display, *field == 9, t));
+            if *field == 9 {
+                // Value-aligned help: every delivery target the daemon accepts.
+                for help in [
+                    "inbox · ntfy · telegram[:chat] · discord[:channel]",
+                    "slack[:channel] · matrix[:room] · signal[:number]",
+                    "email[:address] · comma-separated, blank = inbox",
+                ] {
+                    lines.push(modal_hint(&format!("{:16}{help}", ""), t));
+                }
+            }
             lines.push(modal_field("Time Zone", &timezone_display, *field == 10, t));
             lines.push(Line::from(""));
             lines.push(modal_hint(

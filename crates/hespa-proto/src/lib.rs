@@ -11,6 +11,7 @@
 pub mod acp;
 pub mod autopilot;
 pub mod catalog;
+pub mod channels;
 pub mod cockpit;
 pub mod config_issues;
 pub mod delivery;
@@ -32,6 +33,10 @@ pub use autopilot::{
 pub use catalog::{
     CatalogEntry, CatalogRecipe, GalleryEntry, GalleryRecipe, builtin_catalog, builtin_gallery,
     evaluate_catalog_recipe, evaluate_gallery_recipe, find_catalog_recipe, find_gallery_recipe,
+};
+pub use channels::{
+    ChannelState, ChannelStatus, ChannelStatusReport, EmailConfig, FEATURE_CHANNEL_STATUS,
+    MailSecurity, MatrixConfig, SignalConfig,
 };
 pub use cockpit::{
     FEATURE_NEEDS_YOU, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask,
@@ -213,6 +218,9 @@ pub enum ChannelKind {
     Telegram,
     Discord,
     Slack,
+    Matrix,
+    Signal,
+    Email,
 }
 
 impl ChannelKind {
@@ -221,6 +229,31 @@ impl ChannelKind {
             Self::Telegram => "telegram",
             Self::Discord => "discord",
             Self::Slack => "slack",
+            Self::Matrix => "matrix",
+            Self::Signal => "signal",
+            Self::Email => "email",
+        }
+    }
+
+    /// Every channel, in display order.
+    pub const ALL: [Self; 6] = [
+        Self::Telegram,
+        Self::Discord,
+        Self::Slack,
+        Self::Matrix,
+        Self::Signal,
+        Self::Email,
+    ];
+
+    /// Display name ("Telegram", "Matrix", …).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Telegram => "Telegram",
+            Self::Discord => "Discord",
+            Self::Slack => "Slack",
+            Self::Matrix => "Matrix",
+            Self::Signal => "Signal",
+            Self::Email => "Email",
         }
     }
 
@@ -229,6 +262,9 @@ impl ChannelKind {
             "telegram" | "tg" => Some(Self::Telegram),
             "discord" | "dc" => Some(Self::Discord),
             "slack" => Some(Self::Slack),
+            "matrix" | "mx" => Some(Self::Matrix),
+            "signal" => Some(Self::Signal),
+            "email" | "mail" => Some(Self::Email),
             _ => None,
         }
     }
@@ -442,6 +478,12 @@ pub struct HespaConfig {
     pub discord: Option<DiscordConfig>,
     #[serde(default)]
     pub slack: Option<SlackConfig>,
+    #[serde(default)]
+    pub matrix: Option<MatrixConfig>,
+    #[serde(default)]
+    pub signal: Option<SignalConfig>,
+    #[serde(default)]
+    pub email: Option<EmailConfig>,
     /// Optional external secret-manager resolver command (e.g. `"op read {ref}"` or `"bws secret get {ref}"`).
     /// When set, `*_env` fields starting with `secret:` are resolved via this command at startup.
     #[serde(default)]
@@ -721,6 +763,9 @@ impl Default for HespaConfig {
             telegram: None,
             discord: None,
             slack: None,
+            matrix: None,
+            signal: None,
+            email: None,
             secret_cmd: None,
             collect_debounce_ms: 0,
             sandbox_image: None,
@@ -2431,6 +2476,13 @@ pub enum ClientFrame {
         title: String,
         #[serde(default)]
         worktree: bool,
+        /// Client-chosen session id (lets bridges match the `session_updated` broadcast
+        /// without comparing titles). Not supported together with `worktree`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Uuid>,
+        /// Taint the thread from the start (it will hold external, untrusted content).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        untrusted: bool,
     },
     ForkSession {
         session_id: Uuid,
@@ -2470,6 +2522,10 @@ pub enum ClientFrame {
         mode: InboxMode,
         #[serde(default)]
         attachments: Vec<Attachment>,
+        /// External, untrusted content (e.g. email): the daemon taints the session before
+        /// the message is enqueued and refuses it for a bot's Main session.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        untrusted: bool,
     },
     Interrupt {
         session_id: Uuid,
@@ -3008,6 +3064,12 @@ pub enum ClientFrame {
         auth_token_env: Option<String>,
     },
     ListPairingCodes,
+    /// Channel status view (`channel_statuses`).
+    ListChannels,
+    /// Sent by channel bridges whenever their platform connection changes.
+    ReportChannelStatus {
+        report: ChannelStatusReport,
+    },
     CreatePairingCode {
         channel: ChannelKind,
         external_id: String,
@@ -3271,6 +3333,11 @@ pub enum ServerFrame {
     /// [`FEATURE_CHANNEL_DELIVERY`]).
     ChannelDelivery {
         delivery: ChannelDelivery,
+    },
+    /// Every channel bridge with its live status (reply to `list_channels`; pushed on
+    /// change to clients announcing [`FEATURE_CHANNEL_STATUS`]).
+    ChannelStatuses {
+        channels: Vec<ChannelStatus>,
     },
     Proposals {
         proposals: Vec<UserCoreProposal>,

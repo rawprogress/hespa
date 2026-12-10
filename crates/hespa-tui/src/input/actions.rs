@@ -87,6 +87,22 @@ pub(super) async fn open_postfach(
     }
 }
 
+/// `/pairing`: opens the Inbox (pending channel DM pairing requests are listed first).
+pub(super) async fn open_pairing_requests(
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    open_postfach(state, client_tx).await;
+    let count = state.pairing_codes.len();
+    state.status_banner = Some(if count == 0 {
+        "No pending channel pairing requests".to_owned()
+    } else if count == 1 {
+        "1 pending pairing request — press a approve / r reject".to_owned()
+    } else {
+        format!("{count} pending pairing requests — press a approve / r reject")
+    });
+}
+
 pub(super) async fn open_jobs(state: &mut AppState, client_tx: Option<&mpsc::Sender<ClientFrame>>) {
     let first_job_id = state.active_bot_jobs().first().map(|j| j.id);
     state.modal = Modal::Jobs {
@@ -1064,6 +1080,9 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenDevices => {
             super::modals_devices::open_devices(state, client_tx).await;
         }
+        CommandAction::OpenChannels => {
+            super::modals_channels::open_channels(state, client_tx).await;
+        }
         CommandAction::ShowShortcuts => {
             state.modal = Modal::Help;
             state.trigger_modal_scrim();
@@ -1946,17 +1965,7 @@ pub(super) async fn execute_slash_command(
         SlashCommand::Inbox => open_postfach(state, client_tx).await,
         SlashCommand::NeedsYou => open_needs_you(state, client_tx).await,
         SlashCommand::Mission => open_mission(state, client_tx).await,
-        SlashCommand::Pairing => {
-            open_postfach(state, client_tx).await;
-            let count = state.pairing_codes.len();
-            state.status_banner = Some(if count == 0 {
-                "No pending channel pairing requests".to_owned()
-            } else if count == 1 {
-                "1 pending pairing request — press a approve / r reject".to_owned()
-            } else {
-                format!("{count} pending pairing requests — press a approve / r reject")
-            });
-        }
+        SlashCommand::Pairing => open_pairing_requests(state, client_tx).await,
         SlashCommand::Sandbox(arg) => {
             let Some(bot_id) = state.active_bot().map(|b| b.id) else {
                 state.status_banner = Some("No active bot".to_owned());
@@ -2067,6 +2076,9 @@ pub(super) async fn execute_slash_command(
         SlashCommand::Devices => {
             super::modals_devices::open_devices(state, client_tx).await;
         }
+        SlashCommand::Channels => {
+            super::modals_channels::open_channels(state, client_tx).await;
+        }
         SlashCommand::Menu => {
             open_menu(state);
             state.trigger_modal_scrim();
@@ -2151,6 +2163,7 @@ async fn send_to_session(
             text,
             mode,
             attachments,
+            untrusted: false,
         })
         .await;
     if running && mode == InboxMode::Queue {
@@ -2207,6 +2220,8 @@ pub(super) async fn create_thread_now(
                 bot_id,
                 title,
                 worktree,
+                id: None,
+                untrusted: false,
             })
             .await;
     }

@@ -1089,6 +1089,7 @@ impl AppState {
             }
             // Targeted job output is for channel bridges only.
             ServerFrame::ChannelDelivery { .. } => {}
+            ServerFrame::ChannelStatuses { channels } => self.apply_channel_statuses(channels),
             ServerFrame::NeedsYouUpdated { snapshot } => {
                 self.apply_needs_you_snapshot(snapshot, false);
             }

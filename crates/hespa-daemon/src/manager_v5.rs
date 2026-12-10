@@ -68,6 +68,33 @@ impl SessionManager {
             .unwrap_or_else(|| PathBuf::from(bot.workspace_path)))
     }
 
+    /// Creates a thread with a client-chosen id (channel bridges), tainted before it is
+    /// announced when `untrusted`. The `session_updated` broadcast carries the id back.
+    pub async fn create_thread_with_client_id(
+        &self,
+        id: Uuid,
+        bot_id: Uuid,
+        title: &str,
+        untrusted: bool,
+    ) -> Result<Session, ManagerError> {
+        if self.store.get_session(id).is_ok() {
+            return Err(ManagerError::Db(crate::db::DbError::InvalidInput(format!(
+                "session `{id}` already exists"
+            ))));
+        }
+        let thread = self
+            .store
+            .create_thread_with_id_and_worktree(id, bot_id, title, None)?;
+        // Taint before anyone learns about the thread, so no message can reach it untainted.
+        if untrusted {
+            self.mark_session_untrusted(id).await;
+        }
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::SessionUpdated(thread.clone()));
+        Ok(thread)
+    }
+
     pub fn create_thread_with_id_and_worktree(
         &self,
         id: Uuid,
@@ -2695,11 +2722,7 @@ impl SessionManager {
         attempts: u32,
         first_failed_at: DateTime<Utc>,
     ) -> Result<hespa_proto::PostfachItem, ManagerError> {
-        let channel_label = match channel {
-            hespa_proto::ChannelKind::Telegram => "Telegram",
-            hespa_proto::ChannelKind::Discord => "Discord",
-            hespa_proto::ChannelKind::Slack => "Slack",
-        };
+        let channel_label = channel.label();
         let target = crate::session_ops::truncate_chars(target.trim(), 80);
         let preview = crate::session_ops::truncate_chars(preview.trim(), 280);
         let error = crate::session_ops::truncate_chars(error.trim(), 300);

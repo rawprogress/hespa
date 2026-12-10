@@ -79,6 +79,7 @@ pub(crate) fn spawn_ws_supervisor(
                             hespa_proto::FEATURE_UPDATE_STATUS.to_owned(),
                             hespa_proto::FEATURE_INTERACTIVE_PROMPTS.to_owned(),
                             hespa_proto::FEATURE_NEEDS_YOU.to_owned(),
+                            hespa_proto::FEATURE_CHANNEL_STATUS.to_owned(),
                         ],
                     },
                     ClientFrame::ListBots,

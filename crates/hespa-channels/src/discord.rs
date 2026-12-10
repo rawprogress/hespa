@@ -31,15 +31,16 @@ use crate::common::{
     BotUpdateKind, ChatRouter, CollectDebouncer, DISCORD_MAX_FILES_PER_MESSAGE,
     DISCORD_MAX_UPLOAD_BYTES, MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS,
     MEMORY_RECALL_LIMIT, MultipartBuilder, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
-    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE, build_attachment_from_download,
-    check_upload_size, clamp_retry_after_secs, connect_daemon_ws, export_mime_type,
-    format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
-    format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
-    format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
-    format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
-    now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
-    parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
-    prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename, transcribe_inbound_audio,
+    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, PlatformStatus, SAVE_USAGE,
+    build_attachment_from_download, check_upload_size, clamp_retry_after_secs, connect_daemon_ws,
+    export_mime_type, format_bot_updated, format_btw_reply, format_deliverable_fallback,
+    format_export_caption, format_goal_status_changed, format_goal_updated, format_handoff_result,
+    format_kanban_board, format_kanban_task_updated, format_loop_tick, format_loop_updated,
+    format_pairing_reply, format_permission_prompt, format_recalled_memory, format_task_event,
+    inbound_attachment_dest, now_epoch_secs, parse_effort_arg, parse_export_format_arg,
+    parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg, parse_permission_mode_arg,
+    pick_session, prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename,
+    spawn_status_reporter, transcribe_inbound_audio,
 };
 use crate::interactive::{
     ButtonStyle, PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
@@ -1510,17 +1511,25 @@ impl DiscordBridge {
             ws_ev_tx,
             shutdown_rx.clone(),
         );
+        let platform_status = PlatformStatus::new(ChannelKind::Discord);
+        let status_task = spawn_status_reporter(
+            platform_status.clone(),
+            ws_out_tx.clone(),
+            shutdown_rx.clone(),
+        );
         let gateway_task = spawn_discord_gateway(
             self.gateway_url.clone(),
             self.token.clone(),
             discord_in_tx,
             shutdown_rx.clone(),
+            platform_status.clone(),
         );
         let send_task = spawn_discord_sender(
             self.api.clone(),
             data_dir,
             discord_out_rx,
             internal_tx.clone(),
+            platform_status.clone(),
         );
 
         let mut state = DiscordBridgeState::new(
@@ -1532,7 +1541,8 @@ impl DiscordBridge {
             internal_tx,
         )
         .with_debounce(self.collect_debounce_ms)
-        .with_routes(self.routes);
+        .with_routes(self.routes)
+        .with_platform_status(platform_status);
 
         loop {
             let debounce_sleep = async {
@@ -1579,6 +1589,7 @@ impl DiscordBridge {
         drop(state);
         ws_task.abort();
         gateway_task.abort();
+        status_task.abort();
         let _ = send_task.await;
         Ok(())
     }
@@ -1587,6 +1598,8 @@ impl DiscordBridge {
 type PendingBotUpdateWaiters = HashMap<Uuid, Vec<(Instant, (String, BotUpdateKind))>>;
 
 struct DiscordBridgeState {
+    /// Platform status for the channel status view (`hespa channels`).
+    platform_status: PlatformStatus,
     config: DiscordConfig,
     media_dir: PathBuf,
     api: DiscordApi,
@@ -1652,6 +1665,7 @@ impl DiscordBridgeState {
         internal_tx: mpsc::Sender<DiscordInternal>,
     ) -> Self {
         Self {
+            platform_status: PlatformStatus::new(ChannelKind::Discord),
             config,
             media_dir,
             api,
@@ -1706,6 +1720,11 @@ impl DiscordBridgeState {
 
     fn with_routes(mut self, routes: Vec<ChannelRoute>) -> Self {
         self.router = ChatRouter::new(ChannelKind::Discord, routes);
+        self
+    }
+
+    fn with_platform_status(mut self, status: PlatformStatus) -> Self {
+        self.platform_status = status;
         self
     }
 
@@ -2063,6 +2082,7 @@ impl DiscordBridgeState {
             WsBridgeEvent::Connected => {
                 info!("Discord bridge connected to Hespa daemon WebSocket");
                 self.connected = true;
+                self.platform_status.set_ws_connected(true);
                 self.subscribed_sessions.clear();
                 let to_resubscribe: Vec<(Uuid, i64)> = self
                     .session_origin_channel
@@ -2084,6 +2104,7 @@ impl DiscordBridgeState {
             WsBridgeEvent::Disconnected => {
                 warn!("Discord bridge disconnected from Hespa daemon WebSocket; will reconnect");
                 self.connected = false;
+                self.platform_status.set_ws_connected(false);
                 self.subscribed_sessions.clear();
             }
             WsBridgeEvent::Frame(frame) => self.handle_server_frame(*frame).await,
@@ -3254,6 +3275,7 @@ impl DiscordBridgeState {
             .insert(msg.channel_id.trim().to_owned(), msg.guild_id.is_none());
         self.router
             .note_sender(msg.channel_id.trim(), Some(&msg.author.id));
+        self.platform_status.note_inbound();
 
         let trimmed = msg.content.trim();
 
@@ -3520,6 +3542,8 @@ impl DiscordBridgeState {
                     bot_id: bot.id,
                     title: title_owned,
                     worktree: false,
+                    id: None,
+                    untrusted: false,
                 })
                 .await;
             }
@@ -4065,6 +4089,7 @@ impl DiscordBridgeState {
             text,
             mode: InboxMode::Queue,
             attachments,
+            untrusted: false,
         })
         .await;
     }
@@ -4439,6 +4464,7 @@ fn spawn_discord_gateway(
     token: BotToken,
     event_tx: mpsc::Sender<DiscordGatewayEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
+    status: PlatformStatus,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut attempt: u32 = 0;
@@ -4479,6 +4505,7 @@ fn spawn_discord_gateway(
                     let delay = gateway_backoff_delay(attempt);
                     attempt = attempt.saturating_add(1);
                     warn!(error = %err, ?delay, "Discord Gateway connect failed; backing off");
+                    status.degraded(format!("Gateway connect failed: {err}"));
                     if sleep_or_shutdown(delay, &mut shutdown_rx).await {
                         break;
                     }
@@ -4626,6 +4653,14 @@ fn spawn_discord_gateway(
                                                         username = ready.user.username.as_deref().unwrap_or("unknown"),
                                                         "Discord Gateway READY"
                                                     );
+                                                    status.set_account(
+                                                        ready
+                                                            .user
+                                                            .username
+                                                            .clone()
+                                                            .unwrap_or_else(|| ready.user.id.clone()),
+                                                    );
+                                                    status.connected();
                                                     self_user_id = Some(ready.user.id);
                                                     if ready.session_id.is_some() {
                                                         session_id = ready.session_id;
@@ -4637,6 +4672,7 @@ fn spawn_discord_gateway(
                                             }
                                             Some("RESUMED") => {
                                                 info!("Discord Gateway session RESUMED");
+                                                status.connected();
                                             }
                                             Some("MESSAGE_CREATE") => {
                                                 if let Some(data) = payload.d
@@ -4685,20 +4721,26 @@ fn spawn_discord_gateway(
                                         reason = frame.as_ref().map(|f| f.reason.as_str()).unwrap_or(""),
                                         "Discord Gateway closed with fatal code; stopping bridge reconnect loop (check bot token and MESSAGE_CONTENT intent)"
                                     );
+                                    status.failed(format!(
+                                        "Gateway closed with fatal code {code}: check the bot token and the MESSAGE_CONTENT intent"
+                                    ));
                                     fatal_close = true;
                                     break;
                                 }
                                 warn!(?frame, "Discord Gateway closed connection; will reconnect");
+                                status.degraded("Gateway closed the connection; reconnecting");
                                 next_resume = true;
                                 break;
                             }
                             Some(Err(err)) => {
                                 warn!(error = %err, "Discord Gateway stream error; will reconnect");
+                                status.degraded(format!("Gateway stream error: {err}; reconnecting"));
                                 next_resume = true;
                                 break;
                             }
                             None => {
                                 warn!("Discord Gateway stream ended; will reconnect");
+                                status.degraded("Gateway stream ended; reconnecting");
                                 next_resume = true;
                                 break;
                             }
@@ -4848,9 +4890,11 @@ fn spawn_discord_sender(
     data_dir: PathBuf,
     mut rx: mpsc::Receiver<DiscordOutbound>,
     internal_tx: mpsc::Sender<DiscordInternal>,
+    status: PlatformStatus,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut outbound_queue = OutboundQueue::open(&data_dir, "discord", discord_chunks);
+        status.set_outbound_pending(outbound_queue.len());
         let mut retry_ticker = tokio::time::interval(OUTBOUND_RETRY_TICK);
         retry_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -4862,6 +4906,7 @@ fn spawn_discord_sender(
                 },
                 _ = retry_ticker.tick() => {
                     retry_due_discord_entries(&api, &mut outbound_queue, &internal_tx, now_epoch_secs()).await;
+                    status.set_outbound_pending(outbound_queue.len());
                     continue;
                 }
             };
@@ -4869,6 +4914,7 @@ fn spawn_discord_sender(
                 DiscordOutbound::Message { channel_id, text } => {
                     let item = OutboundItem::message(channel_id, None, text);
                     send_or_enqueue_discord(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 DiscordOutbound::MessageWithComponents {
                     channel_id,
@@ -4880,10 +4926,12 @@ fn spawn_discord_sender(
                         ..OutboundItem::message(channel_id, None, text)
                     };
                     send_or_enqueue_discord(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 DiscordOutbound::InboxDigest { channel_id, text } => {
                     let item = OutboundItem::inbox_digest(channel_id, None, text);
                     send_or_enqueue_discord(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 DiscordOutbound::PermissionPrompt {
                     channel_id,
@@ -4895,6 +4943,7 @@ fn spawn_discord_sender(
                         channel_id, None, text, request_id, components,
                     );
                     send_or_enqueue_discord(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 DiscordOutbound::DropPermissionPrompt { request_id } => {
                     let dropped = outbound_queue.drop_permission_prompt(&request_id);
@@ -5606,7 +5655,7 @@ mod tests {
             .await;
         assert!(matches!(
             ws_out_rx.try_recv().ok(),
-            Some(ClientFrame::CreateThread { bot_id: bid, title, worktree: false })
+            Some(ClientFrame::CreateThread { bot_id: bid, title, worktree: false, .. })
                 if bid == bot_id && title == "Sprint review"
         ));
 

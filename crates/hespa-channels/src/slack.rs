@@ -38,15 +38,16 @@ use uuid::Uuid;
 use crate::common::{
     BotUpdateKind, ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES,
     MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
-    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE, build_attachment_from_download,
-    check_upload_size, clamp_retry_after_secs, connect_daemon_ws, export_mime_type,
-    format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
-    format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
-    format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
-    format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
-    now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
-    parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
-    prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename, transcribe_inbound_audio,
+    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, PlatformStatus, SAVE_USAGE,
+    build_attachment_from_download, check_upload_size, clamp_retry_after_secs, connect_daemon_ws,
+    export_mime_type, format_bot_updated, format_btw_reply, format_deliverable_fallback,
+    format_export_caption, format_goal_status_changed, format_goal_updated, format_handoff_result,
+    format_kanban_board, format_kanban_task_updated, format_loop_tick, format_loop_updated,
+    format_pairing_reply, format_permission_prompt, format_recalled_memory, format_task_event,
+    inbound_attachment_dest, now_epoch_secs, parse_effort_arg, parse_export_format_arg,
+    parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg, parse_permission_mode_arg,
+    pick_session, prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename,
+    spawn_status_reporter, transcribe_inbound_audio,
 };
 use crate::interactive::{
     ButtonStyle, PendingPrompt, PromptAction, PromptBody, PromptButton, PromptTracker,
@@ -1432,19 +1433,31 @@ impl SlackBridge {
             ws_ev_tx,
             shutdown_rx.clone(),
         );
-        let socket_task =
-            spawn_slack_socket_mode(self.api.clone(), slack_in_tx, shutdown_rx.clone());
+        let platform_status = PlatformStatus::new(ChannelKind::Slack);
+        let status_task = spawn_status_reporter(
+            platform_status.clone(),
+            ws_out_tx.clone(),
+            shutdown_rx.clone(),
+        );
+        let socket_task = spawn_slack_socket_mode(
+            self.api.clone(),
+            slack_in_tx,
+            shutdown_rx.clone(),
+            platform_status.clone(),
+        );
         let send_task = spawn_slack_sender(
             self.api.clone(),
             self.data_dir.clone(),
             slack_out_rx,
             internal_tx.clone(),
+            platform_status.clone(),
         );
 
         let media_dir = self.data_dir.join("media");
         let mut state = SlackBridgeState::new(self.config, ws_out_tx, slack_out_tx)
             .with_debounce(self.collect_debounce_ms)
             .with_routes(self.routes)
+            .with_platform_status(platform_status)
             .with_inbound_media(self.api.clone(), media_dir, internal_tx.clone());
 
         loop {
@@ -1492,6 +1505,7 @@ impl SlackBridge {
         drop(state);
         ws_task.abort();
         socket_task.abort();
+        status_task.abort();
         let _ = send_task.await;
         Ok(())
     }
@@ -1504,6 +1518,8 @@ impl SlackBridge {
 type PendingBotUpdateWaiters = HashMap<Uuid, Vec<(Instant, (SlackTarget, BotUpdateKind))>>;
 
 struct SlackBridgeState {
+    /// Platform status for the channel status view (`hespa channels`).
+    platform_status: PlatformStatus,
     config: SlackConfig,
     ws_out_tx: mpsc::Sender<ClientFrame>,
     slack_out_tx: mpsc::Sender<SlackOutbound>,
@@ -1561,6 +1577,7 @@ impl SlackBridgeState {
         slack_out_tx: mpsc::Sender<SlackOutbound>,
     ) -> Self {
         Self {
+            platform_status: PlatformStatus::new(ChannelKind::Slack),
             config,
             ws_out_tx,
             slack_out_tx,
@@ -1689,6 +1706,11 @@ impl SlackBridgeState {
 
     fn with_routes(mut self, routes: Vec<ChannelRoute>) -> Self {
         self.router = ChatRouter::new(ChannelKind::Slack, routes);
+        self
+    }
+
+    fn with_platform_status(mut self, status: PlatformStatus) -> Self {
+        self.platform_status = status;
         self
     }
 
@@ -2004,6 +2026,7 @@ impl SlackBridgeState {
             WsBridgeEvent::Connected => {
                 info!("Slack bridge connected to Hespa daemon WebSocket");
                 self.connected = true;
+                self.platform_status.set_ws_connected(true);
                 self.subscribed_sessions.clear();
                 let to_resubscribe: Vec<(Uuid, i64)> = self
                     .session_origin_target
@@ -2025,6 +2048,7 @@ impl SlackBridgeState {
             WsBridgeEvent::Disconnected => {
                 warn!("Slack bridge disconnected from Hespa daemon WebSocket; will reconnect");
                 self.connected = false;
+                self.platform_status.set_ws_connected(false);
                 self.subscribed_sessions.clear();
             }
             WsBridgeEvent::Frame(frame) => self.handle_server_frame(*frame).await,
@@ -2998,6 +3022,7 @@ impl SlackBridgeState {
         }
         self.router
             .note_sender(msg.channel_id.trim(), Some(&msg.user_id));
+        self.platform_status.note_inbound();
 
         let target = SlackTarget::new(msg.channel_id.clone(), msg.reply_thread_ts());
         let cleaned = strip_slack_mentions(&msg.text);
@@ -3135,6 +3160,7 @@ impl SlackBridgeState {
             text,
             mode: InboxMode::Queue,
             attachments,
+            untrusted: false,
         })
         .await;
     }
@@ -3221,6 +3247,8 @@ impl SlackBridgeState {
                     bot_id: bot.id,
                     title: clean_title,
                     worktree: false,
+                    id: None,
+                    untrusted: false,
                 })
                 .await;
             }
@@ -3820,6 +3848,7 @@ fn spawn_slack_socket_mode(
     api: SlackApi,
     in_tx: mpsc::Sender<SlackSocketEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
+    status: PlatformStatus,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut backoff_idx = 0usize;
@@ -3831,6 +3860,7 @@ fn spawn_slack_socket_mode(
                 Ok(url) => url,
                 Err(err) => {
                     error!(error = %err, "Slack apps.connections.open failed");
+                    status.degraded(format!("apps.connections.open failed: {err}"));
                     let secs = SOCKET_BACKOFF_SECS[backoff_idx.min(SOCKET_BACKOFF_SECS.len() - 1)];
                     backoff_idx = (backoff_idx + 1).min(SOCKET_BACKOFF_SECS.len() - 1);
                     if sleep_or_shutdown(Duration::from_secs(secs), &mut shutdown_rx).await {
@@ -3843,6 +3873,7 @@ fn spawn_slack_socket_mode(
             match tokio_tungstenite::connect_async(&wss_url).await {
                 Ok((mut ws, _)) => {
                     info!("connected to Slack Socket Mode WebSocket");
+                    status.connected();
                     backoff_idx = 0;
 
                     loop {
@@ -3876,9 +3907,13 @@ fn spawn_slack_socket_mode(
                                     Some(Ok(Message::Ping(payload))) => {
                                         let _ = ws.send(Message::Pong(payload)).await;
                                     }
-                                    Some(Ok(Message::Close(_))) | None => break,
+                                    Some(Ok(Message::Close(_))) | None => {
+                                        status.degraded("Socket Mode connection closed; reconnecting");
+                                        break;
+                                    }
                                     Some(Err(err)) => {
                                         warn!(error = %err, "Slack Socket Mode WS error");
+                                        status.degraded(format!("Socket Mode error: {err}; reconnecting"));
                                         break;
                                     }
                                     _ => {}
@@ -3889,6 +3924,7 @@ fn spawn_slack_socket_mode(
                 }
                 Err(err) => {
                     warn!(error = %err, "Slack Socket Mode WS connect failed");
+                    status.degraded(format!("Socket Mode connect failed: {err}"));
                 }
             }
 
@@ -4026,9 +4062,11 @@ fn spawn_slack_sender(
     data_dir: PathBuf,
     mut rx: mpsc::Receiver<SlackOutbound>,
     internal_tx: mpsc::Sender<SlackInternal>,
+    status: PlatformStatus,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut outbound_queue = OutboundQueue::open(&data_dir, "slack", slack_chunks);
+        status.set_outbound_pending(outbound_queue.len());
         let mut retry_ticker = tokio::time::interval(OUTBOUND_RETRY_TICK);
         retry_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -4040,6 +4078,7 @@ fn spawn_slack_sender(
                 },
                 _ = retry_ticker.tick() => {
                     retry_due_slack_entries(&api, &mut outbound_queue, &internal_tx, now_epoch_secs()).await;
+                    status.set_outbound_pending(outbound_queue.len());
                     continue;
                 }
             };
@@ -4052,10 +4091,12 @@ fn spawn_slack_sender(
                 } => {
                     let item = OutboundItem::message(channel_id, thread_ts, text);
                     send_or_enqueue_slack(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 SlackOutbound::InboxDigest { channel_id, text } => {
                     let item = OutboundItem::inbox_digest(channel_id, None, text);
                     send_or_enqueue_slack(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 SlackOutbound::BlocksMessage {
                     channel_id,
@@ -4068,6 +4109,7 @@ fn spawn_slack_sender(
                         ..OutboundItem::message(channel_id, thread_ts, fallback_text)
                     };
                     send_or_enqueue_slack(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 SlackOutbound::PermissionPrompt {
                     channel_id,
@@ -4084,6 +4126,7 @@ fn spawn_slack_sender(
                         blocks,
                     );
                     send_or_enqueue_slack(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 SlackOutbound::DropPermissionPrompt { request_id } => {
                     let dropped = outbound_queue.drop_permission_prompt(&request_id);

@@ -15,6 +15,7 @@ import {
   Menu,
   MessageSquare,
   MoreHorizontal,
+  RadioTower,
   Repeat,
   Search,
   Target,
@@ -23,6 +24,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UpdateIndicator } from "@/components/UpdateUI";
+import { channelSummary } from "@/lib/channels";
 import { compactTokenCount, contextPercent } from "@/lib/format";
 import { useHespa } from "@/lib/store";
 import type { ActiveView } from "@/lib/types";
@@ -77,7 +79,11 @@ export function Topbar() {
     confirmAction,
     setUpdatesOpen,
     remote,
+    channelStatuses,
+    setChannelsOpen,
   } = useHespa();
+  const channelCounts = channelSummary(channelStatuses);
+  const channelInfo = channelCounts.configured > 0 ? channelCounts : null;
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
   const activeSandbox = activeBot ? botSandboxes[activeBot.id] || null : null;
@@ -530,6 +536,25 @@ export function Topbar() {
               >
                 <Smartphone className="h-3.5 w-3.5 text-muted-foreground" />
                 Devices &amp; Notifications
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => setChannelsOpen(true)}
+                className="flex min-h-9 items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs outline-none hover:bg-accent cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <RadioTower className="h-3.5 w-3.5 text-muted-foreground" />
+                  Channels
+                </span>
+                {channelInfo && (
+                  <span
+                    className={cn(
+                      "font-mono text-[11px] tabular-nums",
+                      channelInfo.attention > 0 ? "text-destructive" : "text-muted-foreground"
+                    )}
+                  >
+                    {channelInfo.connected}/{channelInfo.configured}
+                  </span>
+                )}
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 onSelect={() => setUpdatesOpen(true)}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Check, KeyRound, RefreshCw, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -6,18 +6,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/contro
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { formatDateTime } from "@/lib/format";
 import { useHespa } from "@/lib/store";
-import type { ChannelKind, ChannelPairingCode } from "@/lib/types";
-
-function channelLabel(channel: ChannelKind): string {
-  switch (channel) {
-    case "telegram":
-      return "Telegram";
-    case "discord":
-      return "Discord";
-    case "slack":
-      return "Slack";
-  }
-}
+import { channelLabel } from "@/lib/channels";
+import type { ChannelPairingCode } from "@/lib/types";
 
 function PairingRequestsSection({
   codes,
@@ -124,9 +114,12 @@ export function InboxSheet() {
     bots,
     sendFrame,
     selectSession,
+    inboxTab: tab,
+    setInboxTab,
   } = useHespa();
-
-  const [tab, setTab] = useState("postfach");
+  const setTab = (value: string) => {
+    if (value === "postfach" || value === "pairing" || value === "proposals") setInboxTab(value);
+  };
 
   useEffect(() => {
     if (inboxOpen) {
@@ -151,7 +144,8 @@ export function InboxSheet() {
               Inbox, Pairing & Proposals
             </SheetTitle>
             <SheetDescription className="text-xs text-muted-foreground">
-              Proactive Inbox digests, channel DM pairing approvals, and USER.md proposals
+              Proactive Inbox digests, channel DM pairing approvals (Telegram, Discord, Slack,
+              Matrix, Signal, Email), and USER.md proposals
             </SheetDescription>
           </div>
 

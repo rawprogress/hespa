@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::common::{
     BotUpdateKind, ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES,
     MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, MultipartBuilder, PAIRING_REQUEST_COOLDOWN,
-    PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE,
+    PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, PlatformStatus, SAVE_USAGE,
     TELEGRAM_MAX_UPLOAD_BYTES, build_attachment_from_download, check_upload_size,
     clamp_retry_after_secs, connect_daemon_ws, export_mime_type, format_bot_updated,
     format_btw_reply, format_deliverable_fallback, format_export_caption,
@@ -37,7 +37,7 @@ use crate::common::{
     now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
     parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
     prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo,
-    transcribe_inbound_audio, truncate_chars,
+    spawn_status_reporter, transcribe_inbound_audio, truncate_chars,
 };
 use crate::interactive::{
     PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
@@ -1244,9 +1244,25 @@ impl TelegramBridge {
             ws_ev_tx,
             shutdown_rx.clone(),
         );
-        let poll_task = spawn_telegram_poller(self.api.clone(), tg_in_tx, shutdown_rx.clone());
-        let send_task =
-            spawn_telegram_sender(self.api.clone(), data_dir, tg_out_rx, internal_tx.clone());
+        let platform_status = PlatformStatus::new(ChannelKind::Telegram);
+        let status_task = spawn_status_reporter(
+            platform_status.clone(),
+            ws_out_tx.clone(),
+            shutdown_rx.clone(),
+        );
+        let poll_task = spawn_telegram_poller(
+            self.api.clone(),
+            tg_in_tx,
+            shutdown_rx.clone(),
+            platform_status.clone(),
+        );
+        let send_task = spawn_telegram_sender(
+            self.api.clone(),
+            data_dir,
+            tg_out_rx,
+            internal_tx.clone(),
+            platform_status.clone(),
+        );
 
         let mut state = BridgeState::new(
             self.config,
@@ -1257,7 +1273,8 @@ impl TelegramBridge {
             internal_tx,
         )
         .with_debounce(self.collect_debounce_ms)
-        .with_routes(self.routes);
+        .with_routes(self.routes)
+        .with_platform_status(platform_status);
 
         loop {
             let debounce_sleep = async {
@@ -1299,6 +1316,7 @@ impl TelegramBridge {
         drop(state);
         ws_task.abort();
         poll_task.abort();
+        status_task.abort();
         let _ = send_task.await;
         Ok(())
     }
@@ -1307,6 +1325,8 @@ impl TelegramBridge {
 type PendingBotUpdateWaiters = HashMap<Uuid, Vec<(Instant, (i64, BotUpdateKind))>>;
 
 struct BridgeState {
+    /// Platform status for the channel status view (`hespa channels`).
+    platform_status: PlatformStatus,
     config: TelegramConfig,
     media_dir: PathBuf,
     api: TelegramApi,
@@ -1370,6 +1390,7 @@ impl BridgeState {
         internal_tx: mpsc::Sender<BridgeInternal>,
     ) -> Self {
         Self {
+            platform_status: PlatformStatus::new(ChannelKind::Telegram),
             config,
             media_dir,
             api,
@@ -1423,6 +1444,11 @@ impl BridgeState {
 
     fn with_routes(mut self, routes: Vec<ChannelRoute>) -> Self {
         self.router = ChatRouter::new(ChannelKind::Telegram, routes);
+        self
+    }
+
+    fn with_platform_status(mut self, status: PlatformStatus) -> Self {
+        self.platform_status = status;
         self
     }
 
@@ -1798,6 +1824,7 @@ impl BridgeState {
             WsBridgeEvent::Connected => {
                 info!("connected to Hespa daemon WebSocket");
                 self.connected = true;
+                self.platform_status.set_ws_connected(true);
                 self.subscribed_sessions.clear();
                 let to_resubscribe: Vec<(Uuid, i64)> = self
                     .session_origin_chat
@@ -1819,6 +1846,7 @@ impl BridgeState {
             WsBridgeEvent::Disconnected => {
                 warn!("disconnected from Hespa daemon WebSocket; will reconnect");
                 self.connected = false;
+                self.platform_status.set_ws_connected(false);
                 self.subscribed_sessions.clear();
             }
             WsBridgeEvent::Frame(frame) => self.handle_server_frame(*frame).await,
@@ -2914,6 +2942,7 @@ impl BridgeState {
         let sender = msg.from.as_ref().map(|u| u.id.to_string());
         self.router
             .note_sender(&chat_id.to_string(), sender.as_deref());
+        self.platform_status.note_inbound();
 
         // Photo message
         if let Some(photos) = msg.photo
@@ -3295,6 +3324,8 @@ impl BridgeState {
                     bot_id: bot.id,
                     title: title_owned,
                     worktree: false,
+                    id: None,
+                    untrusted: false,
                 })
                 .await;
             }
@@ -3829,6 +3860,7 @@ impl BridgeState {
             text,
             mode: InboxMode::Queue,
             attachments,
+            untrusted: false,
         })
         .await;
     }
@@ -4157,6 +4189,7 @@ fn spawn_telegram_poller(
     api: TelegramApi,
     tx: mpsc::Sender<TgUpdate>,
     mut shutdown_rx: watch::Receiver<bool>,
+    status: PlatformStatus,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut offset: Option<i64> = None;
@@ -4180,6 +4213,7 @@ fn spawn_telegram_poller(
             match poll_res {
                 Ok(updates) => {
                     attempt = 0;
+                    status.connected();
                     for update in updates {
                         offset = Some(update.update_id.saturating_add(1));
                         if tx.send(update).await.is_err() {
@@ -4191,6 +4225,7 @@ fn spawn_telegram_poller(
                     let delay = poll_backoff_delay(attempt);
                     attempt = attempt.saturating_add(1);
                     warn!(error = %err, ?delay, "Telegram getUpdates failed; backing off");
+                    status.degraded(format!("getUpdates failed: {err}"));
                     if sleep_or_shutdown(delay, &mut shutdown_rx).await {
                         break;
                     }
@@ -4324,9 +4359,11 @@ fn spawn_telegram_sender(
     data_dir: PathBuf,
     mut rx: mpsc::Receiver<TgOutbound>,
     internal_tx: mpsc::Sender<BridgeInternal>,
+    status: PlatformStatus,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut outbound_queue = OutboundQueue::open(&data_dir, "telegram", telegram_chunks);
+        status.set_outbound_pending(outbound_queue.len());
         let mut retry_ticker = tokio::time::interval(OUTBOUND_RETRY_TICK);
         retry_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -4338,6 +4375,7 @@ fn spawn_telegram_sender(
                 },
                 _ = retry_ticker.tick() => {
                     retry_due_telegram_entries(&api, &mut outbound_queue, &internal_tx, now_epoch_secs()).await;
+                    status.set_outbound_pending(outbound_queue.len());
                     continue;
                 }
             };
@@ -4365,10 +4403,12 @@ fn spawn_telegram_sender(
                         },
                     };
                     send_or_enqueue_telegram(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 TgOutbound::InboxDigest { chat_id, text } => {
                     let item = OutboundItem::inbox_digest(chat_id.to_string(), None, text);
                     send_or_enqueue_telegram(&api, &mut outbound_queue, &internal_tx, item).await;
+                    status.set_outbound_pending(outbound_queue.len());
                 }
                 TgOutbound::DropPermissionPrompt { request_id } => {
                     let dropped = outbound_queue.drop_permission_prompt(&request_id);
@@ -4844,6 +4884,78 @@ mod tests {
                 assert_eq!(cb.request_id, long_req_id);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn platform_status_tracks_daemon_connection_and_authorized_inbound() {
+        let api = TelegramApi::new("123456:SUPER_SECRET_TEST_TOKEN".to_owned())
+            .expect("TelegramApi should construct");
+        let (ws_out_tx, _ws_out_rx) = mpsc::channel(16);
+        let (tg_out_tx, _tg_out_rx) = mpsc::channel(16);
+        let (internal_tx, _internal_rx) = mpsc::channel(4);
+        let cfg = TelegramConfig {
+            bot_token_env: "TG_TOKEN".to_owned(),
+            allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            whisper_cmd: None,
+            push_postfach: false,
+        };
+        let status = PlatformStatus::new(ChannelKind::Telegram);
+        let mut state = BridgeState::new(
+            cfg,
+            PathBuf::from("/tmp/hespa-test-media"),
+            api,
+            ws_out_tx,
+            tg_out_tx,
+            internal_tx,
+        )
+        .with_platform_status(status.clone());
+        let report = |frame: Option<ClientFrame>| match frame {
+            Some(ClientFrame::ReportChannelStatus { report }) => report,
+            other => panic!("expected a status report, got {other:?}"),
+        };
+        assert!(status.take_report().is_none(), "no daemon connection yet");
+
+        state.handle_ws_event(WsBridgeEvent::Connected).await;
+        status.degraded("getUpdates failed: 502");
+        let first = report(status.take_report());
+        assert_eq!(first.channel, ChannelKind::Telegram);
+        assert_eq!(first.state, hespa_proto::ChannelState::Degraded);
+        assert!(first.last_inbound_at.is_none());
+
+        let text = |chat_id: i64| TgMessage {
+            message_id: None,
+            chat: TgChat {
+                id: chat_id,
+                chat_type: Some("private".to_owned()),
+                username: None,
+                first_name: None,
+            },
+            from: None,
+            text: Some("/help".to_owned()),
+            caption: None,
+            photo: None,
+            voice: None,
+            document: None,
+            audio: None,
+            video: None,
+            reply_to_message: None,
+        };
+        // Messages from chats outside the allowlist do not count as inbound activity.
+        state.handle_message(text(7)).await;
+        assert!(status.take_report().is_none());
+        state.handle_message(text(42)).await;
+        status.connected();
+        let after = report(status.take_report());
+        assert_eq!(after.state, hespa_proto::ChannelState::Connected);
+        assert!(after.last_inbound_at.is_some());
+
+        // Daemon reconnect: the status is sent again in full.
+        state.handle_ws_event(WsBridgeEvent::Disconnected).await;
+        assert!(status.take_report().is_none());
+        state.handle_ws_event(WsBridgeEvent::Connected).await;
+        assert!(status.take_report().is_some());
     }
 
     #[tokio::test]

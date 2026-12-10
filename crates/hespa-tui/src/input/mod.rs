@@ -10,6 +10,7 @@ mod config_issues_tests;
 #[allow(clippy::unwrap_used)]
 mod delivery_tests;
 mod modals_catalog;
+mod modals_channels;
 mod modals_cockpit;
 mod modals_config;
 mod modals_core;
@@ -429,6 +430,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::Help
         | Modal::Updates { .. }
         | Modal::Devices { .. }
+        | Modal::Channels { .. }
         | Modal::RecipeGallery { .. }
         | Modal::WhatsNew { .. } => {}
     }

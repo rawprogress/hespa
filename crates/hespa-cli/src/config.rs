@@ -398,6 +398,10 @@ pub fn config_summary_json(
         "telegram_configured": cfg.telegram.is_some(),
         "discord_configured": cfg.discord.is_some(),
         "slack_configured": cfg.slack.is_some(),
+        "matrix_configured": cfg.matrix.is_some(),
+        "signal_configured": cfg.signal.is_some(),
+        "email_configured": cfg.email.is_some(),
+        "channels": crate::channels_cmd::channels_config_json(cfg, None),
         "sandbox_image": cfg.sandbox_image,
         "collect_debounce_ms": cfg.collect_debounce_ms,
         "secret_cmd_configured": cfg.secret_cmd.is_some(),
@@ -463,30 +467,10 @@ pub fn print_config(
         cfg.notifications.quiet_hours.as_deref().unwrap_or("off"),
         cfg.remote.public_url.as_deref().unwrap_or("auto")
     );
-    println!(
-        "Telegram       : {}",
-        if cfg.telegram.is_some() {
-            "configured"
-        } else {
-            "disabled"
-        }
-    );
-    println!(
-        "Discord        : {}",
-        if cfg.discord.is_some() {
-            "configured"
-        } else {
-            "disabled"
-        }
-    );
-    println!(
-        "Slack          : {}",
-        if cfg.slack.is_some() {
-            "configured (Socket Mode)"
-        } else {
-            "disabled"
-        }
-    );
+    println!("Channels       :");
+    for line in crate::channels_cmd::channel_config_lines(cfg, None) {
+        println!("{line}");
+    }
     println!(
         "Sandbox image  : {}",
         cfg.sandbox_image

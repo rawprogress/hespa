@@ -469,6 +469,51 @@ impl OutboundQueue {
         retry_after: Option<Duration>,
         error: &str,
     ) -> RetryOutcome {
+        self.record_failure(id, now_secs, delivered_chunks, retry_after, error, false)
+    }
+
+    /// Dead-letters an item whose first send was permanently refused, without queueing it.
+    /// Returns `None` when the item has nothing to deliver.
+    pub fn reject_new(
+        &mut self,
+        item: OutboundItem,
+        now_secs: i64,
+        error: &str,
+    ) -> Option<DeadLetter> {
+        let id = self.enqueue(item, now_secs, None, error)?;
+        let idx = self.entries.iter().position(|e| e.id == id)?;
+        let entry = self.entries.remove(idx);
+        let dead = DeadLetter {
+            reason: truncate_chars(error, LAST_ERROR_MAX_CHARS),
+            entry,
+            dead_at_epoch_secs: now_secs,
+        };
+        self.persist();
+        self.append_dead_letter(&dead);
+        Some(dead)
+    }
+
+    /// Records a permanent failure (the platform refused the message for good): whatever is
+    /// still pending becomes a dead letter immediately instead of being retried.
+    pub fn mark_rejected(
+        &mut self,
+        id: Uuid,
+        now_secs: i64,
+        delivered_chunks: usize,
+        error: &str,
+    ) -> RetryOutcome {
+        self.record_failure(id, now_secs, delivered_chunks, None, error, true)
+    }
+
+    fn record_failure(
+        &mut self,
+        id: Uuid,
+        now_secs: i64,
+        delivered_chunks: usize,
+        retry_after: Option<Duration>,
+        error: &str,
+        permanent: bool,
+    ) -> RetryOutcome {
         let Some(idx) = self.entries.iter().position(|e| e.id == id) else {
             return RetryOutcome::Unknown;
         };
@@ -484,7 +529,7 @@ impl OutboundQueue {
         entry.attempts = entry.attempts.saturating_add(1);
         entry.last_error = Some(truncate_chars(error, LAST_ERROR_MAX_CHARS));
         let deadline = entry.created_at_epoch_secs.saturating_add(max_age);
-        if now_secs >= deadline {
+        if permanent || now_secs >= deadline {
             let entry = self.entries.remove(idx);
             let dead = DeadLetter {
                 reason: entry.last_error.clone().unwrap_or_default(),

@@ -110,7 +110,8 @@ pub fn routes_for(routes: &[ChannelRoute], channel: ChannelKind) -> Vec<ChannelR
 }
 
 /// Where a job's output goes (`deliver_to`). Written as a string: `inbox`, `ntfy`,
-/// `telegram`, `telegram:<chat_id>`, `slack:<channel>`, `discord:<channel>`.
+/// `telegram`, `telegram:<chat_id>`, `slack:<channel>`, `discord:<channel>`, `matrix:<room>`,
+/// `signal:<number>`, `email:<address>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DeliveryTarget {
     /// The Hespa Inbox.
@@ -196,7 +197,8 @@ impl FromStr for DeliveryTarget {
                 let channel = ChannelKind::from_str_loose(other).ok_or_else(|| {
                     format!(
                         "unknown delivery target `{trimmed}` (use inbox, ntfy, telegram[:chat], \
-                         discord[:channel] or slack[:channel])"
+                         discord[:channel], slack[:channel], matrix[:room], signal[:number] or \
+                         email[:address])"
                     )
                 })?;
                 match chat {
@@ -307,6 +309,10 @@ mod tests {
             "telegram:-1001234",
             "slack:C0123",
             "discord:42",
+            "matrix:!room:example.org",
+            "signal:+15550001",
+            "email:alice@example.org",
+            "email",
         ] {
             let parsed: DeliveryTarget = raw.parse().unwrap();
             assert_eq!(parsed.to_string(), raw);
@@ -319,7 +325,7 @@ mod tests {
             "TG:5".parse::<DeliveryTarget>().unwrap(),
             DeliveryTarget::channel(ChannelKind::Telegram, "5")
         );
-        assert!("email:me".parse::<DeliveryTarget>().is_err());
+        assert!("pager:me".parse::<DeliveryTarget>().is_err());
         assert!("telegram:".parse::<DeliveryTarget>().is_err());
         assert!("inbox:x".parse::<DeliveryTarget>().is_err());
         let list = DeliveryTarget::parse_list("inbox, telegram:1 inbox,ntfy").unwrap();

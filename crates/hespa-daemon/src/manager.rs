@@ -53,6 +53,16 @@ const ACTIVE_MEMORY_SNAPSHOT_MAX_BYTES: usize = 1500;
 /// Deny message for an `AskUserQuestion` raised in a turn nobody attends.
 pub const UNATTENDED_QUESTION_REPLY: &str = "No user is attached to this run. Continue with your best judgment and state the assumptions you made.";
 
+/// External text must never be read as an engine slash command (`/clear`, custom
+/// commands, …): untrusted content starting with `/` gets a neutral header line first.
+pub(crate) fn neutralize_untrusted_text(text: String) -> String {
+    if text.trim_start().starts_with('/') {
+        format!("External message:\n{text}")
+    } else {
+        text
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ManagerError {
     #[error(transparent)]
@@ -116,6 +126,8 @@ pub enum DaemonBroadcast {
     PostfachRecorded(PostfachItem),
     /// Targeted job output for one messaging channel (forwarded to channel bridges).
     ChannelDelivery(Box<hespa_proto::ChannelDelivery>),
+    /// Channel bridge status changed (forwarded to clients announcing `channel_status`).
+    ChannelStatuses(Vec<hespa_proto::ChannelStatus>),
     ProposalUpdated(UserCoreProposal),
     MemoryUpdated(MemoryFact),
     RoomUpdated(Room),
@@ -347,6 +359,7 @@ pub struct SessionManager {
     pump_state: Arc<Mutex<HashMap<Uuid, bool>>>,
     pending_perms: Arc<Mutex<HashMap<Uuid, HashMap<String, PendingPermission>>>>,
     untrusted_sessions: Arc<Mutex<HashSet<Uuid>>>,
+    channels: Arc<crate::channel_status::ChannelRegistry>,
     room_deliveries: Arc<Mutex<HashMap<Uuid, RoomDispatchTarget>>>,
     active_room_turns: Arc<Mutex<HashMap<Uuid, ActiveRoomTurn>>>,
     job_run_deliveries: Arc<Mutex<HashMap<Uuid, ActiveJobRun>>>,
@@ -508,6 +521,7 @@ impl SessionManager {
             pump_state: Arc::new(Mutex::new(HashMap::new())),
             pending_perms: Arc::new(Mutex::new(HashMap::new())),
             untrusted_sessions: Arc::new(Mutex::new(initial_untrusted_sessions)),
+            channels: Arc::new(crate::channel_status::ChannelRegistry::new()),
             room_deliveries: Arc::new(Mutex::new(HashMap::new())),
             active_room_turns: Arc::new(Mutex::new(HashMap::new())),
             job_run_deliveries: Arc::new(Mutex::new(HashMap::new())),
@@ -1121,6 +1135,33 @@ impl SessionManager {
         if let Err(err) = self.store.set_session_untrusted(session_id, true) {
             tracing::warn!(%session_id, error = %err, "failed to persist untrusted session taint");
         }
+    }
+
+    /// Delivers external, untrusted content (e.g. an email) into `session_id`: refuses a
+    /// bot's Main session, then taints the session *before* the message is enqueued.
+    pub async fn send_untrusted_message(
+        self: &Arc<Self>,
+        session_id: Uuid,
+        delivery_id: Uuid,
+        text: String,
+        mode: hespa_proto::InboxMode,
+        attachments: Vec<hespa_proto::Attachment>,
+    ) -> Result<(), ManagerError> {
+        let session = self.get_session(session_id)?;
+        if session.kind == SessionKind::Main {
+            return Err(ManagerError::Db(DbError::InvalidInput(
+                "untrusted content is never sent to a Main session; open a thread".to_owned(),
+            )));
+        }
+        self.mark_session_untrusted(session_id).await;
+        self.send_user_message_v5(
+            session_id,
+            delivery_id,
+            neutralize_untrusted_text(text),
+            mode,
+            attachments,
+        )
+        .await
     }
 
     /// Explicitly lifts the untrusted taint (operator action / tests only).
@@ -1783,6 +1824,45 @@ impl SessionManager {
     }
 
     /// Applies the `[jobs]` config section.
+    /// Channel bridge status view (Telegram, Discord, Slack, Matrix, Signal, Email).
+    pub fn channel_statuses(&self) -> Vec<hespa_proto::ChannelStatus> {
+        self.channels.snapshot()
+    }
+
+    fn broadcast_channel_statuses(&self) {
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::ChannelStatuses(self.channels.snapshot()));
+    }
+
+    /// Sets the configured channel bridges (daemon startup).
+    pub fn configure_channels(&self, channels: &[crate::channel_status::ConfiguredChannel]) {
+        self.channels.configure(channels);
+        self.broadcast_channel_statuses();
+    }
+
+    /// A channel bridge connected to (or disconnected from) the daemon WebSocket.
+    pub fn channel_bridge_connection(&self, channel: hespa_proto::ChannelKind, connected: bool) {
+        if connected {
+            self.channels.bridge_connected(channel);
+        } else {
+            self.channels.bridge_disconnected(channel);
+        }
+        self.broadcast_channel_statuses();
+    }
+
+    /// A channel bridge task ended, optionally with the error that stopped it.
+    pub fn channel_bridge_stopped(&self, channel: hespa_proto::ChannelKind, error: Option<String>) {
+        self.channels.bridge_stopped(channel, error);
+        self.broadcast_channel_statuses();
+    }
+
+    /// A channel bridge reported its platform connection state.
+    pub fn report_channel_status(&self, report: hespa_proto::ChannelStatusReport) {
+        self.channels.report(report);
+        self.broadcast_channel_statuses();
+    }
+
     pub fn set_jobs_config(&self, cfg: &hespa_proto::JobsConfig) {
         self.archive_nothing_to_do
             .store(cfg.archive_nothing_to_do, Ordering::SeqCst);
@@ -7461,3 +7541,6 @@ mod autopilot_tests;
 mod cockpit;
 #[cfg(test)]
 mod delivery_tests;
+
+#[cfg(test)]
+mod channel_tests;

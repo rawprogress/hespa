@@ -7,6 +7,7 @@
 mod acp;
 mod backup;
 mod catalog_cmd;
+mod channels_cmd;
 mod client;
 mod cockpit_cli;
 mod commands;
@@ -495,7 +496,11 @@ enum Commands {
         recipes: Vec<String>,
     },
 
-    /// Manage pending channel DM pairing codes (Telegram, Discord, Slack).
+    /// Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email)
+    /// from the running daemon: state, account, allowlist, routes, outbound queue.
+    Channels,
+
+    /// Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email).
     Pairing {
         #[command(subcommand)]
         action: ops::PairingAction,
@@ -1008,6 +1013,7 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some(Commands::Channels) => channels_cmd::run_channels_command(&ws_url, json_output).await,
         Some(Commands::Pairing { action }) => {
             ops::run_pairing_command(&ws_url, &config_path, action, json_output).await
         }
@@ -2398,6 +2404,11 @@ mod tests {
 
         let bare_no_onboard = Cli::try_parse_from(["hespa", "--no-onboard"])?;
         assert!(bare_no_onboard.no_onboard);
+
+        let channels = Cli::try_parse_from(["hespa", "channels", "--json"])?;
+        assert!(channels.json);
+        assert!(matches!(channels.command, Some(Commands::Channels)));
+        assert!(!is_readonly_command(&channels));
 
         let pair_list = Cli::try_parse_from(["hespa", "pairing", "list"])?;
         assert!(matches!(
