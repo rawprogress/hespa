@@ -1,0 +1,108 @@
+# Overnight autopilot
+
+Hand a feature to Hespa in the evening and find reviewed pull requests with green CI in the morning. An architect bot splits the feature into a dependency graph of [Kanban](../concepts/kanban.md) tasks, coder bots work on each task in its own [worktree](../concepts/worktrees.md), a reviewer bot on another engine reviews every change, and the daemon pushes branches, opens pull requests and fixes red CI.
+
+## Prerequisites
+
+- A Git repository with a GitHub remote, and [`gh`](https://cli.github.com) installed and logged in on the daemon host (`gh auth status`). Without `gh`, shipping blocks the task with a clear message; `ship = "none"` keeps everything local.
+- Three bots, ideally on different engines so the review is independent. For example:
+
+  ```bash
+  hespa bot create architect --engine claude --model opus --workspace ~/code/my-app
+  hespa bot create coder --engine claude --permissions bypass --workspace ~/code/my-app
+  hespa bot create reviewer --engine codex --permissions accept-edits --workspace ~/code/my-app
+  ```
+
+  Unattended runs need a permission mode that does not stop for every tool call; see [Permissions](../concepts/permissions.md).
+- Optional but recommended: the OS service (`hespa service install`), so the daemon survives a logout or reboot.
+
+## 1. Describe the repository in `.hespa.toml`
+
+Commit a `.hespa.toml` at the repository root. It tells the daemon how to prepare a worktree, which quality gates must pass, and how to ship:
+
+```toml
+worktree_setup = ["pnpm install --frozen-lockfile"]
+worktree_symlinks = [".env.local"]
+default_gates = ["pnpm lint"]
+max_concurrency = 3
+reviewer_bot = "reviewer"
+
+[[gates]]
+cmd = "pnpm test"
+timeout_secs = 900
+stage = "final"        # only when the agent declares the task complete
+
+ship = "pr"            # push and open a pull request after approval
+ship_labels = ["autopilot"]
+auto_merge = false     # set true to merge green pull requests in DAG order
+max_review_rounds = 3
+max_ci_fix_rounds = 3
+```
+
+All keys are optional. See the [.hespa.toml reference](../reference/hespa-toml.md).
+
+## 2. Start the epic
+
+```bash
+hespa epic --bot architect --coder coder --reviewer reviewer --board login \
+  --ship pr "Add OAuth2 PKCE login with refresh tokens and tests"
+```
+
+In the TUI use `/epic`; in the Web PWA open the Kanban view (`/kanban`) and choose "Plan Epic". The architect creates the tasks with their dependencies; tasks without open dependencies start right away, up to `max_concurrency` at a time.
+
+## 3. What happens overnight
+
+1. **Code**: each task runs in its own worktree with a [goal](../concepts/goals-and-loops.md) and the quality gates. A failing gate sends the output back to the agent.
+2. **Review**: the reviewer records a verdict. `changes` sends the findings back into the coder's session, the gates run again, and the task returns for review. After `max_review_rounds` the task is blocked and appears in Needs You. A coder can never approve its own task.
+3. **Ship**: after approval the daemon commits leftover changes, pushes the branch and opens the pull request with `gh pr create`. The task moves to **Awaiting CI**.
+4. **CI**: the daemon polls the checks. Red CI starts one fix turn per head commit with the failing job logs; the fix is pushed automatically. Green CI marks the task **Done**. After `max_ci_fix_rounds` the task is escalated.
+5. **Merge queue** (only with `auto_merge = true`): green pull requests are merged one at a time in dependency order, rebasing and re-running the gates when the base branch moved.
+
+The daemon also survives the night: after a restart, running tasks continue; when an engine hits a rate limit, the task waits for the reset instead of failing; a turn that stops producing output is interrupted and continued. See [Autopilot](../concepts/autopilot.md) for the `[autopilot]` settings.
+
+## 4. Read the morning digest
+
+```bash
+hespa epic report login
+```
+
+TUI: `R` on the board or `/epic report`. Web PWA: "Report" on the Kanban board, or "Epic Report" in the command palette. The digest lists pull requests, CI state, blocked tasks and the decisions waiting for you. To get it delivered every morning, schedule it:
+
+```bash
+hespa job create --bot architect --name morning-digest --kind cron --spec "0 7 * * 1-5" \
+  --action epic-report --board login --delivery channel-push
+```
+
+It then arrives in the Inbox, as a push notification and in your chat channels.
+
+## 5. Act on what is left
+
+Everything that needs a person is in Needs You (`hespa needs`, TUI `Ctrl+R`, Web `/needs`). Per task, every client offers the same actions:
+
+| Action | CLI | TUI / Web |
+|---|---|---|
+| Approve | `hespa kanban approve <task>` | Task detail |
+| Request changes | `hespa kanban changes <task> --finding "…"` | Task detail |
+| Ship now | `hespa kanban ship <task>` | Task detail |
+| Re-check CI | `hespa kanban recheck <task>` | Task detail |
+| Add to merge queue | `hespa kanban merge <task>` | Task detail |
+
+Change the ship settings of one epic without editing `.hespa.toml`:
+
+```bash
+hespa epic settings login --ship pr --auto-merge on --labels autopilot,needs-qa
+```
+
+TUI: `S` on the board. Web PWA: "Ship Settings" on the Kanban board.
+
+## Safety notes
+
+- Tasks created from untrusted input (GitHub issue webhooks) are never shipped or merged without your approval.
+- Agents never get a spending cap or throttle; the CI polling interval is the only rate limit, and it applies to the daemon, not the agents.
+- Review the [Security model](../project/security.md) before running unattended bots in `bypassPermissions`, and consider the [container sandbox](container-sandbox.md).
+
+## See also
+
+- [Autopilot](../concepts/autopilot.md), [Kanban](../concepts/kanban.md), [Worktrees](../concepts/worktrees.md)
+- [`hespa epic`](../reference/cli.md#hespa-epic), [`hespa kanban`](../reference/cli.md#hespa-kanban)
+- [Hooks and webhooks](hooks-and-webhooks.md) (GitHub issue-to-PR)

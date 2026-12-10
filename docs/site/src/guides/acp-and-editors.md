@@ -1,0 +1,80 @@
+# ACP agents and editor integration
+
+The [Agent Client Protocol](https://agentclientprotocol.com) (ACP) connects editors and coding agents over JSON-RPC on stdio. Hespa uses it in both directions:
+
+- **ACP agents as engines**: any ACP agent (Gemini CLI, Antigravity CLI, opencode, Goose, or your own) can run a Hespa bot.
+- **Hespa as an ACP agent**: `hespa acp` lets Zed, JetBrains IDEs or Neovim talk to your Hespa bots.
+
+## Run a bot on an ACP agent
+
+1. **Install the agent and log in once** by running it interactively (for example `gemini`, `agy`, or `opencode auth login`). Hespa never handles the agent's login.
+
+2. **See which presets are detected:**
+
+   ```bash
+   hespa doctor          # lists the ACP presets found on PATH
+   ```
+
+   | Preset | Command | Detected via |
+   |---|---|---|
+   | `gemini` | `gemini --acp` (`--experimental-acp` on older releases) | `gemini_bin` / `PATH` |
+   | `agy` | `agy acp` | `agy_bin` / `PATH` |
+   | `opencode` | `opencode acp` | `PATH` |
+   | `goose` | `goose acp` | `PATH` |
+
+3. **Create the bot:**
+
+   ```bash
+   hespa bot create pair --acp-preset opencode --permissions manual
+   hespa bot create custom --acp-command "my-agent --acp" --acp-env MY_AGENT_LOG=warn
+   hespa bot update pair --acp-preset goose     # switch the agent later
+   ```
+
+   In the TUI and the Web PWA, choose the ACP engine in the bot editor; detected presets are listed there. With `--api-key-env`, the key is passed in the agent's own variable (`GEMINI_API_KEY` for `gemini` and `agy`).
+
+### What you get
+
+- One warm agent process per session. Text, thoughts, tool calls with diffs, plans, slash commands, modes and usage are shown like any other engine's output.
+- Permission requests use the normal Hespa flow (allow once, always, reject). `bypassPermissions` answers them automatically, `manual` asks.
+- Hespa's MCP server and the bot's library MCP servers are passed to the agent per session.
+- Sessions resume after a restart when the agent supports it. `/model` and `/mode` switch live.
+- File reads and writes requested by the agent are limited to the workspace. Hespa does not offer the ACP terminal capability, so the agent's own shell tools (and the [container sandbox](container-sandbox.md), if enabled) apply.
+
+Gemini and Antigravity bots created with `--engine gemini` / `--engine antigravity` also use ACP automatically when the installed CLI supports it (`[engine] native_acp = true`, the default). Set `native_acp = false` to keep the older headless `stream-json` adapters.
+
+## Use Hespa bots from your editor
+
+`hespa acp` is an ACP server on stdio. Each new editor session opens a new thread ("ACP Editor Session") on the chosen bot, so the conversation is also visible in the TUI, the Web PWA and `hespa session list`.
+
+1. **Make sure the daemon runs** (`hespa daemon start` or the OS service) and the bot exists.
+
+2. **Register Hespa as an agent server in the editor.** For Zed, in `settings.json`:
+
+   ```json
+   {
+     "agent_servers": {
+       "Hespa": {
+         "command": "hespa",
+         "args": ["acp", "--bot", "coder"]
+       }
+     }
+   }
+   ```
+
+   Other ACP clients (JetBrains AI Assistant, Neovim plugins such as CodeCompanion) take the same command and arguments in their own agent configuration. Without `--bot`, the first bot is used.
+
+3. **Start a thread from the editor.** Replies, thoughts and tool calls stream into the editor; permission requests appear as the editor's own approval prompt.
+
+The bot works in its own Hespa workspace, not in the folder open in the editor. To work on a project, create the bot with that project as its workspace: `hespa bot create coder --workspace ~/code/my-project`.
+
+## Troubleshooting
+
+- **"no bots configured on Hespa daemon"**: create a bot first (`hespa bot create`).
+- **`bot … not found`**: the `--bot` value must match a bot name or id (`hespa bot list`).
+- **An ACP agent is not listed**: it is not on the daemon's `PATH`. Use `--acp-command` with the full path.
+
+## See also
+
+- [Engines](../concepts/engines.md)
+- [`hespa acp`](../reference/cli.md#hespa-acp), [`hespa bot create`](../reference/cli.md#hespa-bot-create)
+- [OpenAI-compatible API](openai-api.md)

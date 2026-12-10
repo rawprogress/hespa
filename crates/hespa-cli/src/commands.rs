@@ -26,7 +26,9 @@ use crate::resolve::{SESSION_REF_HELP, resolve_bot_session, resolve_session};
 
 #[derive(Debug, Subcommand)]
 pub enum BotAction {
+    /// List all bots with engine, model, permission mode and workspace.
     List,
+    /// Create a bot with its own workspace directory (engine, model, effort, permissions, persona).
     Create {
         name: String,
 
@@ -84,6 +86,7 @@ pub enum BotAction {
         #[command(flatten)]
         acp: AcpArgs,
     },
+    /// Delete a bot from Hespa (its workspace directory stays on disk).
     Delete {
         name: String,
     },

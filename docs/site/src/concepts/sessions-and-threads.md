@@ -1,0 +1,76 @@
+# Sessions and threads
+
+Every bot has one **Main** thread, the conversation you see when you select the bot.
+Next to it you can open any number of **sub-threads** for separate tasks. Each thread is a
+Hespa **session** with its own engine session (for example a Claude Code session id), its
+own history and its own context window.
+
+```bash
+hespa session list coder
+hespa session create coder "Refactor auth"              # plain sub-thread
+hespa session create coder "Refactor auth" --worktree   # in its own Git worktree
+hespa session fork 1a2b3c "Explore alternative"         # copy of a thread's engine state
+hespa session interrupt "coder/Refactor auth"
+```
+
+TUI: `Ctrl+B` opens a sub-thread (`/worktree` for a worktree); threads appear under the
+bot in the sidebar. Web PWA: the thread list of a bot, or `⌘/Ctrl+N`.
+
+## Referring to a session
+
+Every `<session>` argument in the CLI accepts a full UUID, a unique id prefix (at least
+four hex characters), an exact thread title, `bot/title`, or a bot name for that bot's
+Main thread. Ambiguous references fail with a short list of candidates.
+
+## Agents opening threads
+
+Agents can split work themselves with the `thread_open` MCP tool (optionally in a
+worktree) and report back to Main with `thread_done`, which posts a concise summary into
+the Main thread.
+
+## Messages while a turn runs
+
+A message sent while the engine is working is either **steered** into the running turn
+(Claude Code, Codex app-server) or **queued** for the next turn. Clients show which one
+happened. `hespa send --steer` asks for steering explicitly.
+
+## Context and compaction
+
+The context-window fill of each session is shown in the TUI header, the Web top bar,
+`hespa session list` and `hespa send`. When the engine compacts its context, a "Context
+compacted" marker appears in the transcript. `/compact` and `/context` go straight to
+Claude Code.
+
+## Session tools
+
+| Command | What it does |
+|---|---|
+| `/btw` / `hespa btw <session> "…"` | Ask a read-only side question without interrupting the thread |
+| `/bg <prompt>` | Run a prompt in the background without blocking the thread |
+| `/handoff telegram\|discord` / `hespa handoff` | Continue the conversation in a chat channel |
+| `/save md\|json\|html` / `hespa export` | Export the transcript with secrets redacted |
+| `/rewind` / `hespa rewind` | Restore files to an earlier turn checkpoint |
+| `/output`, `[` / `]` | Open a tool call's full output in a pager (TUI) |
+| `hespa follow <session>` | Tail a session live in the terminal |
+| `hespa copy <session>` | Copy the last reply to the clipboard |
+
+Inline **context references** expand into the prompt before it is sent:
+`@file:path[:start-end]`, `@folder:path`, `@diff`, `@staged`, `@git:N`. The TUI and Web
+composer autocomplete them after `@`.
+
+## History and search
+
+All messages are stored in `hespa.db` and indexed with SQLite FTS5:
+
+```bash
+hespa search "FTS5"
+```
+
+Each hit links to the thread at that message (TUI `Ctrl+F`, Web search). Agents can search
+their own bot's history with the `history_search` MCP tool.
+
+## Deliverables
+
+Files a bot creates inside its workspace (reports, images, archives) are detected as
+**deliverables**, shown as clickable chips in the TUI and Web PWA, served through an
+authenticated URL, and uploaded natively to Telegram, Discord and Slack.

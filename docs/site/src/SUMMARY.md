@@ -59,6 +59,13 @@
 
 - [Architecture](project/architecture.md)
 - [Decision records](project/adr/index.md)
+  - [0001 Untouched engine CLIs](project/adr/0001-untouched-engine-clis.md)
+  - [0002 Single-owner daemon](project/adr/0002-single-owner-daemon.md)
+  - [0003 Single static binary](project/adr/0003-single-static-binary.md)
+  - [0004 Client parity](project/adr/0004-client-parity.md)
+  - [0005 Optional tools, generic endpoints](project/adr/0005-optional-tools-and-generic-endpoints.md)
+  - [0006 Recover instead of throttle](project/adr/0006-recover-instead-of-throttle.md)
+  - [0007 Documentation site](project/adr/0007-docs-site.md)
 - [Comparison](project/comparison.md)
 - [Security](project/security.md)
 - [Contributing](project/contributing.md)

@@ -2,7 +2,7 @@
 
 # CLI reference
 
-Every page of `hespa help` in one place. The global options listed under `hespa` (`--url`, `--json`, `--data-dir`, the engine binaries, `--theme`) work with every command. Every `<SESSION>` argument accepts a full UUID, a unique id prefix, an exact thread title, `bot/title`, or a bot name for that bot's main thread.
+Every `hespa --help` page in one place. The global options listed under `hespa` (`--url`, `--json`, `--data-dir`, the engine binaries, `--theme`) work with every command and are not repeated below. Every `<SESSION>` argument accepts a full UUID, a unique id prefix, an exact thread title, `bot/title`, or a bot name for that bot's main thread.
 
 | Command | Purpose |
 |---|---|
@@ -192,48 +192,10 @@ Options:
       --bind <BIND>
           [env: HESPA_BIND]
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --pin-claude <PIN_CLAUDE>
           Optional pinned Claude Code version prefix (e.g. "2.1.336")
 
           [env: HESPA_PIN_CLAUDE]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -242,47 +204,9 @@ Options:
 #### `hespa daemon run`
 
 ```text
-Usage: hespa daemon run [OPTIONS]
+Usage: hespa daemon run
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -290,47 +214,9 @@ Options:
 #### `hespa daemon start`
 
 ```text
-Usage: hespa daemon start [OPTIONS]
+Usage: hespa daemon start
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -338,47 +224,9 @@ Options:
 #### `hespa daemon stop`
 
 ```text
-Usage: hespa daemon stop [OPTIONS]
+Usage: hespa daemon stop
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -386,47 +234,9 @@ Options:
 #### `hespa daemon status`
 
 ```text
-Usage: hespa daemon status [OPTIONS]
+Usage: hespa daemon status
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -448,44 +258,6 @@ Options:
       --bind <BIND>
           [env: HESPA_BIND]
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -493,47 +265,9 @@ Options:
 #### `hespa service install`
 
 ```text
-Usage: hespa service install [OPTIONS]
+Usage: hespa service install
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -541,47 +275,9 @@ Options:
 #### `hespa service uninstall`
 
 ```text
-Usage: hespa service uninstall [OPTIONS]
+Usage: hespa service uninstall
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -589,47 +285,9 @@ Options:
 #### `hespa service status`
 
 ```text
-Usage: hespa service status [OPTIONS]
+Usage: hespa service status
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -642,51 +300,13 @@ Launch the Ratatui TUI client (auto-starts local daemon unless `--demo` or remot
 Usage: hespa tui [OPTIONS]
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --demo
           Run offline with sample bots, worktrees, tool diffs, and Inbox items
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --no-intro
           Skip the animated HESPA startup intro sequence
 
           [env: HESPA_NO_INTRO]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -697,55 +317,17 @@ Options:
 ```text
 Manage bots through the running daemon
 
-Usage: hespa bot [OPTIONS] <COMMAND>
+Usage: hespa bot <COMMAND>
 
 Commands:
-  list
-  create   ACP agent options for `hespa bot create` / `hespa bot update` (imply `--engine acp`)
+  list     List all bots with engine, model, permission mode and workspace
+  create   Create a bot with its own workspace directory (engine, model, effort, permissions, persona)
   update   Update an existing bot's engine, model, effort, permission mode, or persona
-  delete
+  delete   Delete a bot from Hespa (its workspace directory stays on disk)
   sandbox  Configure fail-closed Docker/Podman container sandboxing for a bot
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -753,47 +335,11 @@ Options:
 #### `hespa bot list`
 
 ```text
-Usage: hespa bot list [OPTIONS]
+List all bots with engine, model, permission mode and workspace
+
+Usage: hespa bot list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -801,7 +347,7 @@ Options:
 #### `hespa bot create`
 
 ```text
-ACP agent options for `hespa bot create` / `hespa bot update` (imply `--engine acp`)
+Create a bot with its own workspace directory (engine, model, effort, permissions, persona)
 
 Usage: hespa bot create [OPTIONS] <NAME>
 
@@ -810,11 +356,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --engine <ENGINE>
           Possible values:
           - claude
@@ -825,34 +366,14 @@ Options:
 
           [default: claude]
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --workspace <WORKSPACE>
 
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
 
       --persona <PERSONA>
           [default: ""]
 
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --model <MODEL>
 
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
 
       --effort <EFFORT>
           Reasoning effort (`default`, `low`, `medium`, `high`, `xhigh`, `max`)
@@ -870,24 +391,11 @@ Options:
 
           [default: bypass]
 
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
       --api-key-env <API_KEY_ENV>
           Optional env var holding an API key (defaults to subscription login)
 
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
       --base-url <BASE_URL>
           Optional custom OpenAI/Anthropic-compatible endpoint base URL (used with `--api-key-env`)
-
-      --json
-          Emit machine-readable JSON output where supported
 
       --acp-preset <ACP_PRESET>
           Built-in ACP agent preset: `gemini`, `agy`, `opencode`, or `goose` (found on PATH)
@@ -914,11 +422,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --engine <ENGINE>
           Possible values:
           - claude
@@ -927,26 +430,11 @@ Options:
           - antigravity
           - acp:         Any Agent Client Protocol agent (`--acp-preset` or `--acp-command`)
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --model <MODEL>
           Model name, or `default`/`none` to clear the override
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --effort <EFFORT>
           Reasoning effort (`default`, `low`, `medium`, `high`, `xhigh`, `max`)
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
 
       --permissions <PERMISSIONS>
           Possible values:
@@ -957,35 +445,17 @@ Options:
           - dont-ask
           - auto:         Claude Code classifier-based auto mode (other engines ask like `manual`)
 
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
       --persona <PERSONA>
 
 
       --acp-preset <ACP_PRESET>
           Built-in ACP agent preset: `gemini`, `agy`, `opencode`, or `goose` (found on PATH)
 
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
       --acp-command <ACP_COMMAND>
           ACP agent command line, e.g. `"opencode acp"` or `"/opt/bin/my-agent --acp"`
 
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
       --acp-env <KEY=VALUE>
           Extra environment variable for the ACP agent (`KEY=VALUE`, repeatable)
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help (see a summary with '-h')
@@ -994,51 +464,15 @@ Options:
 #### `hespa bot delete`
 
 ```text
-Usage: hespa bot delete [OPTIONS] <NAME>
+Delete a bot from Hespa (its workspace directory stays on disk)
+
+Usage: hespa bot delete <NAME>
 
 Arguments:
   <NAME>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -1060,49 +494,11 @@ Arguments:
           [possible values: off, docker, podman]
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --image <IMAGE>
           Optional container image override (e.g. `hespa-sandbox:latest`)
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --network-none
           Disable outbound container networking (`--network none`)
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -1113,7 +509,7 @@ Options:
 ```text
 Discover and manage bot sessions (list, create threads, fork, interrupt)
 
-Usage: hespa session [OPTIONS] <COMMAND>
+Usage: hespa session <COMMAND>
 
 Commands:
   list       List sessions (Main + sub-threads) for a bot
@@ -1127,44 +523,6 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -1174,51 +532,13 @@ Options:
 ```text
 List sessions (Main + sub-threads) for a bot
 
-Usage: hespa session list [OPTIONS] <BOT>
+Usage: hespa session list <BOT>
 
 Arguments:
   <BOT>
           Bot name or UUID
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -1238,46 +558,8 @@ Arguments:
           Thread title
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --worktree
           Allocate an isolated Git worktree for the thread
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -1288,7 +570,7 @@ Options:
 ```text
 Fork an existing session into a new thread
 
-Usage: hespa session fork [OPTIONS] <SESSION> <TITLE>
+Usage: hespa session fork <SESSION> <TITLE>
 
 Arguments:
   <SESSION>
@@ -1298,44 +580,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -1345,7 +589,7 @@ Options:
 ```text
 Rename a session/thread
 
-Usage: hespa session rename [OPTIONS] <SESSION> <TITLE>
+Usage: hespa session rename <SESSION> <TITLE>
 
 Arguments:
   <SESSION>
@@ -1355,44 +599,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -1409,46 +615,8 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --unpin
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -1466,46 +634,8 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --unarchive
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -1516,51 +646,13 @@ Options:
 ```text
 Permanently delete a non-main thread and its transcript
 
-Usage: hespa session delete [OPTIONS] <SESSION>
+Usage: hespa session delete <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -1570,51 +662,13 @@ Options:
 ```text
 Interrupt an active turn running in a session
 
-Usage: hespa session interrupt [OPTIONS] <SESSION>
+Usage: hespa session interrupt <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -1634,20 +688,10 @@ Arguments:
           Message text to send
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
   -i, --image <IMAGES>
           Optional image or file paths to attach (repeatable)
 
           [alias: --attach]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --session <SESSION>
           Target a session of this bot instead of its Main session: session UUID, unique id prefix or title
@@ -1655,36 +699,8 @@ Options:
       --auto-approve
           Automatically approve interactive tool permission requests during this turn
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --steer
           Steer the message into the session's running turn when its engine supports it (Claude Code, Codex app-server); otherwise it is queued for the next turn. Prints which of the two happened
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -1707,18 +723,8 @@ Arguments:
           Answers to the pending question(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --request <REQUEST>
           Request id when several prompts are pending
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --decision <DECISION>
           Decision for a permission prompt or plan review
@@ -1731,36 +737,8 @@ Options:
           - approve-manual: Plan: approve and review edits manually
           - keep-planning:  Plan: keep planning (`--reason` is the feedback)
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --reason <REASON>
           Reason for `deny`, or feedback for `keep-planning`
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1778,46 +756,8 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --stat
           Only print the per-file summary (status, path, +/-), no patches
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -1835,49 +775,11 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --rebase
           Rebase the worktree branch onto the base branch before merging
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
   -y, --yes
           Do not ask for confirmation (required when stdin is not a terminal)
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -1895,46 +797,8 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
   -y, --yes
           Do not ask for confirmation (required when stdin is not a terminal)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -1952,49 +816,11 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --title <TITLE>
           Pull request title (defaults to the thread title)
 
       --body <BODY>
           Pull request body
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -2014,52 +840,14 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --list
           List checkpoints (the default without `--to`)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --to <TO>
           Checkpoint to restore: 1-based index from `--list` (1 = newest), checkpoint UUID or unique id prefix
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
   -y, --yes
           Do not ask for confirmation (required when stdin is not a terminal)
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help (see a summary with '-h')
@@ -2077,48 +865,10 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --history <HISTORY>
           Number of recent history events to print first (0 = live events only)
 
           [default: 20]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -2136,46 +886,8 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --print
           Print the reply to stdout instead of copying it
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -2193,46 +905,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --limit <LIMIT>
           [default: 20]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -2243,7 +917,7 @@ Options:
 ```text
 Manage proactive routines, schedules, zero-token pre-checks, heartbeats, webhooks, and file watchers
 
-Usage: hespa job [OPTIONS] <COMMAND>
+Usage: hespa job <COMMAND>
 
 Commands:
   list
@@ -2259,44 +933,6 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -2310,44 +946,6 @@ Options:
       --bot <BOT>
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -2357,47 +955,9 @@ Options:
 ```text
 Ready-made routine recipes (morning briefing, CI triage, dependency audit, PR review via webhook, home-server checks)
 
-Usage: hespa job recipes [OPTIONS]
+Usage: hespa job recipes
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -2407,7 +967,7 @@ Options:
 ```text
 Create a routine from a recipe (see `hespa job recipes`) on a bot
 
-Usage: hespa job from-recipe [OPTIONS] --bot <BOT> <RECIPE>
+Usage: hespa job from-recipe --bot <BOT> <RECIPE>
 
 Arguments:
   <RECIPE>
@@ -2416,44 +976,6 @@ Arguments:
 Options:
       --bot <BOT>
 
-
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -2468,39 +990,14 @@ Options:
       --bot <BOT>
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --name <NAME>
 
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
 
       --kind <KIND>
           [possible values: cron, every, at, heartbeat, webhook, file-watch]
 
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --spec <SPEC>
           Cron expression, interval seconds, RFC3339 timestamp, webhook label, or directory path (for file-watch)
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
 
       --prompt <PROMPT>
           Prompt text for `bot-prompt` actions (optional/empty for system actions)
@@ -2513,21 +1010,8 @@ Options:
           [default: bot-prompt]
           [possible values: bot-prompt, evolve-a, evolve-b, backup, playbook-queue, epic-report]
 
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
       --campaign <CAMPAIGN>
           Evolution Layer-B campaign UUID (required for `--action evolve-b`)
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
       --playbook <PLAYBOOK>
           Playbook name (required for `--action playbook-queue`)
@@ -2583,34 +1067,14 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --name <NAME>
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --kind <KIND>
           [possible values: cron, every, at, heartbeat, webhook, file-watch]
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --spec <SPEC>
 
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
 
       --prompt <PROMPT>
 
@@ -2618,32 +1082,14 @@ Options:
       --active-hours <ACTIVE_HOURS>
 
 
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
       --clear-active-hours
 
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
 
       --pre-check <PRE_CHECK>
 
 
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
       --clear-pre-check
 
-
-      --json
-          Emit machine-readable JSON output where supported
 
       --delivery <DELIVERY>
           [possible values: silent, inbox-on-output, inbox-always, channel-push]
@@ -2669,51 +1115,13 @@ Options:
 ```text
 Trigger a scheduled job / routine immediately and print its execution outcome
 
-Usage: hespa job run [OPTIONS] <JOB_ID>
+Usage: hespa job run <JOB_ID>
 
 Arguments:
   <JOB_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -2730,46 +1138,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --limit <LIMIT>
           [default: 20]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -2778,51 +1148,13 @@ Options:
 #### `hespa job delete`
 
 ```text
-Usage: hespa job delete [OPTIONS] <ID>
+Usage: hespa job delete <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -2830,53 +1162,15 @@ Options:
 #### `hespa job toggle`
 
 ```text
-Usage: hespa job toggle [OPTIONS] --enabled <ENABLED> <ID>
+Usage: hespa job toggle --enabled <ENABLED> <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --enabled <ENABLED>
           [possible values: true, false]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -2894,46 +1188,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --set <SET>
           Replace scratchpad contents with this text (omit to read)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -2944,7 +1200,7 @@ Options:
 ```text
 "What needs me?": everything waiting for you across bots and mesh hosts (permission prompts, questions, plans, failed gates, blocked cards, paused goals, failed jobs, proposals, Inbox), answerable in place (`hespa needs allow <id>`)
 
-Usage: hespa needs [OPTIONS] [COMMAND]
+Usage: hespa needs [COMMAND]
 
 Commands:
   list     List everything waiting for you (the default)
@@ -2961,47 +1217,6 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -3011,50 +1226,9 @@ Options:
 ```text
 List everything waiting for you (the default)
 
-Usage: hespa needs list [OPTIONS]
+Usage: hespa needs list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -3071,49 +1245,8 @@ Arguments:
           Item id or a unique prefix of it, as shown by `hespa needs` (e.g. `perm:1a2b3c4d`)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
-
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3131,49 +1264,8 @@ Arguments:
           Item id or a unique prefix of it, as shown by `hespa needs` (e.g. `perm:1a2b3c4d`)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
-
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3191,49 +1283,8 @@ Arguments:
           Item id or a unique prefix of it, as shown by `hespa needs` (e.g. `perm:1a2b3c4d`)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
-
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3251,52 +1302,11 @@ Arguments:
           Item id or a unique prefix of it, as shown by `hespa needs` (e.g. `perm:1a2b3c4d`)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
 
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --reason <REASON>
           Reason passed back to the engine
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3314,52 +1324,11 @@ Arguments:
           Item id or a unique prefix of it, as shown by `hespa needs` (e.g. `perm:1a2b3c4d`)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
 
-      --local
-          Only this daemon (skip registered mesh hosts)
-
       --auto-accept
           Plans only: auto-accept the edits that follow
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3377,52 +1346,11 @@ Arguments:
           Item id or a unique prefix of it, as shown by `hespa needs` (e.g. `perm:1a2b3c4d`)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
 
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --reason <REASON>
           Feedback or reason passed back
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3440,49 +1368,8 @@ Arguments:
           Item id or a unique prefix of it, as shown by `hespa needs` (e.g. `perm:1a2b3c4d`)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
-
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3503,49 +1390,8 @@ Arguments:
           Reply text (several words are joined with spaces)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
-
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3563,49 +1409,8 @@ Arguments:
           Item id or a unique prefix of it, as shown by `hespa needs` (e.g. `perm:1a2b3c4d`)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
-
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3626,49 +1431,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --host <HOST>
           Mesh host that owns the item (inferred when the id is unique across hosts)
-
-      --local
-          Only this daemon (skip registered mesh hosts)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3679,7 +1443,7 @@ Options:
 ```text
 Mission Control: running turns, goals, loops, job runs, Kanban cards and background tasks (`hespa ps stop <session>` interrupts a turn)
 
-Usage: hespa ps [OPTIONS] [COMMAND]
+Usage: hespa ps [COMMAND]
 
 Commands:
   list  Show the Mission Control overview (the default)
@@ -3687,44 +1451,6 @@ Commands:
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -3734,47 +1460,9 @@ Options:
 ```text
 Show the Mission Control overview (the default)
 
-Usage: hespa ps list [OPTIONS]
+Usage: hespa ps list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -3784,51 +1472,13 @@ Options:
 ```text
 Interrupt the running turn of a session (UUID, id prefix, title, `bot/title` or bot name)
 
-Usage: hespa ps stop [OPTIONS] <SESSION>
+Usage: hespa ps stop <SESSION>
 
 Arguments:
   <SESSION>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -3848,46 +1498,8 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --unread
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3901,46 +1513,8 @@ List Inbox digests and pending `shared/USER.md` proposals
 Usage: hespa inbox list [OPTIONS]
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --unread
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -3951,51 +1525,13 @@ Options:
 ```text
 Approve a pending `shared/USER.md` proposal by UUID
 
-Usage: hespa inbox approve [OPTIONS] <ID>
+Usage: hespa inbox approve <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4005,51 +1541,13 @@ Options:
 ```text
 Reject a pending `shared/USER.md` proposal by UUID
 
-Usage: hespa inbox reject [OPTIONS] <ID>
+Usage: hespa inbox reject <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4059,51 +1557,13 @@ Options:
 ```text
 Mark an Inbox digest item as read by UUID
 
-Usage: hespa inbox read [OPTIONS] <ID>
+Usage: hespa inbox read <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4113,7 +1573,7 @@ Options:
 ```text
 Manage shared Markdown knowledge notes (`shared/KNOWLEDGE/`)
 
-Usage: hespa knowledge [OPTIONS] <COMMAND>
+Usage: hespa knowledge <COMMAND>
 
 Commands:
   list
@@ -4122,44 +1582,6 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4167,47 +1589,9 @@ Options:
 #### `hespa knowledge list`
 
 ```text
-Usage: hespa knowledge list [OPTIONS]
+Usage: hespa knowledge list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4215,51 +1599,13 @@ Options:
 #### `hespa knowledge search`
 
 ```text
-Usage: hespa knowledge search [OPTIONS] <QUERY>
+Usage: hespa knowledge search <QUERY>
 
 Arguments:
   <QUERY>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4267,7 +1613,7 @@ Options:
 #### `hespa knowledge save`
 
 ```text
-Usage: hespa knowledge save [OPTIONS] <NAME> <FILE>
+Usage: hespa knowledge save <NAME> <FILE>
 
 Arguments:
   <NAME>
@@ -4277,44 +1623,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4324,7 +1632,7 @@ Options:
 ```text
 Inspect and query bi-temporal ACT-R cognitive memory
 
-Usage: hespa memory [OPTIONS] <COMMAND>
+Usage: hespa memory <COMMAND>
 
 Commands:
   list
@@ -4336,44 +1644,6 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4387,46 +1657,8 @@ Options:
       --all
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --limit <LIMIT>
           [default: 40]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -4442,46 +1674,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --limit <LIMIT>
           [default: 10]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -4505,46 +1699,8 @@ Arguments:
           Object value (required when passing a 3-arg triple)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --inferred
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -4553,51 +1709,13 @@ Options:
 #### `hespa memory confirm`
 
 ```text
-Usage: hespa memory confirm [OPTIONS] <ID>
+Usage: hespa memory confirm <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4612,46 +1730,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --reason <REASON>
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -4667,46 +1747,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --predicate <PREDICATE>
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -4717,7 +1759,7 @@ Options:
 ```text
 Manage multi-bot War-Rooms (experimental)
 
-Usage: hespa room [OPTIONS] <COMMAND>
+Usage: hespa room <COMMAND>
 
 Commands:
   list
@@ -4726,44 +1768,6 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4771,47 +1775,9 @@ Options:
 #### `hespa room list`
 
 ```text
-Usage: hespa room list [OPTIONS]
+Usage: hespa room list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4829,44 +1795,6 @@ Options:
       --bots <BOTS>
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4874,7 +1802,7 @@ Options:
 #### `hespa room send`
 
 ```text
-Usage: hespa room send [OPTIONS] <ROOM> <MESSAGE>
+Usage: hespa room send <ROOM> <MESSAGE>
 
 Arguments:
   <ROOM>
@@ -4884,44 +1812,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -4931,7 +1821,7 @@ Options:
 ```text
 Manage multi-agent Kanban boards and autonomous task dispatch
 
-Usage: hespa kanban [OPTIONS] <COMMAND>
+Usage: hespa kanban <COMMAND>
 
 Commands:
   list      List tasks on a Kanban board
@@ -4951,44 +1841,6 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5004,44 +1856,6 @@ Options:
       --board <BOARD>
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5051,51 +1865,13 @@ Options:
 ```text
 Show task details and comments
 
-Usage: hespa kanban show [OPTIONS] <TASK_ID>
+Usage: hespa kanban show <TASK_ID>
 
 Arguments:
   <TASK_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5115,39 +1891,14 @@ Options:
       --body <BODY>
           [default: ""]
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --bot <BOT>
           Assignee bot name or UUID
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
 
       --reviewer <REVIEWER>
           Optional cross-engine reviewer bot name or UUID (reviews diff after gates pass)
 
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --worktree
           Allocate an isolated Git worktree for execution
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
 
       --dir <DIR>
           Run inside an explicit directory path
@@ -5155,24 +1906,11 @@ Options:
       --parent <PARENTS>
           Parent dependency task ID(s) that must finish first
 
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
       --goal
           Attach autonomous Ralph-loop goal mode when dispatched
 
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
       --gate <GATE>
           Optional shell quality-gate command required before completion
-
-      --json
-          Emit machine-readable JSON output where supported
 
       --board <BOARD>
 
@@ -5199,44 +1937,6 @@ Options:
       --comment <COMMENT>
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5246,7 +1946,7 @@ Options:
 ```text
 Append a comment to a Kanban task
 
-Usage: hespa kanban comment [OPTIONS] <TASK_ID> <TEXT>
+Usage: hespa kanban comment <TASK_ID> <TEXT>
 
 Arguments:
   <TASK_ID>
@@ -5256,44 +1956,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5313,46 +1975,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --no-resume
           Record the reply comment without unblocking or waking the bot
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -5369,44 +1993,6 @@ Options:
       --board <BOARD>
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5416,51 +2002,13 @@ Options:
 ```text
 Delete a Kanban task
 
-Usage: hespa kanban delete [OPTIONS] <TASK_ID>
+Usage: hespa kanban delete <TASK_ID>
 
 Arguments:
   <TASK_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5470,7 +2018,7 @@ Options:
 ```text
 Set or clear a GitHub CI completion contract (`owner/repo` or `clear`) for a Kanban task
 
-Usage: hespa kanban contract [OPTIONS] <TASK_ID> <CONTRACT>
+Usage: hespa kanban contract <TASK_ID> <CONTRACT>
 
 Arguments:
   <TASK_ID>
@@ -5480,44 +2028,6 @@ Arguments:
           Target GitHub `owner/repo` whose CI checks must pass before `done`, or `clear`
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5534,46 +2044,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --summary <SUMMARY>
           Optional review summary recorded on the task
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -5591,49 +2063,11 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --finding <FINDINGS>
           A finding the coder must fix (repeat for several findings)
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --summary <SUMMARY>
           Optional review summary recorded on the task
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -5644,51 +2078,13 @@ Options:
 ```text
 Push the task's worktree branch and open its pull request now
 
-Usage: hespa kanban ship [OPTIONS] <TASK_ID>
+Usage: hespa kanban ship <TASK_ID>
 
 Arguments:
   <TASK_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5698,51 +2094,13 @@ Options:
 ```text
 Poll the task's pull request checks right away
 
-Usage: hespa kanban recheck [OPTIONS] <TASK_ID>
+Usage: hespa kanban recheck <TASK_ID>
 
 Arguments:
   <TASK_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5752,51 +2110,13 @@ Options:
 ```text
 Add a shipped task to the merge queue (merges once CI is green)
 
-Usage: hespa kanban merge [OPTIONS] <TASK_ID>
+Usage: hespa kanban merge <TASK_ID>
 
 Arguments:
   <TASK_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5806,7 +2126,7 @@ Options:
 ```text
 Manage multi-media domain AI Playbooks (experimental): ingest, chapter FTS5 search, synthesize, consult
 
-Usage: hespa playbook [OPTIONS] <COMMAND>
+Usage: hespa playbook <COMMAND>
 
 Commands:
   list        List all Playbooks and auto-detected media capabilities
@@ -5821,44 +2141,6 @@ Commands:
   help        Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5868,47 +2150,9 @@ Options:
 ```text
 List all Playbooks and auto-detected media capabilities
 
-Usage: hespa playbook list [OPTIONS]
+Usage: hespa playbook list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5918,51 +2162,13 @@ Options:
 ```text
 Initialize a new Playbook directory
 
-Usage: hespa playbook init [OPTIONS] <NAME>
+Usage: hespa playbook init <NAME>
 
 Arguments:
   <NAME>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -5972,51 +2178,13 @@ Options:
 ```text
 Show Playbook overview (handbook, guides, observations, queue)
 
-Usage: hespa playbook show [OPTIONS] <NAME>
+Usage: hespa playbook show <NAME>
 
 Arguments:
   <NAME>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6039,46 +2207,8 @@ Options:
       --context
           Print full matching chapter bodies (ideal for piping into agents)
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --limit <LIMIT>
           [default: 10]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -6102,57 +2232,19 @@ Options:
       --bot <BOT>
           Optional Hespa bot name or UUID to run the observation
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --lang <LANG>
           Output language (`en` or `de`)
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --text-only
           Force text-only mode (skip frame/page rendering)
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
 
       --vision <VISION>
           Explicitly enable/disable visual frame extraction
 
           [possible values: true, false]
 
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
       --max-frames <MAX_FRAMES>
           Maximum visual frames per chapter/segment
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -6163,7 +2255,7 @@ Options:
 ```text
 Manage or process a Playbook's batch ingest queue (`queue.txt`)
 
-Usage: hespa playbook queue [OPTIONS] <COMMAND>
+Usage: hespa playbook queue <COMMAND>
 
 Commands:
   add   Append one or more URLs or local paths to `queue.txt`
@@ -6171,44 +2263,6 @@ Commands:
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6218,7 +2272,7 @@ Options:
 ```text
 Append one or more URLs or local paths to `queue.txt`
 
-Usage: hespa playbook queue add [OPTIONS] <PLAYBOOK> <TARGETS>...
+Usage: hespa playbook queue add <PLAYBOOK> <TARGETS>...
 
 Arguments:
   <PLAYBOOK>
@@ -6228,44 +2282,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6285,49 +2301,11 @@ Options:
       --bot <BOT>
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --lang <LANG>
 
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --synthesize
           Automatically synthesize `PLAYBOOK.md` + guides after the queue finishes
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -6345,55 +2323,17 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --topic <TOPIC>
 
 
       --bot <BOT>
 
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --lang <LANG>
 
 
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --min-sources <MIN_SOURCES>
 
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -6417,49 +2357,11 @@ Options:
       --bot <BOT>
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --lang <LANG>
 
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --limit <LIMIT>
 
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -6483,52 +2385,14 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --tag <TAGS>
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --stack <STACK>
 
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --skill <SKILL>
 
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -6539,7 +2403,7 @@ Options:
 ```text
 Recursive Self-Improvement (experimental): Layer A ACE/GEPA skills & friction, Layer B DGM/HGM code archive
 
-Usage: hespa evolve [OPTIONS] <COMMAND>
+Usage: hespa evolve <COMMAND>
 
 Commands:
   status    Show Layer-A skills/friction episodes and Layer-B campaigns/frontier variants
@@ -6553,44 +2417,6 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6600,47 +2426,9 @@ Options:
 ```text
 Show Layer-A skills/friction episodes and Layer-B campaigns/frontier variants
 
-Usage: hespa evolve status [OPTIONS]
+Usage: hespa evolve status
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6656,44 +2444,6 @@ Options:
       --bot <BOT>
           Optional bot name or UUID to scope mining to
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6703,49 +2453,11 @@ Options:
 ```text
 Run a Layer-A reflective evolution cycle for a bot
 
-Usage: hespa evolve run [OPTIONS] --bot <BOT>
+Usage: hespa evolve run --bot <BOT>
 
 Options:
       --bot <BOT>
           Bot name or UUID to evolve
-
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -6756,51 +2468,13 @@ Options:
 ```text
 Approve and promote a Layer-A evolution candidate into active skills/context
 
-Usage: hespa evolve approve [OPTIONS] <CANDIDATE_ID>
+Usage: hespa evolve approve <CANDIDATE_ID>
 
 Arguments:
   <CANDIDATE_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6810,51 +2484,13 @@ Options:
 ```text
 Reject a pending Layer-A evolution candidate
 
-Usage: hespa evolve reject [OPTIONS] <CANDIDATE_ID>
+Usage: hespa evolve reject <CANDIDATE_ID>
 
 Arguments:
   <CANDIDATE_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6864,51 +2500,13 @@ Options:
 ```text
 Roll back an active Layer-A evolved candidate
 
-Usage: hespa evolve rollback [OPTIONS] <CANDIDATE_ID>
+Usage: hespa evolve rollback <CANDIDATE_ID>
 
 Arguments:
   <CANDIDATE_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6918,7 +2516,7 @@ Options:
 ```text
 Manage Layer-B archive-based code evolution campaigns (DGM / HGM)
 
-Usage: hespa evolve campaign [OPTIONS] <COMMAND>
+Usage: hespa evolve campaign <COMMAND>
 
 Commands:
   list    List Layer-B evolution campaigns and their archived variants
@@ -6928,44 +2526,6 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -6975,47 +2535,9 @@ Options:
 ```text
 List Layer-B evolution campaigns and their archived variants
 
-Usage: hespa evolve campaign list [OPTIONS]
+Usage: hespa evolve campaign list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7028,26 +2550,11 @@ Create a new Layer-B archive-based code evolution campaign
 Usage: hespa evolve campaign create [OPTIONS] --name <NAME> --bot <BOT> --objective <OBJECTIVE> --eval <EVAL_CMD>
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --name <NAME>
           Campaign name
 
       --bot <BOT>
           Bot name or UUID executing mutation steps
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
 
       --objective <OBJECTIVE>
           Evolutionary optimization objective
@@ -7055,39 +2562,16 @@ Options:
       --eval <EVAL_CMD>
           Mandatory immutable external evaluator command (must exit 0 to pass)
 
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
       --repo <REPO_PATH>
           Optional Git repository path (defaults to the bot's workspace)
 
       --protect <PROTECTED_PATHS>
           Relative path prefixes protected against reward hacking (repeatable)
 
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
       --max-generations <MAX_GENERATIONS>
           Maximum evolutionary generations for this campaign
 
           [default: 8]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -7098,51 +2582,13 @@ Options:
 ```text
 Run one evolutionary generation step (HGM parent selection -> worktree mutation -> eval)
 
-Usage: hespa evolve campaign step [OPTIONS] <CAMPAIGN_ID>
+Usage: hespa evolve campaign step <CAMPAIGN_ID>
 
 Arguments:
   <CAMPAIGN_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7152,51 +2598,13 @@ Options:
 ```text
 Delete a Layer-B evolution campaign
 
-Usage: hespa evolve campaign delete [OPTIONS] <CAMPAIGN_ID>
+Usage: hespa evolve campaign delete <CAMPAIGN_ID>
 
 Arguments:
   <CAMPAIGN_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7206,51 +2614,13 @@ Options:
 ```text
 Manage archived Layer-B Git-worktree code variants
 
-Usage: hespa evolve variant [OPTIONS] <COMMAND>
+Usage: hespa evolve variant <COMMAND>
 
 Commands:
   discard  Discard an archived Git-worktree variant
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7260,51 +2630,13 @@ Options:
 ```text
 Discard an archived Git-worktree variant
 
-Usage: hespa evolve variant discard [OPTIONS] <VARIANT_ID>
+Usage: hespa evolve variant discard <VARIANT_ID>
 
 Arguments:
   <VARIANT_ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7327,36 +2659,11 @@ Arguments:
           High-level feature specification or architectural brief
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --bot <BOT>
           Architect bot name or UUID that decomposes the epic into Kanban tasks
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --coder <CODER>
           Default coder bot name or UUID for generated tasks
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
 
       --reviewer <REVIEWER>
           Optional cross-engine reviewer bot name or UUID for generated tasks
@@ -7364,28 +2671,15 @@ Options:
       --board <BOARD>
           Target Kanban board name (defaults to `default`)
 
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
       --ship <SHIP>
           How approved tasks leave the board (`pr` opens pull requests, `none` keeps them local)
 
           [possible values: pr, none]
 
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
       --auto-merge <AUTO_MERGE>
           Merge shipped pull requests automatically once CI is green (`true`/`false`)
 
           [possible values: true, false]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -7396,51 +2690,13 @@ Options:
 ```text
 Print the epic morning digest (PRs, CI state, blockers, decisions needed)
 
-Usage: hespa epic report [OPTIONS] [BOARD]
+Usage: hespa epic report [BOARD]
 
 Arguments:
   [BOARD]
           Board name (omit for every board with tasks)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7457,61 +2713,23 @@ Arguments:
           Board (epic) name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --ship <pr|none|inherit>
           Ship mode: `pr`, `none` or `inherit`
 
       --auto-merge <on|off|inherit>
           Merge queue: `on`, `off` or `inherit`
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --draft <on|off|inherit>
           Open pull requests as drafts: `on`, `off` or `inherit`
 
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --labels <a,b|none|inherit>
           Pull request labels: comma-separated list, `none` or `inherit`
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
 
       --max-review-rounds <N|inherit>
           Maximum `changes` review rounds before escalating: a number or `inherit`
 
       --max-ci-fix-rounds <N|inherit>
           Maximum CI-fix rounds before escalating: a number or `inherit`
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -7522,7 +2740,7 @@ Options:
 ```text
 Manage Shell event hooks and signed outbound webhooks
 
-Usage: hespa hook [OPTIONS] <COMMAND>
+Usage: hespa hook <COMMAND>
 
 Commands:
   list         List configured Shell and Webhook event hooks
@@ -7534,44 +2752,6 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7581,47 +2761,9 @@ Options:
 ```text
 List configured Shell and Webhook event hooks
 
-Usage: hespa hook list [OPTIONS]
+Usage: hespa hook list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7638,55 +2780,17 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --events <EVENTS>
           Comma-separated hook events (turn_start,turn_end,tool_pre,tool_post,memory_write,kanban_done,goal_achieved)
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --cmd <CMD>
           Shell command executed via `sh -c` with event JSON on stdin
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
 
       --timeout <TIMEOUT>
           [default: 15]
 
       --fail-open
           `tool_pre` only: let the tool call continue when the hook itself fails (spawn error, timeout, non-zero exit other than 2). Default: the call is denied
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -7704,55 +2808,17 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --events <EVENTS>
           Comma-separated hook events
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --webhook-url <URL>
           Target HTTP(S) endpoint URL. Not `--url`: that is the global daemon WebSocket URL option and would otherwise capture this value
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --secret-env <SECRET_ENV>
           Optional env var holding HMAC-SHA256 signing secret (`X-Hespa-Signature-256`)
 
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --timeout <TIMEOUT>
           [default: 15]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -7763,53 +2829,15 @@ Options:
 ```text
 Enable or disable an existing hook
 
-Usage: hespa hook toggle [OPTIONS] --enabled <ENABLED> <ID>
+Usage: hespa hook toggle --enabled <ENABLED> <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --enabled <ENABLED>
           [possible values: true, false]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -7820,51 +2848,13 @@ Options:
 ```text
 Fire a synthetic test event against a configured hook
 
-Usage: hespa hook test [OPTIONS] <ID>
+Usage: hespa hook test <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7874,51 +2864,13 @@ Options:
 ```text
 Delete a hook by ID
 
-Usage: hespa hook delete [OPTIONS] <ID>
+Usage: hespa hook delete <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7928,7 +2880,7 @@ Options:
 ```text
 Manage session Ralph-loop goals and shell quality gates
 
-Usage: hespa goal [OPTIONS] <COMMAND>
+Usage: hespa goal <COMMAND>
 
 Commands:
   set       Attach or replace a Ralph-loop goal on a session
@@ -7940,44 +2892,6 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -7997,18 +2911,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --verify <VERIFY>
           Verification criteria for the goal contract
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --constraints <CONSTRAINTS>
           Constraints for the goal contract
@@ -8016,42 +2920,14 @@ Options:
       --boundaries <BOUNDARIES>
           Out-of-bounds boundaries for the goal contract
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --stop-when <STOP_WHEN>
           Stop condition for the goal contract
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
 
       --gate <GATES>
           Shell quality-gate command(s) required to pass before completion
 
       --max-turns <MAX_TURNS>
           [default: 20]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -8062,51 +2938,13 @@ Options:
 ```text
 Show the current goal state for a session
 
-Usage: hespa goal status [OPTIONS] <SESSION>
+Usage: hespa goal status <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8116,51 +2954,13 @@ Options:
 ```text
 Pause autonomous goal continuation
 
-Usage: hespa goal pause [OPTIONS] <SESSION>
+Usage: hespa goal pause <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8170,51 +2970,13 @@ Options:
 ```text
 Resume a paused goal
 
-Usage: hespa goal resume [OPTIONS] <SESSION>
+Usage: hespa goal resume <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8224,51 +2986,13 @@ Options:
 ```text
 Clear/cancel the session goal
 
-Usage: hespa goal clear [OPTIONS] <SESSION>
+Usage: hespa goal clear <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8278,7 +3002,7 @@ Options:
 ```text
 Add a shell quality gate command to the active session goal
 
-Usage: hespa goal gate-add [OPTIONS] <SESSION> <CMD>
+Usage: hespa goal gate-add <SESSION> <CMD>
 
 Arguments:
   <SESSION>
@@ -8288,44 +3012,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8335,7 +3021,7 @@ Options:
 ```text
 Manage recurring session prompt loops (`/loop`)
 
-Usage: hespa loop [OPTIONS] <COMMAND>
+Usage: hespa loop <COMMAND>
 
 Commands:
   set     Start a recurring session loop (fixed interval or self-paced adaptive backoff)
@@ -8346,44 +3032,6 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8403,52 +3051,14 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --every <EVERY>
           Fixed interval in seconds (omit for adaptive backoff)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --times <TIMES>
           Maximum number of ticks to fire
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --forever
           Run indefinitely (`max_ticks = 0`) until stopped or `LOOP_COMPLETE`
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -8459,51 +3069,13 @@ Options:
 ```text
 Show the current loop state for a session
 
-Usage: hespa loop status [OPTIONS] <SESSION>
+Usage: hespa loop status <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8513,51 +3085,13 @@ Options:
 ```text
 Pause a running loop
 
-Usage: hespa loop pause [OPTIONS] <SESSION>
+Usage: hespa loop pause <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8567,51 +3101,13 @@ Options:
 ```text
 Resume a paused loop
 
-Usage: hespa loop resume [OPTIONS] <SESSION>
+Usage: hespa loop resume <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8621,51 +3117,13 @@ Options:
 ```text
 Stop a session loop permanently
 
-Usage: hespa loop stop [OPTIONS] <SESSION>
+Usage: hespa loop stop <SESSION>
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8682,53 +3140,15 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --format <FORMAT>
           [default: md]
           [possible values: md, json, html]
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --out <OUT>
           Write export to a file instead of stdout
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --no-redact
           Disable automatic secret redaction
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -8739,7 +3159,7 @@ Options:
 ```text
 Ask an ephemeral read-only side question against a session without interrupting it
 
-Usage: hespa btw [OPTIONS] <SESSION> <QUESTION>
+Usage: hespa btw <SESSION> <QUESTION>
 
 Arguments:
   <SESSION>
@@ -8749,44 +3169,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8809,44 +3191,6 @@ Options:
       --chat-id <CHAT_ID>
           Optional explicit target chat/channel ID override
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8859,49 +3203,11 @@ View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory
 Usage: hespa audit [OPTIONS]
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --kind <KIND>
 
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --limit <LIMIT>
           [default: 40]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -8912,47 +3218,9 @@ Options:
 ```text
 View live quota utilization, cache-hit ratio, and per-bot cost stats
 
-Usage: hespa quota [OPTIONS]
+Usage: hespa quota
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -8962,7 +3230,7 @@ Options:
 ```text
 Manage the central Skill and MCP server library
 
-Usage: hespa library [OPTIONS] <COMMAND>
+Usage: hespa library <COMMAND>
 
 Commands:
   list
@@ -8975,44 +3243,6 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9020,47 +3250,9 @@ Options:
 #### `hespa library list`
 
 ```text
-Usage: hespa library list [OPTIONS]
+Usage: hespa library list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9070,47 +3262,9 @@ Options:
 ```text
 Curated catalog of well-known MCP servers and skills with availability on the daemon host (`requires` binaries / environment variables, install hints)
 
-Usage: hespa library catalog [OPTIONS]
+Usage: hespa library catalog
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9127,55 +3281,17 @@ Arguments:
           Catalog recipe id (see `hespa library catalog`). Omit to add a custom item
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --kind <KIND>
           [possible values: skill, mcp]
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --name <NAME>
 
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
 
       --description <DESCRIPTION>
           [default: ""]
 
       --file <FILE>
 
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -9184,51 +3300,13 @@ Options:
 #### `hespa library delete`
 
 ```text
-Usage: hespa library delete [OPTIONS] <ID>
+Usage: hespa library delete <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9242,49 +3320,11 @@ Options:
       --bot <BOT>
 
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --item <ITEM>
 
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --remove
 
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -9302,46 +3342,8 @@ Arguments:
           HTTPS `SKILL.md` URL or Git repository. Uses its own argument id so it never collides with the global `--url` (daemon WebSocket URL) option
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --sha <SHA>
           Optional supply-chain pin: the full 64-hex SHA-256 of a raw `SKILL.md`, or the full 40-hex Git commit id of a repository. Abbreviated pins are rejected
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -9359,18 +3361,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --pin
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --unpin
 
@@ -9378,36 +3370,8 @@ Options:
       --archive
 
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --unarchive
 
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -9418,7 +3382,7 @@ Options:
 ```text
 Manage remote Hespa daemon hosts over Tailscale
 
-Usage: hespa host [OPTIONS] <COMMAND>
+Usage: hespa host <COMMAND>
 
 Commands:
   list
@@ -9430,44 +3394,6 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9475,47 +3401,9 @@ Options:
 #### `hespa host list`
 
 ```text
-Usage: hespa host list [OPTIONS]
+Usage: hespa host list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9523,47 +3411,9 @@ Options:
 #### `hespa host live`
 
 ```text
-Usage: hespa host live [OPTIONS]
+Usage: hespa host live
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9581,46 +3431,8 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --tailscale-name <TAILSCALE_NAME>
 
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -9629,51 +3441,13 @@ Options:
 #### `hespa host remove`
 
 ```text
-Usage: hespa host remove [OPTIONS] <ID>
+Usage: hespa host remove <ID>
 
 Arguments:
   <ID>
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9681,7 +3455,7 @@ Options:
 #### `hespa host send`
 
 ```text
-Usage: hespa host send [OPTIONS] <HOST> <BOT> <MESSAGE>
+Usage: hespa host send <HOST> <BOT> <MESSAGE>
 
 Arguments:
   <HOST>
@@ -9694,44 +3468,6 @@ Arguments:
 
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9748,49 +3484,11 @@ Arguments:
           Host name or UUID
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --token-env <TOKEN_ENV>
           Environment variable holding the remote daemon Bearer token
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --clear
           Clear the configured auth token env var for this host
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -9801,47 +3499,9 @@ Options:
 ```text
 Run the official `claude auth login` flow (Hespa never reads or stores credentials)
 
-Usage: hespa login [OPTIONS]
+Usage: hespa login
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -9856,44 +3516,6 @@ Usage: hespa acp [OPTIONS]
 Options:
       --bot <BOT>
           Optional default bot name or UUID to attach to new ACP sessions
-
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -9919,23 +3541,8 @@ Options:
       --apply
           Execute the plan. Without it, only print what would be imported (dry run)
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --include-secrets
           Copy channel tokens into `<data_dir>/secrets.env` (mode 0600) and keep literal MCP secrets in library items. Without it, the plan prints which variables to set
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
 
       --engine <ENGINE>
           Engine for imported bots (default: inferred from the source model, else Claude Code)
@@ -9950,31 +3557,8 @@ Options:
       --bot <BOT>
           Name for the imported bot when the source has a single agent
 
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
       --profile <PROFILE>
           Source profile (OpenClaw `--profile`, Hermes `profiles/<name>`). Default: the active one
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help (see a summary with '-h')
@@ -9988,55 +3572,17 @@ Interactive first-run onboarding wizard (engine detection, install, auth, config
 Usage: hespa onboard [OPTIONS]
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
   -y, --yes
           Accept recommended defaults non-interactively without prompting
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
 
       --skip-install
           Skip offering to install missing engine CLIs or optional power tools
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
       --no-launch
           Do not offer to launch the TUI after completing onboarding
 
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
       --recipe <ID>
           Create a ready-made routine on the first bot (repeatable): morning-briefing, ci-triage, dependency-audit, pr-review, home-server-checks. See `hespa job recipes`
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -10047,7 +3593,7 @@ Options:
 ```text
 Manage pending channel DM pairing codes (Telegram, Discord, Slack)
 
-Usage: hespa pairing [OPTIONS] <COMMAND>
+Usage: hespa pairing <COMMAND>
 
 Commands:
   list     List pending DM pairing codes from the running daemon
@@ -10056,44 +3602,6 @@ Commands:
   help     Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10103,47 +3611,9 @@ Options:
 ```text
 List pending DM pairing codes from the running daemon
 
-Usage: hespa pairing list [OPTIONS]
+Usage: hespa pairing list
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10153,7 +3623,7 @@ Options:
 ```text
 Approve a pending 8-char pairing code and persist the ID into `config.toml`
 
-Usage: hespa pairing approve [OPTIONS] <FIRST> [SECOND]
+Usage: hespa pairing approve <FIRST> [SECOND]
 
 Arguments:
   <FIRST>
@@ -10163,44 +3633,6 @@ Arguments:
           Optional 8-char pairing code when `<channel>` is given first (`hespa pairing approve slack ABCD1234`)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10210,7 +3642,7 @@ Options:
 ```text
 Reject a pending pairing code
 
-Usage: hespa pairing reject [OPTIONS] <FIRST> [SECOND]
+Usage: hespa pairing reject <FIRST> [SECOND]
 
 Arguments:
   <FIRST>
@@ -10220,44 +3652,6 @@ Arguments:
           Optional 8-char pairing code when `<channel>` is given first
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10270,49 +3664,11 @@ Pair a phone or another browser with the Web PWA: prints a QR code with a one-ti
 Usage: hespa pair [OPTIONS]
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --ttl <TTL>
           Code lifetime in seconds (30–900, default 300)
 
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --no-wait
           Return right away instead of waiting for the device to sign in
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help
@@ -10323,7 +3679,7 @@ Options:
 ```text
 Manage signed-in Web PWA devices (list, sign out)
 
-Usage: hespa auth [OPTIONS] <COMMAND>
+Usage: hespa auth <COMMAND>
 
 Commands:
   sessions  List signed-in Web PWA devices (phones, tablets, other browsers)
@@ -10331,44 +3687,6 @@ Commands:
   help      Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10378,47 +3696,9 @@ Options:
 ```text
 List signed-in Web PWA devices (phones, tablets, other browsers)
 
-Usage: hespa auth sessions [OPTIONS]
+Usage: hespa auth sessions
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10438,44 +3718,6 @@ Options:
       --all
           Sign out every device
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10485,51 +3727,13 @@ Options:
 ```text
 Notification helpers (send a test notification)
 
-Usage: hespa notify [OPTIONS] <COMMAND>
+Usage: hespa notify <COMMAND>
 
 Commands:
   test  Send a test notification through every configured channel (desktop, ntfy, Web Push)
   help  Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10539,47 +3743,9 @@ Options:
 ```text
 Send a test notification through every configured channel (desktop, ntfy, Web Push)
 
-Usage: hespa notify test [OPTIONS]
+Usage: hespa notify test
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10591,51 +3757,13 @@ Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, `playbooks/`, and `t
 
 Databases are captured with SQLite `VACUUM INTO`: by the running daemon when there is one, otherwise directly while holding the data-directory lock.
 
-Usage: hespa backup [OPTIONS] <DEST>
+Usage: hespa backup <DEST>
 
 Arguments:
   <DEST>
           Destination directory or `.tar.gz` archive path
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -10654,46 +3782,8 @@ Arguments:
           Source backup directory or `.tar.gz` archive path
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
       --stop-daemon
           Stop the running daemon (SIGTERM via its PID file) before restoring and start it again afterwards (same binary and bind address when they can be determined)
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help (see a summary with '-h')
@@ -10704,47 +3794,9 @@ Options:
 ```text
 Show Hespa config, data directory, Web UI URL, and shared paths
 
-Usage: hespa config [OPTIONS]
+Usage: hespa config
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10754,47 +3806,9 @@ Options:
 ```text
 Check all engine CLIs (Claude Code, Codex, Gemini, Antigravity), auth status, Tailscale, and daemon health
 
-Usage: hespa doctor [OPTIONS]
+Usage: hespa doctor
 
 Options:
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
-
   -h, --help
           Print help
 ```
@@ -10812,49 +3826,11 @@ Options:
       --check
           Only check and print the latest release; never install
 
-      --data-dir <DATA_DIR>
-          Override Hespa data directory (defaults to OS data dir)
-
-          [env: HESPA_DATA_DIR]
-
-      --claude-bin <CLAUDE_BIN>
-          Path to the official `claude` binary
-
-          [env: HESPA_CLAUDE_BIN]
-
       --rollback
           Restore the previous binary (`hespa.prev`) and restart the daemon
 
-      --codex-bin <CODEX_BIN>
-          Path to the official `codex` binary
-
-          [env: HESPA_CODEX_BIN]
-
   -y, --yes
           Do not ask for confirmation
-
-      --gemini-bin <GEMINI_BIN>
-          Path to the official `gemini` binary
-
-          [env: HESPA_GEMINI_BIN]
-
-      --agy-bin <AGY_BIN>
-          Path to the optional Antigravity `agy` binary
-
-          [env: HESPA_AGY_BIN]
-
-      --theme <THEME>
-          Theme for the TUI (`neutral`, `light`, or path to a TOML file)
-
-          [env: HESPA_THEME]
-
-      --url <URL>
-          Override daemon WebSocket URL (e.g. `ws://127.0.0.1:7420/ws`)
-
-          [env: HESPA_URL]
-
-      --json
-          Emit machine-readable JSON output where supported
 
   -h, --help
           Print help (see a summary with '-h')

@@ -1055,7 +1055,7 @@ fn apply_channels(
     }
     if changed || written > 0 {
         report.config_changes.push(
-            "restart the daemon to start the channel bridges: hespa daemon restart".to_owned(),
+            "restart the daemon to start the channel bridges: hespa daemon stop && hespa daemon start".to_owned(),
         );
     }
     Ok(())
