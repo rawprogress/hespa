@@ -67,7 +67,7 @@ function exited(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => child.once("exit", () => resolve()));
 }
 
-async function startDaemon(port: number): Promise<Running> {
+async function startDaemon(port: number, demo: boolean): Promise<Running> {
   const bin = hespaBinary();
   if (!existsSync(bin)) {
     throw new Error(
@@ -103,7 +103,8 @@ async function startDaemon(port: number): Promise<Running> {
   const logFd = openSync(logPath, "a");
   const child = spawn(
     bin,
-    ["--data-dir", dataDir, "daemon", "run", "--replay", SCENARIO, "--bind", `127.0.0.1:${port}`],
+    // `--demo` is replay mode plus seeded sample bots, threads, Kanban cards and Needs-You items.
+    ["--data-dir", dataDir, "daemon", "run", ...(demo ? ["--demo"] : ["--replay", SCENARIO]), "--bind", `127.0.0.1:${port}`],
     { cwd: root, env, stdio: ["ignore", logFd, logFd] }
   );
   closeSync(logFd);
@@ -112,12 +113,26 @@ async function startDaemon(port: number): Promise<Running> {
   const running: Running = { url, workspace, dataDir, child, root, logPath };
   try {
     await waitForReady(running);
+    if (demo) await waitForDemoSeed(running);
   } catch (err) {
     const log = readLog(logPath);
     await stopDaemon(running);
     throw new Error(`${(err as Error).message}\n--- daemon log ---\n${log}`);
   }
   return running;
+}
+
+/**
+ * `--demo` seeds its sample data right after the listener is up; wait for the daemon's
+ * "demo ready" log line so pages never load mid-seed (bots appearing one by one).
+ */
+async function waitForDemoSeed({ logPath }: Running): Promise<void> {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (readLog(logPath).includes("Hespa demo ready")) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("hespa --demo did not finish seeding within 30s");
 }
 
 async function waitForReady({ url, child }: Running): Promise<void> {
@@ -178,13 +193,16 @@ async function attachLog(testInfo: TestInfo, logPath: string): Promise<void> {
 }
 
 type Fixtures = {
+  /** Start the daemon with `--demo` (seeded sample data) instead of an empty replay daemon. */
+  hespaDemo: boolean;
   hespa: HespaDaemon;
   pageErrors: Error[];
 };
 
 export const test = base.extend<Fixtures>({
-  hespa: async ({}, use, testInfo) => {
-    const running = await startDaemon(daemonPort(testInfo.parallelIndex));
+  hespaDemo: [false, { option: true }],
+  hespa: async ({ hespaDemo }, use, testInfo) => {
+    const running = await startDaemon(daemonPort(testInfo.parallelIndex), hespaDemo);
     try {
       await use({ url: running.url, workspace: running.workspace, dataDir: running.dataDir });
     } finally {

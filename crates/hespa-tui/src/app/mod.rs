@@ -12,6 +12,7 @@ pub mod config_issues;
 mod demo;
 pub mod devices;
 mod events;
+pub mod hub;
 pub mod identity;
 pub mod kanban_ship;
 pub mod memory_view;
@@ -79,6 +80,7 @@ pub use composer::{
 pub use devices::{
     DEVICES_POLL_INTERVAL, DevicesAction, relative_ago, remaining_mmss, session_origin_label,
 };
+pub use hub::{HubModalMode, HubRow, bridge_label, request_glyph};
 pub use modals::{
     BtwOverlay, ChatRowTarget, EmptyChatAction, EvolutionTab, Focus, HooksModalMode, HostBrowseRow,
     HostsModalMode, InboxEntry, JobsModalMode, KanbanDetailInputMode, KanbanModalMode,
@@ -346,6 +348,8 @@ pub struct AppState {
     // Remote access: signed-in Web PWA devices, QR pairing, phone notification status
     pub web_sessions: Vec<hespa_proto::WebSessionInfo>,
     pub remote_notify: Option<hespa_proto::RemoteNotifyStatus>,
+    /// Priority of the Devices dialog's test notification (`u` cycles it).
+    pub test_notify_priority: hespa_proto::NotifyPriority,
     /// Pairing code shown in `Modal::Devices` until a new device signs in or it expires.
     pub pairing: Option<hespa_proto::PairingInfo>,
     /// Device ids known when `pairing` was created (a new id means "paired").
@@ -355,6 +359,10 @@ pub struct AppState {
     pub devices_revoke_armed: Option<String>,
     /// Last device-list refresh while the Devices dialog shows a pairing code.
     pub devices_last_poll: Option<std::time::Instant>,
+    /// Hub overview (`/hub`): `@bot@host` requests, peers, bridge claims, peer tokens.
+    pub hub: Option<hespa_proto::HubOverview>,
+    /// Peer token id armed by a first `d` press in `Modal::Hub`.
+    pub hub_revoke_armed: Option<String>,
 
     // Channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email): live status view
     pub channel_statuses: Vec<hespa_proto::ChannelStatus>,
@@ -600,12 +608,15 @@ impl AppState {
             dismissed_version_notice: None,
             web_sessions: Vec::new(),
             remote_notify: None,
+            test_notify_priority: hespa_proto::NotifyPriority::Default,
             pairing: None,
             pairing_known_sessions: HashSet::new(),
             devices_revoke_armed: None,
             devices_last_poll: None,
             channel_statuses: Vec::new(),
             channel_statuses_loaded: false,
+            hub: None,
+            hub_revoke_armed: None,
             composer: String::new(),
             composer_cursor: 0,
             composer_scroll: 0,

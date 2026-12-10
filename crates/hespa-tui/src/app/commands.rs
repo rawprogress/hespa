@@ -360,6 +360,7 @@ pub enum CommandAction {
     OpenDevices,
     OpenChannels,
     OpenIdentities,
+    OpenHub,
     ShowShortcuts,
     Quit,
 }
@@ -533,6 +534,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Linked chat identities",
         shortcut: "/identity",
         keywords: "identity link telegram discord slack same person continuity handoff",
+    },
+    PaletteCommand {
+        category: MenuCategory::Network,
+        action: CommandAction::OpenHub,
+        label: "Hub (@bot@host)",
+        shortcut: "/hub",
+        keywords: "hub peers hosts mesh bot@host remote inbox peer tokens bridges telegram 409",
     },
     // Automation (Right Column)
     PaletteCommand {
@@ -1045,6 +1053,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         takes_arg: true,
     },
     SlashCommandDef {
+        name: "/hub",
+        tooltip: "Hub: @bot@host requests, peers, bridges, peer tokens [bot@host message]",
+        takes_arg: true,
+    },
+    SlashCommandDef {
         name: "/sandbox",
         tooltip: "Container sandbox (off|docker|podman)",
         takes_arg: true,
@@ -1319,6 +1332,7 @@ pub enum SlashCommand {
     Theme(String),
     Intro,
     Update(String),
+    Hub(String),
     PairDevice,
     Devices,
     Channels,
@@ -1385,6 +1399,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/devices" | "/phone" => Some(SlashCommand::Devices),
         "/channels" | "/channel" => Some(SlashCommand::Channels),
         "/identity" | "/identities" => Some(SlashCommand::Identity(arg)),
+        "/hub" => Some(SlashCommand::Hub(arg)),
         "/sandbox" => Some(SlashCommand::Sandbox(arg)),
         "/jobs" | "/routines" | "/routine" => Some(SlashCommand::Jobs),
         "/remind" | "/reminder" => Some(SlashCommand::Remind(arg)),

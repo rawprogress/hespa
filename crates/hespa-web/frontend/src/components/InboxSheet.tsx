@@ -1,9 +1,10 @@
 import { useEffect } from "react";
-import { Check, KeyRound, RefreshCw, X } from "lucide-react";
+import { Check, FileText, Inbox, KeyRound, RefreshCw, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/controls";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
+import { EmptyState } from "@/components/ui/states";
 import { formatDateTime } from "@/lib/format";
 import { useHespa } from "@/lib/store";
 import { channelLabel } from "@/lib/channels";
@@ -43,9 +44,12 @@ function PairingRequestsSection({
       </div>
 
       {codes.length === 0 ? (
-        <div className="py-10 text-center text-xs text-muted-foreground">
-          No pending channel DM pairing requests.
-        </div>
+        <EmptyState
+          compact
+          icon={KeyRound}
+          title="No pairing requests"
+          hint="When someone DMs a channel bot for the first time, their pairing code shows up here."
+        />
       ) : (
         <div className="space-y-2">
           {codes.map((req) => (
@@ -176,9 +180,12 @@ export function InboxSheet() {
               )}
 
               {postfach.length === 0 ? (
-                <div className="py-12 text-center text-xs text-muted-foreground">
-                  No Inbox digests.
-                </div>
+                <EmptyState
+                  compact
+                  icon={Inbox}
+                  title="No digests yet"
+                  hint="Routines that deliver to the inbox, like a morning brief or evening digest, post here."
+                />
               ) : (
                 postfach.map((item) => {
                   const bot = bots.find((b) => b.id === item.bot_id);
@@ -245,9 +252,12 @@ export function InboxSheet() {
               className="min-h-0 flex-1 overflow-y-auto pt-2 space-y-2.5"
             >
               {proposals.length === 0 ? (
-                <div className="py-12 text-center text-xs text-muted-foreground">
-                  No USER.md proposals.
-                </div>
+                <EmptyState
+                  compact
+                  icon={FileText}
+                  title="No USER.md proposals"
+                  hint="Bots propose edits to your USER.md profile here for you to accept or reject."
+                />
               ) : (
                 proposals.map((p) => (
                   <div

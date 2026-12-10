@@ -198,6 +198,25 @@ image: string | null,
 network_none: boolean, };
 
 /**
+ * A channel bridge's claim on its bot token. `fingerprint` is a truncated SHA-256 of
+ * the token; the token itself never leaves the host.
+ */
+export type BridgeClaim = { channel: ChannelKind, fingerprint: string, 
+/**
+ * Host that reported the claim.
+ */
+host: string, state: BridgeState, 
+/**
+ * For `standby`: the peer that runs the bridge.
+ */
+owner?: string | null, since: string, };
+
+/**
+ * Whether this host runs a channel bridge or leaves it to a peer.
+ */
+export type BridgeState = "running" | "standby";
+
+/**
  * A catalog recipe together with its live availability on the daemon host.
  */
 export type CatalogEntry = { recipe: CatalogRecipe, missing_bins: Array<string>, missing_env: Array<string>, 
@@ -397,7 +416,7 @@ completion_contract?: string | null, } | { "type": "list_kanban_contracts" } | {
 /**
  * Code lifetime in seconds (default 300, at most 900).
  */
-ttl_secs?: number | null, } | { "type": "list_web_sessions" } | { "type": "revoke_web_session", id: string, } | { "type": "send_test_notification" } | { "type": "list_needs_you", include_remote?: boolean, } | { "type": "needs_you_act", item_id: string, host?: string | null, action: NeedsYouAction, } | { "type": "list_running" } | { "type": "park_act", session_id: string, action: ParkAction, };
+ttl_secs?: number | null, } | { "type": "list_web_sessions" } | { "type": "revoke_web_session", id: string, } | { "type": "send_test_notification", priority?: NotifyPriority | null, } | { "type": "list_needs_you", include_remote?: boolean, } | { "type": "needs_you_act", item_id: string, host?: string | null, action: NeedsYouAction, } | { "type": "list_running" } | { "type": "park_act", session_id: string, action: ParkAction, } | { "type": "hub_overview", include_remote: boolean, } | { "type": "hub_send", target: string, text: string, origin?: DeliveryTarget | null, } | { "type": "hub_submit", submission: HubSubmission, } | { "type": "hub_poll", correlation_ids: Array<string>, } | { "type": "list_bridge_claims" } | { "type": "list_peer_tokens" } | { "type": "create_peer_token", name: string, scopes: Array<PeerScope>, } | { "type": "revoke_peer_token", id: string, };
 
 /**
  * `[engine.codex]` section of `config.toml`.
@@ -672,6 +691,23 @@ attention: string | null, };
  * Epistemic governance state of a semantic memory fact.
  */
 export type EpistemicState = "confirmed" | "inferred";
+
+/**
+ * Re-sending of unanswered high-urgency Needs-You items (`[notifications.escalation]`).
+ */
+export type EscalationConfig = { 
+/**
+ * Re-send unanswered high-urgency items (default `true`).
+ */
+enabled: boolean, 
+/**
+ * Minutes between the first alert and each reminder (default 15, minimum 1).
+ */
+after_mins: number, 
+/**
+ * Reminders per item (default 2; the last one is sent as `urgent`).
+ */
+max_retries: number, };
 
 export type EventPayload = { "kind": "user_message", delivery_id: string, text: string, attachments: Array<Attachment>, 
 /**
@@ -984,6 +1020,65 @@ export type HookConfig = { id: string, name: string, enabled: boolean, events: A
 export type HookEvent = "turn_start" | "turn_end" | "tool_pre" | "tool_post" | "memory_write" | "kanban_done" | "goal_achieved";
 
 export type HostNode = { id: string, name: string, ws_url: string, tailscale_name: string | null, created_at: string, };
+
+/**
+ * One registered peer as seen from the hub.
+ */
+export type HubHostStatus = { name: string, connected: boolean, error?: string | null, bots: Array<string>, inbox_unread: number, };
+
+/**
+ * An unread Inbox item that lives on a peer.
+ */
+export type HubInboxItem = { host: string, item: PostfachItem, };
+
+/**
+ * Everything the hub view shows (`hub_overview` reply).
+ */
+export type HubOverview = { host_name: string, hosts: Array<HubHostStatus>, 
+/**
+ * Recent `@bot@host` requests from this hub, newest first.
+ */
+requests: Array<HubRequest>, 
+/**
+ * Unread Inbox items of every reachable peer, newest first.
+ */
+inbox: Array<HubInboxItem>, 
+/**
+ * Bridge claims of this host and every reachable peer.
+ */
+bridges: Array<BridgeClaim>, tokens: Array<PeerTokenInfo>, };
+
+/**
+ * State of a submitted message on the peer that runs it (`hub_poll` reply).
+ */
+export type HubReply = { correlation_id: string, status: HubRequestStatus, reply?: string | null, error?: string | null, updated_at: string, };
+
+/**
+ * An `@bot@host` request sent from this daemon (the hub side).
+ */
+export type HubRequest = { correlation_id: string, host: string, bot: string, text: string, 
+/**
+ * Where the reply goes; `None` = the Inbox.
+ */
+origin?: DeliveryTarget | null, status: HubRequestStatus, reply?: string | null, error?: string | null, 
+/**
+ * The reply (or failure) was handed to `origin`.
+ */
+delivered: boolean, created_at: string, updated_at: string, };
+
+/**
+ * Lifecycle of an `@bot@host` request.
+ */
+export type HubRequestStatus = "queued" | "running" | "done" | "failed";
+
+/**
+ * A message one daemon submits to a peer (`hub_submit`).
+ */
+export type HubSubmission = { correlation_id: string, bot: string, text: string, 
+/**
+ * Host name of the submitting daemon (shown in the peer's transcript).
+ */
+from_host: string, };
 
 /**
  * A set of linked identities (always at least two).
@@ -1697,6 +1792,19 @@ quiet_hours_bypass?: Array<NotifyKind>,
  */
 priority?: { [key in NotifyKind]?: NotifyPriority }, 
 /**
+ * `hold` (default): collect notifications during quiet hours and deliver one
+ * summary when they end; `silent`: deliver them right away without sound.
+ */
+quiet_hours_mode?: QuietHoursMode, 
+/**
+ * `urgent` notifications always get through quiet hours (default `true`).
+ */
+urgent_bypasses_quiet_hours?: boolean, 
+/**
+ * Re-send unanswered high-urgency Needs-You items (`[notifications.escalation]`).
+ */
+escalation?: EscalationConfig, 
+/**
  * Push "turn finished" only for turns that ran at least this many seconds
  * (default 120; `0` disables these notifications).
  */
@@ -1752,6 +1860,25 @@ export type ParkAction = "resume_now" | "cancel";
  * Why a session is parked.
  */
 export type ParkKind = "rate_limit";
+
+/**
+ * What a peer token may do. Shell commands, permission and question answers,
+ * configuration and bot management are never grantable.
+ */
+export type PeerScope = "read" | "message";
+
+/**
+ * A peer token as listed (the secret is shown once, on creation).
+ */
+export type PeerTokenInfo = { 
+/**
+ * Short public id used to revoke the token.
+ */
+id: string, 
+/**
+ * Who the token is for, usually the peer's host name.
+ */
+name: string, scopes: Array<PeerScope>, created_at: string, last_used_at?: string | null, };
 
 export type PendingPermission = { request_id: string, session_id: string, tool_use_id: string | null, tool_name: string, description: string | null, input: JsonValue, 
 /**
@@ -1902,6 +2029,11 @@ header: string,
  */
 options: Array<QuestionOption>, multi_select: boolean, };
 
+/**
+ * What happens to notifications during quiet hours.
+ */
+export type QuietHoursMode = "hold" | "silent";
+
 export type QuotaPolicy = "run" | "skip_when_high";
 
 export type QuotaStats = { utilization_pct: number | null, throttle_pct: number, total_cost_usd: number, cache_hit_ratio: number, bot_costs: Array<BotCostSummary>, };
@@ -1977,7 +2109,35 @@ quiet_now: boolean,
 /**
  * Base URL used for notification links and actions.
  */
-base_url?: string | null, };
+base_url?: string | null, 
+/**
+ * Time zone the quiet hours are evaluated in (`None` = daemon local time).
+ */
+timezone?: string | null, 
+/**
+ * Hold or silently deliver during quiet hours.
+ */
+quiet_hours_mode: QuietHoursMode, 
+/**
+ * `urgent` notifications get through quiet hours.
+ */
+urgent_bypasses_quiet_hours: boolean, 
+/**
+ * Kinds that get through quiet hours.
+ */
+quiet_hours_bypass?: Array<NotifyKind>, 
+/**
+ * Notifications held for the end-of-quiet-hours summary.
+ */
+held: number, 
+/**
+ * Effective priority per kind.
+ */
+priorities?: { [key in NotifyKind]?: NotifyPriority }, escalation: EscalationConfig, 
+/**
+ * Needs-You items currently being escalated.
+ */
+escalating: number, };
 
 export type Room = { id: string, name: string, bot_ids: Array<string>, created_at: string, updated_at: string, };
 
@@ -2004,7 +2164,11 @@ config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", b
 /**
  * `false` = record only: channel bridges do not push this item.
  */
-push?: boolean, } | { "type": "channel_delivery", delivery: ChannelDelivery, } | { "type": "channel_statuses", channels: Array<ChannelStatus>, } | { "type": "proposals", proposals: Array<UserCoreProposal>, } | { "type": "proposal_updated", proposal: UserCoreProposal, } | { "type": "knowledge_list", docs: Array<KnowledgeDoc>, } | { "type": "knowledge_search_results", query: string, hits: Array<KnowledgeHit>, } | { "type": "knowledge_document", doc: KnowledgeDoc, } | { "type": "memory_list", facts: Array<MemoryFact>, stats: MemoryStats, } | { "type": "memory_recalled", query: string, hits: Array<RecalledFact>, } | { "type": "memory_updated", fact: MemoryFact, } | { "type": "memory_history_result", subject: string, facts: Array<MemoryFact>, } | { "type": "memory_exported", export: MemoryExport, } | { "type": "memory_forgotten", fact_ids: Array<string>, } | { "type": "memory_review", report: MemoryReviewReport, } | { "type": "memory_compacted", report: MemoryCompaction, } | { "type": "rooms", rooms: Array<Room>, } | { "type": "room_updated", room: Room, } | { "type": "room_deleted", room_id: string, } | { "type": "room_messages", room_id: string, messages: Array<RoomMessage>, } | { "type": "room_message_added", message: RoomMessage, } | { "type": "worktree_action_result", session_id: string, action: WorktreeActionKind, output: string, } | { "type": "checkpoints", session_id: string, checkpoints: Array<Checkpoint>, } | { "type": "rewind_result", session_id: string, checkpoint_id: string, message: string, } | { "type": "audit_log", entries: Array<AuditEntry>, } | { "type": "library", items: Array<LibraryItem>, } | { "type": "catalog", entries: Array<CatalogEntry>, gallery: Array<GalleryEntry>, } | { "type": "bot_library", bot_id: string, item_ids: Array<string>, } | { "type": "hosts", hosts: Array<HostNode>, } | { "type": "remote_bots", hosts: Array<RemoteHostState>, } | { "type": "remote_sessions", host_name: string, bot_id: string, sessions: Array<Session>, } | { "type": "remote_replay", host_name: string, session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, } | { "type": "remote_event", host_name: string, event: SessionEvent, } | { "type": "quota_stats", stats: QuotaStats, } | { "type": "goal_updated", session_id: string, goal: SessionGoal | null, } | { "type": "loop_updated", session_id: string, session_loop: SessionLoop | null, } | { "type": "kanban_board", board: string, tasks: Array<KanbanTask>, } | { "type": "kanban_task_detail", task: KanbanTask, comments: Array<KanbanComment>, } | { "type": "kanban_task_updated", task: KanbanTask, } | { "type": "kanban_task_deleted", task_id: string, } | { "type": "btw_reply", session_id: string, question: string, answer: string, error: string | null, } | { "type": "background_started", session: Session, } | { "type": "handoff_result", session_id: string, target: HandoffTarget, ok: boolean, detail: string, } | { "type": "session_exported", session_id: string, format: ExportFormat, filename: string, content: string, redacted_count: number, } | { "type": "context_ref_completions", prefix: string, items: Array<ContextRefSuggestion>, } | { "type": "hooks_list", hooks: Array<HookConfig>, } | { "type": "config_issues", issues: Array<ConfigIssue>, } | { "type": "hook_tested", id: string, ok: boolean, detail: string, } | { "type": "worktree_diff_files", session_id: string, branch: string, base_branch: string, files: Array<WorktreeDiffFile>, pr_url: string | null, } | { "type": "worktree_pr_opened", session_id: string, task_id: string | null, pr_url: string, output: string, } | { "type": "epic_planned", session: Session, board: string, } | { "type": "playbooks_list", playbooks: Array<PlaybookSummary>, capabilities: PlaybookCapabilities, } | { "type": "playbook_detail", summary: PlaybookSummary, handbook_md: string, guides: Array<PlaybookGuideSummary>, observations: Array<PlaybookObservationSummary>, queue_lines: Array<string>, } | { "type": "playbook_doc", playbook: string, rel_path: string, content: string, } | { "type": "playbook_search_results", playbook: string, query: string, hits: Array<PlaybookSearchHit>, } | { "type": "playbook_ingest_progress", progress: PlaybookIngestProgress, } | { "type": "playbook_consult_result", playbook: string, question: string, answer: string, citations: Array<PlaybookSearchHit>, } | { "type": "bot_sandboxes", sandboxes: Array<BotSandboxConfig>, } | { "type": "host_auth_updated", host_id: string, auth_token_env: string | null, } | { "type": "pairing_codes", codes: Array<ChannelPairingCode>, } | { "type": "identity_links", groups: Array<IdentityGroup>, } | { "type": "chat_retargeted", channel: ChannelKind, chat_id: string, bot_id: string, session_id: string, } | { "type": "pairing_resolved", code: string, approved: boolean, channel: ChannelKind, external_id: string, 
+push?: boolean, 
+/**
+ * Notification priority of the item (channel bridges badge high / urgent).
+ */
+priority?: NotifyPriority, } | { "type": "channel_delivery", delivery: ChannelDelivery, } | { "type": "channel_statuses", channels: Array<ChannelStatus>, } | { "type": "proposals", proposals: Array<UserCoreProposal>, } | { "type": "proposal_updated", proposal: UserCoreProposal, } | { "type": "knowledge_list", docs: Array<KnowledgeDoc>, } | { "type": "knowledge_search_results", query: string, hits: Array<KnowledgeHit>, } | { "type": "knowledge_document", doc: KnowledgeDoc, } | { "type": "memory_list", facts: Array<MemoryFact>, stats: MemoryStats, } | { "type": "memory_recalled", query: string, hits: Array<RecalledFact>, } | { "type": "memory_updated", fact: MemoryFact, } | { "type": "memory_history_result", subject: string, facts: Array<MemoryFact>, } | { "type": "memory_exported", export: MemoryExport, } | { "type": "memory_forgotten", fact_ids: Array<string>, } | { "type": "memory_review", report: MemoryReviewReport, } | { "type": "memory_compacted", report: MemoryCompaction, } | { "type": "rooms", rooms: Array<Room>, } | { "type": "room_updated", room: Room, } | { "type": "room_deleted", room_id: string, } | { "type": "room_messages", room_id: string, messages: Array<RoomMessage>, } | { "type": "room_message_added", message: RoomMessage, } | { "type": "worktree_action_result", session_id: string, action: WorktreeActionKind, output: string, } | { "type": "checkpoints", session_id: string, checkpoints: Array<Checkpoint>, } | { "type": "rewind_result", session_id: string, checkpoint_id: string, message: string, } | { "type": "audit_log", entries: Array<AuditEntry>, } | { "type": "library", items: Array<LibraryItem>, } | { "type": "catalog", entries: Array<CatalogEntry>, gallery: Array<GalleryEntry>, } | { "type": "bot_library", bot_id: string, item_ids: Array<string>, } | { "type": "hosts", hosts: Array<HostNode>, } | { "type": "remote_bots", hosts: Array<RemoteHostState>, } | { "type": "remote_sessions", host_name: string, bot_id: string, sessions: Array<Session>, } | { "type": "remote_replay", host_name: string, session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, } | { "type": "remote_event", host_name: string, event: SessionEvent, } | { "type": "quota_stats", stats: QuotaStats, } | { "type": "goal_updated", session_id: string, goal: SessionGoal | null, } | { "type": "loop_updated", session_id: string, session_loop: SessionLoop | null, } | { "type": "kanban_board", board: string, tasks: Array<KanbanTask>, } | { "type": "kanban_task_detail", task: KanbanTask, comments: Array<KanbanComment>, } | { "type": "kanban_task_updated", task: KanbanTask, } | { "type": "kanban_task_deleted", task_id: string, } | { "type": "btw_reply", session_id: string, question: string, answer: string, error: string | null, } | { "type": "background_started", session: Session, } | { "type": "handoff_result", session_id: string, target: HandoffTarget, ok: boolean, detail: string, } | { "type": "session_exported", session_id: string, format: ExportFormat, filename: string, content: string, redacted_count: number, } | { "type": "context_ref_completions", prefix: string, items: Array<ContextRefSuggestion>, } | { "type": "hooks_list", hooks: Array<HookConfig>, } | { "type": "config_issues", issues: Array<ConfigIssue>, } | { "type": "hook_tested", id: string, ok: boolean, detail: string, } | { "type": "worktree_diff_files", session_id: string, branch: string, base_branch: string, files: Array<WorktreeDiffFile>, pr_url: string | null, } | { "type": "worktree_pr_opened", session_id: string, task_id: string | null, pr_url: string, output: string, } | { "type": "epic_planned", session: Session, board: string, } | { "type": "playbooks_list", playbooks: Array<PlaybookSummary>, capabilities: PlaybookCapabilities, } | { "type": "playbook_detail", summary: PlaybookSummary, handbook_md: string, guides: Array<PlaybookGuideSummary>, observations: Array<PlaybookObservationSummary>, queue_lines: Array<string>, } | { "type": "playbook_doc", playbook: string, rel_path: string, content: string, } | { "type": "playbook_search_results", playbook: string, query: string, hits: Array<PlaybookSearchHit>, } | { "type": "playbook_ingest_progress", progress: PlaybookIngestProgress, } | { "type": "playbook_consult_result", playbook: string, question: string, answer: string, citations: Array<PlaybookSearchHit>, } | { "type": "bot_sandboxes", sandboxes: Array<BotSandboxConfig>, } | { "type": "host_auth_updated", host_id: string, auth_token_env: string | null, } | { "type": "pairing_codes", codes: Array<ChannelPairingCode>, } | { "type": "identity_links", groups: Array<IdentityGroup>, } | { "type": "chat_retargeted", channel: ChannelKind, chat_id: string, bot_id: string, session_id: string, } | { "type": "pairing_resolved", code: string, approved: boolean, channel: ChannelKind, external_id: string, 
 /**
  * `true` when the daemon saved the approved id into the `config.toml` allowlist.
  */
@@ -2013,7 +2177,7 @@ persisted?: boolean,
  * Why the approved id could not be saved to `config.toml` (approval still applies
  * to running bridges until the next restart).
  */
-persist_error?: string | null, } | { "type": "library_meta", items: Array<LibraryItemMeta>, } | { "type": "job_scratch", job_id: string, scratch: string, } | { "type": "kanban_contracts", contracts: Array<[string, string]>, } | { "type": "kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "epic_report", report: EpicReport, } | { "type": "kanban_plans", plans: Array<KanbanPlan>, } | { "type": "databases_backed_up", dir: string, files: Array<string>, } | { "type": "evolution_snapshot", episodes: Array<FrictionEpisode>, candidates: Array<EvolutionCandidate>, campaigns: Array<EvolutionCampaign>, variants: Array<EvolutionVariant>, summary: EvolutionSummary, } | { "type": "evolution_candidate_updated", candidate: EvolutionCandidate, } | { "type": "evolution_variant_updated", variant: EvolutionVariant, } | { "type": "evolution_summary_updated", summary: EvolutionSummary, } | { "type": "auto_confirm_settings", memory: boolean, evolution: boolean, } | { "type": "update_status", status: UpdateStatus, } | { "type": "pairing_created", pairing: PairingInfo, } | { "type": "web_sessions", sessions: Array<WebSessionInfo>, notify: RemoteNotifyStatus, } | { "type": "test_notification_sent", channels: Array<string>, } | { "type": "needs_you", snapshot: NeedsYouSnapshot, } | { "type": "needs_you_updated", snapshot: NeedsYouSnapshot, } | { "type": "needs_you_acted", item_id: string, host?: string | null, detail: string, } | { "type": "mission_control", snapshot: MissionSnapshot, } | { "type": "park_acted", session_id: string, action: ParkAction, detail: string, } | { "type": "error", code: string, message: string, };
+persist_error?: string | null, } | { "type": "library_meta", items: Array<LibraryItemMeta>, } | { "type": "job_scratch", job_id: string, scratch: string, } | { "type": "kanban_contracts", contracts: Array<[string, string]>, } | { "type": "kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "epic_report", report: EpicReport, } | { "type": "kanban_plans", plans: Array<KanbanPlan>, } | { "type": "databases_backed_up", dir: string, files: Array<string>, } | { "type": "evolution_snapshot", episodes: Array<FrictionEpisode>, candidates: Array<EvolutionCandidate>, campaigns: Array<EvolutionCampaign>, variants: Array<EvolutionVariant>, summary: EvolutionSummary, } | { "type": "evolution_candidate_updated", candidate: EvolutionCandidate, } | { "type": "evolution_variant_updated", variant: EvolutionVariant, } | { "type": "evolution_summary_updated", summary: EvolutionSummary, } | { "type": "auto_confirm_settings", memory: boolean, evolution: boolean, } | { "type": "update_status", status: UpdateStatus, } | { "type": "pairing_created", pairing: PairingInfo, } | { "type": "web_sessions", sessions: Array<WebSessionInfo>, notify: RemoteNotifyStatus, } | { "type": "test_notification_sent", channels: Array<string>, } | { "type": "needs_you", snapshot: NeedsYouSnapshot, } | { "type": "needs_you_updated", snapshot: NeedsYouSnapshot, } | { "type": "needs_you_acted", item_id: string, host?: string | null, detail: string, } | { "type": "mission_control", snapshot: MissionSnapshot, } | { "type": "park_acted", session_id: string, action: ParkAction, detail: string, } | { "type": "hub_overview", overview: HubOverview, } | { "type": "hub_request_updated", request: HubRequest, } | { "type": "hub_submitted", correlation_id: string, } | { "type": "hub_replies", replies: Array<HubReply>, } | { "type": "bridge_claims", claims: Array<BridgeClaim>, } | { "type": "peer_tokens", tokens: Array<PeerTokenInfo>, } | { "type": "peer_token_created", token: PeerTokenInfo, secret: string, } | { "type": "error", code: string, message: string, };
 
 export type Session = { id: string, bot_id: string, kind: SessionKind, engine_session_id: string, title: string, status: SessionStatus, parent_id: string | null, worktree_path: string | null, unread_count: number, last_seq: number, pinned: boolean, archived: boolean, 
 /**

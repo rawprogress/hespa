@@ -11,10 +11,11 @@ test("memory: remember, stemmed recall, review, export and permanent delete", as
   await onboardBot(page, hespa, BOT);
   await openView(page, "Memory");
   const list = page.getByRole("main");
-  await expect(page.getByText("No cognitive memory facts recorded yet.")).toBeVisible();
+  await expect(page.getByText("No memory facts yet")).toBeVisible();
 
   // Remember a shared, confirmed fact.
-  await page.getByRole("button", { name: "Remember Fact" }).click();
+  // The toolbar button (the empty state repeats it).
+  await page.getByRole("button", { name: "Remember Fact" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Remember Semantic Fact" });
   await dialog.getByLabel("Subject").fill("deploy");
   await dialog.getByLabel("Predicate").fill("target_region");
@@ -27,13 +28,13 @@ test("memory: remember, stemmed recall, review, export and permanent delete", as
   await page.getByPlaceholder("ACT-R hybrid recall query…").fill("Deployments");
   await page.getByRole("button", { name: "Recall", exact: true }).click();
   await expect(page.getByRole("button", { name: "Clear" })).toBeVisible();
-  await expect(page.getByText("No matching facts recalled.")).toBeHidden();
+  await expect(page.getByText("No matching facts recalled")).toBeHidden();
   await expect(list.getByText("target_region", { exact: true })).toBeVisible();
 
   // A fresh confirmed fact gives the review nothing to flag.
   await page.getByRole("button", { name: "Review" }).click();
   await expect(page.getByText(/Memory review · 0 to check of 1 active facts/)).toBeVisible();
-  await expect(page.getByText("Nothing to review. Memory looks consistent.")).toBeVisible();
+  await expect(page.getByText("Nothing to review")).toBeVisible();
   await page.getByRole("button", { name: "Clear" }).click();
   await expect(list.getByText("eu-central-1")).toBeVisible();
 
@@ -53,6 +54,6 @@ test("memory: remember, stemmed recall, review, export and permanent delete", as
   await expect(confirm.getByText("eu-central-1")).toBeVisible();
   await confirm.getByRole("button", { name: "Delete permanently" }).click();
   await expect(confirm).toBeHidden();
-  await expect(page.getByText("No cognitive memory facts recorded yet.")).toBeVisible();
+  await expect(page.getByText("No memory facts yet")).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: "Permanently deleted 1 memory fact" })).toBeVisible();
 });

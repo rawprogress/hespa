@@ -16,6 +16,7 @@ mod modals_config;
 mod modals_core;
 mod modals_devices;
 mod modals_evo;
+mod modals_hub;
 mod modals_identity;
 mod modals_pager;
 mod modals_playbooks;
@@ -438,6 +439,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::Identities { .. }
         | Modal::RecipeGallery { .. }
         | Modal::WhatsNew { .. } => {}
+        Modal::Hub { .. } => modals_hub::paste_into_hub(state, &single_line),
     }
 }
 

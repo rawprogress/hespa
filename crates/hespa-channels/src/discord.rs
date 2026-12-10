@@ -446,10 +446,18 @@ pub fn decode_perm_custom_id(data: &str) -> Option<DiscordPermCallback> {
 
 /// Formats an inbox (`PostfachItem`) digest for Discord push delivery.
 #[must_use]
-pub fn format_postfach_digest(item: &PostfachItem, bot_name: Option<&str>) -> String {
+pub fn format_postfach_digest(
+    item: &PostfachItem,
+    bot_name: Option<&str>,
+    priority: hespa_proto::NotifyPriority,
+) -> String {
+    let badge = match priority.channel_badge() {
+        "" => String::new(),
+        b => format!("{b} · "),
+    };
     let header = match bot_name {
-        Some(name) => format!("**Inbox — @{name}**"),
-        None => "**Inbox**".to_owned(),
+        Some(name) => format!("**{badge}Inbox — @{name}**"),
+        None => format!("**{badge}Inbox**"),
     };
     let summary = item.summary.trim();
     if summary.is_empty() {
@@ -1898,6 +1906,22 @@ impl DiscordBridgeState {
             .await;
             return;
         }
+        if let Some(target) = crate::common::hub_target(target_bot) {
+            match crate::common::hub_ack(&target, !attachments.is_empty()) {
+                Ok(ack) => {
+                    self.send_ws(crate::common::hub_send_frame(
+                        &target,
+                        body,
+                        ChannelKind::Discord,
+                        channel_id,
+                    ))
+                    .await;
+                    self.reply(channel_id, ack).await;
+                }
+                Err(msg) => self.reply(channel_id, msg).await,
+            }
+            return;
+        }
         let target_bot_owned = target_bot.to_owned();
         let body_owned = body.to_owned();
         self.dispatch_to_bot(channel_id, &target_bot_owned, body_owned, attachments)
@@ -2618,9 +2642,14 @@ impl DiscordBridgeState {
                     .await;
                 }
             }
-            ServerFrame::PostfachAdded { item, push } => {
+            ServerFrame::PostfachAdded {
+                item,
+                push,
+                priority,
+            } => {
                 if push && self.config.push_postfach {
-                    let digest = format_postfach_digest(&item, self.bot_name_by_id(item.bot_id));
+                    let digest =
+                        format_postfach_digest(&item, self.bot_name_by_id(item.bot_id), priority);
                     for channel_id in self.inbox_push_targets().await {
                         self.send_inbox_digest(channel_id, digest.clone()).await;
                     }
@@ -5618,7 +5647,11 @@ mod tests {
         .expect("PostfachItem JSON should deserialize");
 
         state
-            .handle_server_frame(ServerFrame::PostfachAdded { item, push: true })
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item,
+                push: true,
+                priority: hespa_proto::NotifyPriority::Default,
+            })
             .await;
 
         let sent = discord_out_rx
@@ -5631,6 +5664,27 @@ mod tests {
         assert!(text.contains("Nightly build green"));
         assert!(text.contains("All 48 checks passed."));
         assert!(discord_out_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn postfach_digest_badges_high_and_urgent_priority() {
+        let item: PostfachItem = serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "bot_id": Uuid::new_v4(),
+            "session_id": null,
+            "title": "Deploy failed",
+            "summary": "",
+            "read": false,
+            "created_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("PostfachItem JSON should deserialize");
+        let normal = format_postfach_digest(&item, None, hespa_proto::NotifyPriority::Default);
+        assert!(normal.starts_with("**Inbox**"));
+        let urgent =
+            format_postfach_digest(&item, Some("ops"), hespa_proto::NotifyPriority::Urgent);
+        assert!(urgent.starts_with("**🚨 Urgent · Inbox — @ops**"));
+        let high = format_postfach_digest(&item, None, hespa_proto::NotifyPriority::High);
+        assert!(high.starts_with("**❗ High · Inbox**"));
     }
 
     #[tokio::test]
@@ -5811,7 +5865,11 @@ mod tests {
         }))
         .expect("PostfachItem JSON should deserialize");
         state
-            .handle_server_frame(ServerFrame::PostfachAdded { item, push: true })
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item,
+                push: true,
+                priority: hespa_proto::NotifyPriority::Default,
+            })
             .await;
         assert!(discord_out_rx.try_recv().is_err());
     }
@@ -7683,6 +7741,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: true,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         state.config.push_postfach = true;
@@ -7690,6 +7749,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: false,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         assert!(dc_digests(&mut out_rx).is_empty());
@@ -7700,6 +7760,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: true,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         let targets: Vec<String> = dc_digests(&mut out_rx)
@@ -7785,6 +7846,7 @@ mod tests {
                 .handle_server_frame(ServerFrame::PostfachAdded {
                     item: postfach_item(bot_id),
                     push: true,
+                    priority: hespa_proto::NotifyPriority::Default,
                 })
                 .await;
             let targets: Vec<String> = dc_digests(&mut out_rx)

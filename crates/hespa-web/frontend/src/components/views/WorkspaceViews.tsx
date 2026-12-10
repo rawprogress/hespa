@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeft,
   AlertTriangle,
   Archive,
   ArchiveRestore,
+  BookOpen,
   CheckCircle2,
   Download,
+  Layers,
   LayoutGrid,
   Pin,
   PinOff,
@@ -12,6 +15,7 @@ import {
   RefreshCw,
   Save,
   Search,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -24,9 +28,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
+import { EmptyState, LoadingState } from "@/components/ui/states";
 import { formatDateTime, formatTokens } from "@/lib/format";
 import { useHespa } from "@/lib/store";
-import { isVaultDoc, KNOWLEDGE_VAULT_PREFIX } from "@/lib/knowledge";
+import { isVaultDoc, KNOWLEDGE_VAULT_PREFIX, knowledgeDocLabel } from "@/lib/knowledge";
+import { cn } from "@/lib/utils";
 import type { LibraryItemKind } from "@/lib/types";
 import { CatalogPanel } from "@/components/views/CatalogPanel";
 
@@ -45,6 +51,7 @@ export function LibraryView() {
     refreshCatalog,
     libraryCatalogRequested,
     setLibraryCatalogRequested,
+    loadedLists,
   } = useHespa();
   const [selectedBot, setSelectedBot] = useState(activeBotId || bots[0]?.id || "");
   const [createOpen, setCreateOpen] = useState(false);
@@ -118,8 +125,11 @@ export function LibraryView() {
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
         <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">Assign to bot:</span>
+          <label htmlFor="library-assign-bot" className="text-xs text-muted-foreground">
+            Assign to bot:
+          </label>
           <NativeSelect
+            id="library-assign-bot"
             value={activeBot}
             onChange={(e) => handleBotChange(e.target.value)}
             className="h-7 w-40 text-xs"
@@ -231,10 +241,29 @@ export function LibraryView() {
             </form>
           )}
 
-          {sortedItems.length === 0 ? (
-            <div className="py-16 text-center text-xs text-muted-foreground">
-              No skills or MCP definitions in library yet.
-            </div>
+          {!loadedLists.has("library") ? (
+            <LoadingState label="Loading library…" />
+          ) : sortedItems.length === 0 ? (
+            <EmptyState
+              icon={Layers}
+              title="Library is empty"
+              hint="Skills, MCP servers and prompts live here once and can be assigned to any bot. Browse the catalog or install a skill from a Git URL."
+              action={
+                catalogOpen ? undefined : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    refreshCatalog();
+                    setCatalogOpen(true);
+                  }}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  Browse Catalog
+                </Button>
+                )
+              }
+            />
           ) : (
             sortedItems.map((item) => {
               const isAssigned = assignedIds.includes(item.id);
@@ -432,12 +461,24 @@ export function LibraryView() {
 }
 
 export function KnowledgeView() {
-  const { knowledgeDocs, knowledgeHits, clearKnowledgeHits, sendFrame, showToast } = useHespa();
+  const { knowledgeDocs, knowledgeHits, clearKnowledgeHits, sendFrame, showToast, loadedLists } = useHespa();
   const [query, setQuery] = useState("");
   const [docName, setDocName] = useState("");
   const [docContent, setDocContent] = useState("");
   const [pendingRead, setPendingRead] = useState<string | null>(null);
   const readOnly = docName.startsWith(KNOWLEDGE_VAULT_PREFIX);
+  // A document is open (selected or new). Phones show either the list or the editor.
+  const editing = docName !== "" || docContent !== "" || pendingRead !== null;
+  const closeDoc = () => {
+    setDocName("");
+    setDocContent("");
+    setPendingRead(null);
+  };
+  const newDoc = () => {
+    setPendingRead(null);
+    setDocName("notes.md");
+    setDocContent("# Notes\n\n");
+  };
 
   const selectDoc = (name: string, content: string) => {
     setDocName(name);
@@ -489,6 +530,7 @@ export function KnowledgeView() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search shared knowledge and vault…"
+              aria-label="Search knowledge docs"
               className="pl-8"
             />
           </div>
@@ -496,22 +538,22 @@ export function KnowledgeView() {
             Search
           </Button>
         </form>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            setDocName("notes.md");
-            setDocContent("# Notes\n\n");
-          }}
-        >
+        <Button variant="outline" size="sm" onClick={newDoc}>
           <Plus className="h-3.5 w-3.5" />
           New Doc
         </Button>
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[260px_minmax(0,1fr)]">
-        <div className="overflow-y-auto border-b border-border p-3 md:border-b-0 md:border-r space-y-1">
-          {knowledgeHits ? (
+        <div
+          className={cn(
+            "space-y-1 overflow-y-auto p-3 md:block md:border-r md:border-border",
+            editing && "hidden"
+          )}
+        >
+          {knowledgeHits && knowledgeHits.length === 0 ? (
+            <EmptyState compact icon={Search} title="No matching docs" />
+          ) : knowledgeHits ? (
             knowledgeHits.map((h) => (
               <button
                 key={h.name}
@@ -523,14 +565,23 @@ export function KnowledgeView() {
                 className="w-full rounded-lg border border-border bg-card p-2.5 text-left hover:bg-accent cursor-pointer space-y-1"
               >
                 <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
-                  <span className="truncate">{h.name}</span>
+                  <span className="truncate" title={h.name}>
+                    {knowledgeDocLabel(h.name)}
+                  </span>
                   {isVaultDoc(h) && <Badge variant="outline" className="shrink-0 text-[10px]">vault</Badge>}
                 </div>
                 <div className="line-clamp-2 text-[11px] text-muted-foreground">{h.snippet}</div>
               </button>
             ))
+          ) : !loadedLists.has("knowledge") ? (
+            <LoadingState compact label="Loading docs…" />
           ) : knowledgeDocs.length === 0 ? (
-            <div className="py-8 text-center text-xs text-muted-foreground">No knowledge docs</div>
+            <EmptyState
+              compact
+              icon={BookOpen}
+              title="No knowledge docs yet"
+              hint="Shared Markdown notes every bot can read and search over MCP."
+            />
           ) : (
             knowledgeDocs.map((d) => (
               <button
@@ -543,7 +594,9 @@ export function KnowledgeView() {
                     : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                 }`}
               >
-                <div className="truncate font-mono">{d.name}</div>
+                <div className="truncate font-mono" title={d.name}>
+                  {knowledgeDocLabel(d.name)}
+                </div>
                 <div className="text-[10px] opacity-70">
                   {formatDateTime(d.updated_at)}
                   {isVaultDoc(d) && " · vault · read-only"}
@@ -553,50 +606,85 @@ export function KnowledgeView() {
           )}
         </div>
 
-        <form onSubmit={handleSave} className="flex min-h-0 flex-col gap-3 p-4 sm:p-5">
-          <div className="flex items-center gap-2">
-            <Input
-              value={docName}
-              onChange={(e) => setDocName(e.target.value)}
-              placeholder="document.md"
-              className="font-mono text-xs"
-              readOnly={readOnly}
+        {!editing ? (
+          <div className="hidden min-h-0 items-center justify-center md:flex">
+            <EmptyState
+              icon={BookOpen}
+              title="No document open"
+              hint="Pick a doc on the left or start a new shared note. Vault notes open read-only."
+              action={
+                <Button variant="outline" size="sm" onClick={newDoc}>
+                  <Plus className="h-3.5 w-3.5" />
+                  New Doc
+                </Button>
+              }
             />
-            {readOnly ? (
-              <Badge variant="outline" className="shrink-0 text-[11px]">
-                Read-only vault note
-              </Badge>
-            ) : (
-              <Button type="submit" variant="default" size="sm" disabled={!docName.trim()}>
-                <Save className="h-3.5 w-3.5" />
-                Save
-              </Button>
-            )}
           </div>
-          <Textarea
-            value={pendingRead ? "Loading note…" : docContent}
-            onChange={(e) => setDocContent(e.target.value)}
-            readOnly={readOnly}
-            placeholder="Select a document or create a new shared Markdown note…"
-            className="min-h-0 flex-1 resize-none font-mono text-xs leading-relaxed"
-          />
-        </form>
+        ) : (
+          <form onSubmit={handleSave} className="flex min-h-0 flex-col gap-3 p-4 sm:p-5">
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="md:hidden"
+                onClick={closeDoc}
+                aria-label="Back to docs"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+              </Button>
+              {readOnly ? (
+                <div className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={docName}>
+                  {knowledgeDocLabel(docName)}
+                </div>
+              ) : (
+                <Input
+                  value={docName}
+                  onChange={(e) => setDocName(e.target.value)}
+                  placeholder="document.md"
+                  aria-label="Document name"
+                  className="font-mono text-xs"
+                />
+              )}
+              {readOnly ? (
+                <Badge variant="outline" className="shrink-0 text-[11px]">
+                  <span className="hidden sm:inline">Read-only vault note</span>
+                  <span className="sm:hidden">Read-only</span>
+                </Badge>
+              ) : (
+                <Button type="submit" variant="default" size="sm" disabled={!docName.trim()}>
+                  <Save className="h-3.5 w-3.5" />
+                  Save
+                </Button>
+              )}
+            </div>
+            <Textarea
+              value={pendingRead ? "Loading note…" : docContent}
+              onChange={(e) => setDocContent(e.target.value)}
+              readOnly={readOnly}
+              placeholder="Select a document or create a new shared Markdown note…"
+              aria-label="Document content"
+              className="min-h-0 flex-1 resize-none font-mono text-xs leading-relaxed"
+            />
+          </form>
+        )}
       </div>
     </div>
   );
 }
 
 export function AuditView() {
-  const { auditEntries, bots, sendFrame } = useHespa();
+  const { auditEntries, bots, sendFrame, loadedLists } = useHespa();
   const [filter, setFilter] = useState("");
 
-  const filtered = filter.trim()
+  const needle = filter.trim().toLowerCase();
+  const filtered = needle
     ? auditEntries.filter(
-        (e) =>
-          e.kind.toLowerCase().includes(filter.toLowerCase()) ||
-          e.summary.toLowerCase().includes(filter.toLowerCase())
+        (e) => e.kind.toLowerCase().includes(needle) || e.summary.toLowerCase().includes(needle)
       )
     : auditEntries;
+  const botName = (id: string | null | undefined) =>
+    id ? (bots.find((b) => b.id === id)?.name ?? id) : "—";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -605,6 +693,7 @@ export function AuditView() {
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter by event kind or summary…"
+          aria-label="Filter audit entries"
           className="max-w-xs"
         />
         <Button
@@ -618,47 +707,93 @@ export function AuditView() {
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto px-4 py-4 sm:px-6">
-        <div className="mx-auto max-w-5xl overflow-x-auto rounded-xl border border-border bg-card">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-border bg-muted/50 text-[11px] font-medium text-muted-foreground">
-                <th className="px-3 py-2.5">Time</th>
-                <th className="px-3 py-2.5">Kind</th>
-                <th className="px-3 py-2.5">Bot</th>
-                <th className="px-3 py-2.5">Summary</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="px-3 py-10 text-center text-muted-foreground">
-                    No audit entries.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((entry) => {
-                  const bot = entry.bot_id ? bots.find((b) => b.id === entry.bot_id)?.name : "—";
-                  return (
-                    <tr key={entry.id} className="hover:bg-accent/40">
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+        <div className="mx-auto max-w-5xl">
+          {!loadedLists.has("audit") ? (
+            <LoadingState label="Loading audit trail…" />
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              icon={ShieldCheck}
+              title={needle ? "No matching audit entries" : "No audit entries yet"}
+              hint={
+                needle
+                  ? "Nothing matches that kind or summary."
+                  : "Permission decisions, tool calls and Kanban dispatches are recorded here as they happen."
+              }
+            />
+          ) : (
+            <>
+              {/* Narrow screens: one stacked card per entry instead of a squeezed table. */}
+              <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card sm:hidden">
+                {filtered.map((entry) => (
+                  <li key={entry.id} className="space-y-1.5 px-3 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <Badge variant="outline">{entry.kind}</Badge>
+                      <span className="font-mono text-[11px] text-foreground">{botName(entry.bot_id)}</span>
+                      <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">
                         {formatDateTime(entry.ts)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2">
-                        <Badge variant="outline">{entry.kind}</Badge>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-foreground">
-                        {bot}
-                      </td>
-                      <td className="px-3 py-2 text-foreground">{entry.summary}</td>
+                      </span>
+                    </div>
+                    <p className="break-words text-foreground">
+                      <InlineCode text={entry.summary} />
+                    </p>
+                  </li>
+                ))}
+              </ul>
+              <div className="hidden overflow-x-auto rounded-xl border border-border bg-card sm:block">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border bg-muted/50 text-[11px] font-medium text-muted-foreground">
+                      <th scope="col" className="px-3 py-2.5">Time</th>
+                      <th scope="col" className="px-3 py-2.5">Kind</th>
+                      <th scope="col" className="px-3 py-2.5">Bot</th>
+                      <th scope="col" className="px-3 py-2.5">Summary</th>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {filtered.map((entry) => (
+                      <tr key={entry.id} className="hover:bg-accent/40">
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {formatDateTime(entry.ts)}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          <Badge variant="outline">{entry.kind}</Badge>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-foreground">
+                          {botName(entry.bot_id)}
+                        </td>
+                        <td className="break-words px-3 py-2 text-foreground">
+                          <InlineCode text={entry.summary} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       </div>
     </div>
+  );
+}
+
+/** Renders `backtick` spans of a plain-text summary as inline code (no other markup). */
+function InlineCode({ text }: { text: string }) {
+  const parts = text.split("`");
+  // An odd number of backticks leaves the last span unterminated: show it verbatim.
+  if (parts.length % 2 === 0) return <>{text}</>;
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <code key={i} className="rounded bg-muted px-1 py-px font-mono text-[11px]">
+            {part}
+          </code>
+        ) : (
+          <React.Fragment key={i}>{part}</React.Fragment>
+        )
+      )}
+    </>
   );
 }
 
@@ -707,10 +842,7 @@ export function QuotaView() {
                   </div>
                 </div>
                 <div className="rounded-xl border border-border bg-card p-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Cache Hit Ratio</span>
-                    <span className="font-mono text-[11px] tabular-nums">{cachePct}%</span>
-                  </div>
+                  <div className="text-xs text-muted-foreground">Cache Hit Ratio</div>
                   <div className="font-mono text-2xl font-semibold tracking-tight text-foreground tabular-nums">
                     {cachePct}%
                   </div>
@@ -810,7 +942,7 @@ export function QuotaView() {
               <div className="overflow-x-auto rounded-xl border border-border bg-card">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-border bg-muted/50 text-[11px] font-medium text-muted-foreground">
+                    <tr className="border-b border-border bg-muted/50 whitespace-nowrap text-[11px] font-medium text-muted-foreground">
                       <th className="px-3.5 py-2.5">Bot</th>
                       <th className="px-3.5 py-2.5 text-right">Turns</th>
                       <th className="px-3.5 py-2.5 text-right">Tokens (in → out)</th>

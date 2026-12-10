@@ -372,10 +372,18 @@ pub fn parse_command(text: &str) -> Option<TelegramCommand> {
 
 /// Formats an inbox (`PostfachItem`) digest for Telegram push delivery.
 #[must_use]
-fn format_postfach_digest(item: &PostfachItem, bot_name: Option<&str>) -> String {
+fn format_postfach_digest(
+    item: &PostfachItem,
+    bot_name: Option<&str>,
+    priority: hespa_proto::NotifyPriority,
+) -> String {
+    let badge = match priority.channel_badge() {
+        "" => String::new(),
+        b => format!("{b} · "),
+    };
     let header = match bot_name {
-        Some(name) => format!("Inbox — @{name}"),
-        None => "Inbox".to_owned(),
+        Some(name) => format!("{badge}Inbox — @{name}"),
+        None => format!("{badge}Inbox"),
     };
     let summary = item.summary.trim();
     if summary.is_empty() {
@@ -1709,6 +1717,22 @@ impl BridgeState {
             .await;
             return;
         }
+        if let Some(target) = crate::common::hub_target(target_bot) {
+            match crate::common::hub_ack(&target, !attachments.is_empty()) {
+                Ok(ack) => {
+                    self.send_ws(crate::common::hub_send_frame(
+                        &target,
+                        body,
+                        ChannelKind::Telegram,
+                        &chat_id.to_string(),
+                    ))
+                    .await;
+                    self.reply(chat_id, ack).await;
+                }
+                Err(msg) => self.reply(chat_id, msg).await,
+            }
+            return;
+        }
         let target_bot_owned = target_bot.to_owned();
         let body_owned = body.to_owned();
         self.dispatch_to_bot(chat_id, &target_bot_owned, body_owned, attachments)
@@ -2512,10 +2536,14 @@ impl BridgeState {
                     .await;
                 }
             }
-            ServerFrame::PostfachAdded { item, push } => {
+            ServerFrame::PostfachAdded {
+                item,
+                push,
+                priority,
+            } => {
                 if push && self.config.push_postfach {
                     let bot_name = self.bot_name_by_id(item.bot_id);
-                    let digest = format_postfach_digest(&item, bot_name);
+                    let digest = format_postfach_digest(&item, bot_name, priority);
                     for chat_id in self.inbox_push_targets() {
                         self.send_inbox_digest(chat_id, digest.clone()).await;
                     }
@@ -7128,7 +7156,11 @@ mod tests {
         }))
         .expect("postfach item");
         state
-            .handle_server_frame(ServerFrame::PostfachAdded { item, push: true })
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item,
+                push: true,
+                priority: hespa_proto::NotifyPriority::Default,
+            })
             .await;
         assert!(matches!(
             tg_out_rx.try_recv().ok(),
@@ -8044,6 +8076,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: true,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         let sent = drain_digests(&mut tg_out_rx);
@@ -8058,6 +8091,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: false,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         assert!(drain_digests(&mut tg_out_rx).is_empty());
@@ -8071,6 +8105,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: true,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         assert_eq!(
@@ -8087,6 +8122,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: true,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         assert!(drain_digests(&mut tg_out_rx).is_empty());

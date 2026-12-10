@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::hub::peer_tokens::PeerGrant;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, RawQuery, State};
 use axum::http::request::Parts;
@@ -20,9 +21,9 @@ use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::{
     ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_CHANNEL_DELIVERY,
-    FEATURE_CHANNEL_STATUS, FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS, FEATURE_NEEDS_YOU,
-    FEATURE_UPDATE_STATUS, GoalActionKind, InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION,
-    PROTOCOL_VERSION, ServerFrame,
+    FEATURE_CHANNEL_STATUS, FEATURE_HUB, FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS,
+    FEATURE_NEEDS_YOU, FEATURE_UPDATE_STATUS, GoalActionKind, InboxMode, LoopActionKind,
+    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -566,6 +567,28 @@ async fn ws_handler(
     State(manager): State<Arc<SessionManager>>,
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
+    // Peer tokens (`hpt1.…`) are checked first: they always get a restricted connection,
+    // even on loopback.
+    if let Some(secret) =
+        bearer_token(&headers).filter(|t| crate::hub::peer_tokens::is_peer_token(t))
+    {
+        if let Err(msg) = validate_origin_header(&headers, false) {
+            return (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+        }
+        let Some(grant) = manager.hub().tokens.validate(secret, chrono::Utc::now()) else {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "unknown or revoked peer token" })),
+            )
+                .into_response();
+        };
+        return match ws {
+            Ok(ws) => {
+                ws.on_upgrade(move |socket| handle_socket(socket, manager, None, Some(grant)))
+            }
+            Err(rej) => rej.into_response(),
+        };
+    }
     let web_session =
         match check_daemon_http_security(&manager, peer, &headers, raw_query.as_deref()) {
             Ok(id) => id,
@@ -574,7 +597,7 @@ async fn ws_handler(
             }
         };
     match ws {
-        Ok(ws) => ws.on_upgrade(move |socket| handle_socket(socket, manager, web_session)),
+        Ok(ws) => ws.on_upgrade(move |socket| handle_socket(socket, manager, web_session, None)),
         Err(rej) => rej.into_response(),
     }
 }
@@ -599,10 +622,24 @@ async fn wait_for_revocation(
     }
 }
 
+/// Resolves once the peer token of a peer connection is revoked (never otherwise).
+async fn wait_for_peer_revocation(manager: &SessionManager, peer: Option<&PeerGrant>) {
+    let Some(grant) = peer else {
+        return std::future::pending().await;
+    };
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        if !manager.hub().tokens.is_active(&grant.token_id) {
+            return;
+        }
+    }
+}
+
 async fn handle_socket(
     socket: WebSocket,
     manager: Arc<SessionManager>,
     web_session: Option<String>,
+    peer: Option<PeerGrant>,
 ) {
     let mut revocations = web_session
         .as_ref()
@@ -651,6 +688,10 @@ async fn handle_socket(
             next = ws_rx.next() => next,
             () = wait_for_revocation(revocations.as_mut(), web_session.as_deref()) => {
                 info!("closing WebSocket of a revoked Web PWA session");
+                break;
+            }
+            () = wait_for_peer_revocation(&manager, peer.as_ref()) => {
+                info!("closing the WebSocket of a revoked peer token");
                 break;
             }
         };
@@ -740,13 +781,17 @@ async fn handle_socket(
                                 features.iter().any(|f| f == FEATURE_CHANNEL_DELIVERY);
                             let wants_channel_status =
                                 features.iter().any(|f| f == FEATURE_CHANNEL_STATUS);
-                            bridge_channel =
-                                crate::channel_status::channel_for_client(&client_name);
+                            // Peers (hub tokens) never act as channel bridges.
+                            bridge_channel = if peer.is_none() {
+                                crate::channel_status::channel_for_client(&client_name)
+                            } else {
+                                None
+                            };
                             if let Some(channel) = bridge_channel {
                                 manager.channel_bridge_connection(channel, true);
                             }
-                            let wants_identity_links =
-                                features.iter().any(|f| f == FEATURE_IDENTITY_LINKS);
+                            let wants_identity_links = peer.is_none()
+                                && features.iter().any(|f| f == FEATURE_IDENTITY_LINKS);
                             if wants_identity_links {
                                 match manager.list_identity_links() {
                                     Ok(groups) => {
@@ -768,11 +813,14 @@ async fn handle_socket(
                                 out_tx.clone(),
                                 Arc::clone(&subscriptions),
                                 ClientPushes {
-                                    update_status: wants_update_status,
-                                    needs_you: wants_needs_you,
-                                    channel_delivery: wants_channel_delivery,
-                                    channel_status: wants_channel_status,
+                                    update_status: wants_update_status && peer.is_none(),
+                                    needs_you: wants_needs_you && peer.is_none(),
+                                    channel_delivery: wants_channel_delivery && peer.is_none(),
+                                    channel_status: wants_channel_status && peer.is_none(),
                                     identity_links: wants_identity_links,
+                                    hub: features.iter().any(|f| f == FEATURE_HUB)
+                                        && peer.is_none(),
+                                    peer: peer.is_some(),
                                 },
                             ));
                         }
@@ -789,7 +837,34 @@ async fn handle_socket(
                     continue;
                 }
 
-                dispatch_frame(frame, &manager, &subscriptions, &remote_proxies, &out_tx).await;
+                let frame = match peer.as_ref() {
+                    Some(grant) => match gate_peer_frame(&manager, grant, frame) {
+                        Ok(frame) => frame,
+                        Err(GateError::Revoked) => {
+                            info!(peer = %grant.name, "closing the WebSocket of a revoked peer token");
+                            break;
+                        }
+                        Err(GateError::Denied(message)) => {
+                            let _ = out_tx
+                                .send(ServerFrame::Error {
+                                    code: "forbidden".to_owned(),
+                                    message,
+                                })
+                                .await;
+                            continue;
+                        }
+                    },
+                    None => frame,
+                };
+                dispatch_frame(
+                    frame,
+                    &manager,
+                    &subscriptions,
+                    &remote_proxies,
+                    &out_tx,
+                    peer.as_ref(),
+                )
+                .await;
             }
             Message::Close(_) => break,
             _ => {}
@@ -810,6 +885,48 @@ async fn handle_socket(
     }
     drop(out_tx);
     let _ = writer.await;
+}
+
+enum GateError {
+    Revoked,
+    Denied(String),
+}
+
+/// Enforces a peer token's scopes on one frame (see [`crate::hub::peer_requirement`]):
+/// messages only reach Main sessions, carry no attachments, and Needs-You never fans
+/// out to further peers.
+fn gate_peer_frame(
+    manager: &SessionManager,
+    grant: &PeerGrant,
+    frame: ClientFrame,
+) -> Result<ClientFrame, GateError> {
+    if !manager.hub().tokens.is_active(&grant.token_id) {
+        return Err(GateError::Revoked);
+    }
+    crate::hub::check_peer_frame(grant, &frame).map_err(GateError::Denied)?;
+    match frame {
+        ClientFrame::SendMessage {
+            session_id,
+            ref attachments,
+            ..
+        } => {
+            if !attachments.is_empty() {
+                return Err(GateError::Denied(
+                    "peer tokens cannot send attachments".to_owned(),
+                ));
+            }
+            match manager.get_session(session_id) {
+                Ok(session) if session.kind == hespa_proto::SessionKind::Main => Ok(frame),
+                _ => Err(GateError::Denied(
+                    "peer tokens can only message a bot's Main session".to_owned(),
+                )),
+            }
+        }
+        ClientFrame::ListNeedsYou { .. } => Ok(ClientFrame::ListNeedsYou {
+            include_remote: false,
+        }),
+        other => Ok(other),
+    }
 }
 
 /// Drops event payloads a client did not opt into: `PermissionCancelled` only reaches
@@ -978,6 +1095,10 @@ struct ClientPushes {
     channel_status: bool,
     /// `identity_links` / `chat_retargeted` pushes (channel bridges).
     identity_links: bool,
+    /// `hub_request_updated` pushes.
+    hub: bool,
+    /// Peer-token connection: only events of subscribed sessions are forwarded.
+    peer: bool,
 }
 
 fn spawn_broadcast_forwarder(
@@ -991,6 +1112,17 @@ fn spawn_broadcast_forwarder(
     tokio::spawn(async move {
         loop {
             match bcast_rx.recv().await {
+                Ok(other) if pushes.peer && !matches!(other, DaemonBroadcast::Event(_)) => {}
+                Ok(DaemonBroadcast::HubRequestUpdated(request)) => {
+                    if pushes.hub
+                        && out_bcast
+                            .send(ServerFrame::HubRequestUpdated { request: *request })
+                            .await
+                            .is_err()
+                    {
+                        break;
+                    }
+                }
                 Ok(DaemonBroadcast::Event(event)) => {
                     // Drop ephemeral deltas if the client is slow rather than blocking the daemon.
                     if event.seq == 0 {
@@ -1082,9 +1214,13 @@ fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
-                Ok(DaemonBroadcast::PostfachAdded(item)) => {
+                Ok(DaemonBroadcast::PostfachAdded(item, priority)) => {
                     if out_bcast
-                        .send(ServerFrame::PostfachAdded { item, push: true })
+                        .send(ServerFrame::PostfachAdded {
+                            item,
+                            push: true,
+                            priority,
+                        })
                         .await
                         .is_err()
                     {
@@ -1093,7 +1229,11 @@ fn spawn_broadcast_forwarder(
                 }
                 Ok(DaemonBroadcast::PostfachRecorded(item)) => {
                     if out_bcast
-                        .send(ServerFrame::PostfachAdded { item, push: false })
+                        .send(ServerFrame::PostfachAdded {
+                            item,
+                            push: false,
+                            priority: hespa_proto::NotifyPriority::Default,
+                        })
                         .await
                         .is_err()
                     {
@@ -1431,6 +1571,7 @@ async fn dispatch_frame(
     subscriptions: &Subscriptions,
     remote_proxies: &RemoteProxies,
     out_tx: &mpsc::Sender<ServerFrame>,
+    peer: Option<&PeerGrant>,
 ) {
     let result: Result<Option<ServerFrame>, String> = match frame {
         ClientFrame::Hello { .. } => Ok(None),
@@ -3031,8 +3172,8 @@ async fn dispatch_frame(
                 Ok(Some(web_sessions_frame(manager).await))
             }
         }
-        ClientFrame::SendTestNotification => {
-            let channels = manager.send_test_notification().await;
+        ClientFrame::SendTestNotification { priority } => {
+            let channels = manager.send_test_notification(priority).await;
             Ok(Some(ServerFrame::TestNotificationSent { channels }))
         }
         // "What needs me?" cockpit
@@ -3041,6 +3182,55 @@ async fn dispatch_frame(
             .await
             .map(|snapshot| Some(ServerFrame::NeedsYou { snapshot }))
             .map_err(|e| e.to_string()),
+        ClientFrame::HubOverview { include_remote } => manager
+            .hub_overview(include_remote)
+            .await
+            .map(|overview| Some(ServerFrame::HubOverview { overview }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::HubSend {
+            target,
+            text,
+            origin,
+        } => manager
+            .hub_send(&target, &text, origin)
+            .await
+            .map(|request| Some(ServerFrame::HubRequestUpdated { request }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::HubSubmit { submission } => match peer {
+            Some(grant) => manager
+                .hub_submit(grant, submission)
+                .await
+                .map(|correlation_id| Some(ServerFrame::HubSubmitted { correlation_id }))
+                .map_err(|e| e.to_string()),
+            None => Err("hub_submit needs a peer token (`hespa hub token create`)".to_owned()),
+        },
+        ClientFrame::HubPoll { correlation_ids } => match peer {
+            Some(grant) => Ok(Some(ServerFrame::HubReplies {
+                replies: manager.hub_poll(grant, &correlation_ids).await,
+            })),
+            None => Err("hub_poll needs a peer token (`hespa hub token create`)".to_owned()),
+        },
+        ClientFrame::ListBridgeClaims => Ok(Some(ServerFrame::BridgeClaims {
+            claims: manager.hub().bridges.claims(manager.host_name()),
+        })),
+        ClientFrame::ListPeerTokens => Ok(Some(ServerFrame::PeerTokens {
+            tokens: manager.hub().tokens.list(),
+        })),
+        ClientFrame::CreatePeerToken { name, scopes } => manager
+            .hub()
+            .tokens
+            .create(&name, &scopes, chrono::Utc::now())
+            .map(|(token, secret)| Some(ServerFrame::PeerTokenCreated { token, secret })),
+        ClientFrame::RevokePeerToken { id } => {
+            let removed = manager.hub().tokens.revoke(&id);
+            if removed.is_empty() {
+                Err(format!("no peer token `{}`", id.trim()))
+            } else {
+                Ok(Some(ServerFrame::PeerTokens {
+                    tokens: manager.hub().tokens.list(),
+                }))
+            }
+        }
         ClientFrame::NeedsYouAct {
             item_id,
             host,
@@ -3097,7 +3287,13 @@ async fn web_sessions_frame(manager: &SessionManager) -> ServerFrame {
     remote.reachable(false).await;
     ServerFrame::WebSessions {
         sessions: remote.list_sessions(),
-        notify: remote.notify_status(&cfg, Utc::now()),
+        notify: {
+            let mut status = remote.notify_status(&cfg, Utc::now());
+            let (held, escalating) = manager.notification_counters();
+            status.held = u32::try_from(held).unwrap_or(u32::MAX);
+            status.escalating = u32::try_from(escalating).unwrap_or(u32::MAX);
+            status
+        },
     }
 }
 

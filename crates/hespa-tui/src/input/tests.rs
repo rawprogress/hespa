@@ -6136,8 +6136,41 @@ async fn pair_and_devices_commands_open_the_modal_and_send_frames() {
     .await;
     assert!(matches!(
         rx.try_recv(),
-        Ok(ClientFrame::SendTestNotification)
+        Ok(ClientFrame::SendTestNotification {
+            priority: Some(hespa_proto::NotifyPriority::Default)
+        })
     ));
+    // `u` cycles the test priority (normal → high → urgent).
+    for _ in 0..2 {
+        handle_key(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
+    handle_key(
+        KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendTestNotification {
+            priority: Some(hespa_proto::NotifyPriority::Urgent)
+        })
+    ));
+    state.apply_server_frame(ServerFrame::TestNotificationSent {
+        channels: vec!["held".to_owned()],
+    });
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .unwrap_or("")
+            .contains("held")
+    );
     state.apply_server_frame(ServerFrame::TestNotificationSent {
         channels: vec!["ntfy".to_owned()],
     });

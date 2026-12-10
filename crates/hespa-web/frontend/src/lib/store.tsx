@@ -143,6 +143,7 @@ import { mergeJobRuns, upsertJobRun } from "./jobRuns";
 
 export { sortSessions } from "./sessionState";
 import { type RemoteAccessState, fetchAuthStatus, useRemoteAccess } from "./remote";
+import { FEATURE_HUB, type HubState, hubAddress, useHub } from "./hub";
 import { type SelfUpdateState, useSelfUpdate } from "./update";
 import { type Route, buildPath, parseRoute, sameTarget } from "./router";
 import { isEditableTarget, matchShortcut } from "./shortcuts";
@@ -154,6 +155,9 @@ import { normalizeChannelStatuses } from "./channels";
 export const FEATURE_CHANNEL_STATUS = "channel_status";
 
 /** Inbox sheet tabs. */
+/** Lists the workspace views fetch on demand; see `loadedLists`. */
+export type LoadedList = "memory" | "jobs" | "hooks" | "library" | "knowledge" | "audit";
+
 export type InboxTab = "postfach" | "pairing" | "proposals";
 
 export interface BuiltinSlashCommand {
@@ -468,6 +472,8 @@ export interface HespaStore extends SelfUpdateState {
   openKanbanShipDialog: (kind: KanbanShipDialogRequest["kind"], board?: string | null) => void;
   clearKanbanShipDialog: () => void;
 
+  /** Lists whose first daemon response has arrived (views show a loading state until then). */
+  loadedLists: ReadonlySet<LoadedList>;
   memoryFacts: MemoryFact[];
   memoryStats: MemoryStats;
   memoryRecalled: RecalledFact[] | null;
@@ -611,6 +617,8 @@ export interface HespaStore extends SelfUpdateState {
   refreshView: (view: ActiveView) => void;
   /** Devices & notifications (Web PWA sessions, pairing, push). */
   remote: RemoteAccessState;
+  /** Hub: `@bot@host` requests, peers, bridge claims, peer tokens. */
+  hub: HubState;
 }
 
 export type JumpTarget = { sessionId: string; seq: number; nonce: number };
@@ -827,6 +835,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     null
   );
 
+  const [loadedLists, setLoadedLists] = useState<ReadonlySet<LoadedList>>(() => new Set());
+  const markLoaded = useCallback((list: LoadedList) => {
+    setLoadedLists((prev) => (prev.has(list) ? prev : new Set(prev).add(list)));
+  }, []);
   const [memoryFacts, setMemoryFacts] = useState<MemoryFact[]>([]);
   const [memoryStats, setMemoryStats] = useState<MemoryStats>({
     active_facts: 0,
@@ -1062,6 +1074,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const { handleUpdateFrame, noteDaemonVersion } = selfUpdate;
   const remote = useRemoteAccess(sendFrame, showToast);
   const { handleRemoteFrame } = remote;
+  const hostNames = useMemo(() => hosts.map((h) => h.name), [hosts]);
+  const hub = useHub(sendFrame, showToast, hostNames);
+  const { handleHubFrame } = hub;
+  const hubRef = useRef<HubState>(hub);
+  hubRef.current = hub;
 
   const cockpit = useCockpitController(sendFrame, showToast, activeView, connected);
   const {
@@ -2116,6 +2133,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         return true;
       }
 
+      // `@bot@host message` to a registered peer goes through the hub.
+      if (attachments.length === 0) {
+        const addr = hubAddress(trimmed, hubRef.current.knownHosts);
+        if (addr) return hubRef.current.send(`${addr.target.bot}@${addr.target.host}`, addr.body);
+      }
+
       // Remote host message
       if (activeRemoteRef.current) {
         const rem = activeRemoteRef.current;
@@ -2386,6 +2409,20 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             setPaletteOpen(true);
           }
           return true;
+        }
+        if (cmd === "/hub") {
+          if (!arg) {
+            hubRef.current.setHubOpen(true);
+            return true;
+          }
+          const ws = arg.search(/\s/);
+          const head = ws === -1 ? arg : arg.slice(0, ws);
+          const body = ws === -1 ? "" : arg.slice(ws + 1).trim();
+          if (!body) {
+            showToast("Usage: /hub bot@host <message>", false);
+            return true;
+          }
+          return hubRef.current.send(head, body);
         }
         if (cmd === "/hosts" || cmd === "/host") {
           sendFrame({ type: "list_hosts" }, { silent: true });
@@ -2910,7 +2947,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (mainSess) {
             setSessionsByBot((prev) => applyBotMainSession(prev, bot.id, mainSess));
             if (!activeSessionRef.current && !activeRoomRef.current && !activeRemoteRef.current) {
-              selectSession(bot.id, mainSess.id, { auto: true });
+              // Pick the new bot's thread as the chat target, but don't pull the user out
+              // of a workspace view they deep-linked to (e.g. /memory).
+              selectSession(bot.id, mainSess.id, {
+                auto: true,
+                keepView: activeViewRef.current !== "chat",
+              });
             }
           }
           showToast(`Created bot ${bot.name}`, true);
@@ -3238,6 +3280,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "memory_list":
           setMemoryFacts(msg.facts || []);
+          markLoaded("memory");
           if (msg.stats) setMemoryStats(msg.stats);
           break;
         case "memory_recalled":
@@ -3303,6 +3346,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         case "jobs":
           setJobs(msg.jobs || []);
+          markLoaded("jobs");
           break;
         case "job_updated": {
           const j = msg.job;
@@ -3370,6 +3414,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "hooks_list":
           setHooks(msg.hooks || []);
+          markLoaded("hooks");
           break;
         case "config_issues":
           setConfigIssues(Array.isArray(msg.issues) ? (msg.issues) : []);
@@ -3390,6 +3435,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "library":
           setLibraryItems(msg.items || []);
+          markLoaded("library");
           break;
         case "bot_library": {
           const bid = String(msg.bot_id);
@@ -3398,6 +3444,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "knowledge_list":
           setKnowledgeDocs(msg.docs || []);
+          markLoaded("knowledge");
           break;
         case "knowledge_document": {
           const doc = msg.doc as KnowledgeDoc | undefined;
@@ -3409,6 +3456,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         case "audit_log":
           setAuditEntries(msg.entries || []);
+          markLoaded("audit");
           break;
         case "quota_stats":
           setQuotaStats(msg.stats || null);
@@ -3791,6 +3839,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           handleRemoteFrame(msg);
           break;
         }
+        case "hub_overview":
+        case "hub_request_updated":
+        case "peer_tokens":
+        case "peer_token_created": {
+          handleHubFrame(msg);
+          break;
+        }
         case "needs_you":
         case "needs_you_updated":
         case "needs_you_acted":
@@ -3861,6 +3916,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               "interactive_prompts",
               FEATURE_NEEDS_YOU,
               FEATURE_CHANNEL_STATUS,
+              FEATURE_HUB,
             ],
           })
         );
@@ -3920,6 +3976,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     handleUpdateFrame,
     noteDaemonVersion,
     handleRemoteFrame,
+    handleHubFrame,
     handleCockpitFrame,
     onCockpitHello,
     onCockpitError,
@@ -4220,6 +4277,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       kanbanShipDialog,
       openKanbanShipDialog,
       clearKanbanShipDialog,
+      loadedLists,
       memoryFacts,
       memoryStats,
       memoryRecalled,
@@ -4323,6 +4381,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setAutoUpdate: selfUpdate.setAutoUpdate,
       ackUpdateNotes: selfUpdate.ackUpdateNotes,
       remote,
+      hub,
       reloadForUpdate: selfUpdate.reloadForUpdate,
     }),
     [
@@ -4427,6 +4486,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       kanbanShipDialog,
       openKanbanShipDialog,
       clearKanbanShipDialog,
+      loadedLists,
       memoryFacts,
       memoryStats,
       memoryRecalled,
@@ -4531,6 +4591,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       selfUpdate.ackUpdateNotes,
       selfUpdate.reloadForUpdate,
       remote,
+      hub,
     ]
   );
 

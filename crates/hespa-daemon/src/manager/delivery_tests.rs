@@ -74,7 +74,7 @@ fn drain(
     while let Ok(ev) = rx.try_recv() {
         match ev {
             DaemonBroadcast::PostfachRecorded(item) => quiet.push(item),
-            DaemonBroadcast::PostfachAdded(item) => pushed.push(item),
+            DaemonBroadcast::PostfachAdded(item, _) => pushed.push(item),
             DaemonBroadcast::ChannelDelivery(d) => deliveries.push(*d),
             _ => {}
         }

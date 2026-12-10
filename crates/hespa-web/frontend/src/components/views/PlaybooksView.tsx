@@ -356,7 +356,7 @@ export function PlaybooksView() {
             aria-label="Active Playbook"
             value={activePlaybook || ""}
             onChange={(e) => selectPlaybook(e.target.value)}
-            className="h-8 rounded-md border border-border bg-secondary px-2.5 text-xs font-medium text-foreground focus:outline-none"
+            className="h-8 rounded-md border border-border bg-secondary px-2.5 text-xs font-medium text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {playbooks.length === 0 && <option value="">No playbooks yet</option>}
             {playbooks.map((p) => (

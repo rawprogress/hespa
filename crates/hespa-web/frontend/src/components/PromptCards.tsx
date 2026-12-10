@@ -34,13 +34,16 @@ export function PromptStack() {
   const { pendingPermissions, withdrawnPermissions } = useHespa();
   if (pendingPermissions.length === 0 && withdrawnPermissions.length === 0) return null;
   return (
-    <div className="mx-auto max-h-[65dvh] w-full max-w-[780px] space-y-2 overflow-y-auto px-4 pb-2 sm:px-6">
-      {withdrawnPermissions.map((w) => (
-        <WithdrawnCard key={w.request_id} perm={w} />
-      ))}
-      {pendingPermissions.map((p) => (
-        <PromptCard key={p.request_id} perm={p} />
-      ))}
+    // Same column as the timeline and composer: padding outside the 780px measure.
+    <div className="max-h-[65dvh] w-full overflow-y-auto px-3 pb-2 sm:px-6">
+      <div className="mx-auto w-full max-w-[780px] space-y-2">
+        {withdrawnPermissions.map((w) => (
+          <WithdrawnCard key={w.request_id} perm={w} />
+        ))}
+        {pendingPermissions.map((p) => (
+          <PromptCard key={p.request_id} perm={p} />
+        ))}
+      </div>
     </div>
   );
 }

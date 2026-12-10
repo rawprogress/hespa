@@ -433,7 +433,7 @@ impl AppState {
             ServerFrame::Postfach { items } => {
                 self.postfach = items;
             }
-            ServerFrame::PostfachAdded { item, push } => {
+            ServerFrame::PostfachAdded { item, push, .. } => {
                 let title = item.title.clone();
                 if let Some(existing) = self.postfach.iter_mut().find(|p| p.id == item.id) {
                     *existing = item;
@@ -1113,6 +1113,23 @@ impl AppState {
             ServerFrame::WebSessions { sessions, notify } => {
                 self.apply_web_sessions(sessions, notify);
             }
+            ServerFrame::HubOverview { overview } => {
+                self.apply_hub_overview(overview);
+                if matches!(self.modal, Modal::Hub { .. })
+                    && self.status_banner.as_deref() == Some("Asking the hub's peers…")
+                {
+                    self.status_banner = None;
+                }
+            }
+            ServerFrame::HubRequestUpdated { request } => self.apply_hub_request(request),
+            ServerFrame::PeerTokens { tokens } => self.apply_peer_tokens(tokens),
+            ServerFrame::PeerTokenCreated { token, secret } => {
+                self.apply_peer_token_created(token, secret);
+            }
+            // Peer-to-peer replies; never addressed to the TUI.
+            ServerFrame::HubSubmitted { .. }
+            | ServerFrame::HubReplies { .. }
+            | ServerFrame::BridgeClaims { .. } => {}
             ServerFrame::TestNotificationSent { channels } => {
                 self.apply_test_notification_sent(&channels);
             }

@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type {
   AuthStatus,
   ClientFrame,
+  NotifyPriority,
   ServerFrame,
   PairingInfo,
   ReachableUrlSource,
@@ -215,7 +216,7 @@ export interface RemoteAccessState {
   clearPairing: () => void;
   listWebSessions: () => void;
   revokeWebSession: (id: string) => void;
-  sendTestNotification: () => void;
+  sendTestNotification: (priority?: PriorityChoice) => void;
   testSending: boolean;
 }
 
@@ -277,8 +278,10 @@ export function useRemoteAccess(sendFrame: SendFrame, showToast: ShowToast): Rem
     sendRef.current({ type: "revoke_web_session", id });
   }, []);
 
-  const sendTestNotification = useCallback(() => {
-    if (sendRef.current({ type: "send_test_notification" })) setTestSending(true);
+  const sendTestNotification = useCallback((choice?: PriorityChoice) => {
+    const priority = choice ? wirePriority(choice) : null;
+    const frame: ClientFrame = { type: "send_test_notification", priority };
+    if (sendRef.current(frame)) setTestSending(true);
   }, []);
 
   const handleRemoteFrame = useCallback((msg: ServerFrame) => {
@@ -312,9 +315,11 @@ export function useRemoteAccess(sendFrame: SendFrame, showToast: ShowToast): Rem
         setTestSending(false);
         const channels = Array.isArray(msg.channels) ? (msg.channels) : [];
         toastRef.current(
-          channels.length > 0
-            ? `Test notification sent via ${channels.map(channelLabel).join(", ")}`
-            : "No notification channel is configured or reachable",
+          channels.includes("held")
+            ? "Test notification held until quiet hours end (urgent gets through)"
+            : channels.length > 0
+              ? `Test notification sent via ${channels.map(channelLabel).join(", ")}`
+              : "No notification channel is configured or reachable",
           channels.length > 0
         );
         break;
@@ -359,6 +364,52 @@ export function useRemoteAccess(sendFrame: SendFrame, showToast: ShowToast): Rem
 }
 
 /** `web_push:2` → `Web Push (2 devices)`. */
+/** A priority as offered in the UI: `normal` is the config alias of `default`. */
+export type PriorityChoice = NotifyPriority | "normal";
+
+/** Wire value of a UI priority choice (`normal` → `default`). */
+export function wirePriority(choice: PriorityChoice): NotifyPriority {
+  return choice === "normal" ? "default" : choice;
+}
+
+/** Priorities offered for the test notification. */
+export const TEST_PRIORITIES: { value: PriorityChoice; label: string }[] = [
+  { value: "low", label: "Low" },
+  { value: "normal", label: "Normal" },
+  { value: "high", label: "High" },
+  { value: "urgent", label: "Urgent" },
+];
+
+/** Display name of a priority (`default` → normal). */
+export function priorityLabel(p: NotifyPriority | undefined): string {
+  return !p || p === "default" ? "normal" : p;
+}
+
+/** Quiet hours row: window, time zone, mode, held count. */
+export function quietHoursSummary(n: Partial<RemoteNotifyStatus> | null | undefined): string {
+  if (!n?.quiet_hours) return "off";
+  const parts = [`${n.quiet_hours} (${n.timezone || "local time"})`];
+  if (n.quiet_now) parts.push("active now");
+  parts.push(n.quiet_hours_mode === "silent" ? "deliver silently" : "summary afterwards");
+  if (n.held) parts.push(`${n.held} held`);
+  return parts.join(" · ");
+}
+
+/** What gets through quiet hours. */
+export function quietBypassSummary(n: Partial<RemoteNotifyStatus> | null | undefined): string {
+  const through: string[] = [...(n?.quiet_hours_bypass ?? [])];
+  if (n?.urgent_bypasses_quiet_hours) through.push("any urgent");
+  return through.length ? through.join(", ") : "nothing";
+}
+
+/** Escalation row. */
+export function escalationSummary(n: Partial<RemoteNotifyStatus> | null | undefined): string {
+  const e = n?.escalation;
+  if (!e || !e.enabled || e.max_retries <= 0) return "off";
+  const base = `every ${Math.max(1, e.after_mins)} min, up to ${e.max_retries}×`;
+  return n?.escalating ? `${base} · ${n.escalating} waiting` : base;
+}
+
 export function channelLabel(channel: string): string {
   if (channel === "desktop") return "desktop";
   if (channel === "ntfy") return "ntfy";

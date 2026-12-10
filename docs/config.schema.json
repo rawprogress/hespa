@@ -351,6 +351,31 @@
       },
       "type": "object"
     },
+    "EscalationConfig": {
+      "description": "Re-sending of unanswered high-urgency Needs-You items (`[notifications.escalation]`).",
+      "properties": {
+        "after_mins": {
+          "default": 15,
+          "description": "Minutes between the first alert and each reminder (default 15, minimum 1).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Re-send unanswered high-urgency items (default `true`).",
+          "type": "boolean"
+        },
+        "max_retries": {
+          "default": 2,
+          "description": "Reminders per item (default 2; the last one is sent as `urgent`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "JobsConfig": {
       "description": "`[jobs]` section of `config.toml`.",
       "properties": {
@@ -569,6 +594,10 @@
           "description": "Emit native OS notifications (macOS Notification Center / notify-send on Linux).",
           "type": "boolean"
         },
+        "escalation": {
+          "$ref": "#/$defs/EscalationConfig",
+          "description": "Re-send unanswered high-urgency Needs-You items (`[notifications.escalation]`)."
+        },
         "long_turn_secs": {
           "description": "Push \"turn finished\" only for turns that ran at least this many seconds\n(default 120; `0` disables these notifications).",
           "format": "uint64",
@@ -616,12 +645,20 @@
           },
           "type": "array"
         },
+        "quiet_hours_mode": {
+          "$ref": "#/$defs/QuietHoursMode",
+          "description": "`hold` (default): collect notifications during quiet hours and deliver one\nsummary when they end; `silent`: deliver them right away without sound."
+        },
         "timezone": {
           "description": "IANA time zone for `quiet_hours` (e.g. `\"Europe/Berlin\"`); defaults to the\ndaemon's local time zone.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "urgent_bypasses_quiet_hours": {
+          "description": "`urgent` notifications always get through quiet hours (default `true`).",
+          "type": "boolean"
         },
         "web_push": {
           "description": "Send Web Push notifications to subscribed Web PWA devices (default `true`).",
@@ -678,10 +715,11 @@
       ]
     },
     "NotifyPriority": {
-      "description": "Notification priority (maps to ntfy priorities 1–5 and Web Push `Urgency`).",
+      "description": "Notification priority (ntfy 1–5, Web Push urgency); `normal` = `default`.",
       "enum": [
         "min",
         "low",
+        "normal",
         "default",
         "high",
         "urgent"
@@ -771,6 +809,21 @@
         "model"
       ],
       "type": "object"
+    },
+    "QuietHoursMode": {
+      "description": "What happens to notifications during quiet hours.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "Hold them and deliver one summary when quiet hours end (default).",
+          "type": "string"
+        },
+        {
+          "const": "silent",
+          "description": "Deliver them right away without sound (lowest priority, no desktop banner).",
+          "type": "string"
+        }
+      ]
     },
     "RemoteConfig": {
       "description": "`[remote]` section of `config.toml`: how phones and other browsers reach the daemon.",

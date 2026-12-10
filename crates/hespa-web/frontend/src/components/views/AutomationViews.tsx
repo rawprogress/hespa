@@ -21,6 +21,7 @@ import {
   Save,
   Sparkles,
   Trash2,
+  Webhook,
 } from "lucide-react";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,6 +35,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
+import { EmptyState, LoadingState } from "@/components/ui/states";
 import { DELIVER_TO_HELP } from "@/lib/channels";
 import { formatDateTime, formatDuration, uuidv4 } from "@/lib/format";
 import { useHespa } from "@/lib/store";
@@ -422,6 +424,7 @@ export function JobsView() {
     confirmAction,
     showToast,
     setRecipesOpen,
+    loadedLists,
   } = useHespa();
 
   const [tab, setTab] = useState<"routines" | "history">("routines");
@@ -842,7 +845,7 @@ export function JobsView() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={handleRefreshAll}>
             <RefreshCw className="h-3.5 w-3.5" />
             Refresh
@@ -866,7 +869,9 @@ export function JobsView() {
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
         {tab === "routines" ? (
           <div className="mx-auto max-w-4xl space-y-2.5">
-            {jobs.length === 0 ? (
+            {!loadedLists.has("jobs") ? (
+              <LoadingState label="Loading routines…" />
+            ) : jobs.length === 0 ? (
               <div className="rounded-xl border border-dashed border-border bg-card/40 px-6 py-12 text-center space-y-4">
                 <div className="space-y-1">
                   <div className="text-sm font-medium text-foreground">
@@ -2086,7 +2091,7 @@ const ALL_HOOK_EVENTS: HookEvent[] = [
 ];
 
 export function HooksView() {
-  const { hooks, hookTestResults, sendFrame, confirmAction, showToast } = useHespa();
+  const { hooks, hookTestResults, sendFrame, confirmAction, showToast, loadedLists } = useHespa();
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
   const [actionKind, setActionKind] = useState<"shell" | "webhook">("shell");
@@ -2155,10 +2160,20 @@ export function HooksView() {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
         <div className="mx-auto max-w-4xl space-y-2.5">
-          {hooks.length === 0 ? (
-            <div className="py-16 text-center text-xs text-muted-foreground">
-              No shell hooks or signed outbound webhooks configured yet.
-            </div>
+          {!loadedLists.has("hooks") ? (
+            <LoadingState label="Loading hooks…" />
+          ) : hooks.length === 0 ? (
+            <EmptyState
+              icon={Webhook}
+              title="No hooks yet"
+              hint="Run a shell command or call a signed outbound webhook when a turn starts or ends, a tool runs, a memory is written or a Kanban task is done."
+              action={
+                <Button variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" />
+                  New Hook
+                </Button>
+              }
+            />
           ) : (
             hooks.map((h) => {
               const testRes = hookTestResults[h.id];

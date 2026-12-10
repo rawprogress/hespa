@@ -18,6 +18,7 @@ pub(crate) mod git_cmd;
 pub mod github;
 pub mod goals;
 pub mod hooks;
+pub mod hub;
 pub mod kanban;
 pub mod knowledge;
 pub mod library;

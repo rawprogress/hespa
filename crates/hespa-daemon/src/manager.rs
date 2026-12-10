@@ -165,13 +165,17 @@ pub enum DaemonBroadcast {
     JobUpdated(Job),
     JobDeleted(Uuid),
     JobRunUpdated(JobRun),
-    PostfachAdded(PostfachItem),
+    /// A new Inbox item to push, with the notification priority of its kind.
+    PostfachAdded(PostfachItem, hespa_proto::NotifyPriority),
     /// An Inbox item recorded without pushing it to channels or notifications.
     PostfachRecorded(PostfachItem),
     /// Targeted job output for one messaging channel (forwarded to channel bridges).
     ChannelDelivery(Box<hespa_proto::ChannelDelivery>),
     /// Channel bridge status changed (forwarded to clients announcing `channel_status`).
     ChannelStatuses(Vec<hespa_proto::ChannelStatus>),
+    /// An `@bot@host` request changed (only sent to clients advertising
+    /// [`hespa_proto::FEATURE_HUB`]).
+    HubRequestUpdated(Box<hespa_proto::HubRequest>),
     ProposalUpdated(UserCoreProposal),
     MemoryUpdated(MemoryFact),
     /// Facts permanently deleted by `forget --hard`.
@@ -500,6 +504,8 @@ pub struct SessionManager {
     pub(crate) ship_runtime: Arc<crate::ship::ShipRuntime>,
     /// Memory maintenance state (`crate::memory_ops`).
     pub(crate) memory_runtime: Arc<crate::memory_ops::MemoryRuntime>,
+    /// `@bot@host` routing, peer tokens and bridge claims (`crate::hub`).
+    hub: crate::hub::HubState,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -579,6 +585,10 @@ impl SessionManager {
 
         let (auth_token, auth_token_env_override) = load_or_generate_auth_token(store.data_dir());
         let remote = Arc::new(RemoteAccess::open(store.data_dir()));
+        let notifier = Notifier::new(default_notify)
+            .with_remote(Arc::clone(&remote))
+            .with_state_dir(store.data_dir());
+        let hub = crate::hub::HubState::open(store.data_dir());
 
         // Untrusted taint is durable: reload it so a restart never "launders" a session or
         // Kanban task that already ingested external content.
@@ -632,7 +642,7 @@ impl SessionManager {
             last_rate_limit_pct: Arc::new(RwLock::new(None)),
             engines: Arc::new(RwLock::new(initial_engines)),
             mesh: MeshClient::new(),
-            notifier: Notifier::new(default_notify).with_remote(Arc::clone(&remote)),
+            notifier,
             remote,
             http_client,
             channel_configs: Arc::new(RwLock::new((None, None, None))),
@@ -654,6 +664,7 @@ impl SessionManager {
             config_path: std::sync::OnceLock::new(),
             startup_complete: AtomicBool::new(startup_complete),
             cockpit: cockpit::CockpitState::default(),
+            hub,
             autopilot: crate::autopilot::AutopilotState::default(),
             ship_runtime: Arc::new(crate::ship::ShipRuntime::default()),
             memory_runtime: Arc::new(crate::memory_ops::MemoryRuntime::default()),
@@ -706,6 +717,10 @@ impl SessionManager {
 
         // Needs-You push + Mission Control activity tracker.
         cockpit::spawn_watcher(Arc::downgrade(&mgr), mgr.tx.subscribe());
+        // Re-send unanswered high-urgency Needs-You items.
+        escalation::spawn_escalation(Arc::downgrade(&mgr));
+        // Deliver the quiet-hours summary for notifications held before a restart.
+        mgr.notifier.resume_held();
 
         // Background idle reaper: respects active turns and active background tasks!
         let weak = Arc::downgrade(&mgr);
@@ -731,6 +746,9 @@ impl SessionManager {
         crate::ship::spawn_ship_worker(Arc::downgrade(&mgr));
         // Daily access-log compaction and (opt-in) embedding backfill.
         crate::memory_ops::spawn_memory_worker(Arc::downgrade(&mgr));
+        // Hub: restore peer submissions and poll open `@bot@host` requests (3s).
+        mgr.hub_boot();
+        hub_ops::spawn_hub_poller(Arc::downgrade(&mgr));
 
         // Drain any queued 'pending' inbox rows on boot (deferred until startup completes).
         if startup_complete {
@@ -1204,14 +1222,24 @@ impl SessionManager {
 
     /// Sends a test notification through every configured channel and returns the
     /// channels it reached.
-    pub async fn send_test_notification(&self) -> Vec<String> {
+    pub async fn send_test_notification(
+        &self,
+        priority: Option<hespa_proto::NotifyPriority>,
+    ) -> Vec<String> {
         self.remote.reachable(false).await;
+        let priority = priority.unwrap_or_default();
         let n = Notification::new(
             hespa_proto::NotifyKind::Inbox,
-            "Hespa test notification",
+            format!("Hespa test notification ({})", priority.as_str()),
             format!("Notifications from {} reach this device.", self.host_name),
-        );
+        )
+        .with_priority(priority);
         self.notifier.deliver_event(&n).await
+    }
+
+    /// Held quiet-hours notifications and escalating Needs-You items (device settings).
+    pub fn notification_counters(&self) -> (usize, usize) {
+        (self.notifier.held_count(), self.notifier.escalating_count())
     }
 
     /// Delivers external, untrusted content (e.g. an email) into `session_id`: refuses a
@@ -2683,7 +2711,10 @@ impl SessionManager {
         let item = self
             .store
             .add_postfach_with_trust(bot_id, session_id, title, summary, untrusted)?;
-        let _ = self.tx.send(DaemonBroadcast::PostfachAdded(item.clone()));
+        let priority = self.notifier.priority_hint(kind);
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::PostfachAdded(item.clone(), priority));
         let mut notification = Notification::new(kind, format!("Hespa Inbox: {title}"), summary);
         if let Some(sid) = session_id {
             notification = notification.session(sid);
@@ -4010,6 +4041,9 @@ impl SessionManager {
                 false
             };
 
+        // Bind the reply capture of a message a hub peer submitted.
+        self.hub_turn_started(session_id, item.delivery_id);
+
         // Bind loop-turn tracking if this inbox item originated from a SessionLoop tick.
         let is_loop_turn = self.loop_deliveries.lock().await.remove(&item.delivery_id);
         if is_loop_turn {
@@ -5019,6 +5053,14 @@ impl SessionManager {
                     }
                 }
             }
+
+            // A hub peer's message: keep the reply for the peer to poll.
+            self.hub_turn_finished(
+                session_id,
+                turn_failed,
+                &final_reply_text,
+                turn_result_text.as_deref(),
+            );
 
             if turn_failed && !turn_flags.handled() {
                 let bot_name = self
@@ -7819,5 +7861,7 @@ mod delivery_tests;
 
 #[cfg(test)]
 mod channel_tests;
+mod escalation;
+mod hub_ops;
 #[cfg(test)]
 mod memory_tests;

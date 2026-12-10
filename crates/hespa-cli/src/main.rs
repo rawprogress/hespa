@@ -17,6 +17,7 @@ mod commands_v04;
 mod config;
 mod config_check;
 mod daemon_ctl;
+mod hub_cmd;
 mod identity_cmd;
 mod import;
 mod ops;
@@ -543,6 +544,13 @@ enum Commands {
         no_wait: bool,
     },
 
+    /// Hub: send `@bot@host` messages to bots on peers (replies come back here), see
+    /// peers, their unread Inbox items and channel bridge claims, manage peer tokens.
+    Hub {
+        #[command(subcommand)]
+        action: Option<hub_cmd::HubAction>,
+    },
+
     /// Manage signed-in Web PWA devices (list, sign out).
     Auth {
         #[command(subcommand)]
@@ -794,10 +802,14 @@ async fn main() -> Result<()> {
                     let _ = std::fs::remove_dir_all(&dir);
                     dir
                 };
-                (
-                    dir,
-                    daemon_ctl::replay_config(&hespa_proto::HespaConfig::default()),
-                )
+                // The demo's sample notes are its knowledge vault.
+                let mut cfg = daemon_ctl::replay_config(&hespa_proto::HespaConfig::default());
+                cfg.knowledge.vault_path = Some(
+                    dir.join(hespa_daemon::demo::DEMO_VAULT_DIR)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                (dir, cfg)
             } else {
                 if !explicit_data_dir {
                     bail!(
@@ -1127,6 +1139,7 @@ async fn main() -> Result<()> {
             remote_cmd::run_pair(&ws_url, ttl, no_wait, json_output).await
         }
         Some(Commands::Auth { action }) => remote_cmd::run_auth(&ws_url, action, json_output).await,
+        Some(Commands::Hub { action }) => hub_cmd::run_hub(&ws_url, action, json_output).await,
         Some(Commands::Notify { action }) => {
             remote_cmd::run_notify(&ws_url, action, json_output).await
         }

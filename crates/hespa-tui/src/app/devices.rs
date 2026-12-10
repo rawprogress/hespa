@@ -147,13 +147,33 @@ impl AppState {
         self.clamp_devices_selection();
     }
 
+    /// Cycles the test notification priority: low → normal → high → urgent.
+    pub fn cycle_test_notify_priority(&mut self) {
+        use hespa_proto::NotifyPriority as P;
+        self.test_notify_priority = match self.test_notify_priority {
+            P::Min | P::Urgent => P::Low,
+            P::Low => P::Default,
+            P::Default => P::High,
+            P::High => P::Urgent,
+        };
+        self.status_banner = Some(format!(
+            "Test notification priority: {}",
+            self.test_notify_priority.as_str()
+        ));
+    }
+
     /// Applies `ServerFrame::TestNotificationSent`.
     pub fn apply_test_notification_sent(&mut self, channels: &[String]) {
         self.status_banner = Some(if channels.is_empty() {
             "No notification channel is configured (enable Web Push on a device or set ntfy_url)"
                 .to_owned()
         } else {
-            format!("Test notification sent via {}", channels.join(", "))
+            if channels.iter().any(|c| c == "held") {
+                "Test notification held until quiet hours end (use priority urgent to bypass)"
+                    .to_owned()
+            } else {
+                format!("Test notification sent via {}", channels.join(", "))
+            }
         });
     }
 
@@ -216,6 +236,17 @@ impl AppState {
             quiet_hours: Some("22:00-07:00".to_owned()),
             quiet_now: false,
             base_url: Some("http://hespa.example-tailnet.ts.net:7420".to_owned()),
+            timezone: Some("Europe/Berlin".to_owned()),
+            quiet_hours_mode: hespa_proto::QuietHoursMode::Hold,
+            urgent_bypasses_quiet_hours: true,
+            quiet_hours_bypass: vec![hespa_proto::NotifyKind::Permission],
+            held: 0,
+            priorities: hespa_proto::NotifyKind::ALL
+                .iter()
+                .map(|k| (*k, k.default_priority()))
+                .collect(),
+            escalation: hespa_proto::EscalationConfig::default(),
+            escalating: 1,
         }
     }
 
@@ -256,6 +287,10 @@ impl AppState {
             }
             DevicesAction::Test => {
                 self.apply_test_notification_sent(&["desktop".to_owned(), "web_push:1".to_owned()]);
+                if let Some(msg) = self.status_banner.take() {
+                    self.status_banner =
+                        Some(format!("{msg} ({})", self.test_notify_priority.as_str()));
+                }
             }
             DevicesAction::Refresh => {
                 self.status_banner = Some("Demo: device list refreshed".to_owned());

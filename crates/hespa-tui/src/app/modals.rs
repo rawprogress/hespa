@@ -742,6 +742,11 @@ pub enum Modal {
     Identities {
         selected: usize,
     },
+    /// Hub: `@bot@host` requests, peers, bridge claims and peer tokens (`/hub`).
+    Hub {
+        selected: usize,
+        mode: super::HubModalMode,
+    },
     /// One-time "Hespa updated vX → vY" notice; dismissing sends `AckUpdateNotes`.
     WhatsNew {
         scroll: u16,

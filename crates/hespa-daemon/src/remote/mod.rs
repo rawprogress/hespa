@@ -23,7 +23,7 @@ use axum::http::{HeaderMap, header};
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use hespa_proto::{
-    NotificationConfig, PairingInfo, RemoteConfig, RemoteNotifyStatus, WebSessionInfo,
+    NotificationConfig, NotifyKind, PairingInfo, RemoteConfig, RemoteNotifyStatus, WebSessionInfo,
     WebSessionOrigin,
 };
 use tokio::sync::broadcast;
@@ -377,6 +377,17 @@ impl RemoteAccess {
                 .filter(|q| quiet::QuietHours::parse(q).is_ok()),
             quiet_now: quiet::is_quiet(cfg, now),
             base_url: self.cached_base_url(),
+            timezone: cfg.timezone.clone().filter(|t| !t.trim().is_empty()),
+            quiet_hours_mode: cfg.quiet_hours_mode,
+            urgent_bypasses_quiet_hours: cfg.urgent_bypasses_quiet_hours,
+            quiet_hours_bypass: cfg.quiet_hours_bypass.clone(),
+            held: 0,
+            priorities: NotifyKind::ALL
+                .iter()
+                .map(|k| (*k, cfg.priority_for(*k)))
+                .collect(),
+            escalation: cfg.escalation,
+            escalating: 0,
         }
     }
 }
