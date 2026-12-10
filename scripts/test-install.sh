@@ -60,3 +60,43 @@ without_tty sh "$TMP/offer.sh" 1 >"$TMP/out" 2>"$TMP/err" || fail "--yes offer e
 [ ! -s "$TMP/err" ] || fail "stderr not empty with --yes: $(cat "$TMP/err")"
 [ "$(cat "$TMP/bin/calls")" = "onboard --yes" ] || fail "--yes did not run 'hespa onboard --yes'"
 pass "--yes runs 'hespa onboard --yes' without prompting"
+
+# Shell completions and man pages land only in directories that already exist.
+extract="$TMP/extract"
+mkdir -p "$extract/completions" "$extract/man"
+for f in hespa.bash _hespa hespa.fish hespa.ps1 hespa.elv; do printf '# %s\n' "$f" > "$extract/completions/$f"; done
+printf '.TH hespa 1\n' > "$extract/man/hespa.1"
+printf '.TH hespa-send 1\n' > "$extract/man/hespa-send.1"
+{
+  printf 'say() { printf "[hespa] %%s\\n" "$*"; }\nok() { printf "[ok] %%s\\n" "$*"; }\n'
+  sed -n '/^install_extras()/,/^}/p' "$INSTALLER"
+  printf 'install_extras "$1"\n'
+} > "$TMP/extras.sh"
+grep -q '^install_extras()' "$TMP/extras.sh" || fail "install_extras not found in install.sh"
+
+home="$TMP/home-empty"
+mkdir -p "$home"
+out="$(env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u BASH_COMPLETION_USER_DIR HOME="$home" sh "$TMP/extras.sh" "$extract")" \
+  || fail "install_extras failed without target dirs"
+[ -z "$(find "$home" -mindepth 1 -print)" ] || fail "install_extras created files without target dirs: $(find "$home" -mindepth 1)"
+printf '%s' "$out" | grep -q "hespa completions" || fail "no completions hint: $out"
+pass "no completion/man directories: nothing written, hint printed"
+
+home="$TMP/home-full"
+mkdir -p "$home/.local/share/bash-completion/completions" "$home/.zfunc" "$home/.zsh/completions" \
+  "$home/.config/fish/completions" "$home/.local/share/man"
+out="$(env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u ZDOTDIR -u BASH_COMPLETION_USER_DIR HOME="$home" sh "$TMP/extras.sh" "$extract")" \
+  || fail "install_extras failed with target dirs"
+[ -f "$home/.local/share/bash-completion/completions/hespa" ] || fail "bash completion not installed"
+[ -f "$home/.zfunc/_hespa" ] || fail "zsh completion not installed into ~/.zfunc"
+[ ! -e "$home/.zsh/completions/_hespa" ] || fail "zsh completion installed twice"
+[ -f "$home/.config/fish/completions/hespa.fish" ] || fail "fish completion not installed"
+[ -f "$home/.local/share/man/man1/hespa.1" ] && [ -f "$home/.local/share/man/man1/hespa-send.1" ] \
+  || fail "man pages not installed"
+printf '%s' "$out" | grep -q "bash zsh fish man" || fail "unexpected summary: $out"
+pass "existing completion/man directories receive the files"
+
+rm -rf "$extract/completions" "$extract/man"
+out="$(HOME="$TMP/home-full" sh "$TMP/extras.sh" "$extract")" || fail "install_extras failed for an old archive"
+[ -z "$out" ] || fail "old archive without completions printed: $out"
+pass "archives without completions are skipped silently"

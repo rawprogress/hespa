@@ -18,6 +18,7 @@ mod commands_v04;
 mod config;
 mod config_check;
 mod daemon_ctl;
+mod dist_cmd;
 #[cfg(test)]
 mod docs_reference;
 mod hub_cmd;
@@ -63,7 +64,9 @@ fn is_readonly_command(cli: &Cli) -> bool {
             | Commands::Backup { .. }
             | Commands::Update { .. }
             | Commands::Transcribe { .. }
-            | Commands::Speak { .. },
+            | Commands::Speak { .. }
+            | Commands::Completions { .. }
+            | Commands::Man { .. },
         ) => true,
         Some(Commands::Tui { demo, .. }) => *demo,
         // Replay / demo daemons never create or modify the user's config.toml.
@@ -79,6 +82,13 @@ fn is_readonly_command(cli: &Cli) -> bool {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+
+    // Generated from the clap definitions alone: no config, data dir or daemon.
+    match &cli.command {
+        Some(Commands::Completions { shell }) => return dist_cmd::run_completions(*shell),
+        Some(Commands::Man { out_dir }) => return dist_cmd::run_man(out_dir.as_deref(), cli.json),
+        _ => {}
+    }
 
     let is_tui = matches!(cli.command, None | Some(Commands::Tui { .. }));
     if !is_tui {
@@ -595,6 +605,8 @@ async fn main() -> Result<()> {
         Some(Commands::Doctor) => {
             daemon_ctl::run_doctor(&data_dir, &config_path, &cfg, &claude_bin, json_output).await
         }
+        // Handled before the config is loaded (see the top of `main`).
+        Some(Commands::Completions { .. } | Commands::Man { .. }) => Ok(()),
         Some(Commands::Update {
             check,
             rollback,

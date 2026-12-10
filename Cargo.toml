@@ -50,6 +50,8 @@ chrono = { version = "0.4", features = ["serde"] }
 roxmltree = "0.20"
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 clap = { version = "4.5", features = ["derive", "env"] }
+clap_complete = "4.5"
+clap_mangen = "0.2"
 croner = "3"
 crossterm = { version = "0.29", features = ["event-stream"] }
 directories = "6"
@@ -91,3 +93,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4", "serde"] }
 webpki-roots = "1"
+
+# Local and container release builds: only drop the symbol tables (panic messages and
+# locations are kept), so `cargo build --release` stays as fast as before.
+[profile.release]
+strip = true
+
+# Published release archives (release.yml / scripts/package-release.sh, `--profile dist`):
+# thin LTO with one codegen unit for a smaller, faster binary at about twice the build time.
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1

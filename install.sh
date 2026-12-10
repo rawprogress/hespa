@@ -196,6 +196,51 @@ restart_running_daemon() {
   fi
 }
 
+# Copies the archive's shell completions and man pages into the usual per-user locations,
+# but only into directories that already exist (it never creates shell config directories
+# and never uses sudo). Older release archives without them are skipped silently.
+install_extras() {
+  src="$1"
+  data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+  installed=""
+
+  if [ -d "${src}/completions" ]; then
+    # bash-completion 2.x loads per-command files from here on demand.
+    bash_dir="${BASH_COMPLETION_USER_DIR:-${data_home}/bash-completion}/completions"
+    if [ -d "$bash_dir" ] && cp "${src}/completions/hespa.bash" "${bash_dir}/hespa" 2>/dev/null; then
+      installed="${installed} bash"
+    fi
+    # zsh: the first existing directory that is commonly on $fpath.
+    for zsh_dir in "${ZDOTDIR:-$HOME}/.zfunc" "$HOME/.zsh/completions" "${data_home}/zsh/site-functions"; do
+      if [ -d "$zsh_dir" ]; then
+        if cp "${src}/completions/_hespa" "${zsh_dir}/_hespa" 2>/dev/null; then
+          installed="${installed} zsh"
+        fi
+        break
+      fi
+    done
+    fish_dir="${config_home}/fish/completions"
+    if [ -d "$fish_dir" ] && cp "${src}/completions/hespa.fish" "${fish_dir}/hespa.fish" 2>/dev/null; then
+      installed="${installed} fish"
+    fi
+  fi
+
+  # man finds ~/.local/share/man through the ~/.local/bin entry on PATH.
+  man_dir="${data_home}/man"
+  if [ -d "${src}/man" ] && [ -d "$man_dir" ]; then
+    if mkdir -p "${man_dir}/man1" 2>/dev/null && cp "${src}"/man/*.1 "${man_dir}/man1/" 2>/dev/null; then
+      installed="${installed} man"
+    fi
+  fi
+
+  if [ -n "$installed" ]; then
+    ok "Installed shell completions / man pages:${installed}"
+  elif [ -d "${src}/completions" ]; then
+    say "Shell completions: 'hespa completions <bash|zsh|fish|powershell|elvish>'; man pages: 'hespa man --out-dir <dir>'."
+  fi
+}
+
 main() {
   need_cmd curl
   need_cmd tar
@@ -245,6 +290,7 @@ main() {
   mv -f "${INSTALL_DIR}/.hespa.tmp.$$" "${INSTALL_DIR}/hespa"
 
   ok "Installed Hespa ${VERSION} to ${INSTALL_DIR}/hespa"
+  install_extras "${tmp_dir}/extract"
   if [ "$upgrading" -eq 1 ]; then
     restart_running_daemon
   fi

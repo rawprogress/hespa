@@ -1,0 +1,51 @@
+# Homebrew formula for Hespa, rendered for every release by
+# scripts/render-homebrew-formula.sh and attached to the GitHub Release as `hespa.rb`.
+# Do not edit the rendered file; change this template instead.
+class Hespa < Formula
+  desc "Agent harness around untouched Claude Code, Codex, Gemini and Antigravity CLIs"
+  homepage "https://github.com/@REPO@"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/@REPO@/releases/download/@TAG@/hespa-@TAG@-aarch64-apple-darwin.tar.gz"
+      sha256 "@SHA256_AARCH64_APPLE_DARWIN@"
+    end
+    on_intel do
+      url "https://github.com/@REPO@/releases/download/@TAG@/hespa-@TAG@-x86_64-apple-darwin.tar.gz"
+      sha256 "@SHA256_X86_64_APPLE_DARWIN@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/@REPO@/releases/download/@TAG@/hespa-@TAG@-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA256_AARCH64_UNKNOWN_LINUX_GNU@"
+    end
+    on_intel do
+      url "https://github.com/@REPO@/releases/download/@TAG@/hespa-@TAG@-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA256_X86_64_UNKNOWN_LINUX_GNU@"
+    end
+  end
+
+  def install
+    bin.install "hespa"
+    bash_completion.install "completions/hespa.bash" => "hespa"
+    zsh_completion.install "completions/_hespa"
+    fish_completion.install "completions/hespa.fish"
+    man1.install Dir["man/*.1"]
+  end
+
+  def caveats
+    <<~EOS
+      Homebrew installs do not update themselves; upgrade with `brew upgrade hespa`.
+      Run `hespa onboard` to configure your engine CLIs, or `hespa service install`
+      to run the daemon as a background service.
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/hespa --version")
+    assert_match "#compdef hespa", shell_output("#{bin}/hespa completions zsh")
+  end
+end

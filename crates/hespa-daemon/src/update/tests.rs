@@ -176,6 +176,11 @@ fn install_method_detection_from_paths() {
         ("/src/hespa/target/release/hespa", true, InstallMethod::Dev),
         ("/src/hespa/target/debug/hespa", true, InstallMethod::Dev),
         (
+            "/src/hespa/target/aarch64-apple-darwin/dist/hespa",
+            true,
+            InstallMethod::Dev,
+        ),
+        (
             "/src/hespa/target/x86_64-unknown-linux-gnu/release/hespa",
             true,
             InstallMethod::Dev,

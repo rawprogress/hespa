@@ -12,6 +12,7 @@ use clap::{Command, CommandFactory};
 use serde_json::Value;
 
 use crate::Cli;
+use crate::dist_cmd::hide_env_values;
 
 const UPDATE_ENV: &str = "HESPA_UPDATE_DOCS";
 
@@ -44,11 +45,6 @@ fn check_or_update(rel: &str, fresh: &str) {
 // ---------------------------------------------------------------------------
 // CLI reference
 // ---------------------------------------------------------------------------
-
-fn hide_env_values(cmd: Command) -> Command {
-    cmd.mut_args(|arg| arg.hide_env_values(true))
-        .mut_subcommands(hide_env_values)
-}
 
 fn visible_subcommands(cmd: &Command) -> Vec<&Command> {
     cmd.get_subcommands()

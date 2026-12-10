@@ -61,7 +61,7 @@ make promote           # or: make promote-offline
 make rollback
 ```
 
-For tagged releases (`git tag v0.4.1 && git push --tags`), [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds macOS + Linux archives with `SHA256SUMS.txt` **and** pushes a Trivy-scanned OCI image via Podman to **GitHub Container Registry (`ghcr.io`)**.
+For tagged releases (`git tag v0.4.1 && git push --tags`), [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds macOS + Linux archives (binary, shell completions, man pages; packaged by [`scripts/package-release.sh`](../scripts/package-release.sh)), a Homebrew formula `hespa.rb` (rendered from [`packaging/homebrew/hespa.rb.in`](../packaging/homebrew/hespa.rb.in)) and a signed `SHA256SUMS.txt` **and** pushes a Trivy-scanned OCI image via Podman to **GitHub Container Registry (`ghcr.io`)**.
 
 ---
 

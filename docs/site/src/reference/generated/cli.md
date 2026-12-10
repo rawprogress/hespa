@@ -61,6 +61,8 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa transcribe`](#hespa-transcribe) | Transcribe an audio file (voice note, mp3, m4a, wav, …) with the `[voice]` backends |
 | [`hespa speak`](#hespa-speak) | Speak text with the `[voice.speak]` text-to-speech backends (what `/voice on` chats hear) and write the audio file (OGG/Opus when `ffmpeg` is available) |
 | [`hespa update`](#hespa-update) | Check for, install, or roll back a Hespa release (signed GitHub Releases) |
+| [`hespa completions`](#hespa-completions) | Print a shell completion script to stdout |
+| [`hespa man`](#hespa-man) | Generate man pages: `hespa(1)` to stdout, or every page into `--out-dir` |
 
 ## `hespa`
 
@@ -70,62 +72,64 @@ Open-source Rust agent harness around untouched Claude Code, Codex, Gemini, and 
 Usage: hespa [OPTIONS] [COMMAND]
 
 Commands:
-  daemon      Manage or run the single-owner Hespa daemon (SQLite + Multi-Engine + WebSocket + MCP + Web PWA)
-  service     Install or remove Hespa as a 24/7 OS background service (`launchd` on macOS, `systemd` on Linux)
-  tui         Launch the Ratatui TUI client (auto-starts local daemon unless `--demo` or remote `--url`)
-  bot         Manage bots through the running daemon
-  session     Discover and manage bot sessions (list, create threads, fork, interrupt)
-  send        Send a message (and optional files/images) to a bot's Main session (or `--session`) and stream stdout
-  answer      Answer a pending permission prompt, question or plan review of a session
-  diff        Show the file-by-file Git worktree diff of a thread against its base branch
-  merge       Merge a worktree thread into its base branch (asks for confirmation)
-  discard     Discard a worktree thread's worktree and branch without merging (asks for confirmation)
-  pr          Open a GitHub pull request for a worktree thread and print its URL (needs `gh` on the daemon host)
-  rewind      List a session's turn checkpoints or rewind its files to one (asks for confirmation)
-  follow      Tail a session live (replies, tool calls, prompts, turn summaries) until Ctrl+C
-  history     Print a page of a session's history, oldest first
-  copy        Copy a session's last assistant reply to the clipboard (pbcopy, wl-copy, xclip or xsel; prints it when none is available)
-  search      Full-text search across persisted session history (SQLite FTS5)
-  job         Manage proactive routines, schedules, zero-token pre-checks, heartbeats, webhooks, and file watchers [alias: routine]
-  needs       "What needs me?": everything waiting for you across bots and mesh hosts (permission prompts, questions, plans, failed gates, blocked cards, paused goals, failed jobs, proposals, Inbox), answerable in place (`hespa needs allow <id>`)
-  ps          Mission Control: running turns, goals, loops, job runs, Kanban cards and background tasks (`hespa ps stop <session>` interrupts a turn)
-  inbox       View and manage Inbox digests and pending `shared/USER.md` proposals
-  knowledge   Manage shared Markdown knowledge notes (`shared/KNOWLEDGE/`)
-  memory      Inspect and query bi-temporal ACT-R cognitive memory
-  room        Manage multi-bot War-Rooms (experimental)
-  kanban      Manage multi-agent Kanban boards and autonomous task dispatch
-  playbook    Manage multi-media domain AI Playbooks (experimental): ingest, chapter FTS5 search, synthesize, consult
-  evolve      Recursive Self-Improvement (experimental): Layer A ACE/GEPA skills & friction, Layer B DGM/HGM code archive
-  epic        Break a high-level feature spec into a parallel Kanban DAG via an Architect bot, or print an epic report / manage per-board ship settings
-  hook        Manage Shell event hooks and signed outbound webhooks
-  goal        Manage session Ralph-loop goals and shell quality gates
-  loop        Manage recurring session prompt loops (`/loop`)
-  export      Export a session transcript (`md`, `json`, or `html`) with automatic secret redaction
-  btw         Ask an ephemeral read-only side question against a session without interrupting it
-  handoff     Hand off a session summary directly to Telegram, Discord or Slack
-  audit       View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes)
-  quota       View live quota utilization, cache-hit ratio, and per-bot cost stats
-  library     Manage the central Skill and MCP server library
-  host        Manage remote Hespa daemon hosts over Tailscale
-  login       Run the official `claude auth login` flow (Hespa never reads or stores credentials)
-  acp         Run a stdio JSON-RPC 2.0 Agent Client Protocol (ACP) server for Zed, JetBrains, and Neovim
-  import      Switch from OpenClaw or Hermes: import bots/personas, memory, skills, MCP servers, cron jobs and channel configs. Dry run by default; `--apply` executes; re-runs are idempotent
-  onboard     Interactive first-run onboarding wizard (engine detection, install, auth, config, starter bots, OS service) [alias: setup]
-  channels    Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue
-  pairing     Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email)
-  identity    Link one person's chat identities across Telegram, Discord and Slack: linked identities share the routed session and replies go to the chat used last
-  pair        Pair a phone or another browser with the Web PWA: prints a QR code with a one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN)
-  hub         Hub: send `@bot@host` messages to bots on peers (replies come back here), see peers, their unread Inbox items and channel bridge claims, manage peer tokens
-  auth        Manage signed-in Web PWA devices (list, sign out)
-  notify      Notification helpers (send a test notification)
-  backup      Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, `playbooks/`, and `tool-images/` to a directory or `.tar.gz`
-  restore     Restore a Hespa backup snapshot (creates an automatic pre-restore undo point first)
-  config      Show Hespa config, data directory, Web UI URL, and shared paths; `validate` checks the config strictly, `schema` prints its JSON Schema
-  doctor      Check all engine CLIs (Claude Code, Codex, Gemini, Antigravity), auth status, Tailscale, and daemon health
-  transcribe  Transcribe an audio file (voice note, mp3, m4a, wav, …) with the `[voice]` backends
-  speak       Speak text with the `[voice.speak]` text-to-speech backends (what `/voice on` chats hear) and write the audio file (OGG/Opus when `ffmpeg` is available)
-  update      Check for, install, or roll back a Hespa release (signed GitHub Releases)
-  help        Print this message or the help of the given subcommand(s)
+  daemon       Manage or run the single-owner Hespa daemon (SQLite + Multi-Engine + WebSocket + MCP + Web PWA)
+  service      Install or remove Hespa as a 24/7 OS background service (`launchd` on macOS, `systemd` on Linux)
+  tui          Launch the Ratatui TUI client (auto-starts local daemon unless `--demo` or remote `--url`)
+  bot          Manage bots through the running daemon
+  session      Discover and manage bot sessions (list, create threads, fork, interrupt)
+  send         Send a message (and optional files/images) to a bot's Main session (or `--session`) and stream stdout
+  answer       Answer a pending permission prompt, question or plan review of a session
+  diff         Show the file-by-file Git worktree diff of a thread against its base branch
+  merge        Merge a worktree thread into its base branch (asks for confirmation)
+  discard      Discard a worktree thread's worktree and branch without merging (asks for confirmation)
+  pr           Open a GitHub pull request for a worktree thread and print its URL (needs `gh` on the daemon host)
+  rewind       List a session's turn checkpoints or rewind its files to one (asks for confirmation)
+  follow       Tail a session live (replies, tool calls, prompts, turn summaries) until Ctrl+C
+  history      Print a page of a session's history, oldest first
+  copy         Copy a session's last assistant reply to the clipboard (pbcopy, wl-copy, xclip or xsel; prints it when none is available)
+  search       Full-text search across persisted session history (SQLite FTS5)
+  job          Manage proactive routines, schedules, zero-token pre-checks, heartbeats, webhooks, and file watchers [alias: routine]
+  needs        "What needs me?": everything waiting for you across bots and mesh hosts (permission prompts, questions, plans, failed gates, blocked cards, paused goals, failed jobs, proposals, Inbox), answerable in place (`hespa needs allow <id>`)
+  ps           Mission Control: running turns, goals, loops, job runs, Kanban cards and background tasks (`hespa ps stop <session>` interrupts a turn)
+  inbox        View and manage Inbox digests and pending `shared/USER.md` proposals
+  knowledge    Manage shared Markdown knowledge notes (`shared/KNOWLEDGE/`)
+  memory       Inspect and query bi-temporal ACT-R cognitive memory
+  room         Manage multi-bot War-Rooms (experimental)
+  kanban       Manage multi-agent Kanban boards and autonomous task dispatch
+  playbook     Manage multi-media domain AI Playbooks (experimental): ingest, chapter FTS5 search, synthesize, consult
+  evolve       Recursive Self-Improvement (experimental): Layer A ACE/GEPA skills & friction, Layer B DGM/HGM code archive
+  epic         Break a high-level feature spec into a parallel Kanban DAG via an Architect bot, or print an epic report / manage per-board ship settings
+  hook         Manage Shell event hooks and signed outbound webhooks
+  goal         Manage session Ralph-loop goals and shell quality gates
+  loop         Manage recurring session prompt loops (`/loop`)
+  export       Export a session transcript (`md`, `json`, or `html`) with automatic secret redaction
+  btw          Ask an ephemeral read-only side question against a session without interrupting it
+  handoff      Hand off a session summary directly to Telegram, Discord or Slack
+  audit        View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes)
+  quota        View live quota utilization, cache-hit ratio, and per-bot cost stats
+  library      Manage the central Skill and MCP server library
+  host         Manage remote Hespa daemon hosts over Tailscale
+  login        Run the official `claude auth login` flow (Hespa never reads or stores credentials)
+  acp          Run a stdio JSON-RPC 2.0 Agent Client Protocol (ACP) server for Zed, JetBrains, and Neovim
+  import       Switch from OpenClaw or Hermes: import bots/personas, memory, skills, MCP servers, cron jobs and channel configs. Dry run by default; `--apply` executes; re-runs are idempotent
+  onboard      Interactive first-run onboarding wizard (engine detection, install, auth, config, starter bots, OS service) [alias: setup]
+  channels     Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue
+  pairing      Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email)
+  identity     Link one person's chat identities across Telegram, Discord and Slack: linked identities share the routed session and replies go to the chat used last
+  pair         Pair a phone or another browser with the Web PWA: prints a QR code with a one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN)
+  hub          Hub: send `@bot@host` messages to bots on peers (replies come back here), see peers, their unread Inbox items and channel bridge claims, manage peer tokens
+  auth         Manage signed-in Web PWA devices (list, sign out)
+  notify       Notification helpers (send a test notification)
+  backup       Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, `playbooks/`, and `tool-images/` to a directory or `.tar.gz`
+  restore      Restore a Hespa backup snapshot (creates an automatic pre-restore undo point first)
+  config       Show Hespa config, data directory, Web UI URL, and shared paths; `validate` checks the config strictly, `schema` prints its JSON Schema
+  doctor       Check all engine CLIs (Claude Code, Codex, Gemini, Antigravity), auth status, Tailscale, and daemon health
+  transcribe   Transcribe an audio file (voice note, mp3, m4a, wav, …) with the `[voice]` backends
+  speak        Speak text with the `[voice.speak]` text-to-speech backends (what `/voice on` chats hear) and write the audio file (OGG/Opus when `ffmpeg` is available)
+  update       Check for, install, or roll back a Hespa release (signed GitHub Releases)
+  completions  Print a shell completion script to stdout
+  man          Generate man pages: `hespa(1)` to stdout, or every page into `--out-dir`
+  help         Print this message or the help of the given subcommand(s)
 
 Options:
       --data-dir <DATA_DIR>
@@ -4437,6 +4441,43 @@ Options:
 
   -y, --yes
           Do not ask for confirmation
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `hespa completions`
+
+```text
+Print a shell completion script to stdout.
+
+Examples: `hespa completions zsh > ~/.zfunc/_hespa`, `hespa completions fish > ~/.config/fish/completions/hespa.fish`, `source <(hespa completions bash)`.
+
+Usage: hespa completions <SHELL>
+
+Arguments:
+  <SHELL>
+          Shell to generate the script for
+
+          [possible values: bash, elvish, fish, powershell, zsh]
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+### `hespa man`
+
+```text
+Generate man pages: `hespa(1)` to stdout, or every page into `--out-dir`.
+
+`hespa man | man -l -` shows the top-level page; `--out-dir` writes `hespa.1` and one `hespa-<command>.1` page per subcommand (put the directory's parent on `MANPATH`).
+
+Usage: hespa man [OPTIONS]
+
+Options:
+      --out-dir <DIR>
+          Write `hespa.1` and all subcommand pages into this directory (created when missing)
 
   -h, --help
           Print help (see a summary with '-h')

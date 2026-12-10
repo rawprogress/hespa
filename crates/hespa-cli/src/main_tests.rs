@@ -2516,3 +2516,30 @@ fn parses_rewind_follow_and_copy() -> Result<()> {
     assert!(Cli::try_parse_from(["hespa", "copy"]).is_err());
     Ok(())
 }
+
+#[test]
+fn parses_completions_and_man() -> Result<()> {
+    let cli = Cli::try_parse_from(["hespa", "completions", "zsh"])?;
+    assert!(matches!(
+        cli.command,
+        Some(Commands::Completions {
+            shell: clap_complete::Shell::Zsh
+        })
+    ));
+    assert!(is_readonly_command(&cli));
+    for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
+        assert!(Cli::try_parse_from(["hespa", "completions", shell]).is_ok());
+    }
+    assert!(Cli::try_parse_from(["hespa", "completions", "tcsh"]).is_err());
+    assert!(Cli::try_parse_from(["hespa", "completions"]).is_err());
+
+    let cli = Cli::try_parse_from(["hespa", "man"])?;
+    assert!(matches!(cli.command, Some(Commands::Man { out_dir: None })));
+    let cli = Cli::try_parse_from(["hespa", "man", "--out-dir", "pages"])?;
+    assert!(matches!(
+        cli.command,
+        Some(Commands::Man { out_dir: Some(ref dir) }) if dir == &PathBuf::from("pages")
+    ));
+    assert!(is_readonly_command(&cli));
+    Ok(())
+}
