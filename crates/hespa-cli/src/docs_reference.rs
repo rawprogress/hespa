@@ -539,7 +539,11 @@ fn readme_links_and_images_resolve() {
         }
     }
     assert!(checked > 10, "README link scan found only {checked} links");
-    assert!(broken.is_empty(), "broken README links:\n{}", broken.join("\n"));
+    assert!(
+        broken.is_empty(),
+        "broken README links:\n{}",
+        broken.join("\n")
+    );
 }
 
 /// Relative targets of `src="…"`, `srcset="…"` and `href="…"` attributes on one line.

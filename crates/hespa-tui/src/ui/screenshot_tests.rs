@@ -213,7 +213,10 @@ fn svg_keeps_the_cell_grid_and_escapes_text() {
     assert!(svg.contains(r##"fill="#ff0000">&lt;&amp;</text>"##));
     assert!(svg.contains(r#"textLength="16.8""#), "two cells wide");
     assert!(svg.contains(r#"font-weight="600""#));
-    assert!(svg.contains(r##"fill="#080808""##), "indexed grey background");
+    assert!(
+        svg.contains(r##"fill="#080808""##),
+        "indexed grey background"
+    );
     assert!(svg.trim_end().ends_with("</svg>"));
 }
 

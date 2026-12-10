@@ -20,7 +20,7 @@
 
 ## What is Hespa?
 
-You already use **Claude Code**, **Codex CLI** or **Gemini CLI**. Hespa turns them into a
+If you use **Claude Code**, **Codex CLI** or **Gemini CLI**, Hespa turns them into a
 team of bots that you can reach from your terminal, your browser and your phone, and that
 keep working while you are away.
 
