@@ -15,6 +15,7 @@ import type {
   NeedsYouKind,
   NeedsYouSnapshot,
   NeedsYouUrgency,
+  ParkAction,
 } from "./types";
 
 type SendFrame = (frame: ClientFrame, opts?: { silent?: boolean }) => boolean;
@@ -42,6 +43,8 @@ export const NEEDS_YOU_KIND_LABELS: Record<NeedsYouKind, string> = {
   kanban_review: "Review",
   proposal: "Proposal",
   inbox_item: "Inbox",
+  run_stalled: "Stalled",
+  resume_exhausted: "Restart loop",
 };
 
 export const NEEDS_YOU_ACTION_LABELS: Record<NeedsYouActionKind, string> = {
@@ -94,7 +97,8 @@ export function missionTotal(snapshot: MissionSnapshot | null): number {
     snapshot.loops.length +
     snapshot.jobs.length +
     snapshot.kanban.length +
-    snapshot.background.length
+    snapshot.background.length +
+    snapshot.waiting.length
   );
 }
 
@@ -157,6 +161,7 @@ function normalizeMission(raw: unknown): MissionSnapshot | null {
     jobs: Array.isArray(s.jobs) ? s.jobs : [],
     kanban: Array.isArray(s.kanban) ? s.kanban : [],
     background: Array.isArray(s.background) ? s.background : [],
+    waiting: Array.isArray(s.waiting) ? s.waiting : [],
     generated_at: s.generated_at ?? new Date().toISOString(),
   };
 }
@@ -186,6 +191,8 @@ export interface CockpitState {
   refreshMission: () => void;
   /** Answers an item; it disappears optimistically and comes back if the daemon errors. */
   actNeedsYou: (item: NeedsYouItem, action: NeedsYouAction) => void;
+  /** Resumes a run waiting for a rate-limit reset now, or cancels the wait. */
+  actPark: (sessionId: string, action: ParkAction) => void;
 }
 
 export interface CockpitController {
@@ -259,6 +266,10 @@ export function useCockpitController(
     );
   }, []);
 
+  const actPark = useCallback((sessionId: string, action: ParkAction) => {
+    sendRef.current({ type: "park_act", session_id: sessionId, action });
+  }, []);
+
   const handleFrame = useCallback(
     (msg: Record<string, unknown>): boolean => {
       switch (msg.type) {
@@ -290,6 +301,16 @@ export function useCockpitController(
             setMission(snap);
             setMissionReceivedAt(Date.now());
           }
+          return true;
+        }
+        case "park_acted": {
+          const sid = String(msg.session_id ?? "");
+          setMission((prev) =>
+            prev ? { ...prev, waiting: prev.waiting.filter((w) => w.session_id !== sid) } : prev
+          );
+          const detail = typeof msg.detail === "string" ? msg.detail.trim() : "";
+          if (detail) toastRef.current(detail, true);
+          sendRef.current({ type: "list_running" }, { silent: true });
           return true;
         }
         default:
@@ -340,8 +361,9 @@ export function useCockpitController(
       refreshNeedsYou,
       refreshMission,
       actNeedsYou,
+      actPark,
     }),
-    [needsYou, mission, missionReceivedAt, refreshNeedsYou, refreshMission, actNeedsYou]
+    [needsYou, mission, missionReceivedAt, refreshNeedsYou, refreshMission, actNeedsYou, actPark]
   );
 
   return { value, handleFrame, onHello, onError };

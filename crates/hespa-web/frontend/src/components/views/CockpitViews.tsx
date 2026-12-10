@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Loader2,
   Pause,
+  PauseCircle,
   Play,
   RefreshCw,
   Send,
@@ -27,7 +28,13 @@ import {
   useCockpit,
   useNow,
 } from "@/lib/cockpit";
-import { contextPercent, formatDateTime, shortEngine } from "@/lib/format";
+import {
+  contextPercent,
+  formatDateTime,
+  parkStatusLine,
+  parkWaitingLabel,
+  shortEngine,
+} from "@/lib/format";
 import { useHespa } from "@/lib/store";
 import type {
   MissionBackgroundTask,
@@ -35,6 +42,7 @@ import type {
   MissionJobRun,
   MissionKanbanTask,
   MissionLoop,
+  MissionParked,
   MissionTurn,
   NeedsYouAction,
   NeedsYouActionKind,
@@ -139,6 +147,7 @@ function kindBadgeVariant(item: NeedsYouItem): BadgeProps["variant"] {
   if (item.kind === "gate_failed" || item.kind === "job_failed" || item.kind === "dead_letter") {
     return "destructive";
   }
+  if (item.kind === "run_stalled" || item.kind === "resume_exhausted") return "warning";
   return "secondary";
 }
 
@@ -549,7 +558,7 @@ export function MissionControlView() {
           ) : total === 0 ? (
             <EmptyState
               title="Nothing is running"
-              hint="Active turns, goals, loops, job runs, Kanban cards and background tasks show up here."
+              hint="Active turns, runs waiting for a rate-limit reset, goals, loops, job runs, Kanban cards and background tasks show up here."
             />
           ) : (
             <>
@@ -558,6 +567,17 @@ export function MissionControlView() {
                   <SectionHeading label="Turns" count={mission.turns.length} />
                   {mission.turns.map((t) => (
                     <TurnRow key={t.session_id} turn={t} now={now} />
+                  ))}
+                </section>
+              )}
+              {mission.waiting.length > 0 && (
+                <section className="space-y-2" aria-label="Waiting for rate limit reset">
+                  <SectionHeading
+                    label="Waiting for rate limit reset"
+                    count={mission.waiting.length}
+                  />
+                  {mission.waiting.map((w) => (
+                    <WaitingRow key={w.session_id} waiting={w} />
                   ))}
                 </section>
               )}
@@ -814,6 +834,71 @@ function JobRow({ job, now }: { job: MissionJobRun; now: number }) {
         <Dot />
         <span className="font-mono tabular-nums" title={`Started ${formatDateTime(job.started_at)}`}>
           {compactAge(now, job.started_at) ?? "—"}
+        </span>
+      </RowMeta>
+    </Row>
+  );
+}
+
+function WaitingRow({ waiting }: { waiting: MissionParked }) {
+  const openSession = useOpenSession();
+  const openTask = useOpenKanbanTask();
+  const { actPark } = useCockpit();
+  const { confirmAction } = useHespa();
+  const taskId = waiting.task_id;
+  const consequence =
+    waiting.origin === "kanban"
+      ? "The Kanban card is blocked until someone replies."
+      : waiting.origin === "goal"
+        ? "The goal is paused."
+        : waiting.origin === "job"
+          ? "The job run is marked failed."
+          : "The run stops.";
+  return (
+    <Row
+      actions={
+        <>
+          {taskId && (
+            <Button variant="ghost" size="xs" className={ACTION} onClick={() => openTask(taskId)}>
+              Card
+              <ArrowUpRight className="h-3 w-3" />
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="xs"
+            className={ACTION}
+            onClick={() => actPark(waiting.session_id, "resume_now")}
+            title="Continue the run now instead of waiting for the reset"
+          >
+            <Play className="h-3 w-3" />
+            Resume now
+          </Button>
+          <StopButton
+            label="Cancel"
+            title="Stop waiting for the reset"
+            onClick={() =>
+              confirmAction({
+                title: "Cancel the wait",
+                description: `Stop waiting for the rate-limit reset of "${waiting.title}"? ${consequence}`,
+                confirmLabel: "Cancel wait",
+                destructive: true,
+                onConfirm: () => actPark(waiting.session_id, "cancel"),
+              })
+            }
+          />
+        </>
+      }
+    >
+      <RowTitle onOpen={() => openSession(waiting.session_id)}>{waiting.title}</RowTitle>
+      <RowMeta>
+        <Badge variant="warning">
+          <PauseCircle className="h-3 w-3" />
+          {parkWaitingLabel(waiting.park)}
+        </Badge>
+        <Badge variant="outline">{waiting.origin}</Badge>
+        <span className="truncate" title={parkStatusLine(waiting.park)}>
+          {waiting.bot_name} · {waiting.park.reason}
         </span>
       </RowMeta>
     </Row>

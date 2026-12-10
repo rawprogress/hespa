@@ -120,4 +120,47 @@ fn mission_control_lists_every_section() {
     );
     assert!(out.contains("x interrupt"));
     assert!(out.contains(&format!("Running {}", state.running_count())));
+    // Autopilot: the demo's run waiting for a rate-limit reset.
+    assert!(out.contains("WAITING FOR RATE LIMIT RESET (1)"), "{out}");
+    assert!(out.contains("Audit WebSocket auth middleware"));
+    assert!(out.contains("waiting until "));
+}
+
+#[test]
+fn mission_control_hints_resume_and_cancel_on_waiting_rows() {
+    let mut state = demo_state();
+    let idx = state
+        .mission_rows()
+        .iter()
+        .position(|r| matches!(r, crate::app::MissionRow::Waiting(_)))
+        .unwrap();
+    state.modal = Modal::Mission {
+        selected: idx,
+        confirm_stop: None,
+    };
+    let out = render_lines(140, 44, &state).join("\n");
+    assert!(out.contains("y resume now   x cancel wait"), "{out}");
+}
+
+#[test]
+fn needs_you_view_shows_stalled_runs() {
+    let mut state = demo_state();
+    let idx = state
+        .needs_you
+        .items
+        .iter()
+        .position(|i| i.kind == hespa_proto::NeedsYouKind::RunStalled)
+        .unwrap();
+    state.modal = Modal::NeedsYou {
+        selected: idx,
+        input: None,
+    };
+    let out = render_lines(160, 50, &state).join("\n");
+    // The kind label replaces the redundant "Stalled:" title prefix.
+    let row = out
+        .lines()
+        .find(|l| l.contains("Benchmark Tailscale mesh relay"))
+        .unwrap_or_default();
+    assert!(row.contains("Stalled"), "{out}");
+    assert!(out.contains("Turn watchdog"), "{out}");
 }
