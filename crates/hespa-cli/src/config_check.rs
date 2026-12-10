@@ -70,6 +70,8 @@ pub fn run_config_action(action: &ConfigAction, config_path: &Path, json: bool) 
 pub struct ValidateReport {
     pub checked: Vec<String>,
     pub issues: Vec<ConfigIssue>,
+    /// Valid settings that loosen the handling of external content (never an error).
+    pub warnings: Vec<String>,
 }
 
 impl ValidateReport {
@@ -79,6 +81,7 @@ impl ValidateReport {
             "config_version": CONFIG_VERSION,
             "checked": self.checked,
             "issues": self.issues,
+            "warnings": self.warnings,
         })
     }
 
@@ -87,6 +90,9 @@ impl ValidateReport {
         let mut out = String::new();
         for issue in &self.issues {
             out.push_str(&format!("error: {}\n", issue.display_line()));
+        }
+        for warning in &self.warnings {
+            out.push_str(&format!("warning: {warning}\n"));
         }
         if self.issues.is_empty() {
             out.push_str(&format!("ok: {}\n", self.checked.join(", ")));
@@ -107,7 +113,10 @@ pub fn validate(config_path: &Path, repo_dir: Option<&Path>) -> ValidateReport {
     let mut report = ValidateReport::default();
     report.checked.push(config_path.display().to_string());
     match check_config_file(config_path) {
-        Ok(checked) => report.issues.extend(checked.issues),
+        Ok(checked) => {
+            report.warnings = hespa_daemon::config_validate::trust_warnings(&checked.value);
+            report.issues.extend(checked.issues);
+        }
         Err(issue) => report.issues.push(issue),
     }
     if let Some(dir) = repo_dir {
@@ -139,6 +148,34 @@ fn find_repo_root(start: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_warns_about_trust_opt_ins_without_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg,
+            "[webhooks]\ntrust_tools = true\n[github]\ntrust_tools = false\n\
+             [email]\nimap_host = \"imap.example.org\"\nsmtp_host = \"smtp.example.org\"\n\
+             username = \"bot@example.org\"\npassword_env = \"P\"\ndefault_bot = \"a\"\n\
+             trust_tools = true\nrequire_authentication = false\n",
+        )
+        .unwrap();
+        let report = validate(&cfg, None);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        assert_eq!(report.warnings.len(), 3, "{:?}", report.warnings);
+        let out = report.render();
+        assert!(
+            out.contains("warning: [webhooks] trust_tools = true"),
+            "{out}"
+        );
+        assert!(
+            out.contains("warning: [email] require_authentication = false"),
+            "{out}"
+        );
+        assert!(out.ends_with(&format!("ok: {}\n", cfg.display())), "{out}");
+        assert_eq!(report.to_json()["warnings"].as_array().unwrap().len(), 3);
+    }
 
     #[test]
     fn validate_reports_unknown_keys_in_both_files_and_passes_clean_ones() {

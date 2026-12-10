@@ -283,6 +283,11 @@
           "description": "Push Inbox items by mail to addresses routed with `inbox = true` (never to every\nallowed sender).",
           "type": "boolean"
         },
+        "require_authentication": {
+          "default": true,
+          "description": "Accept mail only when the receiving server verified the sender (`dmarc=pass`, or a\n`dkim=pass` aligned with the `From` domain). Default `true`; turning it off makes\nthe allowlist a plain `From` filter.",
+          "type": "boolean"
+        },
         "smtp_host": {
           "type": "string"
         },
@@ -296,6 +301,19 @@
         "smtp_security": {
           "$ref": "#/$defs/MailSecurity",
           "default": "tls"
+        },
+        "trust_tools": {
+          "default": false,
+          "description": "Let email threads keep the bot's permission mode (default `false`: threads holding\nmail never run with `bypassPermissions` / `acceptEdits`, so the bot asks first).",
+          "type": "boolean"
+        },
+        "trusted_authserv_id": {
+          "default": null,
+          "description": "The `authserv-id` your receiving mail server writes into `Authentication-Results`\n(e.g. `mx.example.org`). Only those headers are evaluated; any others in a mail\ncould have been added by the sender. Required while `require_authentication` is on.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "username": {
           "description": "Login name for IMAP and SMTP.",
@@ -777,6 +795,17 @@
       ],
       "type": "object"
     },
+    "SourceTrustConfig": {
+      "description": "Tool trust of an external content source (`[webhooks]`, `[github]`).\n\nSessions that ingest external content are tainted. By default a tainted session never\nruns with `bypassPermissions` or `acceptEdits`: the bot keeps working, but asks before\nit runs commands or edits files. `trust_tools = true` keeps the bot's own mode for\nthis source.",
+      "properties": {
+        "trust_tools": {
+          "default": false,
+          "description": "Keep the bot's permission mode in sessions holding this source's content.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "TelegramConfig": {
       "description": "Optional Telegram channel configuration in `~/.config/hespa/config.toml`.",
       "properties": {
@@ -1097,6 +1126,10 @@
       "default": "gemini",
       "type": "string"
     },
+    "github": {
+      "$ref": "#/$defs/SourceTrustConfig",
+      "description": "GitHub events, untrusted Kanban tasks and CI / review follow-ups (`[github]`)."
+    },
     "jobs": {
       "$ref": "#/$defs/JobsConfig",
       "description": "Scheduled job behavior (`[jobs]`)."
@@ -1231,6 +1264,10 @@
     "voice": {
       "$ref": "#/$defs/VoiceConfig",
       "description": "Voice transcription for channel voice notes, audio attachments, `hespa transcribe`\nand Playbook audio ingest (`[voice]`)."
+    },
+    "webhooks": {
+      "$ref": "#/$defs/SourceTrustConfig",
+      "description": "Webhook job turns (`POST /hooks/<job>`, `[webhooks]`)."
     }
   },
   "title": "Hespa config.toml",

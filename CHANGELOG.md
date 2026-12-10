@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Security
+- **Sessions holding external content no longer run with `bypassPermissions` or `acceptEdits`.** Threads with mail, webhook job turns, GitHub events, untrusted Kanban tasks and CI / review follow-ups run with `manual` instead: the engine asks before it runs commands or edits files, and the prompts appear in Needs-You. **Behaviour change for existing webhook and GitHub jobs** that relied on an elevated mode. To keep the bot's mode for a source, set `[email] trust_tools = true`, `[webhooks] trust_tools = true` or `[github] trust_tools = true`; the untrusted MCP tool allowlist still applies, and `hespa config validate`, `hespa doctor` and the daemon log warn about each opt-in. Untrusted channel messages are always queued.
+- **Email requires authentication by the operator's own mail server.** New `[email] trusted_authserv_id` (required while `require_authentication = true`, the default): only `Authentication-Results` headers with that authserv-id count, and a mail needs `dmarc=pass` or an aligned `dkim=pass`; mail without them is dropped. Mail with more than one `From` header or address is rejected. `require_authentication = false` restores address-only filtering (with a warning). **Existing `[email]` setups must add `trusted_authserv_id`**, or the bridge does not start.
+- **Matrix**: `allowed_user_ids` applies in every room; direct chats are recognised by the homeserver's joined-member count instead of `m.direct`, and paired DM rooms only accept the user who paired them.
+- **Signal**: senders are identified by their ACI UUID (pairing pins the UUID; the number is shown as the display name).
+- Untrusted text is also neutralised when a slash command follows whitespace, invisible format characters or slash look-alikes.
+
 ### Added
 - **Strict config validation**: unknown keys in `config.toml` and `.hespa.toml` are reported with `file:line:col` and a "did you mean …" suggestion (closest key from the JSON Schema; aliases for renamed keys are never reported).
   - The daemon logs them at start; the TUI (header badge, `/config-issues` view with re-check, demo data), the Web PWA (top-bar chip, dialog, command palette) and `hespa doctor` list them. New wire frames `list_config_issues` / `config_issues` and `HelloAck.config_issues`.

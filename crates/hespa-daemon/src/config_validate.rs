@@ -148,11 +148,55 @@ fn schema_json<T: JsonSchema>(title: &str, id: &str) -> String {
     out
 }
 
+/// Settings that loosen the handling of external content (`trust_tools`,
+/// `require_authentication = false`): valid, but worth a warning in `hespa config
+/// validate`, `hespa doctor` and the daemon log.
+pub fn trust_warnings(cfg: &HespaConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(email) = &cfg.email {
+        if email.trust_tools {
+            out.push(
+                "[email] trust_tools = true: email threads keep the bot's permission mode, so a \
+                 mail can make the bot run commands or edit files without asking"
+                    .to_owned(),
+            );
+        }
+        if !email.require_authentication {
+            out.push(
+                "[email] require_authentication = false: mail is accepted by its From address \
+                 alone, which anyone can forge"
+                    .to_owned(),
+            );
+        }
+    }
+    if cfg.webhooks.trust_tools {
+        out.push(
+            "[webhooks] trust_tools = true: webhook job turns keep the bot's permission mode, \
+             so a webhook payload can make the bot run commands or edit files without asking"
+                .to_owned(),
+        );
+    }
+    if cfg.github.trust_tools {
+        out.push(
+            "[github] trust_tools = true: turns with GitHub issues, comments and CI logs keep \
+             the bot's permission mode, so that content can make the bot run commands or edit \
+             files without asking"
+                .to_owned(),
+        );
+    }
+    out
+}
+
 /// Checks `config.toml` at daemon start: logs every issue (with `file:line` and a
 /// suggestion) and records them for clients. Returns the issues.
 pub fn check_and_record_config(path: &Path) -> Vec<ConfigIssue> {
     let issues = match check_config_file(path) {
-        Ok(checked) => checked.issues,
+        Ok(checked) => {
+            for warning in trust_warnings(&checked.value) {
+                tracing::warn!("config: {warning}");
+            }
+            checked.issues
+        }
         Err(issue) => vec![issue],
     };
     for issue in &issues {

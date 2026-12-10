@@ -863,7 +863,13 @@ async fn execute_tool(
             // applied at creation so `.hespa.toml` `worktree_setup` is already refused.
             let parent_untrusted = manager.is_session_untrusted(ctx.session_id).await;
             let thread = manager
-                .create_thread_with_worktree(ctx.bot_id, title, use_worktree, parent_untrusted)
+                .create_thread_with_worktree(
+                    ctx.bot_id,
+                    title,
+                    use_worktree,
+                    parent_untrusted
+                        .then_some(crate::manager::TaintSource::Inherit(ctx.session_id)),
+                )
                 .await
                 .map_err(|e| e.to_string())?;
             let prompt = format!(
