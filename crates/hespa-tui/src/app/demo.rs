@@ -1184,6 +1184,7 @@ impl AppState {
         let kb3 = Uuid::new_v4();
         let kb4 = Uuid::new_v4();
         let kb5 = Uuid::new_v4();
+        let kb6 = Uuid::new_v4();
         self.kanban_board = DEFAULT_KANBAN_BOARD.to_owned();
         // A goal with a turn gate and a final-stage repository gate (`.hespa.toml`).
         self.goals_by_session.insert(
@@ -1274,6 +1275,7 @@ impl AppState {
                 retries: 0,
                 max_retries: 2,
                 last_error: None,
+                ship: Default::default(),
                 created_at: now - ChronoDuration::hours(1),
                 updated_at: now - ChronoDuration::minutes(9),
             },
@@ -1301,7 +1303,7 @@ impl AppState {
                 updated_at: now - ChronoDuration::minutes(30),
             },
             KanbanTask {
-                id: kb4,
+                id: kb5,
                 board: DEFAULT_KANBAN_BOARD.to_owned(),
                 title: "Add retry backoff to webhook sender".to_owned(),
                 body: "Exponential backoff with jitter for outbound webhooks; cap at 60s."
@@ -1338,7 +1340,7 @@ impl AppState {
                 updated_at: now - ChronoDuration::minutes(3),
             },
             KanbanTask {
-                id: kb5,
+                id: kb6,
                 board: DEFAULT_KANBAN_BOARD.to_owned(),
                 title: "Paginate audit log API".to_owned(),
                 body: "Cursor-based pagination for /audit with stable ordering.".to_owned(),

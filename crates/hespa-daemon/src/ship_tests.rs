@@ -1130,3 +1130,38 @@ async fn websocket_frames_drive_settings_verdicts_shipping_and_reports() {
     }
     server.abort();
 }
+
+/// Needs-You "Approve" on a review card is the operator's verdict: with `ship = "pr"` the
+/// card enters the ship pipeline instead of jumping to Done.
+#[tokio::test]
+async fn needs_you_approve_ships_review_cards() {
+    let fx = Fixture::new("ship = \"pr\"\n").await;
+    let task = fx.dispatched_task(false).await;
+    fx.mgr
+        .update_kanban_task(
+            task.id,
+            &UpdateKanbanPatch {
+                status: Some(KanbanStatus::Review),
+                ..UpdateKanbanPatch::default()
+            },
+        )
+        .unwrap();
+    let msg = fx
+        .mgr
+        .needs_you_act(
+            &format!("kanban:{}", task.id),
+            None,
+            hespa_proto::NeedsYouAction::Approve { auto_accept: false },
+        )
+        .await
+        .unwrap();
+    assert_eq!(msg, "Card approved; shipping the pull request.");
+    let t = fx.task(task.id);
+    assert_eq!(t.status, KanbanStatus::AwaitingCi);
+    let comments = fx.mgr.list_kanban_comments(task.id).unwrap();
+    assert!(
+        comments
+            .iter()
+            .any(|c| c.body == "Approved: from Needs-You")
+    );
+}

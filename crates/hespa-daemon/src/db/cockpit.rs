@@ -35,7 +35,7 @@ impl Store {
             "SELECT id, board, title, body, status, assignee_bot_id, reviewer_bot_id,
                     workspace_mode_json, worktree_path, session_id, pr_url, goal_mode,
                     quality_gate_cmd, artifacts_json, retries, max_retries, last_error,
-                    created_at, updated_at
+                    created_at, updated_at, ship_json
              FROM kanban_tasks
              WHERE status IN ({placeholders})
              ORDER BY updated_at DESC

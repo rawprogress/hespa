@@ -50,7 +50,7 @@ fn renders_demo_with_top_nav_tool_cards_diffs_engine_tags_and_worktree_badge() {
     // Clickable Workspace Dock items in the borderless Sidebar (including Playbooks, Kanban & Hooks)
     for nav in [
         "Chat",
-        "Kanban 5",
+        "Kanban 6",
         "Playbooks",
         "Memory",
         "Rooms",
@@ -831,7 +831,7 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
     };
     let kb_browse = render_to_string(140, 34, &state);
     assert!(kb_browse.contains("Kanban Board"));
-    assert!(kb_browse.contains("all boards · 5 open"));
+    assert!(kb_browse.contains("all boards · 6 open"));
     // Multi-column architectural Kanban headers on wide terminal
     assert!(kb_browse.contains("TODO"));
     assert!(kb_browse.contains("READY"));

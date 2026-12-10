@@ -622,7 +622,7 @@ impl SessionManager {
     }
 
     /// Whether approving `task` should ship it as a pull request.
-    fn ship_applies(&self, task: &KanbanTask) -> bool {
+    pub(crate) fn ship_applies(&self, task: &KanbanTask) -> bool {
         self.kanban_ship_settings(task).mode == KanbanShipMode::Pr && task_has_branch(task)
     }
 
@@ -1856,11 +1856,12 @@ impl SessionManager {
 
         if let Some(sid) = task.session_id
             && let Ok(Some(goal)) = self.store.get_session_goal(sid)
-            && !goal.quality_gates.is_empty()
+            && !goal.all_gates().is_empty()
             && let Ok(session) = self.store.get_session(sid)
         {
+            // Turn and final stages: the rebased branch is about to be merged.
             let outcome = self
-                .run_goal_gates(sid, session.bot_id, worktree, &goal)
+                .run_goal_gates(sid, session.bot_id, worktree, &goal, true)
                 .await;
             if !outcome.all_passed {
                 let detail = outcome.failure_detail.unwrap_or(outcome.summary);
