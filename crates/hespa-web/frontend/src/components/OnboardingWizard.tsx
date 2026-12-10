@@ -25,6 +25,7 @@ import { Input, NativeSelect } from "@/components/ui/input";
 import type { EngineKind, PermissionMode } from "@/lib/types";
 import { THEME_MODES, useHespa } from "@/lib/store";
 import { cn } from "@/lib/utils";
+import { RecipeList } from "@/components/RecipeGallery";
 
 const ONBOARDING_DISMISSED_KEY = "hespa_onboarding_dismissed";
 
@@ -65,9 +66,15 @@ export function OnboardingWizard() {
     setTheme,
     sendFrame,
     showToast,
+    bots,
+    galleryEntries,
+    refreshCatalog,
+    applyGalleryRecipes,
   } = useHespa();
 
-  const [step, setStep] = useState<0 | 1>(0);
+  const [step, setStep] = useState<0 | 1 | 2>(0);
+  const [createdName, setCreatedName] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [name, setName] = useState("main");
   const [workspace, setWorkspace] = useState("./workspace");
@@ -82,6 +89,9 @@ export function OnboardingWizard() {
   useEffect(() => {
     if (!onboardingOpen) return;
     setStep(0);
+    setCreatedName(null);
+    setPicked([]);
+    refreshCatalog();
     if (readyEngines.length > 0) {
       setEngine(readyEngines[0].engine);
     }
@@ -124,6 +134,22 @@ export function OnboardingWizard() {
         permissions,
       },
     });
+    setCreatedName(trimmedName);
+    setStep(2);
+  };
+
+  const createdBot = createdName ? bots.find((b) => b.name === createdName) : undefined;
+
+  const togglePick = (id: string) =>
+    setPicked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
+
+  const finishRecipes = () => {
+    if (createdBot && picked.length > 0) {
+      const recipes = galleryEntries
+        .filter((e) => picked.includes(e.recipe.id))
+        .map((e) => e.recipe);
+      applyGalleryRecipes(createdBot.id, recipes);
+    }
     dismiss();
   };
 
@@ -138,15 +164,21 @@ export function OnboardingWizard() {
         <DialogHeader>
           <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
             <Sparkles className="h-3.5 w-3.5 text-foreground" />
-            <span>Step {step + 1} of 2</span>
+            <span>Step {step + 1} of 3</span>
           </div>
           <DialogTitle>
-            {step === 0 ? "Welcome to Hespa · Engines & Theme" : "Create Your First Bot"}
+            {step === 0
+              ? "Welcome to Hespa · Engines & Theme"
+              : step === 1
+                ? "Create Your First Bot"
+                : "Ready-made Routines"}
           </DialogTitle>
           <DialogDescription>
             {step === 0
               ? "Inspect detected agent CLIs, copy official install commands for missing engines, and pick your workspace theme."
-              : "Pick a starter bot name, workspace directory, and engine to begin chatting immediately."}
+              : step === 1
+                ? "Pick a starter bot name, workspace directory, and engine to begin chatting immediately."
+                : "Optional: pick routines for your new bot. You can edit, pause or delete them later in Routines."}
           </DialogDescription>
         </DialogHeader>
 
@@ -309,6 +341,28 @@ export function OnboardingWizard() {
               </Button>
             </DialogFooter>
           </div>
+        ) : step === 2 ? (
+          <div className="space-y-4">
+            <RecipeList entries={galleryEntries} picked={picked} onToggle={togglePick} />
+            {!createdBot && (
+              <div className="text-[11.5px] text-muted-foreground">Waiting for the bot to be created…</div>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={dismiss}>
+                Skip
+              </Button>
+              <Button
+                type="button"
+                onClick={finishRecipes}
+                disabled={picked.length > 0 && !createdBot}
+              >
+                <Check className="h-3.5 w-3.5" />
+                {picked.length > 0
+                  ? `Create ${picked.length} routine${picked.length === 1 ? "" : "s"} & Finish`
+                  : "Finish"}
+              </Button>
+            </DialogFooter>
+          </div>
         ) : (
           <form onSubmit={handleCreate} className="space-y-4">
             <div className="space-y-1.5">
@@ -378,7 +432,7 @@ export function OnboardingWizard() {
               </Button>
               <Button type="submit" disabled={!name.trim() || !workspace.trim()}>
                 <BotIcon className="h-3.5 w-3.5" />
-                Create Bot &amp; Start
+                Create Bot &amp; Continue
               </Button>
             </DialogFooter>
           </form>

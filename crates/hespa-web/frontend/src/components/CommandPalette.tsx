@@ -79,6 +79,8 @@ export function CommandPalette() {
     setShortcutsOpen,
     remote,
     openKanbanShipDialog,
+    setRecipesOpen,
+    setLibraryCatalogRequested,
   } = useHespa();
 
   const { setTasksDialogOpen } = useBackgroundTasks();
@@ -200,6 +202,27 @@ export function CommandPalette() {
               >
                 <Layers className="h-4 w-4 text-muted-foreground" />
                 Skills & MCP Library
+              </Command.Item>
+              <Command.Item
+                value="catalog mcp skill recipes github playwright calendar mail obsidian home assistant"
+                onSelect={() =>
+                  run(() => {
+                    setLibraryCatalogRequested(true);
+                    setActiveView("library");
+                  })
+                }
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Layers className="h-4 w-4 text-muted-foreground" />
+                MCP &amp; Skill Catalog
+              </Command.Item>
+              <Command.Item
+                value="routine recipes gallery morning briefing ci triage dependency audit pr review home server"
+                onSelect={() => run(() => setRecipesOpen(true))}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Layers className="h-4 w-4 text-muted-foreground" />
+                Routine Recipes
               </Command.Item>
               <Command.Item
                 value="evolution evolve recursive self improvement skills code archive pareto ace gepa dgm hgm"

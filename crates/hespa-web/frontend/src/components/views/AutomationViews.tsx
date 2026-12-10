@@ -281,6 +281,7 @@ export function JobsView() {
     sendFrame,
     confirmAction,
     showToast,
+    setRecipesOpen,
   } = useHespa();
 
   const [tab, setTab] = useState<"routines" | "history">("routines");
@@ -643,6 +644,10 @@ export function JobsView() {
           <Button variant="outline" size="sm" onClick={handleRefreshAll}>
             <RefreshCw className="h-3.5 w-3.5" />
             Refresh
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setRecipesOpen(true)}>
+            <Sparkles className="h-3.5 w-3.5" />
+            Recipes
           </Button>
           <Button variant="default" size="sm" onClick={() => openCreateDialog()}>
             <Plus className="h-3.5 w-3.5" />

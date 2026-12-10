@@ -11,6 +11,7 @@ import { InboxSheet } from "@/components/InboxSheet";
 import { WorkspaceModals } from "@/components/Modals";
 import { OnboardingWizard } from "@/components/OnboardingWizard";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
+import { GlobalRecipeGallery } from "@/components/RecipeGallery";
 import { SidebarContent } from "@/components/Sidebar";
 import { Timeline } from "@/components/Timeline";
 import { Topbar } from "@/components/Topbar";
@@ -134,6 +135,7 @@ function WorkspaceShell() {
       <DiffReviewDialog />
       <EvolutionModal />
       <OnboardingWizard />
+      <GlobalRecipeGallery />
       <DevicesDialog />
       <ShortcutsDialog />
       <WorkspaceModals />
