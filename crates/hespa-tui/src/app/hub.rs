@@ -268,6 +268,7 @@ impl AppState {
                     summary: "2 advisories, both in dev dependencies".to_owned(),
                     read: false,
                     created_at: now - Duration::hours(2),
+                    untrusted: false,
                 },
             }],
             bridges: vec![

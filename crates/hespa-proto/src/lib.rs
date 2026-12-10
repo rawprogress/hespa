@@ -18,8 +18,8 @@ pub mod delivery;
 pub mod evolution;
 pub mod goals;
 pub mod hooks;
-pub mod identity;
 pub mod hub;
+pub mod identity;
 pub mod kanban;
 pub mod memory;
 pub mod playbooks;
@@ -63,11 +63,11 @@ pub use goals::{
     LoopActionKind, LoopStatus, SessionGoal, SessionLoop,
 };
 pub use hooks::{DEFAULT_HOOK_TIMEOUT_SECS, HookAction, HookConfig, HookEvent};
-pub use identity::{IdentityGroup, IdentityRef, link_into, unlink_from};
 pub use hub::{
     BridgeClaim, BridgeState, HubHostStatus, HubInboxItem, HubOverview, HubReply, HubRequest,
     HubRequestStatus, HubSubmission, HubTarget, PeerScope, PeerTokenInfo,
 };
+pub use identity::{IdentityGroup, IdentityRef, link_into, unlink_from};
 pub use kanban::{
     DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, EpicReport, EpicReportItem,
     KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState, KanbanPlan,

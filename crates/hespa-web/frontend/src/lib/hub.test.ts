@@ -8,6 +8,7 @@ const req = (id: string, status: HubRequest["status"]): HubRequest => ({
   bot: "coder",
   text: "hi",
   status,
+  delivered: false,
   created_at: "2026-12-10T10:00:00Z",
   updated_at: "2026-12-10T10:00:00Z",
 });

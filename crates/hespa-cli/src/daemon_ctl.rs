@@ -425,9 +425,7 @@ async fn run_daemon_with(
                             Some(token) => {
                                 hespa_channels::DiscordBridge::with_token(ws, cfg, media, token)?
                             }
-                            None => {
-                                hespa_channels::DiscordBridge::with_media_dir(ws, cfg, media)?
-                            }
+                            None => hespa_channels::DiscordBridge::with_media_dir(ws, cfg, media)?,
                         };
                         bridge
                             .with_debounce(debounce_ms)

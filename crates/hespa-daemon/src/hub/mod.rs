@@ -10,6 +10,10 @@
 //!   visible only to the peer token that submitted it.
 //! - **Peer tokens** (`hpt1.…`, [`peer_tokens`]) authenticate peers with [`PeerScope`]s;
 //!   [`peer_requirement`] is the default-deny allowlist enforced on every frame.
+//! - **Trust:** a peer token stands for one of the operator's own hosts. Messages it
+//!   submits are trusted operator input: they run on the bot's Main session with the
+//!   bot's permission mode and are never tainted (see SECURITY.md, "Scoped peer tokens").
+//!   Only trusted input is forwarded through the hub in the first place.
 //! - **Bridge ownership** ([`bridges`]): bridges claim their bot token by fingerprint and
 //!   stand by while a peer runs the same token.
 
@@ -187,6 +191,7 @@ mod tests {
             text: "hi".to_owned(),
             mode: InboxMode::Queue,
             attachments: Vec::new(),
+            untrusted: false,
         };
         assert!(check_peer_frame(&read_only, &ClientFrame::ListBots).is_ok());
         assert!(check_peer_frame(&read_only, &send).is_err());

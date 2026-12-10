@@ -6,6 +6,7 @@ import type {
   HubRequest,
   PeerScope,
   PeerTokenInfo,
+  ServerFrame,
 } from "./types";
 
 type SendFrame = (frame: ClientFrame, opts?: { silent?: boolean }) => boolean;
@@ -108,7 +109,7 @@ export interface HubState {
 }
 
 export interface HubInternals extends HubState {
-  handleHubFrame: (msg: Record<string, unknown>) => void;
+  handleHubFrame: (msg: ServerFrame) => void;
 }
 
 export function useHub(sendFrame: SendFrame, showToast: ShowToast, hostNames: string[]): HubInternals {
@@ -162,18 +163,15 @@ export function useHub(sendFrame: SendFrame, showToast: ShowToast, hostNames: st
 
   const clearSecret = useCallback(() => setCreatedSecret(null), []);
 
-  const handleHubFrame = useCallback((msg: Record<string, unknown>) => {
+  const handleHubFrame = useCallback((msg: ServerFrame) => {
     switch (msg.type) {
       case "hub_overview": {
-        if (msg.overview && typeof msg.overview === "object") {
-          setOverview(msg.overview as HubOverview);
-        }
+        setOverview(msg.overview);
         setLoading(false);
         break;
       }
       case "hub_request_updated": {
-        const request = msg.request as HubRequest | undefined;
-        if (!request) break;
+        const request = msg.request;
         setOverview((prev) => {
           const base = prev ?? emptyOverview();
           const before = base.requests.find((r) => r.correlation_id === request.correlation_id);
@@ -194,14 +192,13 @@ export function useHub(sendFrame: SendFrame, showToast: ShowToast, hostNames: st
         break;
       }
       case "peer_tokens": {
-        const tokens = Array.isArray(msg.tokens) ? (msg.tokens as PeerTokenInfo[]) : [];
+        const tokens = msg.tokens;
         setOverview((prev) => ({ ...(prev ?? emptyOverview()), tokens }));
         break;
       }
       case "peer_token_created": {
-        const token = msg.token as PeerTokenInfo | undefined;
-        const secret = typeof msg.secret === "string" ? msg.secret : "";
-        if (!token || !secret) break;
+        const { token, secret } = msg;
+        if (!secret) break;
         setOverview((prev) => {
           const base = prev ?? emptyOverview();
           return { ...base, tokens: [token, ...base.tokens.filter((t) => t.id !== token.id)] };

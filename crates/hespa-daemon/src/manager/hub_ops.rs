@@ -414,6 +414,14 @@ impl SessionManager {
     // -- peer side -------------------------------------------------------------
 
     /// Queues a message a peer submitted on the bot's Main session.
+    ///
+    /// **Trust:** peer tokens are issued by the operator to their own hosts, so a peer's
+    /// message is trusted operator input, like a message typed into the TUI. It is queued
+    /// on Main with the bot's own permission mode and never taints the session (tainted
+    /// content cannot enter Main anyway). The hub only forwards trusted input: the
+    /// operator's clients and allowlisted Telegram / Discord / Slack users; untrusted
+    /// sources (email, webhooks, feed / calendar watches, GitHub) have no `@bot@host`
+    /// path, and tainted sessions cannot reach the hub through MCP.
     pub(crate) async fn hub_submit(
         self: &Arc<Self>,
         grant: &PeerGrant,
@@ -585,6 +593,51 @@ impl SessionManager {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn peer_messages_are_trusted_operator_input_on_main() {
+        use super::super::race_tests::{ManualFactory, bot_spec, wait_for_sends};
+        use hespa_proto::{PeerScope, PermissionMode};
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("ws")).unwrap();
+        let store = Arc::new(crate::db::Store::open(tmp.path()).unwrap());
+        let factory = ManualFactory::default();
+        let mgr = SessionManager::new(
+            Arc::clone(&store),
+            Arc::new(factory.clone()),
+            None,
+            "peer-host".to_owned(),
+        );
+        let spec = bot_spec(&tmp);
+        assert_eq!(spec.permissions, PermissionMode::BypassPermissions);
+        let (bot, main) = mgr.create_bot(&spec).unwrap();
+        let grant = PeerGrant {
+            token_id: "t1".to_owned(),
+            name: "laptop".to_owned(),
+            scopes: vec![PeerScope::Message],
+        };
+        let cid = Uuid::new_v4();
+        mgr.hub_submit(
+            &grant,
+            HubSubmission {
+                correlation_id: cid,
+                bot: bot.name.clone(),
+                text: "run the tests".to_owned(),
+                from_host: "laptop".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        let sends = wait_for_sends(&factory, 1).await;
+        assert_eq!(sends[0].delivery_id, cid);
+        assert!(sends[0].text.starts_with("[via hub from laptop]"));
+        // Trusted: Main is not tainted and the engine keeps the bot's own mode.
+        assert!(!mgr.is_session_untrusted(main.id).await);
+        let launches = factory.launches().await;
+        assert_eq!(launches[0].permissions, PermissionMode::BypassPermissions);
+    }
 
     #[test]
     fn reply_text_covers_empty_and_failed_requests() {
