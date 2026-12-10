@@ -41,6 +41,8 @@ pub(crate) struct DaemonModel {
 #[derive(Debug)]
 pub(crate) struct FakeDaemon {
     pub(crate) url: String,
+    /// How long [`Self::expect`] waits (real-server tests raise it).
+    pub(crate) wait: Duration,
     frames: mpsc::UnboundedReceiver<ClientFrame>,
     push: mpsc::UnboundedSender<ServerFrame>,
     task: tokio::task::JoinHandle<()>,
@@ -111,6 +113,7 @@ impl FakeDaemon {
         });
         Self {
             url: format!("ws://{addr}/ws"),
+            wait: WAIT,
             frames,
             push,
             task,
@@ -128,7 +131,7 @@ impl FakeDaemon {
         what: &str,
         pred: impl Fn(&ClientFrame) -> bool,
     ) -> ClientFrame {
-        let deadline = tokio::time::Instant::now() + WAIT;
+        let deadline = tokio::time::Instant::now() + self.wait;
         loop {
             match tokio::time::timeout_at(deadline, self.frames.recv()).await {
                 Ok(Some(frame)) if pred(&frame) => return frame,

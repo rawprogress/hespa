@@ -120,6 +120,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - `/handoff telegram|discord|slack [chat]` (Slack is new; posts via `chat.postMessage`) now also re-targets that chat to the session: it continues the session and receives its replies.
 - Schema version 23: the `kanban_plans` table (epic plan approval).
 - Schema version 24: `identity_links` table.
+- **Channel integration tests against real servers** (`make it-channels`, opt-in): Matrix against Conduit, Email against GreenMail and Signal against the official `signal-cli` image, started with Podman or Docker (auto-detected, skipped without a runtime). Nightly and manually dispatched CI workflow, not a required check.
 
 ### Changed
 - **Quiet hours hold notifications by default**: during `[notifications] quiet_hours` phone and desktop notifications used to be delivered silently; they are now held and delivered as one summary when quiet hours end. Set `quiet_hours_mode = "silent"` for the previous behavior. Permission prompts (`quiet_hours_bypass`) and `urgent` notifications still get through. Channel bridges (Telegram, Discord, Slack) are not held, and explicit ntfy job deliveries arrive at min priority.
@@ -150,8 +151,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - `channel_push` now delivers straight to the channels (`deliver_to`, or each bridge's Inbox chats, regardless of `push_postfach`) and records the output quietly in the Inbox, instead of relying on the generic Inbox push with a `[ChannelPush]` prefix. Output delivered to explicit targets is recorded quietly too, so it is never sent twice.
 
 ### Fixed
+- Email: mail that arrived while the bridge was handling the previous batch waited until the next mail (or the 29-minute IDLE renewal). Servers announce it in the response to the bridge's own commands and do not repeat it once `IDLE` starts; the bridge now checks again before idling (found by the GreenMail integration test).
 - Matrix refuses a plain `http://` `homeserver_url` for anything but loopback hosts (`localhost`, `127.0.0.0/8`, `::1`): the access token and password would travel unencrypted. The bridge fails with a clear error in `hespa channels`.
 - Tests that reopen a store right after dropping it no longer fail intermittently with `AlreadyLocked` (a child process forked by a parallel test can briefly hold the lock file descriptor); they retry the open, production locking is unchanged.
+- Signal: a `signal-cli daemon --http` that does not know the account (multi-account mode lists `[]` and refuses the event stream with 400) now stops the bridge with "account … is not registered" instead of reconnecting forever.
 - `install.sh` no longer aborts after a successful install when there is no controlling terminal (CI, cron, `setsid`, some IDE terminals): `[ -r /dev/tty ]` passed there, but opening `/dev/tty` failed ("Device not configured") and `set -e` ended the script with exit code 1. It now probes the terminal first and falls back silently to the next-step hint. Offline installer smoke tests (`scripts/test-install.sh`) run in `make check` and CI.
 - Telegram voice notes failed with the documented `whisper_cmd = "whisper-cli -m …"` example: whisper.cpp cannot decode Telegram's Opus/OGG (`error: 1 input file(s) failed`) and printed timestamps into the transcript. Voice notes are now converted with ffmpeg and transcribed with `-nt`; the README example was replaced by the `[voice]` section.
 - Voice transcription retries briefly when a backend executable is busy (`ETXTBSY` on Linux) instead of failing over to the next backend. This also fixes a flaky composer-audio test.
