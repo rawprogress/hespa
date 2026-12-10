@@ -12,6 +12,7 @@ e2e: ## Web PWA Playwright smoke suite (desktop + mobile) against replay daemons
 .PHONY: upgrade-smoke
 upgrade-smoke: ## Stage 2/3: Previous signed release -> current build on one scratch data dir; UPGRADE_ARGS="--from v0.4.3 | --db <path>"
 	@./scripts/upgrade-smoke.sh $(UPGRADE_ARGS)
+
 it-channels: ## Stage 2 (opt-in): Matrix, Email and Signal bridges against real servers in Podman/Docker
 	cargo test -p hespa-channels --lib real_server:: -- --ignored --test-threads=1
 
