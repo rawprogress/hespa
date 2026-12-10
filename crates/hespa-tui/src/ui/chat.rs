@@ -22,7 +22,7 @@ use crate::app::{
     format_file_size, is_agent_tool,
 };
 use crate::fx::apply_shimmer_band;
-use crate::markdown::{render_markdown_rich_with_copied, wrap_lines_with_tag};
+use crate::markdown::{WrapMeta, render_markdown_rich_with_copied, wrap_lines_with_meta};
 
 /// Builds logical (unwrapped) chat transcript lines for the active session.
 pub fn build_chat_lines(state: &AppState) -> Vec<Line<'static>> {
@@ -1140,12 +1140,16 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 .enumerate()
                 .map(|(idx, (line, hit))| (line, (hit, idx)))
                 .collect();
-            let wrapped = wrap_lines_with_tag(tagged, wrap_width);
+            let (wrapped, meta): (Vec<_>, Vec<WrapMeta>) = wrap_lines_with_meta(tagged, wrap_width)
+                .into_iter()
+                .map(|(line, tag, meta)| ((line, tag), meta))
+                .unzip();
             cache.seq_rows = seq_rows_from_wrapped(&wrapped, entry_count, &seq_starts);
             cache.wrapped_history = wrapped
                 .into_iter()
                 .map(|(line, (hit, _))| (line, hit))
                 .collect();
+            cache.history_meta = meta;
             cache.history_code_blocks = hist_blocks;
             cache.key = Some(cache_key);
         }
@@ -1155,10 +1159,13 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     // Only parse & wrap the live streaming/thinking tail on each frame.
     let (tail_entries, live_blocks) =
         build_live_tail_entries(state, Some(wrap_width), hist_blocks_len);
-    let wrapped_tail = if tail_entries.is_empty() {
-        Vec::new()
+    let (wrapped_tail, tail_meta): (Vec<_>, Vec<WrapMeta>) = if tail_entries.is_empty() {
+        (Vec::new(), Vec::new())
     } else {
-        wrap_lines_with_tag(tail_entries, wrap_width)
+        wrap_lines_with_meta(tail_entries, wrap_width)
+            .into_iter()
+            .map(|(line, tag, meta)| ((line, tag), meta))
+            .unzip()
     };
     state.chat_cache.borrow_mut().live_code_blocks = live_blocks;
 
@@ -1288,13 +1295,22 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     }
 
     state.last_chat_area.set(text_area);
+    state.last_chat_top.set(top);
+    state.last_chat_wrap_width.set(wrap_width);
     *state.last_chat_hit_rows.borrow_mut() = visible_hits;
+    {
+        // Text selection reads the live tail as it was drawn.
+        let mut cache = state.chat_cache.borrow_mut();
+        cache.wrapped_tail = wrapped_tail;
+        cache.tail_meta = tail_meta;
+    }
 
     frame.render_widget(
         Paragraph::new(visible_lines).style(Style::default().bg(t.bg)),
         text_area,
     );
     paint_chat_highlight(frame, area, text_area, state, top, total_lines);
+    paint_chat_selection(frame, text_area, state, top);
 
     // Subtle specular shimmer sweep over the active bottom row when an agent is thinking/working.
     let is_live_thinking = state.active_session_id().is_some_and(|sid| {
@@ -1415,6 +1431,47 @@ fn resolve_pending_chat_jump(
                 )
             });
             Some(offset)
+        }
+    }
+}
+
+/// Paints the mouse selection with the theme's selection colours (frames and trailing
+/// padding stay unpainted, so the highlight hugs the text that will be copied).
+fn paint_chat_selection(frame: &mut Frame<'_>, text_area: Rect, state: &AppState, top: usize) {
+    let Some(sel) = state.visible_chat_selection() else {
+        return;
+    };
+    let (start, end) = sel.range();
+    let height = usize::from(text_area.height);
+    let first = start.row.max(top);
+    let last = end.row.min((top + height).saturating_sub(1));
+    if first > last {
+        return;
+    }
+    let style = state.theme.selection_style();
+    let code_bg = state.theme.code_bg;
+    let cache = state.chat_cache.borrow();
+    let buf = frame.buffer_mut();
+    for row in first..=last {
+        let Some((line, meta)) = cache.row(row) else {
+            break;
+        };
+        let from = if row == start.row { start.col } else { 0 };
+        let to = if row == end.row {
+            end.col
+        } else {
+            usize::MAX / 2
+        };
+        let Some((lo, hi)) = crate::app::selection::row_highlight(line, meta, code_bg, from, to)
+        else {
+            continue;
+        };
+        let y = text_area.y + (row - top) as u16;
+        let hi = hi.min(usize::from(text_area.width));
+        for col in lo..hi {
+            if let Some(cell) = buf.cell_mut((text_area.x + col as u16, y)) {
+                cell.set_style(style);
+            }
         }
     }
 }

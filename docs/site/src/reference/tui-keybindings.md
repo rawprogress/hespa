@@ -24,7 +24,8 @@ The TUI uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts
 | `Ctrl+F` | Full-text history search (SQLite FTS5) |
 | `Ctrl+O` | Expand / collapse tool calls and diffs |
 | `Ctrl+E` | Expand / collapse thinking blocks |
-| `Ctrl+M` | Toggle mouse capture (for native terminal drag-select) |
+| Drag in the chat | Select transcript text (across wrapped lines and messages; dragging past the top or bottom edge scrolls). Releasing copies the plain text (no rails, card borders or markers; code keeps its text and indentation) via `pbcopy` / `wl-copy` / `xclip` / `xsel`, with OSC 52 as fallback and over SSH. Double-click selects a word (paths and URLs whole), triple-click the whole line. `Esc` or a click clears the selection; a press on a code block without dragging still copies the whole block |
+| `/mouse [on\|off\|toggle]` | Mouse capture (on by default: wheel scrolling, clickable cards, in-app selection). `off` hands the mouse back to the terminal for its own selection and scrollback. `Ctrl+M` toggles it too, but only in terminals with the kitty keyboard protocol; elsewhere the terminal sends `Ctrl+M` as `Enter`. Also in the Main Menu (*Toggle Mouse*) |
 | `Ctrl+\` | Toggle collapsible Sidebar Workspace Dock |
 | `Ctrl+Y` | Copy latest assistant reply to clipboard |
 | `F1` | Keybindings & slash-command help |
@@ -32,6 +33,10 @@ The TUI uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts
 | `Ctrl+D` / `Ctrl+Q` | Quit (`Ctrl+D` only on an empty composer; with text it deletes the character under the cursor) |
 
 Useful slash commands inside the composer include `/goal`, `/loop`, `/kanban`, `/playbooks`, `/hooks`, `/btw`, `/bg`, `/handoff` (`telegram|discord|slack [chat]`), `/save`, `/model`, `/effort`, `/mode`, `/theme`, `/worktree`, `/rewind`, `/memory` (`review`, `export [md|json]`), `/remember` (`<note>` or `<subject> | <predicate> | <object>`), `/room`, `/audit`, `/quota`, `/tasks`, `/image`, `/output`, `/hosts`, `/hub` (`[bot@host message]`), `/channels`, `/identity`, `/config-issues`, `/inbox`, `/jobs`, `/knowledge`, `/library`, `/catalog`, `/recipes`, and any native CLI slash commands reported on session init. `/rewind` first saves the current state, including uncommitted and untracked files, as `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can always be undone with `git restore --source=<ref> --worktree -- .`.
+
+Native selection without turning capture off: hold `Shift` while dragging (Ghostty, kitty,
+WezTerm, Alacritty, foot, most Linux terminals) or `Option` (iTerm2; Terminal.app uses `Fn`). The
+terminal then selects across the whole screen, including the sidebar and borders.
 
 Press `F1` in the TUI for the same list, and `Ctrl+K` for the Main Menu with every view and action.
 

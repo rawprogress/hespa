@@ -1060,13 +1060,36 @@ pub fn wrap_lines_with_tag<T: Clone>(
     entries: Vec<(Line<'static>, T)>,
     max_width: usize,
 ) -> Vec<(Line<'static>, T)> {
+    wrap_lines_with_meta(entries, max_width)
+        .into_iter()
+        .map(|(line, tag, _)| (line, tag))
+        .collect()
+}
+
+/// How a wrapped row relates to the source line it came from; lets text selection turn
+/// rows back into the original text (no newline inside a wrapped line, no repeated rail).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WrapMeta {
+    /// The row continues the previous row's source line.
+    pub continuation: bool,
+    /// Display width of the repeated rail / hanging indent at the start of a continuation row.
+    pub prefix_w: u16,
+    /// Whitespace was dropped at the break before this row (rejoin with one space).
+    pub joins_with_space: bool,
+}
+
+/// [`wrap_lines_with_tag`] that also reports each row's [`WrapMeta`].
+pub fn wrap_lines_with_meta<T: Clone>(
+    entries: Vec<(Line<'static>, T)>,
+    max_width: usize,
+) -> Vec<(Line<'static>, T, WrapMeta)> {
     let width = max_width.max(1);
     let mut out = Vec::with_capacity(entries.len());
 
     for (line, tag) in entries {
         let line_style = line.style;
         if line.spans.is_empty() || line.spans.iter().all(|s| s.content.is_empty()) {
-            out.push((Line::from("").style(line_style), tag));
+            out.push((Line::from("").style(line_style), tag, WrapMeta::default()));
             continue;
         }
 
@@ -1080,7 +1103,7 @@ pub fn wrap_lines_with_tag<T: Clone>(
         }
 
         if styled_chars.is_empty() {
-            out.push((Line::from("").style(line_style), tag));
+            out.push((Line::from("").style(line_style), tag, WrapMeta::default()));
             continue;
         }
 
@@ -1092,6 +1115,7 @@ pub fn wrap_lines_with_tag<T: Clone>(
             out.push((
                 spans_from_styled_chars(&styled_chars).style(line_style),
                 tag,
+                WrapMeta::default(),
             ));
             continue;
         }
@@ -1106,6 +1130,7 @@ pub fn wrap_lines_with_tag<T: Clone>(
         let mut cursor = 0usize;
         let len = styled_chars.len();
         let mut first_row = true;
+        let mut dropped_space = false;
 
         while cursor < len {
             let avail_w = if first_row {
@@ -1163,7 +1188,17 @@ pub fn wrap_lines_with_tag<T: Clone>(
                 combined.extend_from_slice(&slice[..trimmed_end]);
                 spans_from_styled_chars(&combined).style(line_style)
             };
-            out.push((row_line, tag.clone()));
+            let meta = WrapMeta {
+                continuation: !first_row,
+                prefix_w: if first_row {
+                    0
+                } else {
+                    cont_prefix_w.min(usize::from(u16::MAX)) as u16
+                },
+                joins_with_space: !first_row && dropped_space,
+            };
+            out.push((row_line, tag.clone(), meta));
+            dropped_space = trimmed_end < slice.len();
             cursor = end;
             first_row = false;
         }

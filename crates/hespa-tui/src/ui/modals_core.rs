@@ -1175,7 +1175,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("Ctrl+F", "Search history", t),
         help_row("Ctrl+O / Ctrl+E", "All tools / thinking", t),
         help_row("Ctrl+Y / Ctrl+V", "Copy reply / paste media", t),
-        help_row("Ctrl+M / Ctrl+\\", "Mouse / sidebar", t),
+        help_row("/mouse · Ctrl+\\", "Mouse capture / sidebar", t),
         help_row("Tab, then y / a / n", "Prompt: allow / always / deny", t),
         help_row("Tab, then o / Enter", "Answer Q · review plan", t),
         help_row("o / Enter (chat)", "Full tool output pager", t),
@@ -1183,7 +1183,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("Tab / Esc", "Focus / interrupt", t),
         help_row("Ctrl+C", "Clear · interrupt · 2× exit", t),
         help_row("Ctrl+D / Ctrl+Q", "Exit (Ctrl+D: empty input)", t),
-        help_row("Click", "Top nav · pills · cards", t),
+        help_row("Click · drag", "Nav · cards · select & copy", t),
     ];
 
     let right_lines = vec![
