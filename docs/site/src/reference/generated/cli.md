@@ -1446,9 +1446,11 @@ Mission Control: running turns, goals, loops, job runs, Kanban cards and backgro
 Usage: hespa ps [COMMAND]
 
 Commands:
-  list  Show the Mission Control overview (the default)
-  stop  Interrupt the running turn of a session (UUID, id prefix, title, `bot/title` or bot name)
-  help  Print this message or the help of the given subcommand(s)
+  list    Show the Mission Control overview (the default)
+  stop    Interrupt the running turn of a session (UUID, id prefix, title, `bot/title` or bot name)
+  resume  Continue a run waiting for a rate-limit reset right now
+  cancel  Stop waiting: blocks the Kanban card, pauses the goal, fails the job run
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -1473,6 +1475,38 @@ Options:
 Interrupt the running turn of a session (UUID, id prefix, title, `bot/title` or bot name)
 
 Usage: hespa ps stop <SESSION>
+
+Arguments:
+  <SESSION>
+
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `hespa ps resume`
+
+```text
+Continue a run waiting for a rate-limit reset right now
+
+Usage: hespa ps resume <SESSION>
+
+Arguments:
+  <SESSION>
+
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `hespa ps cancel`
+
+```text
+Stop waiting: blocks the Kanban card, pauses the goal, fails the job run
+
+Usage: hespa ps cancel <SESSION>
 
 Arguments:
   <SESSION>

@@ -53,7 +53,11 @@ recovered.
 ## Watching it
 
 - **Mission Control** (`hespa ps`, TUI `Ctrl+X`, Web *Running*) shows every running turn,
-  goal, loop, job and task.
+  goal, loop, job and task, runs waiting for a rate-limit reset ("waiting until HH:MM")
+  and cards awaiting CI. `hespa ps resume <session>` continues a waiting run now;
+  `hespa ps cancel <session>` stops waiting (the card is blocked, the goal paused or the
+  job run failed).
 - **Needs you** (`hespa needs`, TUI `Ctrl+R`, Web *Needs you*) collects what is blocked on
-  you.
+  you, including runs the autopilot stopped after repeated stalls (*Stalled*) or
+  restarts (*Restart loop*), as one item per run.
 - Notifications reach your phone; see [Notifications](../guides/notifications.md).

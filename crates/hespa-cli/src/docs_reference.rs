@@ -90,7 +90,11 @@ fn render_command(out: &mut String, cmd: &mut Command, depth: usize) {
         cmd.render_long_help().to_string()
     };
     let help: Vec<&str> = help.lines().map(str::trim_end).collect();
-    let _ = writeln!(out, "{hashes} `{path}`\n\n```text\n{}\n```\n", help.join("\n").trim());
+    let _ = writeln!(
+        out,
+        "{hashes} `{path}`\n\n```text\n{}\n```\n",
+        help.join("\n").trim()
+    );
     let names: Vec<String> = visible_subcommands(cmd)
         .iter()
         .map(|sub| sub.get_name().to_string())
@@ -118,7 +122,11 @@ pub(crate) fn cli_reference_markdown() -> String {
     for sub in visible_subcommands(&root) {
         let path = command_path(sub);
         let anchor = path.replace(' ', "-");
-        let _ = writeln!(out, "| [`{path}`](#{anchor}) | {} |", about(sub).replace('|', "\\|"));
+        let _ = writeln!(
+            out,
+            "| [`{path}`](#{anchor}) | {} |",
+            about(sub).replace('|', "\\|")
+        );
     }
     out.push('\n');
     render_command(&mut out, &mut root, 1);
@@ -299,7 +307,9 @@ fn render_section(out: &mut String, root: &Value, header: &str, schema: &Value) 
         .iter()
         .filter(|k| {
             let p = &props[k.as_str()];
-            !is_section(root, p) && map_section(root, p).is_none() && array_section(root, p).is_none()
+            !is_section(root, p)
+                && map_section(root, p).is_none()
+                && array_section(root, p).is_none()
         })
         .collect();
     if !header.is_empty() {
@@ -407,7 +417,12 @@ fn config_references_are_up_to_date() {
 #[test]
 fn cli_reference_covers_every_visible_command() {
     let page = cli_reference_markdown();
-    for sub in ["hespa daemon", "hespa bot create", "hespa import", "hespa needs"] {
+    for sub in [
+        "hespa daemon",
+        "hespa bot create",
+        "hespa import",
+        "hespa needs",
+    ] {
         assert!(page.contains(&format!("`{sub}`")), "missing {sub}");
     }
     assert!(

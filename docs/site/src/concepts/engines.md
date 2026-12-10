@@ -32,6 +32,48 @@ Only through official surfaces:
   engine's own approval mechanism; `tool_pre` guard hooks use Claude Code's `PreToolUse`
   hook callback.
 
+## What Hespa uses from each engine
+
+**Claude Code** (official `control_request` surfaces only):
+
+- **Permission prompts, questions and plan reviews** arrive through the control protocol
+  and are answered from any client.
+- **Guard hooks:** when a `tool_pre` hook is enabled, the engine registers a `PreToolUse`
+  hook callback, so the hook runs for every tool call, also in `bypassPermissions`. Warm
+  processes restart at their next idle point when hooks change.
+- **Live switches:** model and permission-mode changes use `set_model` /
+  `set_permission_mode` without a restart, so the prompt cache stays warm.
+- **Context meter:** context fill comes from turn results and `get_context_usage`;
+  `compact_boundary` events render as a "Context compacted" marker.
+- Sessions are named after the thread title, so they are recognizable in
+  `claude --resume`. A notice appears once when the installed version is outside the
+  pinned or tested range (`pin_claude_version`).
+
+**Codex** (`codex app-server`, one warm process per session):
+
+- Messages sent during a turn are steered into it (`turn/steer`); interrupts use
+  `turn/interrupt`.
+- Command, file-change and permission approvals become permission cards (allow once,
+  allow for the session, deny); `requestUserInput` becomes a question card.
+- The Codex thread id is kept per session, so sessions resume after a daemon restart
+  (`thread/resume`) and forks start from the parent thread (`thread/fork`).
+- Token usage, rate limits, plan updates and reasoning summaries feed the context meter,
+  the rate-limit display, the task list and the thinking stream.
+- MCP servers are passed per thread; `~/.codex/config.toml` is never written.
+
+## How sessions are rendered
+
+All clients show the engine's own structure:
+
+- Subagents are nested under their `Agent` cards (Claude Code, Codex).
+- The engine's checklist (Claude Code `TodoWrite` / `TaskCreate` / `TaskUpdate`, Codex
+  `todo_list`) is one task list that updates in place.
+- Images returned by tools (MCP screenshots, `Read` of a PNG) appear as inline
+  thumbnails in the Web PWA, as `[image: name WxH] open` rows plus `/image` in the TUI,
+  as links in `hespa send` and exports, and as photo uploads in chat channels. They are
+  stored under `<data_dir>/tool-images/<session_id>/` (PNG, JPEG, GIF or WebP, at most
+  10 MiB each), included in backups, and removed with their session.
+
 ## Authentication
 
 Engines log in with their own flows (`claude auth login`, `codex login`, …). Hespa never
@@ -43,8 +85,11 @@ reads credential files or keychains. Each bot has an explicit auth mode:
 | API key | `--api-key-env VAR` | only the named key is passed |
 | Custom endpoint | `--api-key-env VAR --base-url URL` | only the named key and URL are passed |
 
-Before using a consumer subscription with any third-party harness, check the provider's
-current terms. For guaranteed automated use, give the bot an API key.
+Hespa never bundles, forks or patches an engine binary, never reads `~/.claude`
+credentials or OS keychains, and never proxies or spoofs client identities. Provider
+policies on using consumer subscriptions with third-party tools change over time: review
+the provider's current terms before using a subscription with any external harness, and
+give bots an API key (`--api-key-env`) when you need guaranteed terms for automated use.
 
 ## Environment
 

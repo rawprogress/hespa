@@ -26,17 +26,17 @@ worktree_symlinks = [".env.local"]
 default_gates = ["pnpm lint"]
 max_concurrency = 3
 reviewer_bot = "reviewer"
-
-[[gates]]
-cmd = "pnpm test"
-timeout_secs = 900
-stage = "final"        # only when the agent declares the task complete
-
 ship = "pr"            # push and open a pull request after approval
 ship_labels = ["autopilot"]
 auto_merge = false     # set true to merge green pull requests in DAG order
 max_review_rounds = 3
 max_ci_fix_rounds = 3
+
+# Tables come last: every key after a [[gates]] header belongs to that gate.
+[[gates]]
+cmd = "pnpm test"
+timeout_secs = 900
+stage = "final"        # only when the agent declares the task complete
 ```
 
 All keys are optional. See the [.hespa.toml reference](../reference/hespa-toml.md).

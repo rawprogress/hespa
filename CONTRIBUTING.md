@@ -117,6 +117,16 @@ Without a container runtime the tests print a note and pass. `HESPA_IT_REQUIRED=
 
 ---
 
+## Documentation
+
+User documentation is an [mdBook](https://rust-lang.github.io/mdBook/) in `docs/site/` (published to GitHub Pages from `main`). The README is a short overview; feature details belong in the book.
+
+- A user-facing change updates the matching page under `docs/site/src/` (concept, guide or reference) in the same pull request.
+- `docs/site/src/reference/generated/` is generated from the clap definitions (CLI reference) and the committed JSON Schemas under `docs/` (config references). Run `./scripts/gen-docs.sh` after changing a command, a flag or a config key, and commit the result. `cargo test` (and therefore `make check` and CI) fails when these pages are stale or a relative link in the book points nowhere.
+- Preview locally with `cargo install mdbook --locked` and `./scripts/gen-docs.sh --serve`. `make check` builds the book when `mdbook` is on `PATH`.
+
+---
+
 ## Replay-Fixture Policy for Claude CLI Version Bumps
 
 Because Hespa relies on Claude Code's `stream-json` wire format and interactive control messages (`initialize`, `can_use_tool`, `rate_limit_event`, `background_tasks_changed`, `result`), **any change to the supported or pinned Claude Code CLI version requires a recorded replay fixture**:
