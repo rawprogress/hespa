@@ -258,6 +258,32 @@ impl AppState {
             NeedsYouAction::Reply { .. } => "Reply posted; the card resumes.",
             NeedsYouAction::Ack => "Acknowledged.",
         };
+        if item.kind == NeedsYouKind::KanbanPlan
+            && let Some(board) = item.id.strip_prefix("plan:")
+        {
+            let now = Utc::now();
+            let feedback = match action {
+                NeedsYouAction::Reject { reason } => Some(reason.clone()),
+                NeedsYouAction::Reply { message } => Some(Some(message.clone())),
+                _ => None,
+            };
+            if matches!(action, NeedsYouAction::Approve { .. }) {
+                super::kanban_ship::demo_approve_plan(
+                    &mut self.kanban_plans,
+                    &mut self.kanban_tasks,
+                    board,
+                    now,
+                );
+            } else if let Some(fb) = feedback {
+                super::kanban_ship::demo_reject_plan(
+                    &mut self.kanban_plans,
+                    &mut self.kanban_tasks,
+                    board,
+                    fb.filter(|f| !f.trim().is_empty()),
+                    now,
+                );
+            }
+        }
         self.apply_needs_you_acted(item_id, item.host.as_deref(), detail);
     }
 
@@ -435,6 +461,38 @@ impl AppState {
                 item.bot_id = Some(bot.id);
                 item.bot_name = bot.name.clone();
             }
+            items.push(item);
+        }
+
+        for plan in self
+            .kanban_plans
+            .iter()
+            .filter(|p| p.status == hespa_proto::KanbanPlanStatus::Pending && p.task_count > 0)
+        {
+            let mut item = blank(
+                format!("plan:{}", plan.board),
+                NeedsYouKind::KanbanPlan,
+                &format!(
+                    "Approve epic plan: {} ({} tasks)",
+                    plan.board, plan.task_count
+                ),
+                0,
+            );
+            item.created_at = plan.updated_at;
+            item.detail = self
+                .kanban_tasks
+                .iter()
+                .filter(|t| t.board == plan.board && t.status == KanbanStatus::Planned)
+                .map(|t| t.title.as_str())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            item.actions = vec![
+                NeedsYouActionKind::Approve,
+                NeedsYouActionKind::Reject,
+                NeedsYouActionKind::Reply,
+                NeedsYouActionKind::Ack,
+            ];
+            item.session_id = plan.session_id;
             items.push(item);
         }
 

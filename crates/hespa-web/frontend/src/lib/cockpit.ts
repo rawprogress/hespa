@@ -43,6 +43,7 @@ export const NEEDS_YOU_KIND_LABELS: Record<NeedsYouKind, string> = {
   job_failed: "Job failed",
   dead_letter: "Undelivered",
   kanban_review: "Review",
+  kanban_plan: "Epic plan",
   proposal: "Proposal",
   inbox_item: "Inbox",
   run_stalled: "Stalled",

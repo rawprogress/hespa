@@ -33,14 +33,14 @@ use hespa_proto::{
     EpicReport, EventPayload, EvolutionCampaign, EvolutionCandidate, EvolutionCandidateStatus,
     EvolutionSummary, EvolutionVariant, EvolutionVariantStatus, FrictionEpisode, HookConfig,
     HostNode, InboxMode, Job, JobAction, JobDelivery, JobKind, JobRun, JobTarget,
-    KanbanBoardSettings, KanbanComment, KanbanStatus, KanbanTask, KnowledgeDoc, KnowledgeHit,
-    LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats, PendingPermission,
-    PermissionMode, PlaybookCapabilities, PlaybookGuideSummary, PlaybookIngestProgress,
-    PlaybookObservationSummary, PlaybookSearchHit, PlaybookSummary, PostfachItem, ProposalStatus,
-    QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort, RecalledFact, RemoteHostState, Room,
-    RoomMessage, SandboxMode, SearchHit, Session, SessionEvent, SessionGoal, SessionLoop,
-    SlashCommandInfo, UpdateBotSpec, UpdateJobSpec, UpdateStatus, UserCoreProposal,
-    WorktreeDiffFile, acp_config_from_command_line,
+    KanbanBoardSettings, KanbanComment, KanbanPlan, KanbanPlanStatus, KanbanStatus, KanbanTask,
+    KnowledgeDoc, KnowledgeHit, LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact,
+    MemoryStats, PendingPermission, PermissionMode, PlaybookCapabilities, PlaybookGuideSummary,
+    PlaybookIngestProgress, PlaybookObservationSummary, PlaybookSearchHit, PlaybookSummary,
+    PostfachItem, ProposalStatus, QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort,
+    RecalledFact, RemoteHostState, Room, RoomMessage, SandboxMode, SearchHit, Session,
+    SessionEvent, SessionGoal, SessionLoop, SlashCommandInfo, UpdateBotSpec, UpdateJobSpec,
+    UpdateStatus, UserCoreProposal, WorktreeDiffFile, acp_config_from_command_line,
 };
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -273,6 +273,8 @@ pub struct AppState {
     pub kanban_board_settings: HashMap<String, KanbanBoardSettings>,
     /// Last epic report digest (reply to `GetEpicReport`).
     pub kanban_epic_report: Option<EpicReport>,
+    /// Epic plans (approval gate) from `kanban_plans` replies and broadcasts.
+    pub kanban_plans: Vec<KanbanPlan>,
     pub hooks: Vec<HookConfig>,
     pub hooks_count: usize,
     /// Configuration problems the daemon reported (`HelloAck` / `ConfigIssues`).
@@ -534,6 +536,7 @@ impl AppState {
             kanban_open_count: 0,
             kanban_board_settings: HashMap::new(),
             kanban_epic_report: None,
+            kanban_plans: Vec::new(),
             hooks: Vec::new(),
             hooks_count: 0,
             config_issues: Vec::new(),
@@ -880,15 +883,77 @@ impl AppState {
         }
     }
 
-    /// Maps a [`KanbanStatus`] onto its 5-column board column index (`0..5`).
+    /// Number of board columns (`Planned` only renders while it holds tasks).
+    pub const KANBAN_BOARD_COLS: usize = 6;
+
+    /// Maps a [`KanbanStatus`] onto its board column index (`0..KANBAN_BOARD_COLS`);
+    /// column `0` is the `Planned` column of epic plans waiting for approval.
     pub const fn kanban_board_col(status: KanbanStatus) -> usize {
         match status {
-            KanbanStatus::Todo => 0,
-            KanbanStatus::Ready => 1,
-            KanbanStatus::Running => 2,
-            KanbanStatus::Review | KanbanStatus::AwaitingCi | KanbanStatus::Blocked => 3,
-            KanbanStatus::Done | KanbanStatus::Archived => 4,
+            KanbanStatus::Planned => 0,
+            KanbanStatus::Todo => 1,
+            KanbanStatus::Ready => 2,
+            KanbanStatus::Running => 3,
+            KanbanStatus::Review | KanbanStatus::AwaitingCi | KanbanStatus::Blocked => 4,
+            KanbanStatus::Done | KanbanStatus::Archived => 5,
         }
+    }
+
+    /// Replaces the known epic plans; announces plans that just became ready for approval.
+    pub fn apply_kanban_plans(&mut self, plans: Vec<KanbanPlan>) {
+        let newly_pending = plans.iter().find(|p| {
+            p.status == KanbanPlanStatus::Pending
+                && !self
+                    .kanban_plans
+                    .iter()
+                    .any(|old| old.board == p.board && old.status == KanbanPlanStatus::Pending)
+        });
+        if let Some(plan) = newly_pending
+            && !self.kanban_plans.is_empty()
+        {
+            self.status_banner = Some(format!(
+                "Epic plan `{}` is ready for approval ({} tasks)",
+                plan.board, plan.task_count
+            ));
+        }
+        self.kanban_plans = plans;
+        if let Modal::Kanban {
+            mode: KanbanModalMode::Plans { selected },
+            ..
+        } = &mut self.modal
+        {
+            *selected = (*selected).min(self.kanban_plans.len().saturating_sub(1));
+        }
+    }
+
+    /// The open epic plan the Kanban banner shows: the filtered board's plan, else (all boards)
+    /// the first open plan, pending before drafting and the default board first.
+    pub fn banner_kanban_plan(&self) -> Option<&KanbanPlan> {
+        if let Some(board) = &self.kanban_board_filter {
+            return self
+                .kanban_plans
+                .iter()
+                .find(|p| p.board == *board && p.status.is_open());
+        }
+        kanban_ship::sorted_plans(&self.kanban_plans)
+            .into_iter()
+            .filter(|p| p.status.is_open())
+            .min_by_key(|p| {
+                (
+                    p.status != KanbanPlanStatus::Pending,
+                    p.board != self.kanban_board,
+                )
+            })
+    }
+
+    /// Open epic plans besides the banner plan (for the `+N more` hint).
+    pub fn other_open_kanban_plans(&self) -> usize {
+        let open = self
+            .kanban_plans
+            .iter()
+            .filter(|p| p.status.is_open())
+            .count();
+        open.saturating_sub(usize::from(self.banner_kanban_plan().is_some()))
     }
 
     /// Opens the compact Bot & Thread switcher modal (`Ctrl+T` / `/bots` / narrow `<88` header pill).
@@ -1098,6 +1163,7 @@ impl AppState {
         let mut out: Vec<&KanbanTask> = Vec::new();
         let columns: &[KanbanStatus] = match status_filter {
             Some(s) => match s {
+                KanbanStatus::Planned => &[KanbanStatus::Planned],
                 KanbanStatus::Todo => &[KanbanStatus::Todo],
                 KanbanStatus::Ready => &[KanbanStatus::Ready],
                 KanbanStatus::Running => &[KanbanStatus::Running],
@@ -1111,6 +1177,7 @@ impl AppState {
                 KanbanStatus::Running,
                 KanbanStatus::Ready,
                 KanbanStatus::Todo,
+                KanbanStatus::Planned,
                 KanbanStatus::Review,
                 KanbanStatus::AwaitingCi,
                 KanbanStatus::Blocked,

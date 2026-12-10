@@ -303,6 +303,7 @@ pub(super) async fn open_kanban(
     if let Some(tx) = client_tx {
         let _ = tx.send(ClientFrame::ListKanban { board: None }).await;
         let _ = tx.send(ClientFrame::ListKanbanContracts).await;
+        let _ = tx.send(ClientFrame::ListKanbanPlans).await;
     }
 }
 
@@ -380,6 +381,7 @@ pub(super) async fn open_epic_planner(
                     spec: trimmed,
                     ship: None,
                     auto_merge: None,
+                    auto_approve: None,
                 })
                 .await;
             state.status_banner = Some("Epic DAG planner started…".to_owned());
@@ -400,6 +402,7 @@ pub(super) async fn open_epic_planner(
             reviewer_idx: 0,
             ship_idx: 0,
             auto_merge_idx: 0,
+            auto_approve_idx: 0,
             field: 0,
         },
     };
@@ -431,6 +434,29 @@ async fn open_board_settings_view(
         open_kanban(state, client_tx).await;
     }
     super::modals_v04::open_kanban_board_settings(board, state, client_tx).await;
+}
+
+/// `/epic plans` / `/plans` / menu: opens the Kanban board (loading tasks) and its plans list.
+async fn open_epic_plans_view(state: &mut AppState, client_tx: Option<&mpsc::Sender<ClientFrame>>) {
+    if matches!(state.modal, Modal::Kanban { .. }) {
+        super::modals_v04::open_kanban_plans(state, client_tx).await;
+    } else {
+        // `open_kanban` already fetches tasks and plans.
+        open_kanban(state, client_tx).await;
+        state.modal = Modal::Kanban {
+            status_filter: None,
+            selected: 0,
+            mode: KanbanModalMode::Plans { selected: 0 },
+        };
+    }
+}
+
+/// Board an `/epic approve|reject` without a board acts on: the open plan the Kanban banner
+/// shows, else the active target board.
+fn current_plan_board(state: &AppState) -> String {
+    state
+        .banner_kanban_plan()
+        .map_or_else(|| state.active_kanban_target_board(), |p| p.board.clone())
 }
 
 async fn handle_playbook_slash_arg(
@@ -999,6 +1025,7 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenEvolution => open_evolution(state, client_tx).await,
         CommandAction::PlanEpic => open_epic_planner(String::new(), state, client_tx).await,
         CommandAction::EpicReport => open_epic_report_view(None, state, client_tx).await,
+        CommandAction::EpicPlans => open_epic_plans_view(state, client_tx).await,
         CommandAction::BoardSettings => open_board_settings_view(None, state, client_tx).await,
         CommandAction::OpenHooks => open_hooks(state, client_tx).await,
         CommandAction::OpenConfigIssues => {
@@ -1733,6 +1760,27 @@ pub(super) async fn execute_slash_command(
         SlashCommand::EpicReport(board) => open_epic_report_view(board, state, client_tx).await,
         SlashCommand::BoardSettings(board) => {
             open_board_settings_view(board, state, client_tx).await;
+        }
+        SlashCommand::EpicPlans => open_epic_plans_view(state, client_tx).await,
+        SlashCommand::EpicApprove(board) => {
+            let board = board.unwrap_or_else(|| current_plan_board(state));
+            super::modals_v04::approve_kanban_plan(board, state, client_tx).await;
+        }
+        SlashCommand::EpicReject(rest) => {
+            let fallback = current_plan_board(state);
+            let (board, feedback) = crate::app::kanban_ship::split_reject_arg(
+                rest.as_deref(),
+                &state.kanban_plans,
+                &fallback,
+            );
+            if feedback.is_some() {
+                super::modals_v04::reject_kanban_plan(board, feedback, state, client_tx).await;
+            } else {
+                if !matches!(state.modal, Modal::Kanban { .. }) {
+                    open_kanban(state, client_tx).await;
+                }
+                super::modals_v04::open_reject_plan(board, false, state);
+            }
         }
         SlashCommand::Hooks => open_hooks(state, client_tx).await,
         SlashCommand::ConfigIssues => {

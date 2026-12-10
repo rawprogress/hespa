@@ -50,7 +50,7 @@ fn renders_demo_with_top_nav_tool_cards_diffs_engine_tags_and_worktree_badge() {
     // Clickable Workspace Dock items in the borderless Sidebar (including Playbooks, Kanban & Hooks)
     for nav in [
         "Chat",
-        "Kanban 6",
+        "Kanban 8",
         "Playbooks",
         "Memory",
         "Rooms",
@@ -835,13 +835,16 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
     };
     let kb_browse = render_to_string(140, 34, &state);
     assert!(kb_browse.contains("Kanban Board"));
-    assert!(kb_browse.contains("all boards · 6 open"));
+    assert!(kb_browse.contains("all boards · 8 open"));
     // Multi-column architectural Kanban headers on wide terminal
     assert!(kb_browse.contains("TODO"));
     assert!(kb_browse.contains("READY"));
     assert!(kb_browse.contains("RUNNING"));
-    assert!(kb_browse.contains("REVIEW"));
+    // Six columns while the demo epic plan holds planned tasks: Review shortens to `REV`.
+    assert!(kb_browse.contains("REV 1"));
     assert!(kb_browse.contains("DONE"));
+    assert!(kb_browse.contains("PLANNED"));
+    assert!(kb_browse.contains("Plan pending approval · default · 2 tasks"));
     assert_clean_macos_ui(&kb_browse);
 
     let first_task_id = state.kanban_tasks[0].id;
@@ -935,6 +938,7 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
             reviewer_idx: 0,
             ship_idx: 1,
             auto_merge_idx: 2,
+            auto_approve_idx: 1,
             field: 0,
         },
     };
@@ -3229,7 +3233,7 @@ fn renders_awaiting_ci_in_review_column_with_ci_tab_and_ship_badges() {
     assert!(board.contains("REVIEW 1 · CI 1"), "{board}");
     // The awaiting-CI card carries the compact CI marker instead of the assignee line.
     assert!(board.contains("CI failing #128"));
-    assert!(board.contains("1-8 filter"));
+    assert!(board.contains("1-9 filter"));
     assert!(board.contains("S ship settings"));
     assert!(board.contains("R report"));
     assert_clean_macos_ui(&board);
@@ -3388,4 +3392,175 @@ fn renders_board_settings_form_and_scrollable_epic_report() {
     };
     let loading = render_to_string(140, 30, &state);
     assert!(loading.contains("Loading epic report"));
+}
+
+#[test]
+fn renders_epic_plan_banner_list_reject_form_and_stack_details() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::KanbanPlanStatus;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let board = render_to_string(180, 34, &state);
+    assert!(board.contains("Plan pending approval · default · 2 tasks"));
+    assert!(board.contains("A approve  X reject  P plans"));
+    assert!(board.contains("PLANNED  2"));
+    assert!(board.contains("planned · @"));
+    assert!(board.contains("┆ Design rate-limit"));
+    assert_clean_macos_ui(&board);
+
+    // Drafting: no actions, just the status.
+    state.kanban_plans[0].status = KanbanPlanStatus::Drafting;
+    let drafting = render_to_string(180, 34, &state);
+    assert!(drafting.contains("Architect is drafting the plan…"));
+    assert!(!drafting.contains("A approve"));
+    state.kanban_plans[0].feedback = Some("smaller tasks".to_owned());
+    let replanning = render_to_string(180, 34, &state);
+    assert!(replanning.contains("re-planning with your feedback"));
+    state.kanban_plans[0].status = KanbanPlanStatus::Pending;
+
+    // Filtered list mode groups planned tasks under their own heading.
+    state.modal = Modal::Kanban {
+        status_filter: Some(hespa_proto::KanbanStatus::Planned),
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let planned = render_to_string(140, 34, &state);
+    assert!(planned.contains("PLANNED"));
+    assert!(planned.contains("Enforce rate limits in the WebSocket gateway"));
+
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Plans { selected: 0 },
+    };
+    let list = render_to_string(160, 30, &state);
+    assert!(list.contains("Epic Plans"));
+    assert!(list.contains("1 open · 1 total"));
+    assert!(list.contains("pending approval"));
+    assert!(list.contains("feedback: smaller tasks"));
+    assert!(list.contains("a approve   x reject"));
+    assert_clean_macos_ui(&list);
+
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::RejectPlan {
+            board: "default".to_owned(),
+            feedback: String::new(),
+            back_to_plans: false,
+        },
+    };
+    let reject = render_to_string(160, 30, &state);
+    assert!(reject.contains("Reject epic plan · board `default`"));
+    assert!(reject.contains("Removes the 2 planned tasks."));
+    assert!(reject.contains("Enter discard plan"));
+
+    // Stacked task detail: branch, parent, conflict rounds.
+    let stacked = state
+        .kanban_tasks
+        .iter()
+        .find(|t| t.ship.stack_parent.is_some())
+        .map(|t| t.id)
+        .unwrap();
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Detail {
+            task_id: stacked,
+            comment_input: String::new(),
+            input_mode: crate::app::KanbanDetailInputMode::None,
+            scroll: 0,
+        },
+    };
+    let detail = render_to_string(180, 34, &state);
+    assert!(detail.contains("Branch: hespa/audit-pagination-8d21"));
+    assert!(detail.contains("stacked on Add retry backoff to webhook sender"));
+    assert!(detail.contains("Rebase: conflict rounds 1"));
+
+    // Planned task detail explains the gate and offers plan actions.
+    let planned_id = state
+        .kanban_tasks
+        .iter()
+        .find(|t| t.status == hespa_proto::KanbanStatus::Planned)
+        .map(|t| t.id)
+        .unwrap();
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Detail {
+            task_id: planned_id,
+            comment_input: String::new(),
+            input_mode: crate::app::KanbanDetailInputMode::None,
+            scroll: 0,
+        },
+    };
+    let planned_detail = render_to_string(180, 34, &state);
+    assert!(planned_detail.contains("[Planned]"));
+    assert!(planned_detail.contains("waits for epic plan approval"));
+    assert!(planned_detail.contains("A approve plan  X reject plan"));
+    assert!(!planned_detail.contains("p ship PR"));
+}
+
+#[test]
+fn renders_plan_epic_auto_approve_and_board_plan_settings() {
+    use crate::app::KanbanModalMode;
+    use crate::app::kanban_ship::board_settings_mode;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::PlanEpic {
+            spec: "Overnight".to_owned(),
+            coder_idx: 0,
+            reviewer_idx: 0,
+            ship_idx: 0,
+            auto_merge_idx: 0,
+            auto_approve_idx: 1,
+            field: 5,
+        },
+    };
+    let epic = render_to_string(160, 34, &state);
+    assert!(epic.contains("Auto-approve"));
+    assert!(epic.contains("waits for your approval"));
+
+    let settings = state.kanban_board_settings.get("default").cloned().unwrap();
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: board_settings_mode(&settings),
+    };
+    let form = render_to_string(160, 30, &state);
+    assert!(form.contains("Auto-approve"));
+    assert!(form.contains("Max conflicts"));
+    assert!(form.contains("resolver turns per rebase"));
+    assert_clean_macos_ui(&form);
+
+    // Editing a planned task shows its status as unchanged instead of `todo`.
+    let planned = state
+        .kanban_tasks
+        .iter()
+        .find(|t| t.status == hespa_proto::KanbanStatus::Planned)
+        .map(|t| t.id)
+        .unwrap();
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Edit {
+            task_id: planned,
+            title: "x".to_owned(),
+            body: String::new(),
+            assignee_idx: 0,
+            reviewer_idx: 0,
+            status_idx: crate::app::kanban_ship::KANBAN_STATUS_CYCLE.len(),
+            field: 4,
+        },
+    };
+    let edit = render_to_string(160, 30, &state);
+    assert!(edit.contains("planned (unchanged)"));
 }

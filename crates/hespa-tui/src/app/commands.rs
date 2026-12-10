@@ -301,6 +301,7 @@ pub enum CommandAction {
     OpenEvolution,
     PlanEpic,
     EpicReport,
+    EpicPlans,
     BoardSettings,
     OpenHooks,
     OpenConfigIssues,
@@ -580,6 +581,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Epic Report",
         shortcut: "/epic report",
         keywords: "epic report digest morning summary pr ci merge blockers kanban",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::EpicPlans,
+        label: "Epic Plans",
+        shortcut: "/epic plans",
+        keywords: "epic plan plans approve reject approval pending architect dag planned",
     },
     PaletteCommand {
         category: MenuCategory::Automation,
@@ -1075,8 +1083,13 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/epic",
-        tooltip: "Plan epic DAG · /epic report|settings [board]",
+        tooltip: "Plan epic DAG · /epic plans|approve|reject|report|settings [board]",
         takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/plans",
+        tooltip: "Epic plans waiting for approval",
+        takes_arg: false,
     },
     SlashCommandDef {
         name: "/update",
@@ -1187,6 +1200,12 @@ pub enum SlashCommand {
     EpicReport(Option<String>),
     /// `/epic settings [board]`: per-board ship settings (`None` = active board).
     BoardSettings(Option<String>),
+    /// `/epic plans` (`/plans`): epic plans waiting for approval.
+    EpicPlans,
+    /// `/epic approve [board]`: approve a board's pending plan (`None` = current plan).
+    EpicApprove(Option<String>),
+    /// `/epic reject [board] [feedback]`: reject a plan (raw rest, board resolved later).
+    EpicReject(Option<String>),
     Hooks,
     ConfigIssues,
     Bots,
@@ -1265,6 +1284,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/playbooks" | "/playbook" => Some(SlashCommand::Playbooks(arg)),
         "/evolve" | "/evolution" => Some(SlashCommand::Evolution),
         "/epic" => Some(parse_epic_arg(arg)),
+        "/plans" => Some(SlashCommand::EpicPlans),
         "/hooks" | "/hook" => Some(SlashCommand::Hooks),
         "/config-issues" | "/config-check" => Some(SlashCommand::ConfigIssues),
         "/bots" | "/bot" => Some(SlashCommand::Bots),
@@ -1324,7 +1344,8 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
     }
 }
 
-/// Splits `/epic` into `report [board]`, `settings [board]`, or a plain epic spec.
+/// Splits `/epic` into `report [board]`, `settings [board]`, `plans`, `approve [board]`,
+/// `reject [board] [feedback]`, or a plain epic spec.
 fn parse_epic_arg(arg: String) -> SlashCommand {
     let mut parts = arg.splitn(2, char::is_whitespace);
     let first = parts.next().unwrap_or_default().to_ascii_lowercase();
@@ -1336,6 +1357,9 @@ fn parse_epic_arg(arg: String) -> SlashCommand {
     match first.as_str() {
         "report" | "digest" => SlashCommand::EpicReport(rest),
         "settings" | "config" => SlashCommand::BoardSettings(rest),
+        "plans" => SlashCommand::EpicPlans,
+        "approve" => SlashCommand::EpicApprove(rest),
+        "reject" => SlashCommand::EpicReject(rest),
         _ => SlashCommand::Epic(arg),
     }
 }

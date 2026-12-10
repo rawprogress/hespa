@@ -5,8 +5,10 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  GitBranch,
   GitMerge,
   GitPullRequest,
+  Layers,
   Loader2,
   RefreshCw,
   Rocket,
@@ -55,7 +57,22 @@ export function shipOf(task: KanbanTask): KanbanShipState {
     merge: s.merge ?? "none",
     checked_at: s.checked_at ?? null,
     note: s.note ?? null,
+    branch: s.branch ?? null,
+    stack_parent: s.stack_parent ?? null,
+    stack_fork_sha: s.stack_fork_sha ?? null,
+    resolving: s.resolving ?? false,
+    conflict_rounds: s.conflict_rounds ?? 0,
   };
+}
+
+/** Badge for a running conflict-resolver turn. */
+export function ResolvingBadge({ rounds }: { rounds: number }) {
+  return (
+    <Badge variant="warning" title="A conflict-resolver turn is rebasing this branch">
+      <Loader2 className="h-3 w-3 animate-spin" />
+      {rounds > 0 ? `Resolving rebase conflict (round ${rounds})` : "Resolving rebase conflict"}
+    </Badge>
+  );
 }
 
 /** Whether the task has been shipped as a pull request. */
@@ -132,16 +149,24 @@ function PrLink({ task, ship, className }: { task: KanbanTask; ship: KanbanShipS
 
 /** PR link, CI/merge badges, round counters and failing checks shown on a board card. */
 export function ShipCardBadges({ task }: { task: KanbanTask }) {
+  const { kanbanTasks } = useHespa();
   const ship = shipOf(task);
   const shipped = isShipped(task, ship);
   const showCi = ship.ci !== "unknown";
   const showMerge = ship.merge !== "none";
+  const conflictRounds = ship.conflict_rounds ?? 0;
+  const stackParent = ship.stack_parent
+    ? kanbanTasks.find((t) => t.id === ship.stack_parent) ?? null
+    : null;
   if (
     !shipped &&
     !showCi &&
     !showMerge &&
     ship.review_rounds === 0 &&
-    ship.ci_fix_rounds === 0
+    ship.ci_fix_rounds === 0 &&
+    !ship.stack_parent &&
+    !ship.resolving &&
+    conflictRounds === 0
   ) {
     return null;
   }
@@ -160,6 +185,26 @@ export function ShipCardBadges({ task }: { task: KanbanTask }) {
           <Badge variant="outline" title="CI-fix rounds dispatched">
             <span className="font-mono tabular-nums">CI fix ×{ship.ci_fix_rounds}</span>
           </Badge>
+        )}
+        {ship.stack_parent && (
+          <Badge
+            variant="outline"
+            title={`Stacked on ${stackParent ? stackParent.title : ship.stack_parent}`}
+          >
+            <Layers className="h-3 w-3" />
+            <span className="max-w-[120px] truncate">
+              {stackParent ? stackParent.title : ship.stack_parent.slice(0, 6)}
+            </span>
+          </Badge>
+        )}
+        {ship.resolving ? (
+          <ResolvingBadge rounds={conflictRounds} />
+        ) : (
+          conflictRounds > 0 && (
+            <Badge variant="outline" title="Conflict-resolver rounds dispatched">
+              <span className="font-mono tabular-nums">conflict ×{conflictRounds}</span>
+            </Badge>
+          )
         )}
       </div>
       {ship.ci === "failing" && ship.failing_checks.length > 0 && (
@@ -198,13 +243,28 @@ export function hasShipSection(task: KanbanTask): boolean {
     task.workspace_mode.kind === "worktree" ||
     isShipped(task, ship) ||
     ship.ci !== "unknown" ||
-    ship.merge !== "none"
+    ship.merge !== "none" ||
+    Boolean(ship.branch) ||
+    Boolean(ship.stack_parent) ||
+    Boolean(ship.resolving) ||
+    (ship.conflict_rounds ?? 0) > 0
   );
 }
 
-export function KanbanShipSection({ task }: { task: KanbanTask }) {
-  const { sendFrame, confirmAction, showToast } = useHespa();
+export function KanbanShipSection({
+  task,
+  onOpenTask,
+}: {
+  task: KanbanTask;
+  /** Opens another task's detail (the stack parent). */
+  onOpenTask?: (task: KanbanTask) => void;
+}) {
+  const { sendFrame, confirmAction, showToast, kanbanTasks } = useHespa();
   const ship = shipOf(task);
+  const conflictRounds = ship.conflict_rounds ?? 0;
+  const stackParent = ship.stack_parent
+    ? kanbanTasks.find((t) => t.id === ship.stack_parent) ?? null
+    : null;
   const shipped = isShipped(task, ship);
   const [findings, setFindings] = useState("");
   const [summary, setSummary] = useState("");
@@ -245,10 +305,65 @@ export function KanbanShipSection({ task }: { task: KanbanTask }) {
           Ship
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {ship.resolving && <ResolvingBadge rounds={conflictRounds} />}
           {ship.ci !== "unknown" && <CiBadge ci={ship.ci} />}
           {ship.merge !== "none" && <MergeBadge merge={ship.merge} />}
         </div>
       </div>
+
+      {(ship.branch || ship.stack_parent) && (
+        <div className="space-y-2">
+          {ship.branch && (
+            <Field label="Branch">
+              <span className="inline-flex max-w-full items-center gap-1 font-mono" title={ship.branch}>
+                <GitBranch className="h-3 w-3 shrink-0 text-muted-foreground" />
+                <span className="truncate">{ship.branch}</span>
+              </span>
+            </Field>
+          )}
+          {ship.stack_parent && (
+            <div className="min-w-0 space-y-0.5">
+              <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                Stacked on
+              </div>
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!stackParent || !onOpenTask}
+                  onClick={() => stackParent && onOpenTask?.(stackParent)}
+                  title={
+                    stackParent
+                      ? "Open the parent task whose unmerged branch this one builds on"
+                      : ship.stack_parent
+                  }
+                  className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-border bg-secondary/60 px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-default disabled:opacity-60"
+                >
+                  <Layers className="h-3 w-3 shrink-0 text-muted-foreground" />
+                  <span className="truncate">
+                    {stackParent ? stackParent.title : ship.stack_parent.slice(0, 8)}
+                  </span>
+                  {stackParent && (
+                    <Badge
+                      variant={stackParent.status === "done" ? "success" : "warning"}
+                      className="px-1 py-0 text-[10px]"
+                    >
+                      {stackParent.status}
+                    </Badge>
+                  )}
+                </button>
+                {ship.stack_fork_sha && (
+                  <span
+                    className="font-mono text-[10.5px] text-muted-foreground"
+                    title={`Forked from parent commit ${ship.stack_fork_sha}`}
+                  >
+                    @ {ship.stack_fork_sha.slice(0, 7)}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {shipped ? (
         <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 sm:grid-cols-3">
@@ -278,6 +393,7 @@ export function KanbanShipSection({ task }: { task: KanbanTask }) {
           <Field label="Rounds">
             <span className="font-mono tabular-nums">
               review {ship.review_rounds} · CI fix {ship.ci_fix_rounds}
+              {conflictRounds > 0 && ` · conflict ${conflictRounds}`}
             </span>
           </Field>
           {ship.checked_at && (
@@ -287,10 +403,11 @@ export function KanbanShipSection({ task }: { task: KanbanTask }) {
       ) : (
         <p className="text-xs text-muted-foreground">
           Not shipped yet.
-          {(ship.review_rounds > 0 || ship.ci_fix_rounds > 0) && (
+          {(ship.review_rounds > 0 || ship.ci_fix_rounds > 0 || conflictRounds > 0) && (
             <span className="font-mono tabular-nums">
               {" "}
               Rounds: review {ship.review_rounds} · CI fix {ship.ci_fix_rounds}
+              {conflictRounds > 0 && ` · conflict ${conflictRounds}`}
             </span>
           )}
         </p>
@@ -486,6 +603,8 @@ export function BoardSettingsDialog({
   const [labels, setLabels] = useState("");
   const [maxReview, setMaxReview] = useState("");
   const [maxCi, setMaxCi] = useState("");
+  const [autoApprovePlan, setAutoApprovePlan] = useState<TriState>("inherit");
+  const [maxConflict, setMaxConflict] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingFromRef = useRef<KanbanBoardSettings | undefined>(undefined);
@@ -497,6 +616,8 @@ export function BoardSettingsDialog({
     setLabels(s?.labels?.join(", ") ?? "");
     setMaxReview(s?.max_review_rounds != null ? String(s.max_review_rounds) : "");
     setMaxCi(s?.max_ci_fix_rounds != null ? String(s.max_ci_fix_rounds) : "");
+    setAutoApprovePlan(toTri(s?.auto_approve_plan));
+    setMaxConflict(s?.max_conflict_rounds != null ? String(s.max_conflict_rounds) : "");
   };
 
   // Request fresh settings whenever the dialog opens (or the board changes while open).
@@ -531,7 +652,8 @@ export function BoardSettingsDialog({
     e.preventDefault();
     const review = parseRounds(maxReview);
     const ci = parseRounds(maxCi);
-    if (review === "invalid" || ci === "invalid") {
+    const conflict = parseRounds(maxConflict);
+    if (review === "invalid" || ci === "invalid" || conflict === "invalid") {
       showToast("Round limits must be whole numbers ≥ 0 (blank = inherit)", false);
       return;
     }
@@ -547,6 +669,8 @@ export function BoardSettingsDialog({
       labels: labelList.length > 0 ? labelList : null,
       max_review_rounds: review,
       max_ci_fix_rounds: ci,
+      auto_approve_plan: fromTri(autoApprovePlan),
+      max_conflict_rounds: conflict,
     };
     savingFromRef.current = current;
     if (sendFrame({ type: "set_kanban_board_settings", settings })) {
@@ -628,7 +752,7 @@ export function BoardSettingsDialog({
               placeholder="comma separated, blank = inherit"
             />
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="space-y-1">
               <label className="text-xs font-medium" htmlFor="board-max-review">
                 Max review rounds
@@ -655,10 +779,41 @@ export function BoardSettingsDialog({
                 placeholder="inherit"
               />
             </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium" htmlFor="board-max-conflict">
+                Max conflict rounds
+              </label>
+              <Input
+                id="board-max-conflict"
+                inputMode="numeric"
+                value={maxConflict}
+                onChange={(e) => setMaxConflict(e.target.value)}
+                className="font-mono text-xs"
+                placeholder="inherit (2)"
+              />
+            </div>
           </div>
           <p className="text-[11px] text-muted-foreground">
             Round limits: blank inherits, 0 never escalates to a human.
           </p>
+          <div className="space-y-1">
+            <label className="text-xs font-medium" htmlFor="board-auto-approve-plan">
+              Auto-approve plans
+            </label>
+            <NativeSelect
+              id="board-auto-approve-plan"
+              value={autoApprovePlan}
+              onChange={(e) => setAutoApprovePlan(e.target.value as TriState)}
+              className="sm:w-1/3"
+            >
+              <option value="inherit">Inherit</option>
+              <option value="on">On</option>
+              <option value="off">Off</option>
+            </NativeSelect>
+            <p className="text-[11px] text-muted-foreground">
+              On: epic plans start right away instead of waiting in Planned for approval.
+            </p>
+          </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel

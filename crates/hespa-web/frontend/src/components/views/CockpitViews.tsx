@@ -87,6 +87,19 @@ function useOpenKanbanTask() {
   };
 }
 
+/** Board of an epic-plan item (`plan:<board>`). */
+function planBoard(item: NeedsYouItem): string | null {
+  return item.kind === "kanban_plan" && item.id.startsWith("plan:") ? item.id.slice(5) : null;
+}
+
+function useOpenKanbanBoard() {
+  const { setActiveView, switchKanbanBoard } = useHespa();
+  return (board: string) => {
+    setActiveView("kanban");
+    switchKanbanBoard(board);
+  };
+}
+
 function ViewHeader({
   summary,
   onRefresh,
@@ -255,7 +268,9 @@ export function NeedsYouView() {
 function NeedsYouMeta({ item, now }: { item: NeedsYouItem; now: number }) {
   const openSession = useOpenSession();
   const openTask = useOpenKanbanTask();
+  const openBoard = useOpenKanbanBoard();
   const local = !item.host;
+  const board = planBoard(item);
   const age = compactAge(now, item.created_at);
   const origin = needsYouOrigin(item);
   const session = item.session_title?.trim();
@@ -284,6 +299,12 @@ function NeedsYouMeta({ item, now }: { item: NeedsYouItem; now: number }) {
             onClick={() => openSession(item.session_id as string, item.bot_id)}
           >
             Open
+            <ArrowUpRight className="h-3 w-3" />
+          </Button>
+        )}
+        {local && board && (
+          <Button variant="ghost" size="xs" className={ACTION} onClick={() => openBoard(board)}>
+            Open board
             <ArrowUpRight className="h-3 w-3" />
           </Button>
         )}
@@ -388,7 +409,10 @@ function simpleAction(kind: NeedsYouActionKind): NeedsYouAction | null {
 
 function NeedsYouActions({ item }: { item: NeedsYouItem }) {
   const { actNeedsYou } = useCockpit();
+  const { confirmAction } = useHespa();
   const [reply, setReply] = useState("");
+  // Epic plans: reply = feedback that makes the architect re-plan, reject = discard.
+  const plan = item.kind === "kanban_plan";
   const buttons = item.actions.filter((a) => a !== "reply" && a !== "answer");
   const canReply = item.actions.includes("reply");
 
@@ -415,7 +439,7 @@ function NeedsYouActions({ item }: { item: NeedsYouItem }) {
             value={reply}
             onChange={(e) => setReply(e.target.value)}
             aria-label="Reply"
-            placeholder="Reply to unblock…"
+            placeholder={plan ? "Feedback for the architect (re-plans)…" : "Reply to unblock…"}
             className="h-9 min-w-0 flex-1 text-[13px] sm:h-8"
           />
           <Button
@@ -426,7 +450,7 @@ function NeedsYouActions({ item }: { item: NeedsYouItem }) {
             className={ACTION}
           >
             <Send className="h-3.5 w-3.5" />
-            Reply
+            {plan ? "Re-plan" : "Reply"}
           </Button>
         </form>
       )}
@@ -441,11 +465,24 @@ function NeedsYouActions({ item }: { item: NeedsYouItem }) {
                 variant={actionVariant(kind)}
                 size="sm"
                 className={ACTION}
-                onClick={() => actNeedsYou(item, action)}
+                onClick={() => {
+                  if (plan && kind === "reject") {
+                    confirmAction({
+                      title: "Discard Epic Plan",
+                      description:
+                        "Delete all planned tasks of this plan? To have the architect re-plan instead, send feedback.",
+                      confirmLabel: "Discard Plan",
+                      destructive: true,
+                      onConfirm: () => actNeedsYou(item, action),
+                    });
+                    return;
+                  }
+                  actNeedsYou(item, action);
+                }}
               >
                 {kind === "ack" && <Check className="h-3.5 w-3.5" />}
                 {kind === "resume" && <Play className="h-3.5 w-3.5" />}
-                {NEEDS_YOU_ACTION_LABELS[kind] ?? kind}
+                {plan && kind === "reject" ? "Discard" : NEEDS_YOU_ACTION_LABELS[kind] ?? kind}
               </Button>
             );
           })}

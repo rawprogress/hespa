@@ -331,7 +331,7 @@ pub struct KanbanBoardSettings {
     /// Start planned tasks right away instead of waiting for plan approval (overnight runs).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_approve_plan: Option<bool>,
-    /// Conflict-resolver turns before a rebase conflict escalates (default 2, 0 = never).
+    /// Conflict-resolver turns before a rebase conflict escalates (default 2, 0 = no limit).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_conflict_rounds: Option<u32>,
 }

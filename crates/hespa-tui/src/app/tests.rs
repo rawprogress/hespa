@@ -1730,8 +1730,149 @@ fn kanban_ship_helpers_summarize_state_and_convert_board_settings() {
         labels: Some(vec!["a".to_owned(), "b".to_owned()]),
         max_review_rounds: Some(0),
         max_ci_fix_rounds: None,
+        auto_approve_plan: Some(true),
+        max_conflict_rounds: Some(0),
     };
     let mode = board_settings_mode(&settings);
     assert_eq!(board_settings_from_form(&mode), Some(Ok(settings)));
     assert_eq!(board_settings_from_form(&KanbanModalMode::Browse), None);
+}
+
+#[test]
+fn epic_plan_commands_helpers_and_banner_selection() {
+    use super::kanban_ship::{
+        conflict_label, ship_summary, sorted_plans, split_reject_arg, stack_label,
+    };
+    use hespa_proto::{KanbanPlan, KanbanPlanStatus};
+
+    assert_eq!(
+        parse_slash_command("/epic plans"),
+        Some(SlashCommand::EpicPlans)
+    );
+    assert_eq!(parse_slash_command("/plans"), Some(SlashCommand::EpicPlans));
+    assert_eq!(
+        parse_slash_command("/epic approve web"),
+        Some(SlashCommand::EpicApprove(Some("web".to_owned())))
+    );
+    assert_eq!(
+        parse_slash_command("/epic approve"),
+        Some(SlashCommand::EpicApprove(None))
+    );
+    assert_eq!(
+        parse_slash_command("/epic reject web too broad"),
+        Some(SlashCommand::EpicReject(Some("web too broad".to_owned())))
+    );
+
+    let now = chrono::Utc::now();
+    let plan = |board: &str, status: KanbanPlanStatus, mins: i64| KanbanPlan {
+        board: board.to_owned(),
+        status,
+        session_id: None,
+        task_count: 3,
+        feedback: None,
+        created_at: now,
+        updated_at: now - chrono::Duration::minutes(mins),
+    };
+    let plans = vec![
+        plan("old", KanbanPlanStatus::Approved, 1),
+        plan("web", KanbanPlanStatus::Drafting, 2),
+        plan("api", KanbanPlanStatus::Pending, 30),
+    ];
+    let order: Vec<&str> = sorted_plans(&plans)
+        .iter()
+        .map(|p| p.board.as_str())
+        .collect();
+    assert_eq!(order, vec!["api", "web", "old"]);
+
+    // The first word is a board only when such a plan exists.
+    assert_eq!(
+        split_reject_arg(Some("web split it"), &plans, "default"),
+        ("web".to_owned(), Some("split it".to_owned()))
+    );
+    assert_eq!(
+        split_reject_arg(Some("split it"), &plans, "default"),
+        ("default".to_owned(), Some("split it".to_owned()))
+    );
+    assert_eq!(
+        split_reject_arg(Some("web"), &plans, "default"),
+        ("web".to_owned(), None)
+    );
+    assert_eq!(
+        split_reject_arg(None, &plans, "default"),
+        ("default".to_owned(), None)
+    );
+
+    // Banner: all boards → pending first; a board filter shows that board's open plan only.
+    let mut app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    app.kanban_plans = plans;
+    assert_eq!(
+        app.banner_kanban_plan().map(|p| p.board.as_str()),
+        Some("api")
+    );
+    assert_eq!(app.other_open_kanban_plans(), 1);
+    app.kanban_board_filter = Some("web".to_owned());
+    assert_eq!(
+        app.banner_kanban_plan().map(|p| p.board.as_str()),
+        Some("web")
+    );
+    app.kanban_board_filter = Some("old".to_owned());
+    assert!(app.banner_kanban_plan().is_none());
+
+    // Stack + conflict labels.
+    let demo = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let stacked = demo
+        .kanban_tasks
+        .iter()
+        .find(|t| t.ship.stack_parent.is_some())
+        .unwrap();
+    assert_eq!(
+        stack_label(stacked, &demo.kanban_tasks).as_deref(),
+        Some("stacked on Add retry backoff to webhook sender")
+    );
+    assert_eq!(
+        stack_label(stacked, &[]).map(|s| s.len()),
+        Some("stacked on ".len() + 8)
+    );
+    assert_eq!(
+        conflict_label(stacked).as_deref(),
+        Some("conflict rounds 1")
+    );
+    let mut resolving = stacked.clone();
+    resolving.ship.resolving = true;
+    resolving.ship.conflict_rounds = 2;
+    assert_eq!(
+        conflict_label(&resolving).as_deref(),
+        Some("resolving conflict (round 2)")
+    );
+    assert!(
+        ship_summary(&resolving, 2)
+            .is_some_and(|s| s.ends_with("resolving conflict (round 2) · stacked"))
+    );
+}
+
+#[test]
+fn demo_seeds_planned_tasks_pending_plan_and_needs_you_item() {
+    use hespa_proto::{KanbanPlanStatus, KanbanStatus, NeedsYouKind};
+
+    let app = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let planned = app
+        .kanban_tasks
+        .iter()
+        .filter(|t| t.status == KanbanStatus::Planned)
+        .count();
+    assert_eq!(planned, 2);
+    assert_eq!(app.kanban_plans.len(), 1);
+    assert_eq!(app.kanban_plans[0].status, KanbanPlanStatus::Pending);
+    assert_eq!(app.kanban_plans[0].task_count, 2);
+    // Open counts include planned tasks, as the daemon's do.
+    assert_eq!(app.effective_kanban_open_count(), 8);
+    let item = app
+        .needs_you
+        .items
+        .iter()
+        .find(|i| i.kind == NeedsYouKind::KanbanPlan)
+        .unwrap();
+    assert_eq!(item.id, "plan:default");
+    assert_eq!(item.kind.label(), "Epic plan");
+    assert!(item.detail.contains("Design rate-limit config schema"));
 }

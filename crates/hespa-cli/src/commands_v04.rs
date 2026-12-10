@@ -308,7 +308,7 @@ pub struct BoardSettingsPatch {
     #[arg(long, value_name = "on|off|inherit", value_parser = parse_bool_setting)]
     pub auto_approve_plan: Option<SettingPatch<bool>>,
 
-    /// Conflict-resolver turns before a rebase conflict escalates: a number or `inherit`.
+    /// Conflict-resolver turns before a rebase conflict escalates (0 = no limit): a number or `inherit`.
     #[arg(long, value_name = "N|inherit", value_parser = parse_rounds_setting)]
     pub max_conflict_rounds: Option<SettingPatch<u32>>,
 }
