@@ -65,6 +65,20 @@
       ]
     },
     {
+      "match": ["long history"],
+      "steps": [
+        {
+          "type": "repeat",
+          "count": 150,
+          "steps": [
+            { "type": "tool", "name": "Read", "input": { "file_path": "src/part_{{i}}.rs" }, "result": "// part {{i}}" },
+            { "type": "text", "text": "Checked part {{i}}." }
+          ]
+        },
+        { "type": "text", "text": "Long history done." }
+      ]
+    },
+    {
       "match": ["fail please"],
       "steps": [ { "type": "fail", "message": "Scripted failure for tests." } ]
     },

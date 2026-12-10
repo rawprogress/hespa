@@ -37,6 +37,7 @@ only sends feature-gated frames to clients that advertise the feature:
 | `update_status` | Unsolicited `update_status` frames (self-update progress) |
 | `interactive_prompts` | `permission_cancelled` events when a prompt is withdrawn |
 | `needs_you` | Pushed changes of the "Needs you" queue |
+| `paged_history` | `subscribe.tail`: a tail-windowed `replay` with a `window` (see below) |
 
 ## Frames
 
@@ -70,6 +71,45 @@ The daemon first replays every stored event after `after_seq`, then streams new 
 `task_progress`, `task_finished`, `turn_complete`, `error`, `system_notice`,
 `goal_status_changed`, and a few more. Because `seq` is monotonic, a client that
 reconnects resumes exactly where it stopped.
+
+### Paged history
+
+Long sessions (heartbeat bots, autopilot threads) can hold tens of thousands of events.
+A client advertising `paged_history` subscribes with a tail window instead of loading
+everything:
+
+```json
+{ "type": "subscribe", "session_id": "…", "after_seq": 0, "tail": 400 }
+```
+
+The `replay` then holds about the newest `tail` events after `after_seq`, widened back to
+the `user_message` that opened their turn (looking at most `tail` events further), plus a
+`window`:
+
+```json
+{ "type": "replay", "session_id": "…", "events": [ … ], "pending_permissions": [],
+  "window": { "start_seq": 19601, "has_older": true, "reset": true,
+              "context": [ { "seq": 19544, "payload": { "kind": "session_init", … } } ] } }
+```
+
+- `start_seq` is the lowest seq in `events` (or `after_seq + 1` when there are none);
+  `has_older` says whether anything before it exists.
+- `reset` means the window skipped events after `after_seq`: drop what was cached for
+  the session instead of appending. It is always set for a cut window with `after_seq = 0`.
+- `context` carries the latest `session_init` from before the window (model, slash
+  commands).
+
+Older pages load on request, ascending by `seq`:
+
+```json
+{ "type": "load_older_events", "session_id": "…", "before_seq": 19601, "limit": 400 }
+{ "type": "older_events", "session_id": "…", "before_seq": 19601, "events": [ … ], "has_older": true }
+```
+
+`down_to_seq` extends a page down to that seq (to reach a search hit outside the loaded
+window). `tail` and `limit` are capped at 5000. Clients without the feature, and
+subscribes without `tail`, get the full replay as before; `load_older_events` needs no
+subscription and is allowed for peer tokens with the `read` scope.
 
 Messages are sent with a client-chosen `delivery_id`, so a resend after a reconnect is
 not delivered twice:

@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   AlertCircle,
   ArrowDown,
+  ArrowUp,
   Bot as BotIcon,
   Brain,
   Check,
@@ -58,11 +60,14 @@ import type {
   SubagentStep,
   TaskListItem,
   TaskTimelineItem,
+  TimelineItem,
   ToolImageRef,
   ToolTimelineItem,
+  TurnUsage,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { pickJumpTarget } from "@/lib/router";
+import { JUMP_CONTEXT_EVENTS, jumpNeedsOlderHistory } from "@/lib/history";
 
 const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem }) {
   const [open, setOpen] = useState(false);
@@ -895,6 +900,150 @@ function EngineReadinessCard({ engines }: { engines: EngineAvailability[] }) {
   );
 }
 
+/** Usage summary parts of a `turn_meta` row (none: the row is not rendered). */
+function turnMetaParts(u: TurnUsage): string[] {
+  const parts: string[] = [];
+  if (u.duration_ms) parts.push(formatDuration(u.duration_ms));
+  if (u.input_tokens || u.output_tokens) {
+    parts.push(`${formatTokens(u.input_tokens)}→${formatTokens(u.output_tokens)} tok`);
+  }
+  if (u.cache_read_tokens) parts.push(`cache ${formatTokens(u.cache_read_tokens)}`);
+  if (u.cost_usd) parts.push(`$${u.cost_usd.toFixed(4)}`);
+  return parts;
+}
+
+/** Whether `item` renders anything (empty usage rows do not). */
+function isRenderedItem(item: TimelineItem): boolean {
+  return item.kind !== "turn_meta" || turnMetaParts(item.usage).length > 0;
+}
+
+/** One timeline row; memoized because items are replaced, never mutated. */
+const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineItem }) {
+  if (item.kind === "user") {
+    return (
+      <div
+        key={item.id}
+        className="self-end max-w-[85%] rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground"
+      >
+        <UserAttachmentRow attachments={item.attachments} />
+        {item.text && (
+          <div className="whitespace-pre-wrap break-words leading-relaxed">
+            {item.text}
+          </div>
+        )}
+        {item.ts && (
+          <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+            {formatTime(item.ts)}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (item.kind === "thinking") {
+    return (
+      <ThoughtCard
+        key={item.id}
+        text={item.text}
+        durationMs={item.duration_ms}
+      />
+    );
+  }
+  if (item.kind === "assistant") {
+    return <AssistantMessage key={item.id} text={item.text} />;
+  }
+  if (item.kind === "tool") {
+    return isAgentToolItem(item) ? (
+      <AgentCard key={item.id} item={item} />
+    ) : (
+      <ToolCard key={item.id} item={item} />
+    );
+  }
+  if (item.kind === "task") {
+    return <TaskRow key={item.id} item={item} />;
+  }
+  if (item.kind === "deliverables") {
+    return <DeliverablesStrip key={item.id} files={item.files} />;
+  }
+  if (item.kind === "task_list") {
+    return <TaskListCard key={item.id} items={item.items} />;
+  }
+  if (item.kind === "tool_images") {
+    return <ToolImageStrip key={item.id} images={item.images} />;
+  }
+  if (item.kind === "notice") {
+    return (
+      <div
+        key={item.id}
+        className={cn(
+          "rounded-lg border px-3 py-2 text-xs",
+          item.err
+            ? "border-destructive/40 bg-destructive/10 text-destructive"
+            : "border-border bg-muted/50 text-muted-foreground"
+        )}
+      >
+        {item.text}
+      </div>
+    );
+  }
+  if (item.kind === "goal_divider") {
+    return (
+      <div key={item.id} className="flex items-center gap-3 py-1">
+        <div className="h-px flex-1 bg-border" />
+        <Badge variant="outline">
+          goal · {item.status} · {item.turns_used}/{item.max_turns}
+          {item.detail ? ` · ${item.detail}` : ""}
+        </Badge>
+        <div className="h-px flex-1 bg-border" />
+      </div>
+    );
+  }
+  if (item.kind === "loop_divider") {
+    return (
+      <div key={item.id} className="flex items-center gap-3 py-1">
+        <div className="h-px flex-1 bg-border" />
+        <Badge variant="outline">
+          loop · tick {item.tick}/{item.max_ticks > 0 ? item.max_ticks : "∞"}
+          {item.detail ? ` · ${item.detail}` : ""}
+        </Badge>
+        <div className="h-px flex-1 bg-border" />
+      </div>
+    );
+  }
+  if (item.kind === "compact_divider") {
+    return (
+      <div key={item.id} className="flex items-center gap-3 py-1">
+        <div className="h-px flex-1 bg-border" />
+        <span className="font-mono text-[11px] text-muted-foreground">
+          {contextCompactedLabel(item.trigger, item.pre_tokens, item.post_tokens)}
+        </span>
+        <div className="h-px flex-1 bg-border" />
+      </div>
+    );
+  }
+  if (item.kind === "turn_meta") {
+    const parts = turnMetaParts(item.usage);
+    if (!parts.length) return null;
+    return (
+      <div
+        key={item.id}
+        className="font-mono text-[11px] text-muted-foreground tabular-nums"
+      >
+        {parts.join(" · ")}
+      </div>
+    );
+  }
+  return null;
+});
+
+/** Above this many rows (or once a paged history has older pages) the timeline is virtualized. */
+const VIRTUALIZE_AT = 150;
+/** First-guess row height before a row is measured. */
+const ESTIMATED_ROW_PX = 96;
+/** Scrolling this close to the top loads the next older page. */
+const LOAD_OLDER_AT_PX = 400;
+/** Distance from the bottom that still counts as following new messages. */
+const FOLLOW_BOTTOM_PX = 140;
+
 export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillComposer: (text: string) => void }) {
   const {
     bots,
@@ -919,9 +1068,19 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     jumpTarget,
     consumeJump,
     showToast,
+    historyWindow,
+    loadOlderHistory,
   } = useHespa();
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  /** The view follows new content at the bottom. */
+  const pinnedRef = useRef(true);
+  const prevScrollHeightRef = useRef(0);
+  const prevFirstIdRef = useRef<string | null>(null);
+  /** The view (session / room) the timeline was virtualized for. */
+  const virtualViewRef = useRef<string | null>(null);
   const needsInitialScrollRef = useRef(true);
   const handledJumpRef = useRef<number | null>(null);
   const [showJump, setShowJump] = useState(false);
@@ -934,47 +1093,113 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
   const activeRoom = activeRoomId ? rooms.find((r) => r.id === activeRoomId) || null : null;
   const currentRoomMsgs = activeRoom ? roomMessages[activeRoom.id] || [] : [];
 
+  const viewKey = activeRoomId ?? activeRemote?.sessionId ?? activeSessionId;
+  const pagedWindow =
+    historyWindow && !activeRoom && !activeRemote && historyWindow.sessionId === activeSessionId
+      ? historyWindow
+      : null;
+  const renderable = useMemo(() => timelineItems.filter(isRenderedItem), [timelineItems]);
+  // Once a view is virtualized it stays so (switching modes would jump the scroll position).
+  if (!activeRoom && (renderable.length > VIRTUALIZE_AT || pagedWindow?.hasOlder)) {
+    virtualViewRef.current = viewKey;
+  }
+  const virtual = !activeRoom && virtualViewRef.current === viewKey;
+  const virtualizer = useVirtualizer({
+    count: virtual ? renderable.length : 0,
+    getScrollElement: () => scrollerRef.current,
+    estimateSize: () => ESTIMATED_ROW_PX,
+    getItemKey: (index) => renderable[index]?.id ?? index,
+    overscan: 6,
+    scrollMargin: listRef.current?.offsetTop ?? 0,
+  });
+
   const updateJumpVisibility = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setShowJump(dist > 140);
+    setShowJump(dist > FOLLOW_BOTTOM_PX);
   }, []);
 
-  const stickToBottomIfNear = useCallback(() => {
+  /** Keeps the newest content in view while the user follows the bottom. */
+  const followBottom = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-    if (nearBottom) {
-      el.scrollTop = el.scrollHeight;
-    }
+    if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    prevScrollHeightRef.current = el.scrollHeight;
     updateJumpVisibility();
   }, [updateJumpVisibility]);
 
+  const handleScroll = useCallback(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    pinnedRef.current = dist < FOLLOW_BOTTOM_PX;
+    prevScrollHeightRef.current = el.scrollHeight;
+    setShowJump(dist > FOLLOW_BOTTOM_PX);
+    if (el.scrollTop < LOAD_OLDER_AT_PX && pagedWindow?.hasOlder && !pagedWindow.loading) {
+      loadOlderHistory();
+    }
+  }, [pagedWindow, loadOlderHistory]);
+
   useEffect(() => {
     needsInitialScrollRef.current = true;
+    pinnedRef.current = true;
+    prevFirstIdRef.current = null;
     const el = scrollerRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
     setShowJump(false);
   }, [activeSessionId, activeRoomId, activeRemote?.sessionId]);
 
+  // Rows measured after rendering (virtualized rows, images, code) grow the content:
+  // stay at the bottom while following it.
   useEffect(() => {
+    const content = contentRef.current;
+    if (!content || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => followBottom());
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [followBottom]);
+
+  useLayoutEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
-    if (needsInitialScrollRef.current && (timelineItems.length > 0 || currentRoomMsgs.length > 0)) {
+    const firstId = renderable[0]?.id ?? null;
+    const prevFirst = prevFirstIdRef.current;
+    prevFirstIdRef.current = firstId;
+    if (needsInitialScrollRef.current) {
+      if (renderable.length > 0 || currentRoomMsgs.length > 0) {
+        el.scrollTop = el.scrollHeight;
+        needsInitialScrollRef.current = false;
+        pinnedRef.current = true;
+      }
+    } else if (
+      prevFirst &&
+      firstId !== prevFirst &&
+      renderable.some((it, i) => i > 0 && it.id === prevFirst)
+    ) {
+      // An older page was prepended: keep the rows on screen where they were.
+      el.scrollTop += el.scrollHeight - prevScrollHeightRef.current;
+    } else if (pinnedRef.current) {
       el.scrollTop = el.scrollHeight;
-      needsInitialScrollRef.current = false;
-      setShowJump(false);
-      return;
     }
-    stickToBottomIfNear();
-  }, [timelineItems, currentRoomMsgs.length, stickToBottomIfNear]);
+    prevScrollHeightRef.current = el.scrollHeight;
+    updateJumpVisibility();
+  }, [renderable, currentRoomMsgs.length, updateJumpVisibility]);
 
   // Scroll to a message for search hits and `#seq-<n>` links, then highlight it briefly.
   useEffect(() => {
     if (!jumpTarget || jumpTarget.sessionId !== activeSessionId || activeRoom || activeRemote) return;
     if (handledJumpRef.current === jumpTarget.nonce) return;
+    if (jumpNeedsOlderHistory(pagedWindow, jumpTarget.sessionId, jumpTarget.seq)) {
+      // The message is older than the loaded window: load down to it, then come back.
+      if (!pagedWindow?.loading) loadOlderHistory(jumpTarget.seq - JUMP_CONTEXT_EVENTS);
+      const timer = window.setTimeout(() => {
+        consumeJump();
+        showToast("Message not found in loaded history", false);
+      }, 15000);
+      return () => window.clearTimeout(timer);
+    }
     if (timelineItems.length === 0) {
       // The replay has not arrived yet (or the thread is empty): give up after a while.
       const timer = window.setTimeout(() => {
@@ -984,7 +1209,7 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
       return () => window.clearTimeout(timer);
     }
     const target = pickJumpTarget(
-      timelineItems.map((it) => it.id),
+      renderable.map((it) => it.id),
       jumpTarget.seq
     );
     handledJumpRef.current = jumpTarget.nonce;
@@ -994,7 +1219,11 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
       return;
     }
     needsInitialScrollRef.current = false;
-    window.requestAnimationFrame(() => {
+    pinnedRef.current = false;
+    const index = renderable.findIndex((it) => it.id === target.id);
+    // A virtualized row is only mounted once it is scrolled into range.
+    if (virtual && index >= 0) virtualizer.scrollToIndex(index, { align: "center" });
+    const highlight = () => {
       consumeJump();
       const wrapper = scrollerRef.current?.querySelector<HTMLElement>(
         `[data-tl-id="${CSS.escape(target.id)}"]`
@@ -1002,11 +1231,13 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
       const el = (wrapper?.firstElementChild as HTMLElement | null) ?? null;
       if (!el) return;
       const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      el.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+      el.scrollIntoView({ block: "center", behavior: reduce || virtual ? "auto" : "smooth" });
       el.classList.add("hespa-jump-highlight");
       window.setTimeout(() => el.classList.remove("hespa-jump-highlight"), 2200);
       updateJumpVisibility();
-    });
+    };
+    // Two frames: the virtualizer renders and measures the target row first.
+    window.requestAnimationFrame(() => window.requestAnimationFrame(highlight));
     if (!target.exact) showToast("Showing the closest message to the link", true);
   }, [
     jumpTarget,
@@ -1014,6 +1245,11 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     activeRoom,
     activeRemote,
     timelineItems,
+    renderable,
+    pagedWindow,
+    loadOlderHistory,
+    virtual,
+    virtualizer,
     consumeJump,
     showToast,
     updateJumpVisibility,
@@ -1030,11 +1266,12 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollerRef}
-        onScroll={updateJumpVisibility}
+        data-testid="timeline-scroll"
+        onScroll={handleScroll}
         onClick={handleMarkdownCopyClick}
-        className="min-h-0 flex-1 overflow-y-auto px-3 py-6 sm:px-6"
+        className="relative min-h-0 flex-1 overflow-y-auto px-3 py-6 sm:px-6"
       >
-        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
+        <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
           {/* Room Mode */}
           {activeRoom ? (
             currentRoomMsgs.length === 0 ? (
@@ -1153,142 +1390,59 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
           ) : (
             /* Standard session / remote live session timeline */
             <>
-              {timelineItems.map((item) => {
-                const node = ((): React.ReactNode => {
-                if (item.kind === "user") {
-                  return (
-                    <div
-                      key={item.id}
-                      className="self-end max-w-[85%] rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground"
-                    >
-                      <UserAttachmentRow attachments={item.attachments} />
-                      {item.text && (
-                        <div className="whitespace-pre-wrap break-words leading-relaxed">
-                          {item.text}
-                        </div>
-                      )}
-                      {item.ts && (
-                        <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
-                          {formatTime(item.ts)}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-                if (item.kind === "thinking") {
-                  return (
-                    <ThoughtCard
-                      key={item.id}
-                      text={item.text}
-                      durationMs={item.duration_ms}
-                    />
-                  );
-                }
-                if (item.kind === "assistant") {
-                  return <AssistantMessage key={item.id} text={item.text} />;
-                }
-                if (item.kind === "tool") {
-                  return isAgentToolItem(item) ? (
-                    <AgentCard key={item.id} item={item} />
-                  ) : (
-                    <ToolCard key={item.id} item={item} />
-                  );
-                }
-                if (item.kind === "task") {
-                  return <TaskRow key={item.id} item={item} />;
-                }
-                if (item.kind === "deliverables") {
-                  return <DeliverablesStrip key={item.id} files={item.files} />;
-                }
-                if (item.kind === "task_list") {
-                  return <TaskListCard key={item.id} items={item.items} />;
-                }
-                if (item.kind === "tool_images") {
-                  return <ToolImageStrip key={item.id} images={item.images} />;
-                }
-                if (item.kind === "notice") {
-                  return (
-                    <div
-                      key={item.id}
-                      className={cn(
-                        "rounded-lg border px-3 py-2 text-xs",
-                        item.err
-                          ? "border-destructive/40 bg-destructive/10 text-destructive"
-                          : "border-border bg-muted/50 text-muted-foreground"
-                      )}
-                    >
-                      {item.text}
-                    </div>
-                  );
-                }
-                if (item.kind === "goal_divider") {
-                  return (
-                    <div key={item.id} className="flex items-center gap-3 py-1">
-                      <div className="h-px flex-1 bg-border" />
-                      <Badge variant="outline">
-                        goal · {item.status} · {item.turns_used}/{item.max_turns}
-                        {item.detail ? ` · ${item.detail}` : ""}
-                      </Badge>
-                      <div className="h-px flex-1 bg-border" />
-                    </div>
-                  );
-                }
-                if (item.kind === "loop_divider") {
-                  return (
-                    <div key={item.id} className="flex items-center gap-3 py-1">
-                      <div className="h-px flex-1 bg-border" />
-                      <Badge variant="outline">
-                        loop · tick {item.tick}/{item.max_ticks > 0 ? item.max_ticks : "∞"}
-                        {item.detail ? ` · ${item.detail}` : ""}
-                      </Badge>
-                      <div className="h-px flex-1 bg-border" />
-                    </div>
-                  );
-                }
-                if (item.kind === "compact_divider") {
-                  return (
-                    <div key={item.id} className="flex items-center gap-3 py-1">
-                      <div className="h-px flex-1 bg-border" />
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {contextCompactedLabel(item.trigger, item.pre_tokens, item.post_tokens)}
-                      </span>
-                      <div className="h-px flex-1 bg-border" />
-                    </div>
-                  );
-                }
-                if (item.kind === "turn_meta") {
-                  const u = item.usage;
-                  const parts: string[] = [];
-                  if (u.duration_ms) parts.push(formatDuration(u.duration_ms));
-                  if (u.input_tokens || u.output_tokens) {
-                    parts.push(
-                      `${formatTokens(u.input_tokens)}→${formatTokens(u.output_tokens)} tok`
+              {pagedWindow?.hasOlder && (
+                <div className="flex justify-center">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={pagedWindow.loading}
+                    onClick={() => loadOlderHistory()}
+                    className="text-xs text-muted-foreground"
+                  >
+                    {pagedWindow.loading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    )}
+                    {pagedWindow.loading ? "Loading older messages…" : "Load older messages"}
+                  </Button>
+                </div>
+              )}
+              {virtual ? (
+                <div
+                  ref={listRef}
+                  data-testid="timeline-virtual"
+                  className="relative w-full"
+                  style={{ height: virtualizer.getTotalSize() }}
+                >
+                  {virtualizer.getVirtualItems().map((row) => {
+                    const item = renderable[row.index];
+                    return (
+                      <div
+                        key={row.key}
+                        data-index={row.index}
+                        data-tl-id={item.id}
+                        ref={virtualizer.measureElement}
+                        className="absolute left-0 top-0 flex w-full flex-col pb-4"
+                        style={{
+                          transform: `translateY(${row.start - virtualizer.options.scrollMargin}px)`,
+                        }}
+                      >
+                        <TimelineRow item={item} />
+                      </div>
                     );
-                  }
-                  if (u.cache_read_tokens) parts.push(`cache ${formatTokens(u.cache_read_tokens)}`);
-                  if (u.cost_usd) parts.push(`$${u.cost_usd.toFixed(4)}`);
-                  if (!parts.length) return null;
-                  return (
-                    <div
-                      key={item.id}
-                      className="font-mono text-[11px] text-muted-foreground tabular-nums"
-                    >
-                      {parts.join(" · ")}
-                    </div>
-                  );
-                }
-                return null;
-                })();
-                if (node == null) return null;
-                // `contents` keeps the flex layout; the wrapper only carries the jump anchor.
-                return (
+                  })}
+                </div>
+              ) : (
+                renderable.map((item) => (
+                  // `contents` keeps the flex layout; the wrapper only carries the jump anchor.
                   <div key={item.id} data-tl-id={item.id} className="contents">
-                    {node}
+                    <TimelineRow item={item} />
                   </div>
-                );
-              })}
+                ))
+              )}
 
-              <LiveStreamTail onGrow={stickToBottomIfNear} />
+              <LiveStreamTail onGrow={followBottom} />
             </>
           )}
         </div>

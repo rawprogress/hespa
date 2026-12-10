@@ -84,6 +84,37 @@ fn turns_are_selected_by_match_and_engine() {
 }
 
 #[tokio::test]
+async fn repeat_runs_its_steps_count_times_with_the_iteration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let factory = ScenarioEngineFactory::load("builtin:e2e").unwrap();
+    let (handle, mut rx) = factory
+        .spawn(launch(EngineKind::ClaudeCode, tmp.path()))
+        .await
+        .unwrap();
+    handle
+        .send_user_message(Uuid::new_v4(), "make a long history")
+        .await
+        .unwrap();
+    let events = until_pause(&mut rx).await;
+    let texts: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventPayload::AssistantText { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 151);
+    assert_eq!(texts[0], "Checked part 1.");
+    assert_eq!(texts[149], "Checked part 150.");
+    assert_eq!(texts[150], "Long history done.");
+    let reads = events
+        .iter()
+        .filter(|e| matches!(e, EventPayload::ToolCall { input, .. } if input["file_path"] == "src/part_7.rs"))
+        .count();
+    assert_eq!(reads, 1);
+}
+
+#[tokio::test]
 async fn permission_allow_runs_the_allow_branch_and_writes_files() {
     let tmp = tempfile::tempdir().unwrap();
     let factory = ScenarioEngineFactory::load("builtin:e2e").unwrap();

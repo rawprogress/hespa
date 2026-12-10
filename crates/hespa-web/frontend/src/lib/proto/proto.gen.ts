@@ -375,7 +375,14 @@ id?: string | null,
 /**
  * Taint the thread from the start (it will hold external, untrusted content).
  */
-untrusted?: boolean, } | { "type": "fork_session", session_id: string, title: string, } | { "type": "rename_session", session_id: string, title: string, } | { "type": "pin_session", session_id: string, pinned: boolean, } | { "type": "archive_session", session_id: string, archived: boolean, } | { "type": "delete_session", session_id: string, } | { "type": "subscribe", session_id: string, after_seq: number, } | { "type": "unsubscribe", session_id: string, } | { "type": "send_message", session_id: string, delivery_id: string, text: string, mode?: InboxMode, attachments?: Array<Attachment>, 
+untrusted?: boolean, } | { "type": "fork_session", session_id: string, title: string, } | { "type": "rename_session", session_id: string, title: string, } | { "type": "pin_session", session_id: string, pinned: boolean, } | { "type": "archive_session", session_id: string, archived: boolean, } | { "type": "delete_session", session_id: string, } | { "type": "subscribe", session_id: string, after_seq: number, 
+/**
+ * Replay only the newest events after `after_seq` (about `tail`, widened back to
+ * the start of the turn they belong to) and describe the rest in `Replay::window`.
+ * Honoured for clients advertising [`FEATURE_PAGED_HISTORY`]; others (and `None`)
+ * get the full replay.
+ */
+tail?: number | null, } | { "type": "load_older_events", session_id: string, before_seq: number, limit?: number, down_to_seq?: number | null, } | { "type": "unsubscribe", session_id: string, } | { "type": "send_message", session_id: string, delivery_id: string, text: string, mode?: InboxMode, attachments?: Array<Attachment>, 
 /**
  * External, untrusted content (e.g. email): the daemon taints the session before
  * the message is enqueued and refuses it for a bot's Main session.
@@ -2139,6 +2146,31 @@ priorities?: { [key in NotifyKind]?: NotifyPriority }, escalation: EscalationCon
  */
 escalating: number, };
 
+/**
+ * Paging metadata of a `replay` that was cut to a tail window.
+ */
+export type ReplayWindow = { 
+/**
+ * First seq covered by the window: the lowest seq in `events`, or `after_seq + 1`
+ * when `events` is empty. Older history loads with `load_older_events` before it.
+ */
+start_seq: number, 
+/**
+ * Durable events older than `start_seq` exist.
+ */
+has_older: boolean, 
+/**
+ * The window skipped events after the subscribe's `after_seq`: events a client
+ * cached up to `after_seq` are not contiguous with `events` (drop them). Always set
+ * for a cut window with `after_seq = 0`.
+ */
+reset: boolean, 
+/**
+ * The latest `session_init` from before the window (model, slash commands), so a
+ * client knows them without loading the whole history.
+ */
+context?: Array<SessionEvent>, };
+
 export type Room = { id: string, name: string, bot_ids: Array<string>, created_at: string, updated_at: string, };
 
 export type RoomMessage = { id: number, room_id: string, 
@@ -2160,7 +2192,15 @@ export type ServerFrame = { "type": "hello_ack", protocol_version: number, min_p
  * Problems in `config.toml`, `.hespa.toml` files and stored bot settings
  * (unknown keys, newer `config_version`, unreadable values).
  */
-config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", bots: Array<Bot>, } | { "type": "bot_created", bot: Bot, main_session: Session, } | { "type": "bot_updated", bot: Bot, } | { "type": "bot_deleted", bot_id: string, } | { "type": "sessions", bot_id: string, sessions: Array<Session>, } | { "type": "session_updated", session: Session, } | { "type": "session_deleted", bot_id: string, session_id: string, } | { "type": "replay", session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, } | { "type": "event", event: SessionEvent, } | { "type": "search_results", query: string, hits: Array<SearchHit>, } | { "type": "jobs", jobs: Array<Job>, } | { "type": "job_updated", job: Job, } | { "type": "job_deleted", job_id: string, } | { "type": "job_runs", job_id: string | null, runs: Array<JobRun>, } | { "type": "job_run_updated", run: JobRun, } | { "type": "postfach", items: Array<PostfachItem>, } | { "type": "postfach_added", item: PostfachItem, 
+config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", bots: Array<Bot>, } | { "type": "bot_created", bot: Bot, main_session: Session, } | { "type": "bot_updated", bot: Bot, } | { "type": "bot_deleted", bot_id: string, } | { "type": "sessions", bot_id: string, sessions: Array<Session>, } | { "type": "session_updated", session: Session, } | { "type": "session_deleted", bot_id: string, session_id: string, } | { "type": "replay", session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, 
+/**
+ * Set when the subscribe asked for a `tail` window.
+ */
+window?: ReplayWindow | null, } | { "type": "older_events", session_id: string, before_seq: number, events: Array<SessionEvent>, 
+/**
+ * Even older events exist before the first one in `events`.
+ */
+has_older: boolean, } | { "type": "event", event: SessionEvent, } | { "type": "search_results", query: string, hits: Array<SearchHit>, } | { "type": "jobs", jobs: Array<Job>, } | { "type": "job_updated", job: Job, } | { "type": "job_deleted", job_id: string, } | { "type": "job_runs", job_id: string | null, runs: Array<JobRun>, } | { "type": "job_run_updated", run: JobRun, } | { "type": "postfach", items: Array<PostfachItem>, } | { "type": "postfach_added", item: PostfachItem, 
 /**
  * `false` = record only: channel bridges do not push this item.
  */
