@@ -261,7 +261,7 @@ export function Topbar() {
           </div>
         ) : (
           <span className="flex items-center gap-2 text-[13.5px] font-semibold text-foreground">
-            <HespaMark className="h-5 w-5" />
+            <HespaMark className="h-5 w-5 lg:hidden" />
             Hespa
           </span>
         )}

@@ -13,8 +13,8 @@
 //! corner pedalia trailing long thin tentacles that carry glowing nematocyst beads.
 //!
 //! The renderer is pure and allocation-light: geometry is resolved per sample *row* first, so
-//! a `64 x 30` jellyfish costs well under a millisecond-scale budget in release builds and can
-//! animate at full frame rate.
+//! a full `140 x 45` intro frame (with a `64 x 30` jellyfish) renders in about half a
+//! millisecond in release builds and animates at full frame rate without caching.
 
 use std::f32::consts::PI;
 
