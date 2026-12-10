@@ -95,6 +95,7 @@ pub(crate) fn set_linked_session(identities: &[IdentityRef], bot_id: Uuid, sessi
 }
 
 /// Whether `identities` belong to a link group.
+#[cfg(test)]
 pub(crate) fn is_linked(identities: &[IdentityRef]) -> bool {
     with_state(|s| group_of(s, identities).is_some()).unwrap_or(false)
 }
