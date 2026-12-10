@@ -14,8 +14,10 @@ use hespa_daemon::db::Store;
 use hespa_daemon::manager::SessionManager;
 use hespa_daemon::server;
 use hespa_daemon::update::{self, StartupAction, UpdateCommand, UpdaterOptions};
+use hespa_engine::EngineFactory;
 use hespa_engine::pin::verify_claude_compatibility;
 use hespa_engine::router::MultiEngineFactory;
+use hespa_engine::scenario::ScenarioEngineFactory;
 use hespa_proto::{ChannelKind, EngineKind, HespaConfig};
 use hespa_tui::TuiConfig;
 use hespa_tui::theme::Theme;
@@ -131,6 +133,59 @@ async fn wait_for_restart(rx: &mut tokio::sync::watch::Receiver<Option<PathBuf>>
     }
 }
 
+/// Engines the daemon runs: the real CLIs or a scripted replay scenario.
+enum EngineSetup<'a> {
+    Real {
+        claude_bin: &'a str,
+        pin_claude: Option<String>,
+    },
+    Replay {
+        factory: ScenarioEngineFactory,
+        demo: bool,
+    },
+}
+
+/// Config for replay / demo daemons: no self-updates, no channel bridges, no
+/// notifications, no remote mesh.
+pub fn replay_config(cfg: &HespaConfig) -> HespaConfig {
+    let mut cfg = cfg.clone();
+    cfg.update.auto = false;
+    cfg.update.check = false;
+    cfg.telegram = None;
+    cfg.discord = None;
+    cfg.slack = None;
+    cfg.notifications = hespa_proto::NotificationConfig::default();
+    cfg.remote = hespa_proto::RemoteConfig::default();
+    cfg
+}
+
+/// Runs a daemon whose engines all replay `factory`'s scenario (`hespa daemon run
+/// --replay` / `--demo`). With `demo`, sample data is seeded once the listener is up and
+/// the daemon's config file lives inside `data_dir`.
+pub async fn run_replay_daemon(
+    bind: SocketAddr,
+    data_dir: &Path,
+    config_path: &Path,
+    cfg: &HespaConfig,
+    factory: ScenarioEngineFactory,
+    demo: bool,
+) -> Result<()> {
+    let demo_config = data_dir.join("config.toml");
+    let config_path = if demo {
+        demo_config.as_path()
+    } else {
+        config_path
+    };
+    run_daemon_with(
+        bind,
+        data_dir,
+        config_path,
+        cfg,
+        EngineSetup::Replay { factory, demo },
+    )
+    .await
+}
+
 /// Runs the single-owner Hespa daemon in the foreground until `SIGINT` or `SIGTERM`
 /// (or until the self-updater installs a new binary, which is then exec'd in place).
 pub async fn run_daemon(
@@ -140,6 +195,26 @@ pub async fn run_daemon(
     cfg: &HespaConfig,
     claude_bin: &str,
     pin_claude: Option<String>,
+) -> Result<()> {
+    run_daemon_with(
+        bind,
+        data_dir,
+        config_path,
+        cfg,
+        EngineSetup::Real {
+            claude_bin,
+            pin_claude,
+        },
+    )
+    .await
+}
+
+async fn run_daemon_with(
+    bind: SocketAddr,
+    data_dir: &Path,
+    config_path: &Path,
+    cfg: &HespaConfig,
+    engines_setup: EngineSetup<'_>,
 ) -> Result<()> {
     let update_opts =
         UpdaterOptions::detect(data_dir, Some(config_path.to_path_buf()), &cfg.update);
@@ -159,13 +234,31 @@ pub async fn run_daemon(
     // daemon environment variables plus `[engine] env_passthrough`.
     hespa_engine::env::set_env_passthrough(cfg.engine.env_passthrough.clone());
 
-    let multi_factory = Arc::new(
-        MultiEngineFactory::from_binaries(claude_bin, pin_claude, &cfg.codex_bin, &cfg.gemini_bin)
+    let mut seed_demo = false;
+    let (multi_factory, engines): (Arc<dyn EngineFactory>, _) = match engines_setup {
+        EngineSetup::Real {
+            claude_bin,
+            pin_claude,
+        } => {
+            let multi = MultiEngineFactory::from_binaries(
+                claude_bin,
+                pin_claude,
+                &cfg.codex_bin,
+                &cfg.gemini_bin,
+            )
             .with_codex_transport(cfg.engine.codex.transport)
             .with_agy_bin(cfg.agy_bin.clone())
-            .with_native_acp(cfg.engine.native_acp),
-    );
-    let engines = multi_factory.detect_all_engines().await;
+            .with_native_acp(cfg.engine.native_acp);
+            let engines = multi.detect_all_engines().await;
+            (Arc::new(multi), engines)
+        }
+        EngineSetup::Replay { factory, demo } => {
+            seed_demo = demo;
+            let engines = factory.availability();
+            info!("replay mode: every engine serves a scripted scenario (no engine CLIs run)");
+            (Arc::new(factory), engines)
+        }
+    };
     let claude_version = engines
         .iter()
         .find(|e| e.engine == EngineKind::ClaudeCode)
@@ -398,6 +491,27 @@ pub async fn run_daemon(
                     .map_err(|e| e.to_string())
             },
         ));
+    }
+
+    if seed_demo {
+        let demo_mgr = Arc::clone(&manager);
+        let demo_root = data_dir.to_path_buf();
+        let connect_addr = normalize_local_bind_addr(bind);
+        tokio::spawn(async move {
+            for _ in 0..240 {
+                if TcpStream::connect(connect_addr).await.is_ok() {
+                    match hespa_daemon::demo::seed_demo(&demo_mgr, &demo_root).await {
+                        Ok(()) => info!(
+                            "Hespa demo ready: http://{connect_addr}/ (data in {})",
+                            demo_root.display()
+                        ),
+                        Err(err) => error!(error = %err, "seeding demo data failed"),
+                    }
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        });
     }
 
     let shutdown_mgr = Arc::clone(&manager);

@@ -1,0 +1,75 @@
+{
+  "name": "e2e",
+  "model": "replay-model",
+  "chunk_delay_ms": 0,
+  "turns": [
+    {
+      "match": ["edit the greeting"],
+      "steps": [
+        { "type": "text", "text": "I'll update the greeting in `src/greet.rs`." },
+        { "type": "tool", "name": "Read", "input": { "file_path": "src/greet.rs" }, "result": "pub fn greet() -> &'static str {\n    \"Hello\"\n}\n" },
+        {
+          "type": "permission",
+          "tool": "Edit",
+          "description": "Edit src/greet.rs",
+          "input": { "file_path": "src/greet.rs", "old_string": "    \"Hello\"", "new_string": "    \"Hello, Hespa\"" },
+          "allow": [
+            { "type": "write_file", "path": "src/greet.rs", "content": "pub fn greet() -> &'static str {\n    \"Hello, Hespa\"\n}\n" },
+            { "type": "tool", "name": "Edit", "input": { "file_path": "src/greet.rs", "old_string": "    \"Hello\"", "new_string": "    \"Hello, Hespa\"" }, "result": "The file src/greet.rs has been updated." },
+            { "type": "text", "text": "Done: the greeting now reads \"Hello, Hespa\"." }
+          ],
+          "deny": [ { "type": "text", "text": "Okay, I left `src/greet.rs` unchanged." } ]
+        }
+      ]
+    },
+    {
+      "match": ["plan the work"],
+      "steps": [
+        { "type": "thinking", "text": "Two steps: schema first, then the handler." },
+        {
+          "type": "permission",
+          "tool": "ExitPlanMode",
+          "input": { "plan": "## Plan\n1. Add the `greetings` table\n2. Serve `GET /greet`" },
+          "allow": [ { "type": "text", "text": "Plan approved, starting with the schema." } ],
+          "deny": [ { "type": "text", "text": "Plan rejected, I'll revise it." } ]
+        }
+      ]
+    },
+    {
+      "match": ["ask me"],
+      "steps": [
+        {
+          "type": "permission",
+          "tool": "AskUserQuestion",
+          "input": { "questions": [ { "question": "Which database should I use?", "header": "Database", "multiSelect": false,
+            "options": [ { "label": "SQLite", "description": "Embedded, zero setup" }, { "label": "Postgres", "description": "Server" } ] } ] },
+          "allow": [ { "type": "text", "text": "Going with {{answer}}." } ],
+          "deny": [ { "type": "text", "text": "No answer, keeping the default." } ]
+        }
+      ]
+    },
+    {
+      "match": ["use a subagent"],
+      "steps": [
+        {
+          "type": "subagent",
+          "description": "Explore the repository layout",
+          "subagent_type": "Explore",
+          "steps": [
+            { "type": "tool", "name": "Glob", "input": { "pattern": "src/**/*.rs" }, "result": "src/greet.rs\nsrc/main.rs" },
+            { "type": "text", "text": "Two Rust sources: `greet.rs` and `main.rs`." }
+          ],
+          "summary": "Found 2 Rust sources."
+        },
+        { "type": "text", "text": "The subagent found two Rust sources." }
+      ]
+    },
+    {
+      "match": ["fail please"],
+      "steps": [ { "type": "fail", "message": "Scripted failure for tests." } ]
+    },
+    {
+      "steps": [ { "type": "text", "text": "Replay reply to: {{prompt}}" } ]
+    }
+  ]
+}
