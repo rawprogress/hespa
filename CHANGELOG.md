@@ -160,6 +160,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - `/handoff` read `config.toml` from a different path than the daemon on macOS and fell back to defaults on any parse error; it now uses the daemon's config file and reports errors.
 - Signal (`http_url` mode): the event stream resumes with `Last-Event-ID` after a reconnect, so messages that arrive meanwhile are replayed by `signal-cli` instead of being lost (checked against the signal-cli source; versions without the event buffer ignore the header).
 - Matrix, Signal and Email bridges that fail before the daemon connection is up (bad config, unknown account) still report `failed` with the reason to `hespa channels`; the core waits up to 10 s for the connection instead of each bridge sleeping before it stops.
+- Matrix, Signal and Email bridges sometimes lost their final `failed` status when they stopped right after (re)connecting to the daemon: the bridge dropped the daemon WebSocket right after its last write, and with daemon frames still unread the kernel reset the connection and discarded the not yet transmitted status. The bridge now closes with a WebSocket close handshake (reading until the daemon's close reply, at most 1 s), so every frame sent before it arrives. This also fixes a flaky `chat_core` test on CI.
 - Removed unused dependencies flagged by Cargo's new lints (`tokio-stream`, `tracing` in `hespa-tui`, the `workspace.package.authors` field).
 
 ## [0.4.4] - 2026-12-10
