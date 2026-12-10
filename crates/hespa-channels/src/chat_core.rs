@@ -64,11 +64,11 @@ use uuid::Uuid;
 
 use crate::common::{
     ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES, PAIRING_REQUEST_COOLDOWN,
-    PENDING_WAITER_TTL, build_attachment_from_download, check_upload_size, connect_daemon_ws,
-    format_bytes, format_deliverable_fallback, format_pairing_reply, format_permission_prompt,
-    format_task_event, now_epoch_secs, parse_bot_routing, pick_session, prune_waiter_map,
-    prune_waiter_vec, read_registered_deliverable, resolve_daemon_auth_token, split_message,
-    transcribe_inbound_audio, truncate_chars,
+    PENDING_WAITER_TTL, build_attachment_from_download, check_upload_size, close_daemon_ws,
+    connect_daemon_ws, format_bytes, format_deliverable_fallback, format_pairing_reply,
+    format_permission_prompt, format_task_event, now_epoch_secs, parse_bot_routing, pick_session,
+    prune_waiter_map, prune_waiter_vec, read_registered_deliverable, resolve_daemon_auth_token,
+    split_message, transcribe_inbound_audio, truncate_chars,
 };
 use crate::interactive::{
     PromptAction, PromptBody, PromptTracker, PromptUpdate, fit_head, is_answer_candidate,
@@ -3451,7 +3451,7 @@ fn spawn_ws_supervisor(
                                                 let _ = ws.send(Message::Text(txt.into())).await;
                                             }
                                         }
-                                        let _ = ws.close(None).await;
+                                        close_daemon_ws(&mut ws).await;
                                         return;
                                     }
                                 }
@@ -3470,8 +3470,10 @@ fn spawn_ws_supervisor(
                                             break;
                                         }
                                     }
+                                    // The core is gone and every queued frame was written:
+                                    // close with a handshake so the daemon reads them all.
                                     None => {
-                                        let _ = ws.close(None).await;
+                                        close_daemon_ws(&mut ws).await;
                                         return;
                                     }
                                 },

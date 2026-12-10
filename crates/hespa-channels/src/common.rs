@@ -123,6 +123,31 @@ pub(crate) async fn connect_daemon_ws(
     tokio_tungstenite::connect_async(req).await
 }
 
+/// How long [`close_daemon_ws`] waits for the daemon to answer the close handshake.
+pub(crate) const DAEMON_WS_CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// Closes a daemon WebSocket with a full close handshake: sends `Close`, then reads and
+/// discards whatever the daemon still sends until its `Close` reply or EOF (at most
+/// [`DAEMON_WS_CLOSE_WAIT`]).
+///
+/// Dropping the socket right after the last write loses frames: closing a TCP socket that still
+/// holds unread daemon data (a `hello_ack`, a reply to the last request) resets the connection,
+/// and the reset discards whatever was not transmitted yet — such as the final `failed` channel
+/// status, held back by Nagle until the daemon acknowledged an earlier frame. Reading until the
+/// daemon's `Close` reply avoids the reset, and the daemon only sends that reply after it read
+/// every frame sent before our `Close`.
+pub(crate) async fn close_daemon_ws(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) {
+    use futures_util::StreamExt;
+
+    if ws.close(None).await.is_err() {
+        return;
+    }
+    let _ = tokio::time::timeout(DAEMON_WS_CLOSE_WAIT, async {
+        while let Some(Ok(_)) = ws.next().await {}
+    })
+    .await;
+}
+
 /// Removes timestamped waiter entries older than `PENDING_WAITER_TTL`.
 pub(crate) fn prune_waiter_vec<T>(vec: &mut Vec<(Instant, T)>, now: Instant) {
     vec.retain(|(ts, _)| now.saturating_duration_since(*ts) <= PENDING_WAITER_TTL);
@@ -2999,5 +3024,57 @@ mod platform_status_tests {
         status.connected();
         let ok = report(status.take_report());
         assert_eq!((ok.state, ok.detail), (ChannelState::Connected, None));
+    }
+}
+
+#[cfg(test)]
+mod daemon_ws_tests {
+    use super::*;
+
+    /// A daemon answer the bridge never read must not turn the bridge's close into a TCP reset
+    /// that discards the bridge's last frames before the daemon read them.
+    #[tokio::test]
+    async fn closing_the_daemon_socket_delivers_frames_the_daemon_has_not_read_yet() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let (answered_tx, answered) = tokio::sync::oneshot::channel();
+        let daemon = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut texts = Vec::new();
+            if let Some(Ok(Message::Text(txt))) = ws.next().await {
+                texts.push(txt.to_string());
+            }
+            // The answer reaches the bridge, which never reads it; the daemon is slow and only
+            // reads on once the bridge sent its last frame and closed.
+            let _ = ws.send(Message::Text("hello_ack".into())).await;
+            let _ = answered_tx.send(());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Text(txt) = msg {
+                    texts.push(txt.to_string());
+                }
+            }
+            texts
+        });
+
+        let (mut ws, _) = connect_daemon_ws(&url, None).await.unwrap();
+        ws.send(Message::Text("hello".into())).await.unwrap();
+        answered.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // A frame the daemon does not answer (its ACK is delayed), then the last frame right after.
+        ws.send(Message::Text("ping".into())).await.unwrap();
+        ws.send(Message::Text("failed".into())).await.unwrap();
+        close_daemon_ws(&mut ws).await;
+        drop(ws);
+
+        let texts = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(texts, ["hello", "ping", "failed"]);
     }
 }
