@@ -54,13 +54,55 @@ const ACTIVE_MEMORY_SNAPSHOT_MAX_BYTES: usize = 1500;
 pub const UNATTENDED_QUESTION_REPLY: &str = "No user is attached to this run. Continue with your best judgment and state the assumptions you made.";
 
 /// External text must never be read as an engine slash command (`/clear`, custom
-/// commands, …): untrusted content starting with `/` gets a neutral header line first.
+/// commands, …): untrusted content that starts with `/` (or a slash look-alike) once
+/// whitespace and invisible format characters are skipped gets a neutral header line first.
 pub(crate) fn neutralize_untrusted_text(text: String) -> String {
-    if text.trim_start().starts_with('/') {
+    let first = text
+        .chars()
+        .find(|c| !c.is_whitespace() && !is_invisible_format_char(*c));
+    if first.is_some_and(|c| matches!(c, '/' | '\u{FF0F}' | '\u{2215}' | '\u{2044}' | '\u{29F8}')) {
         format!("External message:\n{text}")
     } else {
         text
     }
+}
+
+/// Unicode format (`Cf`) characters and other zero-width code points that render as
+/// nothing (soft hyphen, zero-width spaces and joiners, bidi marks and isolates, word
+/// joiner, invisible operators, BOM, tags, interlinear annotation, Mongolian vowel
+/// separator, Hangul fillers).
+pub(crate) const fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
 }
 
 #[derive(Debug, Error)]
@@ -332,6 +374,8 @@ struct WarmProcess {
     restart_when_idle: bool,
     /// The process's `<runtime_dir>/mcp-*.json`, kept by the stale-file sweep.
     mcp_config_path: Option<PathBuf>,
+    /// Permission mode the process currently runs with (launch or last live switch).
+    permissions: hespa_proto::PermissionMode,
 }
 
 /// Tool hook registration of a warm engine process, compared after hook changes.
@@ -358,7 +402,9 @@ pub struct SessionManager {
     warm: Arc<Mutex<HashMap<Uuid, WarmProcess>>>,
     pump_state: Arc<Mutex<HashMap<Uuid, bool>>>,
     pending_perms: Arc<Mutex<HashMap<Uuid, HashMap<String, PendingPermission>>>>,
-    untrusted_sessions: Arc<Mutex<HashSet<Uuid>>>,
+    /// Tainted sessions -> whether their source is trusted with tools (see `taint`).
+    untrusted_sessions: Arc<Mutex<HashMap<Uuid, bool>>>,
+    source_tool_trust: taint::SourceToolTrust,
     channels: Arc<crate::channel_status::ChannelRegistry>,
     room_deliveries: Arc<Mutex<HashMap<Uuid, RoomDispatchTarget>>>,
     active_room_turns: Arc<Mutex<HashMap<Uuid, ActiveRoomTurn>>>,
@@ -502,9 +548,9 @@ impl SessionManager {
 
         // Untrusted taint is durable: reload it so a restart never "launders" a session or
         // Kanban task that already ingested external content.
-        let initial_untrusted_sessions = store.list_untrusted_session_ids().unwrap_or_else(|err| {
+        let initial_untrusted_sessions = store.list_session_taints().unwrap_or_else(|err| {
             tracing::warn!(error = %err, "failed to load untrusted sessions; starting empty");
-            HashSet::new()
+            HashMap::new()
         });
         let initial_untrusted_tasks = store.list_untrusted_kanban_task_ids().unwrap_or_else(|err| {
             tracing::warn!(error = %err, "failed to load untrusted Kanban tasks; starting empty");
@@ -521,6 +567,7 @@ impl SessionManager {
             pump_state: Arc::new(Mutex::new(HashMap::new())),
             pending_perms: Arc::new(Mutex::new(HashMap::new())),
             untrusted_sessions: Arc::new(Mutex::new(initial_untrusted_sessions)),
+            source_tool_trust: taint::SourceToolTrust::default(),
             channels: Arc::new(crate::channel_status::ChannelRegistry::new()),
             room_deliveries: Arc::new(Mutex::new(HashMap::new())),
             active_room_turns: Arc::new(Mutex::new(HashMap::new())),
@@ -1127,24 +1174,13 @@ impl SessionManager {
         self.notifier.deliver_event(&n).await
     }
 
-    /// Durably taints a session that is about to ingest external content. The taint is
-    /// sticky: the engine keeps that content in context across turns and `--resume`, so
-    /// every later turn in the session runs with the untrusted MCP tool allowlist.
-    pub async fn mark_session_untrusted(&self, session_id: Uuid) {
-        self.untrusted_sessions.lock().await.insert(session_id);
-        if let Err(err) = self.store.set_session_untrusted(session_id, true) {
-            tracing::warn!(%session_id, error = %err, "failed to persist untrusted session taint");
-        }
-    }
-
     /// Delivers external, untrusted content (e.g. an email) into `session_id`: refuses a
-    /// bot's Main session, then taints the session *before* the message is enqueued.
+    /// bot's Main session, then taints the session *before* the message is queued.
     pub async fn send_untrusted_message(
         self: &Arc<Self>,
         session_id: Uuid,
         delivery_id: Uuid,
         text: String,
-        mode: hespa_proto::InboxMode,
         attachments: Vec<hespa_proto::Attachment>,
     ) -> Result<(), ManagerError> {
         let session = self.get_session(session_id)?;
@@ -1153,27 +1189,16 @@ impl SessionManager {
                 "untrusted content is never sent to a Main session; open a thread".to_owned(),
             )));
         }
-        self.mark_session_untrusted(session_id).await;
+        self.taint_session(session_id, TaintSource::Channel).await;
+        // Always queued: never steered into a turn that may still run with the old mode.
         self.send_user_message_v5(
             session_id,
             delivery_id,
             neutralize_untrusted_text(text),
-            mode,
+            hespa_proto::InboxMode::Queue,
             attachments,
         )
         .await
-    }
-
-    /// Explicitly lifts the untrusted taint (operator action / tests only).
-    pub async fn clear_session_untrusted(&self, session_id: Uuid) {
-        self.untrusted_sessions.lock().await.remove(&session_id);
-        if let Err(err) = self.store.set_session_untrusted(session_id, false) {
-            tracing::warn!(%session_id, error = %err, "failed to persist untrusted session clear");
-        }
-    }
-
-    pub async fn is_session_untrusted(&self, session_id: Uuid) -> bool {
-        self.untrusted_sessions.lock().await.contains(&session_id)
     }
 
     pub fn record_audit(
@@ -1334,8 +1359,17 @@ impl SessionManager {
         };
         for (sid, handle) in handles {
             let mut outcome = Ok(());
+            let mode = self.effective_permissions(sid, updated.permissions).await;
             if mode_changed {
-                outcome = handle.set_permission_mode(updated.permissions).await;
+                outcome = handle.set_permission_mode(mode).await;
+                if outcome.is_ok() {
+                    let mut guard = self.warm.lock().await;
+                    if let Some(p) = guard.get_mut(&sid)
+                        && Arc::ptr_eq(&p.handle, &handle)
+                    {
+                        p.permissions = mode;
+                    }
+                }
             }
             if outcome.is_ok() && model_changed {
                 outcome = handle.set_model(updated.model.as_deref()).await;
@@ -1353,7 +1387,7 @@ impl SessionManager {
                         "engine_switch",
                         &format!(
                             "live switch: mode={} model={}",
-                            updated.permissions.as_cli_arg(),
+                            mode.as_cli_arg(),
                             updated.model.as_deref().unwrap_or("default")
                         ),
                     );
@@ -1447,12 +1481,13 @@ impl SessionManager {
         bot_id: Uuid,
         title: &str,
         use_worktree: bool,
-        untrusted: bool,
+        taint: Option<TaintSource>,
     ) -> Result<Session, ManagerError> {
+        let untrusted = taint.is_some();
         if !use_worktree {
             let thread = self.create_thread(bot_id, title)?;
-            if untrusted {
-                self.mark_session_untrusted(thread.id).await;
+            if let Some(source) = taint {
+                self.taint_session(thread.id, source).await;
             }
             return Ok(thread);
         }
@@ -1484,8 +1519,8 @@ impl SessionManager {
                 return Err(err.into());
             }
         };
-        if untrusted {
-            self.mark_session_untrusted(thread.id).await;
+        if let Some(source) = taint {
+            self.taint_session(thread.id, source).await;
         }
         let _ = self
             .tx
@@ -2366,7 +2401,8 @@ impl SessionManager {
             .insert(delivery_id, active);
 
         if untrusted {
-            self.mark_session_untrusted(target_session_id).await;
+            self.taint_session(target_session_id, TaintSource::Webhook)
+                .await;
             self.record_audit(
                 Some(job.bot_id),
                 Some(target_session_id),
@@ -2474,7 +2510,8 @@ impl SessionManager {
 
         let delivery_id = Uuid::new_v4();
         if untrusted {
-            self.mark_session_untrusted(target_session_id).await;
+            self.taint_session(target_session_id, TaintSource::Webhook)
+                .await;
             self.record_audit(
                 Some(job.bot_id),
                 Some(target_session_id),
@@ -4033,11 +4070,30 @@ impl SessionManager {
         self: &Arc<Self>,
         session_id: Uuid,
     ) -> Result<Arc<dyn EngineHandle>, ManagerError> {
+        // A session holding untrusted content never starts a turn on a process that runs
+        // commands or edits without asking: switch it live, or restart it below.
+        if self.session_tools_restricted(session_id).await {
+            self.restrict_warm_process(session_id).await;
+            let guard = self.warm.lock().await;
+            if guard
+                .get(&session_id)
+                .is_some_and(|p| taint::is_elevated(p.permissions) && p.running)
+            {
+                return Err(ManagerError::CommandRefused(
+                    "the engine process still runs with an elevated permission mode; the \
+                     untrusted message waits until its current turn ends"
+                        .to_owned(),
+                ));
+            }
+        }
         let stale_handle = {
             let mut guard = self.warm.lock().await;
-            let restart_now = guard
-                .get(&session_id)
-                .is_some_and(|p| p.restart_when_idle && !p.running && p.background_tasks == 0);
+            let restart_now = guard.get(&session_id).is_some_and(|p| {
+                (p.restart_when_idle && !p.running && p.background_tasks == 0)
+                    // Elevated but restricted (live switch failed): restart even with
+                    // background tasks rather than run the turn in that mode.
+                    || (p.restart_when_idle && !p.running && taint::is_elevated(p.permissions))
+            });
             if restart_now {
                 guard.remove(&session_id).map(|p| p.handle)
             } else if let Some(proc) = guard.get_mut(&session_id) {
@@ -4109,6 +4165,9 @@ impl SessionManager {
         let default_image = self.default_sandbox_image().await;
         let sandbox_image = bot_sandbox.image.or(default_image);
 
+        let launch_permissions = self
+            .effective_permissions(session_id, bot.permissions)
+            .await;
         let config = LaunchConfig {
             engine: bot.engine,
             engine_session_id: session.engine_session_id,
@@ -4118,7 +4177,7 @@ impl SessionManager {
             model: bot.model.clone(),
             effort: bot.effort,
             auth_mode: bot.auth_mode.clone(),
-            permissions: bot.permissions,
+            permissions: launch_permissions,
             mcp_config_path: mcp_config_path.clone(),
             append_system_prompt: Some(harness_note),
             sandbox: bot_sandbox.mode,
@@ -4169,6 +4228,7 @@ impl SessionManager {
                     tool_hooks: tool_hooks_registration,
                     restart_when_idle: false,
                     mcp_config_path: mcp_config_path.clone(),
+                    permissions: launch_permissions,
                 },
             );
         }
@@ -7041,6 +7101,7 @@ mod tests {
                 tool_hooks: None,
                 restart_when_idle: false,
                 mcp_config_path: None,
+                permissions: PermissionMode::BypassPermissions,
             },
         );
 
@@ -7539,6 +7600,8 @@ mod engine_control_tests;
 mod autopilot_tests;
 
 mod cockpit;
+mod taint;
+pub use taint::TaintSource;
 #[cfg(test)]
 mod delivery_tests;
 

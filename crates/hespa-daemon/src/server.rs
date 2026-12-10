@@ -1420,7 +1420,12 @@ async fn dispatch_frame(
             id: None,
             untrusted,
         } => manager
-            .create_thread_with_worktree(bot_id, &title, worktree, untrusted)
+            .create_thread_with_worktree(
+                bot_id,
+                &title,
+                worktree,
+                untrusted.then_some(crate::manager::TaintSource::Channel),
+            )
             .await
             .map(|_| None)
             .map_err(|e| e.to_string()),
@@ -1511,7 +1516,7 @@ async fn dispatch_frame(
             untrusted,
         } => if untrusted {
             manager
-                .send_untrusted_message(session_id, delivery_id, text, mode, attachments)
+                .send_untrusted_message(session_id, delivery_id, text, attachments)
                 .await
         } else {
             manager

@@ -41,6 +41,9 @@ fn config(imap_port: u16, smtp_port: u16) -> EmailConfig {
         default_bot: "assistant".to_owned(),
         push_postfach: true,
         poll_interval_secs: 1,
+        trusted_authserv_id: Some("mx.test".to_owned()),
+        require_authentication: false,
+        trust_tools: false,
     }
 }
 
@@ -596,54 +599,130 @@ fn allowlist_matches_addresses_and_domains() {
     assert!(caps.chunk_limit >= 50_000);
 }
 
+fn ar(values: &[&str]) -> Vec<String> {
+    values.iter().map(|v| (*v).to_owned()).collect()
+}
+
 #[test]
-fn authentication_results_reject_forged_senders() {
+fn authentication_requires_a_pass_from_the_trusted_server() {
+    let id = "mx.test";
+    let fail = |h: &[&str]| authentication_failure(&ar(h), id, "example.org");
+    // DMARC pass, or a DKIM pass aligned with the From domain (same or parent domain).
+    assert_eq!(
+        fail(&["mx.test; spf=pass; dkim=none; dmarc=pass header.from=example.org"]),
+        None
+    );
+    assert_eq!(
+        fail(&["MX.Test 1; dkim=pass (2048-bit key) header.d=example.org header.s=s1"]),
+        None
+    );
     assert_eq!(
         authentication_failure(
-            "mx.example.org; spf=pass smtp.mailfrom=a; dmarc=fail header.from=example.org"
+            &ar(&["mx.test; dkim=pass header.d=example.org"]),
+            id,
+            "mail.example.org"
         ),
+        None
+    );
+    assert_eq!(fail(&["mx.test; dkim=pass header.i=@example.org"]), None);
+    // Nothing that authenticates the From domain.
+    for h in [
+        "mx.test; spf=softfail; dkim=none; dmarc=none",
+        "mx.test; spf=pass smtp.mailfrom=example.org",
+        "mx.test; none",
+        "mx.test; dkim=pass header.d=attacker.example",
+        "mx.test; dkim=pass header.d=sub.example.org",
+        "mx.test; dkim=pass header.d=org",
+        "mx.test; dkim=pass header.d=badexample.org",
+        "mx.test; dmarc=pass header.from=attacker.example",
+    ] {
+        assert!(fail(&[h]).is_some(), "{h}");
+    }
+    // Headers from other ids are ignored, whatever they claim; fail closed without ours.
+    assert_eq!(
+        fail(&["evil.example; dmarc=pass header.from=example.org"]),
+        Some("no Authentication-Results from `mx.test`".to_owned())
+    );
+    assert!(fail(&[]).is_some());
+    // Every header of the trusted server counts, wherever it sits, and dmarc=fail wins.
+    assert_eq!(
+        fail(&[
+            "mx.test; spf=pass; dkim=pass header.d=example.org",
+            "mx.test; dmarc=fail header.from=example.org",
+        ]),
         Some("dmarc=fail".to_owned())
     );
     assert_eq!(
-        authentication_failure(
-            "mx.example.org; spf=fail (sender not permitted) smtp.mailfrom=x; dkim=fail (bad sig) header.d=x"
-        ),
-        Some("spf=fail and dkim=fail".to_owned())
-    );
-    assert_eq!(
-        authentication_failure("mx.example.org; spf=fail smtp.mailfrom=x; dkim=pass header.d=x"),
+        fail(&[
+            "evil.example; dmarc=fail",
+            "mx.test; spf=none",
+            "mx.test; dmarc=pass (p=reject) header.from=example.org",
+        ]),
         None
     );
-    assert_eq!(
-        authentication_failure("mx.example.org; spf=softfail; dkim=none; dmarc=none"),
-        None
-    );
-    assert_eq!(authentication_failure("mx.example.org; none"), None);
     // The authserv-id is not a result.
-    assert_eq!(authentication_failure("dmarc=fail.example; spf=pass"), None);
+    assert!(fail(&["dmarc=pass.example; spf=pass"]).is_some());
+}
 
-    let cfg = config(1, 1);
-    let forged = mail(
+#[test]
+fn evaluate_authenticates_the_single_from_sender() {
+    let mut cfg = config(1, 1);
+    cfg.require_authentication = true;
+    let pass = "Authentication-Results: mx.test; dkim=pass header.d=example.org; dmarc=pass\r\n";
+    let ok = mail(ALICE, "Hi", "a@x.example", pass, "hello");
+    assert!(matches!(evaluate(&ok, &cfg), Verdict::Accept(_)));
+
+    // A server further down the path, or the sender, wrote this one.
+    let foreign = mail(
         ALICE,
         "Hi",
-        "f@x.example",
-        "Authentication-Results: mx.example.org; spf=pass; dkim=none; dmarc=fail\r\n",
+        "b@x.example",
+        "Authentication-Results: mx.example.org; dmarc=pass header.from=example.org\r\n",
         "hello",
     );
-    assert_eq!(
-        evaluate(&forged, &cfg),
-        Verdict::Spoofed(ALICE.to_owned(), "dmarc=fail".to_owned())
+    assert!(matches!(evaluate(&foreign, &cfg), Verdict::Spoofed(..)));
+    let missing = mail(ALICE, "Hi", "c@x.example", "", "hello");
+    assert!(matches!(evaluate(&missing, &cfg), Verdict::Spoofed(..)));
+
+    // Two From headers: verifiers and the bridge could judge different senders.
+    let double = format!(
+        "From: mallory@attacker.example\r\n{}",
+        String::from_utf8_lossy(&mail(ALICE, "Hi", "d@x.example", pass, "hello"))
     );
-    // Only the topmost header (added by the receiving server) counts.
-    let injected = mail(
-        ALICE,
+    assert!(matches!(
+        evaluate(double.as_bytes(), &cfg),
+        Verdict::Spoofed(..)
+    ));
+    let two_addresses = mail(
+        &format!("{ALICE}, mallory@attacker.example"),
         "Hi",
-        "f@x.example",
-        "Authentication-Results: mx.example.org; spf=pass; dkim=pass; dmarc=pass\r\n\
-         Authentication-Results: evil.example; dmarc=fail\r\n",
+        "e@x.example",
+        pass,
         "hello",
     );
-    assert!(matches!(evaluate(&injected, &cfg), Verdict::Accept(_)));
+    assert!(matches!(
+        evaluate(&two_addresses, &cfg),
+        Verdict::Spoofed(..)
+    ));
+    // Even with authentication off, one sender only.
+    cfg.require_authentication = false;
+    assert!(matches!(
+        evaluate(double.as_bytes(), &cfg),
+        Verdict::Spoofed(..)
+    ));
+    assert!(matches!(evaluate(&missing, &cfg), Verdict::Accept(_)));
+
+    // No trusted server configured: fail closed, and the bridge refuses to start.
+    cfg.require_authentication = true;
+    cfg.trusted_authserv_id = Some("  ".to_owned());
+    assert!(matches!(evaluate(&ok, &cfg), Verdict::Spoofed(..)));
+    assert!(matches!(
+        validate(&cfg, PASSWORD),
+        Err(ChannelError::Config(_))
+    ));
+    cfg.trusted_authserv_id = None;
+    cfg.require_authentication = false;
+    assert!(validate(&cfg, PASSWORD).is_ok());
 }
 
 #[test]

@@ -200,6 +200,11 @@ pub async fn run_daemon(
     manager.set_autopilot_config(cfg.autopilot.clone());
     manager.set_auto_confirm(cfg.auto_confirm_memory, cfg.auto_confirm_evolution);
     manager.set_allow_cross_bot_history(cfg.allow_cross_bot_history);
+    manager.set_source_tool_trust(
+        cfg.email.as_ref().is_some_and(|e| e.trust_tools),
+        cfg.webhooks.trust_tools,
+        cfg.github.trust_tools,
+    );
     manager.set_jobs_config(&cfg.jobs);
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);
 
@@ -865,6 +870,7 @@ pub async fn run_doctor(
         Ok(checked) => checked.issues,
         Err(issue) => vec![issue],
     };
+    let trust_warnings = hespa_daemon::config_validate::trust_warnings(cfg);
 
     if json_output {
         let engines_json: Vec<serde_json::Value> = visible_engines
@@ -889,6 +895,7 @@ pub async fn run_doctor(
             "version": env!("CARGO_PKG_VERSION"),
             "config_path": config_path.display().to_string(),
             "config_issues": config_issues,
+            "trust_warnings": trust_warnings,
             "data_dir": data_dir.display().to_string(),
             "web_ui": format!("http://{connect_addr}/"),
             "engines": engines_json,
@@ -952,6 +959,9 @@ pub async fn run_doctor(
         for issue in &config_issues {
             println!("  {}", issue.display_line());
         }
+    }
+    for warning in &trust_warnings {
+        println!("  warning: {warning}");
     }
     println!("Data directory : {}", data_dir.display());
     println!("Web PWA        : http://{connect_addr}/");

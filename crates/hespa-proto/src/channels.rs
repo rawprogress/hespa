@@ -169,6 +169,20 @@ pub struct EmailConfig {
     /// Polling interval when the server does not support IDLE.
     #[serde(default = "default_poll_secs")]
     pub poll_interval_secs: u64,
+    /// The `authserv-id` your receiving mail server writes into `Authentication-Results`
+    /// (e.g. `mx.example.org`). Only those headers are evaluated; any others in a mail
+    /// could have been added by the sender. Required while `require_authentication` is on.
+    #[serde(default)]
+    pub trusted_authserv_id: Option<String>,
+    /// Accept mail only when the receiving server verified the sender (`dmarc=pass`, or a
+    /// `dkim=pass` aligned with the `From` domain). Default `true`; turning it off makes
+    /// the allowlist a plain `From` filter.
+    #[serde(default = "crate::default_true")]
+    pub require_authentication: bool,
+    /// Let email threads keep the bot's permission mode (default `false`: threads holding
+    /// mail never run with `bypassPermissions` / `acceptEdits`, so the bot asks first).
+    #[serde(default)]
+    pub trust_tools: bool,
 }
 
 const fn default_imap_port() -> u16 {
@@ -192,6 +206,14 @@ const fn default_poll_secs() -> u64 {
 }
 
 impl EmailConfig {
+    /// The configured `trusted_authserv_id`, trimmed; `None` when unset or blank.
+    pub fn authserv_id(&self) -> Option<&str> {
+        self.trusted_authserv_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
     /// The sender address of outgoing mail.
     pub fn from_address(&self) -> &str {
         self.from_address.as_deref().unwrap_or(&self.username)
@@ -336,6 +358,9 @@ mod tests {
             default_bot: "coder".to_owned(),
             push_postfach: false,
             poll_interval_secs: default_poll_secs(),
+            trusted_authserv_id: None,
+            require_authentication: true,
+            trust_tools: false,
         }
     }
 

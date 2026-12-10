@@ -537,3 +537,145 @@ async fn tool_pre_hook_changes_restart_warm_processes_at_next_idle_point() {
     assert_eq!(state.launches.len(), 3);
     assert!(state.hooks[2].is_none());
 }
+
+#[test]
+fn restricted_sessions_only_lower_elevated_modes() {
+    use super::taint::restricted_mode;
+    for mode in [
+        PermissionMode::BypassPermissions,
+        PermissionMode::AcceptEdits,
+    ] {
+        assert_eq!(restricted_mode(mode, true), PermissionMode::Manual);
+        assert_eq!(restricted_mode(mode, false), mode);
+    }
+    for mode in [
+        PermissionMode::Manual,
+        PermissionMode::Plan,
+        PermissionMode::DontAsk,
+        PermissionMode::Auto,
+    ] {
+        assert_eq!(restricted_mode(mode, true), mode);
+    }
+}
+
+#[tokio::test]
+async fn tainted_sessions_drop_elevated_modes_live_and_on_operator_changes() {
+    let mut h = harness();
+    run_turn(&mut h, "turn 1").await;
+    assert_eq!(
+        h.factory.state.lock().await.launches[0].permissions,
+        PermissionMode::BypassPermissions
+    );
+
+    // Untrusted content arrives: the warm process switches to `manual` before it is queued.
+    h.mgr
+        .taint_session(h.session.id, TaintSource::Channel)
+        .await;
+    assert!(h.mgr.session_tools_restricted(h.session.id).await);
+    assert_eq!(
+        h.factory.state.lock().await.mode_calls,
+        vec![PermissionMode::Manual]
+    );
+    run_turn(&mut h, "turn 2").await;
+    assert_eq!(h.factory.state.lock().await.launches.len(), 1);
+
+    // The operator raising the bot's mode does not lift the session out of `manual`.
+    h.mgr
+        .update_bot(
+            h.bot.id,
+            &UpdateBotSpec {
+                permissions: Some(PermissionMode::AcceptEdits),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        h.factory.state.lock().await.mode_calls,
+        vec![PermissionMode::Manual, PermissionMode::Manual]
+    );
+    // Restarts (and daemon restarts) launch it in `manual` too.
+    let restarted = SessionManager::new(
+        Arc::clone(&h.store),
+        Arc::new(h.factory.clone()),
+        None,
+        "test-host".to_owned(),
+    );
+    assert_eq!(
+        restarted
+            .effective_permissions(h.session.id, PermissionMode::BypassPermissions)
+            .await,
+        PermissionMode::Manual
+    );
+}
+
+#[tokio::test]
+async fn engines_without_a_live_switch_restart_in_manual_before_the_next_turn() {
+    let mut h = harness();
+    h.factory.reject_live.store(true, Ordering::SeqCst);
+    run_turn(&mut h, "turn 1").await;
+    h.mgr
+        .taint_session(h.session.id, TaintSource::Webhook)
+        .await;
+    run_turn(&mut h, "turn 2").await;
+    let state = h.factory.state.lock().await;
+    assert_eq!(state.launches.len(), 2);
+    assert!(state.launches[1].resume);
+    assert_eq!(state.launches[1].permissions, PermissionMode::Manual);
+    assert_eq!(h.factory.stops.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn trusted_sources_keep_the_mode_until_untrusted_tools_content_arrives() {
+    let mut h = harness();
+    h.mgr.set_source_tool_trust(true, false, false);
+    run_turn(&mut h, "turn 1").await;
+
+    h.mgr
+        .taint_session(h.session.id, TaintSource::Channel)
+        .await;
+    assert!(h.mgr.is_session_untrusted(h.session.id).await);
+    assert!(!h.mgr.session_tools_restricted(h.session.id).await);
+    assert!(h.factory.state.lock().await.mode_calls.is_empty());
+
+    // A child thread inherits the parent's trust.
+    let trusted_child = h
+        .mgr
+        .create_thread_with_worktree(
+            h.bot.id,
+            "child",
+            false,
+            Some(TaintSource::Inherit(h.session.id)),
+        )
+        .await
+        .unwrap();
+    assert!(h.mgr.is_session_untrusted(trusted_child.id).await);
+    assert!(!h.mgr.session_tools_restricted(trusted_child.id).await);
+
+    // Content from a source without tool trust restricts the session for good.
+    h.mgr.taint_session(h.session.id, TaintSource::GitHub).await;
+    h.mgr
+        .taint_session(h.session.id, TaintSource::Channel)
+        .await;
+    assert!(h.mgr.session_tools_restricted(h.session.id).await);
+    assert_eq!(
+        h.factory.state.lock().await.mode_calls,
+        vec![PermissionMode::Manual]
+    );
+    let restricted_child = h
+        .mgr
+        .create_thread_with_worktree(
+            h.bot.id,
+            "child 2",
+            false,
+            Some(TaintSource::Inherit(h.session.id)),
+        )
+        .await
+        .unwrap();
+    assert!(h.mgr.session_tools_restricted(restricted_child.id).await);
+
+    let taints = h.store.list_session_taints().unwrap();
+    assert_eq!(taints.get(&h.session.id), Some(&false));
+    assert_eq!(taints.get(&trusted_child.id), Some(&true));
+    run_turn(&mut h, "turn 2").await;
+}

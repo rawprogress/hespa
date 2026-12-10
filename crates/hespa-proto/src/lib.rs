@@ -589,6 +589,12 @@ pub struct HespaConfig {
     /// Scheduled job behavior (`[jobs]`).
     #[serde(default, skip_serializing_if = "JobsConfig::is_default")]
     pub jobs: JobsConfig,
+    /// Webhook job turns (`POST /hooks/<job>`, `[webhooks]`).
+    #[serde(default, skip_serializing_if = "SourceTrustConfig::is_default")]
+    pub webhooks: SourceTrustConfig,
+    /// GitHub events, untrusted Kanban tasks and CI / review follow-ups (`[github]`).
+    #[serde(default, skip_serializing_if = "SourceTrustConfig::is_default")]
+    pub github: SourceTrustConfig,
     /// Voice transcription for channel voice notes, audio attachments, `hespa transcribe`
     /// and Playbook audio ingest (`[voice]`).
     #[serde(default, skip_serializing_if = "VoiceConfig::is_default")]
@@ -871,8 +877,31 @@ impl Default for HespaConfig {
             autopilot: AutopilotConfig::default(),
             routes: Vec::new(),
             jobs: JobsConfig::default(),
+            webhooks: SourceTrustConfig::default(),
+            github: SourceTrustConfig::default(),
             voice: VoiceConfig::default(),
         }
+    }
+}
+
+/// Tool trust of an external content source (`[webhooks]`, `[github]`).
+///
+/// Sessions that ingest external content are tainted. By default a tainted session never
+/// runs with `bypassPermissions` or `acceptEdits`: the bot keeps working, but asks before
+/// it runs commands or edits files. `trust_tools = true` keeps the bot's own mode for
+/// this source.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+pub struct SourceTrustConfig {
+    /// Keep the bot's permission mode in sessions holding this source's content.
+    #[serde(default)]
+    pub trust_tools: bool,
+}
+
+impl SourceTrustConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

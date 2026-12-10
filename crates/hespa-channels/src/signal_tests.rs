@@ -27,6 +27,7 @@ const ALICE: &str = "+15550002222";
 const ALICE_UUID: &str = "a1b2c3d4-0000-4000-8000-000000000001";
 const BOB: &str = "+15550003333";
 const STRANGER: &str = "+15550009999";
+const STRANGER_UUID: &str = "a1b2c3d4-0000-4000-8000-015550009999";
 const GROUP: &str = "R3JvdXBPbmU=";
 const OTHER_GROUP: &str = "R3JvdXBUd28=";
 
@@ -55,6 +56,7 @@ fn ctx() -> ParseCtx {
     ParseCtx {
         account: ME.to_owned(),
         uuid_chats: HashSet::new(),
+        number_ids: [ALICE.to_owned(), BOB.to_owned()].into_iter().collect(),
     }
 }
 
@@ -64,13 +66,25 @@ fn envelope(from: &str, ts: i64, data: Value) -> Value {
         "envelope": {
             "source": from,
             "sourceNumber": from,
-            "sourceUuid": ALICE_UUID,
+            "sourceUuid": uuid_of(from),
             "sourceName": "Alice",
             "sourceDevice": 1,
             "timestamp": ts,
             "dataMessage": data,
         }
     })
+}
+
+/// The test account (ACI) behind a number.
+fn uuid_of(number: &str) -> String {
+    if number == ALICE {
+        return ALICE_UUID.to_owned();
+    }
+    let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+    format!(
+        "a1b2c3d4-0000-4000-8000-{:0>12}",
+        &digits[digits.len().saturating_sub(12)..]
+    )
 }
 
 fn dm(from: &str, ts: i64, text: &str) -> Value {
@@ -383,10 +397,29 @@ fn direct_and_group_messages_are_parsed_with_refs() {
     let uuid_ctx = ParseCtx {
         account: ME.to_owned(),
         uuid_chats: [ALICE_UUID.to_owned()].into_iter().collect(),
+        number_ids: [ALICE.to_owned()].into_iter().collect(),
     };
     let msg = parse_receive(&dm(ALICE, 10, "hi"), &uuid_ctx).unwrap();
     assert_eq!(msg.chat, ALICE_UUID);
     assert_eq!(msg.sender.as_deref(), Some(ALICE_UUID));
+
+    // Anyone not allowlisted by number is identified by their account (ACI): a pairing
+    // request pins the ACI, and the number only shows as the display name.
+    let aci_ctx = ParseCtx {
+        account: ME.to_owned(),
+        ..ParseCtx::default()
+    };
+    let mut nameless = dm(ALICE, 11, "hi");
+    nameless["envelope"]["sourceName"] = Value::Null;
+    let msg = parse_receive(&nameless, &aci_ctx).unwrap();
+    assert_eq!(msg.chat, ALICE_UUID);
+    assert_eq!(msg.sender.as_deref(), Some(ALICE_UUID));
+    assert_eq!(msg.sender_name.as_deref(), Some(ALICE));
+    // The same number on a new account (reassigned number) is a different sender.
+    let mut recycled = dm(ALICE, 12, "hi");
+    recycled["envelope"]["sourceUuid"] = json!("0b9e1c55-7d43-4c1e-9a52-3f1d2e8c4b77");
+    let msg = parse_receive(&recycled, &aci_ctx).unwrap();
+    assert_eq!(msg.chat, "0b9e1c55-7d43-4c1e-9a52-3f1d2e8c4b77");
 }
 
 #[test]
@@ -1327,10 +1360,10 @@ async fn http_unknown_dm_gets_a_pairing_code() {
     assert!(matches!(
         pairing,
         ClientFrame::CreatePairingCode { channel: ChannelKind::Signal, ref external_id, ref display_name }
-            if external_id == STRANGER && display_name == "signal:Alice"
+            if external_id == STRANGER_UUID && display_name == "signal:Alice"
     ));
     let code: hespa_proto::ChannelPairingCode = serde_json::from_value(json!({
-        "code": "PAIR42", "channel": "signal", "external_id": STRANGER, "display_name": "x",
+        "code": "PAIR42", "channel": "signal", "external_id": STRANGER_UUID, "display_name": "x",
         "created_at": "2026-12-10T00:00:00Z", "expires_at": "2026-12-10T01:00:00Z"
     }))
     .unwrap();
@@ -1340,7 +1373,7 @@ async fn http_unknown_dm_gets_a_pairing_code() {
             p["message"].as_str().is_some_and(|m| m.contains("PAIR42"))
         })
         .await;
-    assert_eq!(reply["recipient"], json!([STRANGER]));
+    assert_eq!(reply["recipient"], json!([STRANGER_UUID]));
     let frames = daemon.drain();
     assert!(
         !frames

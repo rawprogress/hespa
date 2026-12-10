@@ -9,11 +9,13 @@
 //!   `<data_dir>/channels/matrix-sync.json`. The very first sync only records the position:
 //!   history is never answered. Own events, edits and `m.notice` messages (other bots) are
 //!   ignored.
-//! - **Rooms**: `allowed_room_ids` is the allowlist; `allowed_user_ids` restricts who may act in
-//!   shared rooms. Invites are joined automatically (`auto_join`) when the room is allowlisted
-//!   or the inviter is in `allowed_user_ids`; other invites stay pending. Direct-message rooms
-//!   (from `m.direct` account data, or rooms with two members) outside the allowlist get a
-//!   pairing code (the room id is the pairing id).
+//! - **Rooms**: `allowed_room_ids` is the allowlist; in those rooms a non-empty
+//!   `allowed_user_ids` always restricts who may act. Invites are joined automatically
+//!   (`auto_join`) when the room is allowlisted or the inviter is in `allowed_user_ids`; other
+//!   invites stay pending. A room outside the allowlist with exactly two joined members (the
+//!   server's count, or `/joined_members`) gets a pairing code (the room id is the pairing
+//!   id), and the user who asked is pinned to it (`<data_dir>/channels/matrix-dm-pins.json`):
+//!   after approval only that user may act there; anyone else's messages are dropped.
 //! - **Encryption**: end-to-end encrypted rooms are not supported. The bridge answers the
 //!   first encrypted event of a room once with a short notice and otherwise ignores it.
 //! - **Media**: `m.image` / `m.file` / `m.video` become attachments, `m.audio` (voice) is
@@ -366,6 +368,23 @@ impl MatrixApi {
         self.call(Method::GET, url, None, None).await
     }
 
+    /// Number of joined members of `room_id` (`/rooms/{id}/joined_members`).
+    async fn joined_member_count(&self, room_id: &str) -> Result<u64, ChannelError> {
+        let url = self.url(&[
+            "_matrix",
+            "client",
+            "v3",
+            "rooms",
+            room_id,
+            "joined_members",
+        ])?;
+        let body = self.call(Method::GET, url, None, None).await?;
+        body.get("joined")
+            .and_then(Value::as_object)
+            .map(|m| m.len() as u64)
+            .ok_or_else(|| ChannelError::Http("joined_members without `joined`".to_owned()))
+    }
+
     async fn join(&self, room_id: &str) -> ApiResult {
         let url = self.url(&["_matrix", "client", "v3", "join", room_id])?;
         self.call(Method::POST, url, Some(&json!({})), None).await
@@ -534,6 +553,8 @@ struct SyncFile {
 struct Paths {
     session: PathBuf,
     sync: PathBuf,
+    /// Direct-message room id -> the user pinned to it at the pairing request.
+    pins: PathBuf,
 }
 
 impl Paths {
@@ -542,9 +563,13 @@ impl Paths {
         Self {
             session: dir.join("matrix-session.json"),
             sync: dir.join("matrix-sync.json"),
+            pins: dir.join("matrix-dm-pins.json"),
         }
     }
 }
+
+/// Most direct-message pins kept (oldest unapproved requests are dropped first).
+const MAX_DM_PINS: usize = 1_000;
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     std::fs::read_to_string(path)
@@ -645,53 +670,36 @@ async fn login(
 
 #[derive(Debug, Default, Clone)]
 struct RoomInfo {
-    members: HashSet<String>,
+    /// Joined members as counted by the server (sync `summary` or `/joined_members`);
+    /// `None` when unknown or outdated by a membership change.
     joined_count: Option<u64>,
     encrypted: bool,
 }
 
-/// What the bridge knows about its rooms (DM detection, encryption).
+/// What the bridge knows about its rooms (member counts, encryption).
 #[derive(Debug, Default)]
 struct Rooms {
     rooms: HashMap<String, RoomInfo>,
-    /// Rooms listed in `m.direct` account data.
-    direct: HashSet<String>,
     /// Rooms that already got the encryption notice.
     e2ee_notified: HashSet<String>,
 }
 
 impl Rooms {
-    fn is_direct(&self, room_id: &str) -> bool {
-        if self.direct.contains(room_id) {
-            return true;
-        }
+    /// `Some(true)` for a room with exactly two joined members, `None` when the count is
+    /// not known.
+    fn is_one_to_one(&self, room_id: &str) -> Option<bool> {
         self.rooms
             .get(room_id)
-            .is_some_and(|r| r.joined_count.unwrap_or(r.members.len() as u64).eq(&2))
+            .and_then(|r| r.joined_count)
+            .map(|n| n == 2)
     }
 
     fn apply_state_event(&mut self, room_id: &str, ev: &Value) {
         let room = self.rooms.entry(room_id.to_owned()).or_default();
         match ev.get("type").and_then(Value::as_str) {
             Some("m.room.encryption") => room.encrypted = true,
-            Some("m.room.member") => {
-                let Some(member) = ev.get("state_key").and_then(Value::as_str) else {
-                    return;
-                };
-                match ev
-                    .get("content")
-                    .and_then(|c| c.get("membership"))
-                    .and_then(Value::as_str)
-                {
-                    Some("join") => {
-                        room.members.insert(member.to_owned());
-                    }
-                    Some("leave" | "ban") => {
-                        room.members.remove(member);
-                    }
-                    _ => {}
-                }
-            }
+            // The count is the server's; a membership change makes ours stale.
+            Some("m.room.member") => room.joined_count = None,
             _ => {}
         }
     }
@@ -760,20 +768,6 @@ fn process_sync(
 ) -> SyncOutcome {
     let mut out = SyncOutcome::default();
 
-    for ev in events_of(resp, "account_data") {
-        if ev.get("type").and_then(Value::as_str) == Some("m.direct")
-            && let Some(content) = ev.get("content").and_then(Value::as_object)
-        {
-            rooms.direct = content
-                .values()
-                .filter_map(Value::as_array)
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-        }
-    }
-
     let section = |name: &str| {
         resp.get("rooms")
             .and_then(|r| r.get(name))
@@ -793,15 +787,7 @@ fn process_sync(
                         && ev.get("state_key").and_then(Value::as_str) == Some(policy.me.as_str())
                 });
             let inviter = invite.and_then(|ev| ev.get("sender").and_then(Value::as_str));
-            let is_direct = invite
-                .and_then(|ev| ev.get("content"))
-                .and_then(|c| c.get("is_direct"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             if policy.should_join(room_id, inviter) {
-                if is_direct {
-                    rooms.direct.insert(room_id.clone());
-                }
                 out.joins.push(room_id.clone());
             } else {
                 debug!(%room_id, inviter = ?inviter, "leaving a matrix invite pending (room not allowlisted, inviter not in allowed_user_ids)");
@@ -819,13 +805,6 @@ fn process_sync(
         return out;
     };
     for (room_id, room) in joined {
-        if let Some(count) = room
-            .get("summary")
-            .and_then(|s| s.get("m.joined_member_count"))
-            .and_then(Value::as_u64)
-        {
-            rooms.rooms.entry(room_id.clone()).or_default().joined_count = Some(count);
-        }
         for ev in events_of(room, "state") {
             rooms.apply_state_event(room_id, ev);
         }
@@ -834,6 +813,14 @@ fn process_sync(
             if ev.get("state_key").is_some() {
                 rooms.apply_state_event(room_id, ev);
             }
+        }
+        // The server's count after this sync's changes.
+        if let Some(count) = room
+            .get("summary")
+            .and_then(|s| s.get("m.joined_member_count"))
+            .and_then(Value::as_u64)
+        {
+            rooms.rooms.entry(room_id.clone()).or_default().joined_count = Some(count);
         }
         if skip_timeline {
             continue;
@@ -859,8 +846,8 @@ fn process_sync(
                     }
                 }
                 Some("m.room.message") => {
-                    let is_dm = rooms.is_direct(room_id);
-                    if let Some(msg) = inbound_from_event(room_id, ev, is_dm) {
+                    // Decided per sender in `MatrixTransport::admit` (pins, allowlist).
+                    if let Some(msg) = inbound_from_event(room_id, ev, false) {
                         out.messages.push(msg);
                     }
                 }
@@ -1005,6 +992,24 @@ pub(crate) struct MatrixTransport {
     api: MatrixApi,
     user_id: RwLock<String>,
     rooms: Mutex<Rooms>,
+    /// Direct-message room id -> the only user who may act there (see [`Paths::pins`]).
+    pins: Mutex<DmPins>,
+}
+
+/// Direct-message rooms and the user pinned to each, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct DmPins {
+    #[serde(default)]
+    pins: Vec<(String, String)>,
+}
+
+impl DmPins {
+    fn get(&self, room: &str) -> Option<&str> {
+        self.pins
+            .iter()
+            .find(|(r, _)| r == room)
+            .map(|(_, user)| user.as_str())
+    }
 }
 
 impl MatrixTransport {
@@ -1013,7 +1018,70 @@ impl MatrixTransport {
             api,
             user_id: RwLock::new(String::new()),
             rooms: Mutex::new(Rooms::default()),
+            pins: Mutex::new(DmPins::default()),
         }
+    }
+
+    /// Decides who may act through an inbound message.
+    ///
+    /// - A pinned direct-message room (paired, or pairing requested) admits only its
+    ///   pinned user; anyone else's messages are dropped. This holds after approval, when
+    ///   the room is also in `allowed_room_ids`.
+    /// - Other allowlisted rooms are never direct messages, so a non-empty
+    ///   `allowed_user_ids` always applies there.
+    /// - Any other room is a pairing candidate when the server counts exactly two joined
+    ///   members; the sender is then pinned to it (first request wins).
+    async fn admit(
+        &self,
+        mut msg: InboundMessage,
+        policy: &SyncPolicy,
+        pins_path: &Path,
+    ) -> Option<InboundMessage> {
+        let room = msg.chat.trim().to_owned();
+        let sender = msg.sender.clone().filter(|s| !s.trim().is_empty())?;
+        let pinned = lock(&self.pins).get(&room).map(str::to_owned);
+        if let Some(pinned) = pinned {
+            if pinned != sender {
+                debug!(%room, %sender, "dropping a message from someone other than the user paired to this matrix room");
+                return None;
+            }
+            msg.is_dm = true;
+            return Some(msg);
+        }
+        if policy.allowed_rooms.contains(&room) {
+            msg.is_dm = false;
+            return Some(msg);
+        }
+        let known = lock(&self.rooms).is_one_to_one(&room);
+        let one_to_one = match known {
+            Some(v) => v,
+            None => match self.api.joined_member_count(&room).await {
+                Ok(count) => {
+                    lock(&self.rooms)
+                        .rooms
+                        .entry(room.clone())
+                        .or_default()
+                        .joined_count = Some(count);
+                    count == 2
+                }
+                Err(err) => {
+                    warn!(%room, error = %err, "could not count matrix room members");
+                    false
+                }
+            },
+        };
+        msg.is_dm = one_to_one;
+        if one_to_one {
+            let snapshot = {
+                let mut pins = lock(&self.pins);
+                pins.pins.push((room, sender));
+                let excess = pins.pins.len().saturating_sub(MAX_DM_PINS);
+                pins.pins.drain(..excess);
+                pins.clone()
+            };
+            write_json(pins_path, &snapshot);
+        }
+        Some(msg)
     }
 
     fn user_id(&self) -> String {
@@ -1048,8 +1116,10 @@ impl ChatTransport for MatrixTransport {
         }
     }
 
+    /// Inbox pushes go to paired rooms and to rooms the server counts as one-to-one.
     fn is_direct_chat(&self, chat: &str) -> bool {
-        lock(&self.rooms).is_direct(chat.trim())
+        let chat = chat.trim();
+        lock(&self.pins).get(chat).is_some() || lock(&self.rooms).is_one_to_one(chat) == Some(true)
     }
 
     async fn send(&self, message: OutboundMessage) -> Result<Option<String>, ChannelError> {
@@ -1265,6 +1335,7 @@ async fn sync_loop(
             ..SyncFile::default()
         });
     lock(&transport.rooms).e2ee_notified = state.e2ee_notified.iter().cloned().collect();
+    *lock(&transport.pins) = read_json::<DmPins>(&paths.pins).unwrap_or_default();
     let mut idx = 0;
     loop {
         if *shutdown_rx.borrow() || handle.is_closed() {
@@ -1298,7 +1369,7 @@ async fn sync_loop(
                     state.e2ee_notified = rooms.e2ee_notified.iter().cloned().collect();
                     outcome
                 };
-                act_on(&transport, &handle, outcome).await;
+                act_on(&transport, &handle, outcome, &policy, &paths.pins).await;
                 if let Some(next) = body.get("next_batch").and_then(Value::as_str) {
                     state.next_batch = Some(next.to_owned());
                     state.e2ee_notified.sort();
@@ -1353,7 +1424,13 @@ async fn sync_loop(
     }
 }
 
-async fn act_on(transport: &MatrixTransport, handle: &CoreHandle, outcome: SyncOutcome) {
+async fn act_on(
+    transport: &MatrixTransport,
+    handle: &CoreHandle,
+    outcome: SyncOutcome,
+    policy: &SyncPolicy,
+    pins_path: &Path,
+) {
     for room_id in outcome.joins {
         match transport.api.join(&room_id).await {
             Ok(_) => info!(%room_id, "joined matrix room"),
@@ -1367,6 +1444,9 @@ async fn act_on(transport: &MatrixTransport, handle: &CoreHandle, outcome: SyncO
         }
     }
     for msg in outcome.messages {
+        let Some(msg) = transport.admit(msg, policy, pins_path).await else {
+            continue;
+        };
         if !handle.message(msg).await {
             return;
         }

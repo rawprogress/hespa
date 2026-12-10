@@ -366,7 +366,7 @@ desktop = true
 # # user_id = "@hespa:example.org"
 # # password_env = "HESPA_MATRIX_PASSWORD"
 # allowed_room_ids = ["!abc123:example.org"]
-# allowed_user_ids = ["@you:example.org"]  # who may act in allowed shared rooms
+# allowed_user_ids = ["@you:example.org"]  # who may act in allowed rooms (checked in every room)
 # default_bot = "coder"
 # auto_join = true                # join invites to allowlisted rooms / from allowed users
 
@@ -375,22 +375,33 @@ desktop = true
 # account = "+15551234567"
 # # http_url = "http://127.0.0.1:8080"  # use a running `signal-cli daemon --http` instead
 # # cli_path = "/opt/signal-cli/bin/signal-cli"
-# allowed_chat_ids = ["+15557654321", "group.BASE64GROUPID="]
+# allowed_chat_ids = ["<ACI-UUID>", "group.BASE64GROUPID="]  # ACI UUIDs (pairing pins them) or numbers
 # allowed_user_ids = ["+15557654321"]   # who may act in allowed groups
 # default_bot = "coder"
 
 # Optional Email bridge (IMAP IDLE in, SMTP out). Mail is always untrusted: every mail
-# conversation gets its own tainted thread; there is no pairing and no remote control.
+# conversation gets its own tainted thread that runs without bypassPermissions/acceptEdits;
+# there is no pairing and no remote control.
 # [email]
 # imap_host = "imap.example.org"    # imap_port = 993, imap_security = "tls" | "starttls" | "none" (loopback only)
 # smtp_host = "smtp.example.org"    # smtp_port = 465, smtp_security = "tls" | "starttls" | "none" (loopback only)
 # username = "hespa@example.org"
 # password_env = "HESPA_EMAIL_PASSWORD"     # an app password; or "secret:<ref>"
 # allowed_senders = ["you@example.org", "@your-company.example"]
+# trusted_authserv_id = "mx.example.org"   # authserv-id your mail server writes into Authentication-Results
+# # require_authentication = true          # needs dmarc=pass or aligned dkim=pass from that server
+# # trust_tools = false                    # true keeps the bot's permission mode in mail threads
 # default_bot = "research"
 # # from_address = "hespa@example.org"  # default: username
 # # mailbox = "INBOX"
 # # poll_interval_secs = 60          # only when the server has no IDLE
+
+# Sources whose turns may keep the bot's permission mode (default: such turns run with
+# `manual` instead of bypassPermissions / acceptEdits). `hespa doctor` warns about each opt-in.
+# [webhooks]
+# trust_tools = false               # POST /hooks/<job> webhook jobs
+# [github]
+# trust_tools = false               # GitHub events, untrusted Kanban tasks, CI / review follow-ups
 
 # Channel routes: which bot (and session) answers a chat, and where Inbox items are pushed.
 # Inbox pushes go to direct messages only unless a route sets `inbox = true`.

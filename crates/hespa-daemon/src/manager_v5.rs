@@ -87,7 +87,8 @@ impl SessionManager {
             .create_thread_with_id_and_worktree(id, bot_id, title, None)?;
         // Taint before anyone learns about the thread, so no message can reach it untainted.
         if untrusted {
-            self.mark_session_untrusted(id).await;
+            self.taint_session(id, crate::manager::TaintSource::Channel)
+                .await;
         }
         let _ = self
             .tx
@@ -281,16 +282,19 @@ impl SessionManager {
             .await
     }
 
-    /// Untrusted internal turn dispatch (e.g. GitHub webhooks). The target session is
-    /// durably tainted *before* the payload is enqueued, so the turn (and every later
-    /// turn that resumes this context) runs with the untrusted MCP tool allowlist, even
-    /// if the daemon restarts while the delivery is still queued.
+    /// Untrusted internal turn dispatch (GitHub events, untrusted Kanban tasks, CI and
+    /// review follow-ups). The target session is durably tainted *before* the payload is
+    /// enqueued, so the turn (and every later turn that resumes this context) runs with the
+    /// untrusted MCP tool allowlist and, unless `[github] trust_tools` is set, without
+    /// `bypassPermissions` / `acceptEdits`, even if the daemon restarts while the delivery
+    /// is still queued.
     pub async fn dispatch_untrusted_internal_turn(
         self: &Arc<Self>,
         session_id: Uuid,
         prompt: String,
     ) -> Result<(), ManagerError> {
-        self.mark_session_untrusted(session_id).await;
+        self.taint_session(session_id, crate::manager::TaintSource::GitHub)
+            .await;
         self.send_message(session_id, Uuid::new_v4(), prompt, InboxMode::Queue)
             .await
     }

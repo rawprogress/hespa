@@ -378,7 +378,8 @@ pub async fn dispatch_cross_engine_review(
     // message other bots; a human operator finalizes it from the board.
     let untrusted_task = task_is_untrusted(mgr, task).await;
     if untrusted_task {
-        mgr.mark_session_untrusted(session.id).await;
+        mgr.taint_session(session.id, crate::manager::TaintSource::GitHub)
+            .await;
     }
     let verdict_instructions = if untrusted_task {
         format!(
