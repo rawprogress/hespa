@@ -664,6 +664,7 @@ impl From<CliExportFormat> for ExportFormat {
 pub enum CliHandoffTarget {
     Telegram,
     Discord,
+    Slack,
 }
 
 impl From<CliHandoffTarget> for HandoffTarget {
@@ -671,6 +672,7 @@ impl From<CliHandoffTarget> for HandoffTarget {
         match value {
             CliHandoffTarget::Telegram => Self::Telegram,
             CliHandoffTarget::Discord => Self::Discord,
+            CliHandoffTarget::Slack => Self::Slack,
         }
     }
 }

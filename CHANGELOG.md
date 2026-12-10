@@ -92,7 +92,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Linked identities share the routed session per bot: switching threads (`/thread`, `/main`) in one chat switches the others.
   - Ids are user ids (a DM matches its user) or chat/channel ids.
 - **Replies follow the most recently active chat**: a session's replies, prompts and spoken replies go to the chat that last wrote to it, so a conversation started in Telegram and continued in Slack answers in Slack only.
-- `/handoff telegram|discord [chat]` now also re-targets that chat to the session: it continues the session and receives its replies.
+- `/handoff telegram|discord|slack [chat]` (Slack is new; posts via `chat.postMessage`) now also re-targets that chat to the session: it continues the session and receives its replies.
 - Schema version 23: the `kanban_plans` table (epic plan approval).
 - Schema version 24: `identity_links` table.
 

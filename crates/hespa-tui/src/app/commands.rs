@@ -849,7 +849,7 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/handoff",
-        tooltip: "Send recap to Telegram/Discord",
+        tooltip: "Send recap to Telegram/Discord/Slack",
         takes_arg: true,
     },
     SlashCommandDef {

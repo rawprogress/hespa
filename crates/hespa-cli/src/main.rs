@@ -444,7 +444,7 @@ enum Commands {
         question: String,
     },
 
-    /// Hand off a session summary directly to Telegram or Discord.
+    /// Hand off a session summary directly to Telegram, Discord or Slack.
     Handoff {
         #[arg(help = SESSION_REF_HELP)]
         session: String,

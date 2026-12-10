@@ -452,7 +452,13 @@ pub struct SessionManager {
     /// Web PWA device sessions, pairing codes, Web Push and notification actions.
     remote: Arc<RemoteAccess>,
     pub(crate) http_client: reqwest::Client,
-    pub(crate) channel_configs: Arc<RwLock<(Option<TelegramConfig>, Option<DiscordConfig>)>>,
+    pub(crate) channel_configs: Arc<
+        RwLock<(
+            Option<TelegramConfig>,
+            Option<DiscordConfig>,
+            Option<hespa_proto::SlackConfig>,
+        )>,
+    >,
     pub(crate) playbooks_config: Arc<RwLock<hespa_proto::PlaybookConfig>>,
     pub(crate) default_sandbox_image: Arc<RwLock<Option<String>>>,
     openai_idempotency: Arc<crate::openai_api::IdempotencyStore>,
@@ -608,7 +614,7 @@ impl SessionManager {
             notifier: Notifier::new(default_notify).with_remote(Arc::clone(&remote)),
             remote,
             http_client,
-            channel_configs: Arc::new(RwLock::new((None, None))),
+            channel_configs: Arc::new(RwLock::new((None, None, None))),
             playbooks_config: Arc::new(RwLock::new(hespa_proto::PlaybookConfig::default())),
             default_sandbox_image: Arc::new(RwLock::new(None)),
             openai_idempotency: Arc::new(crate::openai_api::IdempotencyStore::new()),
@@ -1052,8 +1058,9 @@ impl SessionManager {
         &self,
         telegram: Option<TelegramConfig>,
         discord: Option<DiscordConfig>,
+        slack: Option<hespa_proto::SlackConfig>,
     ) {
-        *self.channel_configs.write().await = (telegram, discord);
+        *self.channel_configs.write().await = (telegram, discord, slack);
     }
 
     pub fn claude_version(&self) -> Option<&str> {

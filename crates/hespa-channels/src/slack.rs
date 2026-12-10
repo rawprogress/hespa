@@ -1670,6 +1670,35 @@ impl SlackBridgeState {
             .share_thread(channel_id, bot_id, session, main_id);
     }
 
+    /// `/handoff slack` moved a session to `channel_id`: route the channel there and
+    /// deliver replies.
+    async fn retarget_chat(&mut self, channel_id: &str, bot_id: Uuid, session_id: Uuid) {
+        if !self.check_authorized(channel_id) {
+            return;
+        }
+        self.set_chat_thread(channel_id, bot_id, Some(session_id));
+        self.session_origin_target
+            .insert(session_id, SlackTarget::new(channel_id.to_owned(), None));
+        self.continuity.note_sent(session_id, channel_id);
+        if self.subscribed_sessions.insert(session_id) {
+            let fallback_seq = self
+                .sessions_by_bot
+                .get(&bot_id)
+                .and_then(|list| list.iter().find(|s| s.id == session_id))
+                .map_or(0, |s| s.last_seq);
+            let after_seq = self
+                .session_last_seq
+                .get(&session_id)
+                .copied()
+                .unwrap_or(fallback_seq);
+            self.send_ws(ClientFrame::Subscribe {
+                session_id,
+                after_seq,
+            })
+            .await;
+        }
+    }
+
     fn voice_on(&self, target: &SlackTarget) -> bool {
         self.voice_data_dir.as_ref().is_some_and(|dir| {
             voice_reply::voice_enabled(dir, &voice_reply::chat_key("slack", &target.channel_id))
@@ -2505,6 +2534,14 @@ impl SlackBridgeState {
                 }
             }
             ServerFrame::IdentityLinks { groups } => continuity::set_groups(&groups),
+            ServerFrame::ChatRetargeted {
+                channel: ChannelKind::Slack,
+                chat_id,
+                bot_id,
+                session_id,
+            } => {
+                self.retarget_chat(chat_id.trim(), bot_id, session_id).await;
+            }
             ServerFrame::ChannelDelivery { delivery } => {
                 self.handle_channel_delivery(delivery).await;
             }

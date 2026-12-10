@@ -1534,17 +1534,18 @@ impl SessionManager {
         let events = self.store.replay_events(session_id, 0)?;
         let recap = crate::session_ops::build_handoff_recap(&bot, &session, &events);
 
-        let (explicit_tg, explicit_dc) = self.channel_configs.read().await.clone();
-        let (tg, dc) = if explicit_tg.is_some() || explicit_dc.is_some() {
-            (explicit_tg, explicit_dc)
-        } else {
-            let cfg = match self.config_path() {
-                Some(path) => crate::session_ops::load_hespa_config(path)
-                    .map_err(|e| ManagerError::Handoff(format!("cannot read config: {e}")))?,
-                None => hespa_proto::HespaConfig::default(),
+        let (explicit_tg, explicit_dc, explicit_sl) = self.channel_configs.read().await.clone();
+        let (tg, dc, sl) =
+            if explicit_tg.is_some() || explicit_dc.is_some() || explicit_sl.is_some() {
+                (explicit_tg, explicit_dc, explicit_sl)
+            } else {
+                let cfg = match self.config_path() {
+                    Some(path) => crate::session_ops::load_hespa_config(path)
+                        .map_err(|e| ManagerError::Handoff(format!("cannot read config: {e}")))?,
+                    None => hespa_proto::HespaConfig::default(),
+                };
+                (cfg.telegram, cfg.discord, cfg.slack)
             };
-            (cfg.telegram, cfg.discord)
-        };
 
         let (detail, chat_id) = crate::session_ops::deliver_handoff(
             &self.http_client,
@@ -1553,6 +1554,7 @@ impl SessionManager {
             &recap,
             tg.as_ref(),
             dc.as_ref(),
+            sl.as_ref(),
         )
         .await
         .map_err(ManagerError::Handoff)?;
@@ -1561,6 +1563,7 @@ impl SessionManager {
         let channel = match target {
             HandoffTarget::Telegram => hespa_proto::ChannelKind::Telegram,
             HandoffTarget::Discord => hespa_proto::ChannelKind::Discord,
+            HandoffTarget::Slack => hespa_proto::ChannelKind::Slack,
         };
         let _ = self.tx.send(DaemonBroadcast::ChatRetargeted {
             channel,

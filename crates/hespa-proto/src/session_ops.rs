@@ -58,6 +58,7 @@ impl ExportFormat {
 pub enum HandoffTarget {
     Telegram,
     Discord,
+    Slack,
 }
 
 impl HandoffTarget {
@@ -66,6 +67,7 @@ impl HandoffTarget {
         match self {
             Self::Telegram => "telegram",
             Self::Discord => "discord",
+            Self::Slack => "slack",
         }
     }
 
@@ -74,6 +76,7 @@ impl HandoffTarget {
         match s.trim().to_ascii_lowercase().as_str() {
             "telegram" | "tg" => Some(Self::Telegram),
             "discord" | "dc" => Some(Self::Discord),
+            "slack" => Some(Self::Slack),
             _ => None,
         }
     }

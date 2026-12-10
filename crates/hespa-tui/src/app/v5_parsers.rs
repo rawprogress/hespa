@@ -290,7 +290,7 @@ pub fn format_file_size(bytes: u64) -> String {
     }
 }
 
-/// Parsed `/handoff <telegram|discord> [chat_id]`.
+/// Parsed `/handoff <telegram|discord|slack> [chat_id]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedHandoffCommand {
     pub target: HandoffTarget,
@@ -301,9 +301,9 @@ pub fn parse_handoff_command(raw: &str) -> Result<ParsedHandoffCommand, &'static
     let mut parts = raw.split_whitespace();
     let target_str = parts
         .next()
-        .ok_or("Usage: /handoff telegram|discord [chat_id]")?;
-    let target =
-        HandoffTarget::parse_str(target_str).ok_or("Usage: /handoff telegram|discord [chat_id]")?;
+        .ok_or("Usage: /handoff telegram|discord|slack [chat_id]")?;
+    let target = HandoffTarget::parse_str(target_str)
+        .ok_or("Usage: /handoff telegram|discord|slack [chat_id]")?;
     let chat_id = parts.next().map(str::to_owned);
     Ok(ParsedHandoffCommand { target, chat_id })
 }

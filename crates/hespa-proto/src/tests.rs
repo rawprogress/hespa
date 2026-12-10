@@ -526,6 +526,7 @@ fn session_commands_context_ref_and_deliverables_roundtrip() {
     for (target, wire) in [
         (HandoffTarget::Telegram, "telegram"),
         (HandoffTarget::Discord, "discord"),
+        (HandoffTarget::Slack, "slack"),
     ] {
         assert_eq!(target.as_str(), wire);
         assert_eq!(HandoffTarget::parse_str(wire), Some(target));

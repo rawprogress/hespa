@@ -185,7 +185,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/tasks", hint: "", desc: "Show running subagents & background tasks" },
   { name: "/image", hint: "", desc: "Open the latest tool result image" },
   { name: "/search", hint: "[query]", desc: "Full-text search across session transcripts" },
-  { name: "/handoff", hint: "telegram | discord", desc: "Push summary to messaging bridge" },
+  { name: "/handoff", hint: "telegram | discord | slack", desc: "Push summary to messaging bridge" },
   { name: "/save", hint: "[md | json | html]", desc: "Export transcript with secret redaction" },
   { name: "/kanban", hint: "", desc: "Open multi-agent Kanban board" },
   { name: "/epic", hint: "[spec] | report | settings [board]", desc: "Plan an epic, show the epic report, or edit board ship settings" },
@@ -2618,8 +2618,21 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           return true;
         }
         if (cmd === "/handoff" && sid && arg) {
-          const target: HandoffTarget = arg.toLowerCase().startsWith("dis") ? "discord" : "telegram";
-          sendFrame({ type: "handoff_session", session_id: sid, target, chat_id: null });
+          const [targetRaw = "", chatId] = arg.split(/\s+/).filter(Boolean);
+          const t = targetRaw.toLowerCase();
+          const target: HandoffTarget | null =
+            t === "telegram" || t === "tg"
+              ? "telegram"
+              : t === "discord" || t === "dc"
+                ? "discord"
+                : t === "slack"
+                  ? "slack"
+                  : null;
+          if (!target) {
+            showToast("Usage: /handoff telegram|discord|slack [chat_id]", false);
+            return true;
+          }
+          sendFrame({ type: "handoff_session", session_id: sid, target, chat_id: chatId ?? null });
           return true;
         }
         if (cmd === "/save" && sid) {

@@ -277,7 +277,7 @@ async fn run_daemon_with(
     manager.set_notifications(cfg.notifications.clone()).await;
     manager.set_remote_config(cfg.remote.clone());
     manager
-        .set_channel_configs(cfg.telegram.clone(), cfg.discord.clone())
+        .set_channel_configs(cfg.telegram.clone(), cfg.discord.clone(), cfg.slack.clone())
         .await;
     manager
         .set_default_sandbox_image(cfg.sandbox_image.clone())
