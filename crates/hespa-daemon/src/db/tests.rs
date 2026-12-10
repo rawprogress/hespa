@@ -2509,7 +2509,12 @@ fn acp_bot_config_persists_validates_and_updates() {
     assert_eq!(switched.engine, EngineKind::Codex);
 }
 
-fn seed_bot(store: &Store, ws: &std::path::Path, name: &str, engine: EngineKind) -> hespa_proto::Bot {
+fn seed_bot(
+    store: &Store,
+    ws: &std::path::Path,
+    name: &str,
+    engine: EngineKind,
+) -> hespa_proto::Bot {
     store
         .create_bot(&CreateBotSpec {
             acp: None,
@@ -2532,7 +2537,11 @@ fn seed_bot(store: &Store, ws: &std::path::Path, name: &str, engine: EngineKind)
 fn seeded_persona_files_snapshot_for_every_engine() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
-    fs::write(store.shared_user_md_path(), "# User Core\n\n- Prefers short answers\n").unwrap();
+    fs::write(
+        store.shared_user_md_path(),
+        "# User Core\n\n- Prefers short answers\n",
+    )
+    .unwrap();
     let expected = "# {name}\n\nHelpful reviewer.\n\n<!-- hespa:user-core -->\n# User Core\n\n- Prefers short answers\n<!-- /hespa:user-core -->\n";
     for (engine, file) in [
         (EngineKind::ClaudeCode, "CLAUDE.md"),
@@ -2552,7 +2561,10 @@ fn seeded_persona_files_snapshot_for_every_engine() {
             .into_iter()
             .filter(|f| *f != file && ws.join(f).exists())
             .collect();
-        assert!(others.is_empty(), "{engine:?} seeded extra files {others:?}");
+        assert!(
+            others.is_empty(),
+            "{engine:?} seeded extra files {others:?}"
+        );
     }
 }
 
@@ -2566,7 +2578,9 @@ fn legacy_user_md_import_is_migrated_and_refreshed_without_touching_hand_edits()
     let legacy_line = format!("@{}", store.shared_user_md_path().display());
 
     // A pre-upgrade CLAUDE.md with hand edits around the legacy import line.
-    let legacy = format!("# legacy\n\nMy rules.\n\n{legacy_line}\n\n<!-- hespa:evo:abcd1234 -->\n### Rule\nx\n<!-- /hespa:evo:abcd1234 -->\n");
+    let legacy = format!(
+        "# legacy\n\nMy rules.\n\n{legacy_line}\n\n<!-- hespa:evo:abcd1234 -->\n### Rule\nx\n<!-- /hespa:evo:abcd1234 -->\n"
+    );
     fs::write(ws.join("CLAUDE.md"), &legacy).unwrap();
     // An unrelated hand-written AGENTS.md (no import) must never be modified.
     fs::write(ws.join("AGENTS.md"), "# mine\n").unwrap();
@@ -2580,7 +2594,10 @@ fn legacy_user_md_import_is_migrated_and_refreshed_without_touching_hand_edits()
             "<!-- hespa:user-core -->\n- v1\n<!-- /hespa:user-core -->"
         )
     );
-    assert_eq!(fs::read_to_string(ws.join("AGENTS.md")).unwrap(), "# mine\n");
+    assert_eq!(
+        fs::read_to_string(ws.join("AGENTS.md")).unwrap(),
+        "# mine\n"
+    );
     // Idempotent: nothing to write the second time.
     assert_eq!(store.sync_bot_user_core(&bot).unwrap(), 0);
 

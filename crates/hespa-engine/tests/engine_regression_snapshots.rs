@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use hespa_engine::LaunchConfig;
 use hespa_engine::acp::mapping::UpdateMapper;
 use hespa_engine::acp::wire;
 use hespa_engine::antigravity::AntigravityEngineFactory;
@@ -22,7 +23,6 @@ use hespa_engine::claude::{ClaudeEngineFactory, default_append_system_prompt};
 use hespa_engine::codex::app_server::{AppServerMapper, Incoming, RequestOutcome, parse_incoming};
 use hespa_engine::codex::{CodexEngineFactory, parse_codex_jsonl_line};
 use hespa_engine::gemini::{GeminiEngineFactory, parse_gemini_jsonl_line};
-use hespa_engine::LaunchConfig;
 use hespa_proto::{
     AuthMode, EngineKind, EventPayload, PermissionMode, ReasoningEffort, SandboxMode,
 };
@@ -151,7 +151,10 @@ fn events_json(events: &[EventPayload]) -> String {
 }
 
 const CLAUDE_FIXTURES: &[(&str, &str)] = &[
-    ("claude_2_1_336_turn", include_str!("fixtures/claude_2_1_336_turn.jsonl")),
+    (
+        "claude_2_1_336_turn",
+        include_str!("fixtures/claude_2_1_336_turn.jsonl"),
+    ),
     (
         "claude_2_1_340_control_compact",
         include_str!("fixtures/claude_2_1_340_control_compact.jsonl"),

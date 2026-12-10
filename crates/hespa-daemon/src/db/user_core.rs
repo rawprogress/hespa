@@ -174,12 +174,14 @@ mod tests {
         assert!(replace_user_core("# bot\nno import\n", &user_md(), &block).is_none());
         // Another path, or the line inside prose, is not the legacy import.
         assert!(replace_user_core("@/other/USER.md\n", &user_md(), &block).is_none());
-        assert!(
-            replace_user_core("see @/data dir/shared/USER.md\n", &user_md(), &block).is_none()
-        );
+        assert!(replace_user_core("see @/data dir/shared/USER.md\n", &user_md(), &block).is_none());
         // CRLF line endings keep their `\r\n`.
-        let out = replace_user_core("a\r\n@/data dir/shared/USER.md\r\nb\r\n", &user_md(), &block)
-            .unwrap();
+        let out = replace_user_core(
+            "a\r\n@/data dir/shared/USER.md\r\nb\r\n",
+            &user_md(),
+            &block,
+        )
+        .unwrap();
         assert!(out.ends_with("<!-- /hespa:user-core -->\r\nb\r\n"));
     }
 

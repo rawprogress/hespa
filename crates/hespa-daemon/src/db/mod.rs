@@ -39,9 +39,9 @@ use uuid::Uuid;
 
 pub use autopilot::ParkedJobRunRow;
 pub use bots::persona_filename;
-pub use user_core::{USER_CORE_END, USER_CORE_START};
 pub(crate) use jobs::normalize_schedule_spec;
 pub use kanban::{CreateKanbanSpec, UpdateKanbanPatch};
+pub use user_core::{USER_CORE_END, USER_CORE_START};
 
 /// Hard maximum size in bytes for `shared/USER.md`.
 pub const USER_CORE_MAX_BYTES: usize = 4096;

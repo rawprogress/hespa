@@ -1260,7 +1260,8 @@ mod tests {
 
     #[test]
     fn managed_skill_keeps_existing_frontmatter_byte_for_byte() {
-        let with_fm = "---\nname: rust-audit\ndescription: Audit Rust code\n---\n# Audit\nRun clippy.\n";
+        let with_fm =
+            "---\nname: rust-audit\ndescription: Audit Rust code\n---\n# Audit\nRun clippy.\n";
         let item = make_skill("Rust Audit", with_fm);
         assert_eq!(
             format_managed_skill(&item, "rust-audit"),
@@ -1276,7 +1277,10 @@ mod tests {
 
     #[test]
     fn managed_skill_without_frontmatter_gets_agentskills_frontmatter() {
-        let mut item = make_skill("Check bot names first", "# Check bot names\nAlways call `bot_list` before \"bot_create\".\n");
+        let mut item = make_skill(
+            "Check bot names first",
+            "# Check bot names\nAlways call `bot_list` before \"bot_create\".\n",
+        );
         let out = format_managed_skill(&item, "check-bot-names-first");
         assert_eq!(
             out,
@@ -1293,7 +1297,10 @@ mod tests {
 
         // Empty bodies still get a usable description.
         let empty = make_skill("Empty", "");
-        assert!(format_managed_skill(&empty, "empty").contains("description: \"Hespa library skill Empty\""));
+        assert!(
+            format_managed_skill(&empty, "empty")
+                .contains("description: \"Hespa library skill Empty\"")
+        );
     }
 
     fn make_mcp(name: &str, content: &str) -> LibraryItem {

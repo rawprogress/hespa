@@ -851,12 +851,19 @@ async fn harness_note_lists_every_mcp_tool_the_server_exposes() {
     let names = crate::mcp::harness_tool_names();
     assert!(names.len() >= 41, "{names:?}");
     for name in &names {
-        assert!(note.contains(&format!("`{name}`")), "harness note misses `{name}`");
+        assert!(
+            note.contains(&format!("`{name}`")),
+            "harness note misses `{name}`"
+        );
     }
     // The list is exactly the server's tool list, in order, and nothing else.
     let listed = format!(
         "Hespa MCP tools ({}) are available when needed.",
-        names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
+        names
+            .iter()
+            .map(|n| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
     assert!(note.contains(&listed));
 }
@@ -2141,11 +2148,15 @@ async fn launch_config_snapshot_for_every_engine() {
             .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while launches.lock().await.is_empty() {
-            assert!(tokio::time::Instant::now() < deadline, "no launch for {engine:?}");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no launch for {engine:?}"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let cfg = launches.lock().await[0].clone();
-        let persona = std::fs::read_to_string(ws.join(crate::db::persona_filename(engine))).unwrap();
+        let persona =
+            std::fs::read_to_string(ws.join(crate::db::persona_filename(engine))).unwrap();
         let rendered = format!("## {}\n{cfg:#?}\n### persona\n{persona}", engine.as_str())
             .replace(&tmp.path().display().to_string(), "<tmp>")
             .replace(&main.engine_session_id.to_string(), "<engine-session>")
