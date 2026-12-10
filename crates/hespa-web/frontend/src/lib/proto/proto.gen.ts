@@ -1226,7 +1226,8 @@ export type MailSecurity = "tls" | "starttls" | "none";
  */
 export type MatrixConfig = { 
 /**
- * Homeserver base URL, e.g. `https://matrix.example.org`.
+ * Homeserver base URL, e.g. `https://matrix.example.org`. Plain `http://` is only
+ * accepted for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`).
  */
 homeserver_url: string, 
 /**

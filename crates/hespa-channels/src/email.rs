@@ -83,7 +83,7 @@
 #[path = "email_imap.rs"]
 mod imap;
 #[path = "email_net.rs"]
-mod net;
+pub(crate) mod net;
 #[path = "email_smtp.rs"]
 mod smtp;
 

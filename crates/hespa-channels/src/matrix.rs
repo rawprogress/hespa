@@ -181,6 +181,19 @@ impl MatrixApi {
                 "matrix homeserver_url must be an http(s) URL, got `{raw}`"
             )));
         }
+        // The access token and password travel with every request: plain HTTP only for a
+        // homeserver on this machine (tests, a local reverse proxy).
+        if base.scheme() == "http"
+            && !base
+                .host_str()
+                .is_some_and(crate::email::net::is_loopback_host)
+        {
+            return Err(ChannelError::Config(format!(
+                "matrix homeserver_url `{raw}` uses plain http://, which would send the access \
+                 token and password unencrypted; use https:// (http:// is only allowed for \
+                 localhost, 127.0.0.0/8 and ::1)"
+            )));
+        }
         let http = reqwest::Client::builder()
             .timeout(HTTP_TIMEOUT)
             .user_agent(concat!("hespa/", env!("CARGO_PKG_VERSION")))

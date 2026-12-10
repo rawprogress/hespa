@@ -371,7 +371,7 @@ desktop = true
 # Optional Matrix bridge (Client-Server API; end-to-end encrypted rooms are not supported).
 # Works with mautrix bridges: allow the portal room and the puppet users (e.g. @whatsapp_49...).
 # [matrix]
-# homeserver_url = "https://matrix.example.org"
+# homeserver_url = "https://matrix.example.org"   # http:// only for localhost / 127.0.0.1 / ::1
 # access_token_env = "HESPA_MATRIX_TOKEN"   # or user_id + password_env for a password login
 # # user_id = "@hespa:example.org"
 # # password_env = "HESPA_MATRIX_PASSWORD"
