@@ -285,6 +285,7 @@ async fn event_loop(
                                     host_name,
                                     session_id: sid,
                                     after_seq,
+                                    tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
                                 }).await;
                             } else if let Some(sid) = state.selected_session_id {
                                 let after_seq = state.last_seq_for_session(sid);
@@ -342,6 +343,7 @@ async fn event_loop(
                                     host_name,
                                     session_id: sid,
                                     after_seq,
+                                    tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
                                 }).await;
                             }
                             if state.active_remote.is_none()

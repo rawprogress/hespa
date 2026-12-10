@@ -365,6 +365,7 @@ async fn live_remote_streaming_routes_messages_interrupt_permissions_and_returns
             suggestions: Vec::new(),
             created_at: chrono::Utc::now(),
         }],
+        window: None,
     });
     state.focus_prompt();
     handle_key(
