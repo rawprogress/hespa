@@ -150,8 +150,9 @@ hespa send main "Summarize what this project contains"
 ```
 
 You need at least one agent CLI on your `PATH`, for example
-`npm install -g @anthropic-ai/claude-code`. Container images and building from source are
-covered in [Install](docs/site/src/getting-started/install.md).
+`npm install -g @anthropic-ai/claude-code`. On Windows, run Hespa inside WSL2. Homebrew,
+`cargo binstall`, container images, building from source and shell completions are covered
+in [Install](docs/site/src/getting-started/install.md).
 
 **Just looking?** The demo needs no agent CLI and leaves your own setup untouched:
 

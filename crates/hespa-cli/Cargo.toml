@@ -13,6 +13,15 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+# `cargo binstall` downloads the prebuilt GitHub Release archive instead of compiling
+# (names match scripts/package-release.sh: hespa-v<version>-<target>.tar.gz).
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/hespa-v{ version }-{ target }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "{ bin }{ binary-ext }"
+# Never fall back to the third-party quickinstall mirror; official archives or a source build only.
+disabled-strategies = ["quick-install"]
+
 [dependencies]
 hespa-proto.workspace = true
 hespa-engine.workspace = true

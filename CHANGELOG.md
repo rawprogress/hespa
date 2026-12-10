@@ -20,6 +20,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **CI event hygiene**: failures of one head commit on worktree tasks outside the ship pipeline are collected and dispatched as one CI-fix turn per commit once the burst settles, with every failed run of the commit (`gh run list --commit`) and their `gh run view --log-failed` tails; repeated webhooks for the same commit and outcome on shipped tasks trigger one re-poll instead of one per event. After `max_ci_fix_rounds` failed fix rounds (default 3, `0` = never) the non-pipeline CI fix now also hands the task to you in Needs You instead of retrying forever; this is an escalation, not a limit on runs.
 - Task details in the TUI (incl. demo data), the Web PWA and `hespa kanban show` show collected / handed-over / answered PR feedback, collected CI failures and gate-integrity findings (open or accepted); board cards and `hespa kanban list` mark them.
 
+- **Shell completions and man pages**: `hespa completions <bash|zsh|fish|powershell|elvish>` prints a completion script and `hespa man [--out-dir DIR]` prints `hespa(1)` or writes one page per subcommand, both generated from the CLI definitions (no config or daemon needed). Release archives ship them under `completions/` and `man/`, and `install.sh` copies them into the usual per-user directories (bash-completion, `~/.zfunc` / `~/.zsh/completions`, fish, `~/.local/share/man`) only when those directories already exist, never with `sudo`.
+- **Homebrew formula**: every release attaches `hespa.rb` (rendered from `packaging/homebrew/hespa.rb.in` with the archive checksums by `scripts/render-homebrew-formula.sh`, and listed in the signed `SHA256SUMS.txt`). It installs the binary, bash/zsh/fish completions and man pages; until a public tap exists, install it from a local tap (see the install guide).
+- **cargo-binstall**: `cargo binstall --git https://github.com/rawprogress/hespa hespa-cli` downloads the release archive instead of compiling (`[package.metadata.binstall]`; the third-party quickinstall mirror is disabled).
+- **Windows via WSL2** is documented as the supported Windows path (install guide, README).
+
+### Changed
+- **Smaller release binary**: `[profile.release]` uses thin LTO, one codegen unit and stripped symbols. The macOS arm64 binary shrinks from 62.5 MB to 41.0 MB (archive 22.0 MB to 17.8 MB); a clean release build takes about twice as long on a 6-job local build.
+- Release archives are built by `scripts/package-release.sh` (same `hespa-<tag>-<target>.tar.gz` names; the binary stays at the top level, so self-update and `install.sh` work with old and new archives).
+
 ### Fixed
 - **A CI fix on a task that already reached Review or Done no longer leaves it stuck in Running.** The follow-up reactivates the task's goal (so the gates run again and the task is routed as usual), and without a goal the task returns to its previous column when the fix turn ends.
 
