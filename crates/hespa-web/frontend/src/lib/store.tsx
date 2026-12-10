@@ -93,6 +93,7 @@ import type {
   WorktreeDiffFile,
   UpdateBotSpec,
 } from "./types";
+import { upsertKnowledgeDoc } from "./knowledge";
 import {
   EMPTY_TASKS_STATE,
   affectsTaskState,
@@ -3333,6 +3334,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "knowledge_list":
           setKnowledgeDocs(msg.docs || []);
           break;
+        case "knowledge_document": {
+          const doc = msg.doc as KnowledgeDoc | undefined;
+          if (doc) setKnowledgeDocs((prev) => upsertKnowledgeDoc(prev, doc));
+          break;
+        }
         case "knowledge_search_results":
           setKnowledgeHits(msg.hits || []);
           break;

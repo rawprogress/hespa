@@ -47,6 +47,7 @@ axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 # Bundled tzdb so IANA names resolve even in minimal containers without /usr/share/zoneinfo.
+roxmltree = "0.20"
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 clap = { version = "4.5", features = ["derive", "env"] }
 croner = "3"

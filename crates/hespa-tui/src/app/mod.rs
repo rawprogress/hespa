@@ -66,9 +66,10 @@ pub use commands::{
     JobActionChoice, LIBRARY_KIND_CHOICES, MODE_PICKER_CHOICES, MenuCategory,
     ONBOARDING_PERMISSION_CHOICES, PALETTE_COMMANDS, PERMISSION_CHOICES, PaletteCommand,
     ROUTINE_PRESET_NAMES, SANDBOX_MODE_CHOICES, SLASH_COMMANDS, SlashCommand, SlashCommandDef,
-    SlashPopupItem, effort_hint, engine_short_tag, filter_slash_commands, fuzzy_filter_commands,
-    next_permission_mode, parse_effort_arg, parse_model_arg, parse_permission_mode_arg,
-    parse_remember_arg, parse_slash_command, permission_hint, permission_short_label,
+    SlashPopupItem, effort_hint, engine_short_tag, filter_slash_commands, fit_action_to_kind,
+    fuzzy_filter_commands, is_watch_kind_idx, next_permission_mode, next_watch_action_idx,
+    parse_effort_arg, parse_model_arg, parse_permission_mode_arg, parse_remember_arg,
+    parse_slash_command, permission_hint, permission_short_label,
 };
 pub use composer::{
     COMPOSER_MAX_VISIBLE_LINES, ComposerLayout, ComposerVisualLine, char_index_for_visual_col,
@@ -232,6 +233,8 @@ pub struct AppState {
     /// Pending remote connection awaiting `ServerFrame::RemoteSessions`: `(host_name, bot_id, bot_name)`.
     pub pending_remote_connect: Option<(String, Uuid, String)>,
     pub knowledge_docs: Vec<KnowledgeDoc>,
+    /// Vault notes whose full text was requested (`ReadKnowledge`) since the last list.
+    pub knowledge_reads_requested: HashSet<String>,
     pub knowledge_hits: Vec<KnowledgeHit>,
     pub memory_facts: Vec<MemoryFact>,
     pub memory_recalled: Vec<RecalledFact>,
@@ -514,6 +517,7 @@ impl AppState {
             active_remote: None,
             pending_remote_connect: None,
             knowledge_docs: Vec::new(),
+            knowledge_reads_requested: HashSet::new(),
             knowledge_hits: Vec::new(),
             memory_facts: Vec::new(),
             memory_recalled: Vec::new(),
@@ -1997,7 +2001,7 @@ impl AppState {
                     JobKind::Heartbeat | JobKind::Every => "1800",
                     JobKind::FileWatch => ".",
                     JobKind::Webhook => "hook",
-                    JobKind::At => "",
+                    JobKind::At | JobKind::FeedWatch | JobKind::CalendarWatch => "",
                 }
                 .to_owned()
             } else {
@@ -2082,7 +2086,7 @@ impl AppState {
                     JobKind::Heartbeat | JobKind::Every => "1800",
                     JobKind::FileWatch => ".",
                     JobKind::Webhook => "hook",
-                    JobKind::At => "",
+                    JobKind::At | JobKind::FeedWatch | JobKind::CalendarWatch => "",
                 }
                 .to_owned()
             } else {

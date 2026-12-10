@@ -278,6 +278,23 @@ fn renders_hosts_knowledge_and_quota_modals_and_attachment_pills() {
     assert!(knowledge_out.contains("Knowledge"));
     assert!(knowledge_out.contains("architecture.md"));
     assert!(knowledge_out.contains("Hespa Architecture"));
+    assert!(knowledge_out.contains("vault:Projects"));
+
+    // Vault notes render read-only.
+    let vault_idx = state
+        .knowledge_docs
+        .iter()
+        .position(|d| d.name.starts_with("vault:"))
+        .unwrap();
+    state.modal = Modal::Knowledge {
+        query: String::new(),
+        selected: vault_idx,
+        scroll: 0,
+        mode: crate::app::KnowledgeModalMode::Browse,
+    };
+    let vault_out = render_to_string(110, 32, &state);
+    assert!(vault_out.contains("· read-only"), "{vault_out}");
+    assert!(vault_out.contains("NAS backups"));
 
     state.modal = Modal::Quota;
     let quota_out = render_to_string(110, 32, &state);

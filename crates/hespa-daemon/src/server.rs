@@ -1672,6 +1672,10 @@ async fn dispatch_frame(
             .search_knowledge(&query)
             .map(|hits| Some(ServerFrame::KnowledgeSearchResults { query, hits }))
             .map_err(|e| e.to_string()),
+        ClientFrame::ReadKnowledge { name } => manager
+            .read_knowledge(&name)
+            .map(|doc| Some(ServerFrame::KnowledgeDocument { doc }))
+            .map_err(|e| e.to_string()),
         ClientFrame::SaveKnowledge { name, content } => manager
             .save_knowledge(&name, &content)
             .and_then(|_| manager.list_knowledge())

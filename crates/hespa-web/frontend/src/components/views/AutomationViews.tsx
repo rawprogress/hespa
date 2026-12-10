@@ -375,8 +375,29 @@ function specPlaceholder(kind: JobKind): string {
       return "tomorrow 09:00";
     case "webhook":
       return "webhook";
+    case "feed_watch":
+      return "https://example.com/feed.xml every=30m";
+    case "calendar_watch":
+      return "https://example.com/team.ics lead=60m";
   }
 }
+
+/** Feed / calendar watches accept only these actions (the daemon rejects others). */
+const WATCH_ACTIONS: ActionKindKey[] = ["bot_prompt", "reminder"];
+
+function isWatchKind(kind: JobKind): boolean {
+  return kind === "feed_watch" || kind === "calendar_watch";
+}
+
+/** Kinds whose spec must be typed by the user (no usable default). */
+const EMPTY_SPEC_KINDS: JobKind[] = ["at", "feed_watch", "calendar_watch"];
+
+const WATCH_SPEC_HELP: Partial<Record<JobKind, string>> = {
+  feed_watch:
+    "RSS/Atom URL, then optional every=30m · mode=batch|per_item · max=10. The first poll only records existing items; new items wake the bot as untrusted content.",
+  calendar_watch:
+    "iCalendar URL (https/webcal) or absolute .ics path, then optional every=15m · lead=60m · mode=reminder|briefing · window=24h. With the Reminder action the list is sent as plain text (0 tokens).",
+};
 
 export function JobsView() {
   const {
@@ -643,6 +664,10 @@ export function JobsView() {
     const cleanSpec = spec.trim() || specPlaceholder(kind);
     if (!cleanName || !cleanSpec) return;
 
+    if (isWatchKind(kind) && !WATCH_ACTIONS.includes(actionKind)) {
+      setFormError("Feed and calendar watches support only the Bot Prompt and Reminder actions");
+      return;
+    }
     if (actionKind === "bot_prompt" && !prompt.trim()) {
       setFormError("Prompt is required for Bot Prompt routines");
       return;
@@ -1351,13 +1376,22 @@ export function JobsView() {
                 >
                   <option value="bot_prompt">Bot Prompt</option>
                   <option value="reminder">Reminder (fixed text)</option>
-                  <option value="digest">Inbox Digest</option>
-                  <option value="evolve_layer_a">Evolution · Layer A (Skills)</option>
-                  <option value="evolve_layer_b">Evolution · Layer B (Code Archive)</option>
-                  <option value="backup">Auto Backup</option>
-                  <option value="playbook_queue">Playbook Queue</option>
-                  <option value="epic_report">Epic Report (Kanban digest)</option>
+                  {!isWatchKind(kind) && (
+                    <>
+                      <option value="digest">Inbox Digest</option>
+                      <option value="evolve_layer_a">Evolution · Layer A (Skills)</option>
+                      <option value="evolve_layer_b">Evolution · Layer B (Code Archive)</option>
+                      <option value="backup">Auto Backup</option>
+                      <option value="playbook_queue">Playbook Queue</option>
+                      <option value="epic_report">Epic Report (Kanban digest)</option>
+                    </>
+                  )}
                 </NativeSelect>
+                {isWatchKind(kind) && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Feed and calendar watches run a Bot Prompt with the new content, or send it as a plain Reminder.
+                  </p>
+                )}
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Delivery Policy</label>
@@ -1388,7 +1422,8 @@ export function JobsView() {
                       !spec.trim() ||
                       spec === "1800" ||
                       KIND_EXAMPLES.some((k) => specPlaceholder(k) === spec);
-                    if (untouched) setSpec(next === "at" ? "" : specPlaceholder(next));
+                    if (untouched) setSpec(EMPTY_SPEC_KINDS.includes(next) ? "" : specPlaceholder(next));
+                    if (isWatchKind(next) && !WATCH_ACTIONS.includes(actionKind)) setActionKind("bot_prompt");
                     setKind(next);
                   }}
                 >
@@ -1398,6 +1433,8 @@ export function JobsView() {
                   <option value="webhook">Webhook</option>
                   <option value="file_watch">File Watch</option>
                   <option value="at">One-Shot</option>
+                  <option value="feed_watch">Feed Watch (RSS/Atom)</option>
+                  <option value="calendar_watch">Calendar Watch (ICS)</option>
                 </NativeSelect>
               </div>
               <div className="space-y-1">
@@ -1411,6 +1448,9 @@ export function JobsView() {
                 />
                 {kind === "at" && (
                   <p className="text-[11px] text-muted-foreground">{AT_SPEC_HELP}</p>
+                )}
+                {WATCH_SPEC_HELP[kind] && (
+                  <p className="text-[11px] text-muted-foreground">{WATCH_SPEC_HELP[kind]}</p>
                 )}
               </div>
               <div className="space-y-1">

@@ -617,6 +617,30 @@ pub struct HespaConfig {
     /// and Playbook audio ingest (`[voice]`).
     #[serde(default, skip_serializing_if = "VoiceConfig::is_default")]
     pub voice: VoiceConfig,
+    /// Shared knowledge settings (`[knowledge]`): an optional read-only external vault.
+    #[serde(default, skip_serializing_if = "KnowledgeConfig::is_default")]
+    pub knowledge: KnowledgeConfig,
+}
+
+/// `[knowledge]` in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnowledgeConfig {
+    /// Folder of Markdown notes (for example an Obsidian vault) that bots, the TUI, the
+    /// Web PWA and the CLI can search and read next to `shared/KNOWLEDGE/`. Read
+    /// recursively and never written. `~` expands to the home directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_path: Option<String>,
+    /// Let sessions that ingested untrusted content (webhooks, feeds, calendars, …)
+    /// search, list and read vault notes. Default `false`: they only see the curated
+    /// `shared/KNOWLEDGE/` documents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vault_untrusted_access: bool,
+}
+
+impl KnowledgeConfig {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// Which transcription backend `[voice]` uses.
@@ -1040,6 +1064,7 @@ impl Default for HespaConfig {
             webhooks: SourceTrustConfig::default(),
             github: SourceTrustConfig::default(),
             voice: VoiceConfig::default(),
+            knowledge: KnowledgeConfig::default(),
         }
     }
 }
@@ -2395,6 +2420,10 @@ pub enum JobKind {
     Heartbeat,
     Webhook,
     FileWatch,
+    /// Polls an RSS/Atom feed; new items wake the bot (untrusted content).
+    FeedWatch,
+    /// Polls an iCalendar URL or `.ics` file for reminders/briefings (untrusted content).
+    CalendarWatch,
 }
 
 impl JobKind {
@@ -2406,6 +2435,8 @@ impl JobKind {
             Self::Heartbeat => "heartbeat",
             Self::Webhook => "webhook",
             Self::FileWatch => "file_watch",
+            Self::FeedWatch => "feed_watch",
+            Self::CalendarWatch => "calendar_watch",
         }
     }
 
@@ -2416,6 +2447,8 @@ impl JobKind {
             "heartbeat" => Self::Heartbeat,
             "webhook" => Self::Webhook,
             "file_watch" => Self::FileWatch,
+            "feed_watch" => Self::FeedWatch,
+            "calendar_watch" => Self::CalendarWatch,
             _ => Self::Cron,
         }
     }
@@ -2802,6 +2835,10 @@ pub struct PostfachItem {
     pub summary: String,
     pub read: bool,
     pub created_at: DateTime<Utc>,
+    /// Carries content from an untrusted source (feeds, calendars, webhooks, or a
+    /// session that ingested them). Digests that summarize it run untrusted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untrusted: bool,
 }
 
 // ============================================================================
@@ -2847,6 +2884,26 @@ pub struct UserCoreProposal {
     pub created_at: DateTime<Utc>,
 }
 
+/// Where a knowledge document lives.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KnowledgeSource {
+    /// Curated, editable `shared/KNOWLEDGE/<name>.md`.
+    #[default]
+    Shared,
+    /// Read-only note in the external `[knowledge] vault_path` (name `vault:<relative path>`).
+    Vault,
+}
+
+impl KnowledgeSource {
+    pub const fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared)
+    }
+}
+
+/// Name prefix of documents in the external vault (`vault:Projects/Plan.md`).
+pub const KNOWLEDGE_VAULT_PREFIX: &str = "vault:";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "ts",
@@ -2857,6 +2914,11 @@ pub struct KnowledgeDoc {
     pub name: String,
     pub content: String,
     pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "KnowledgeSource::is_shared")]
+    pub source: KnowledgeSource,
+    /// `content` is empty or shortened: request the full text with `ReadKnowledge`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2868,6 +2930,8 @@ pub struct KnowledgeDoc {
 pub struct KnowledgeHit {
     pub name: String,
     pub snippet: String,
+    #[serde(default, skip_serializing_if = "KnowledgeSource::is_shared")]
+    pub source: KnowledgeSource,
 }
 
 // ============================================================================
@@ -3184,6 +3248,10 @@ pub enum ClientFrame {
     SaveKnowledge {
         name: String,
         content: String,
+    },
+    /// Full text of one document (shared or `vault:<path>`), answered with `KnowledgeDocument`.
+    ReadKnowledge {
+        name: String,
     },
     // Bi-Temporal ACT-R Cognitive Memory
     ListMemory {
@@ -3974,6 +4042,9 @@ pub enum ServerFrame {
     KnowledgeSearchResults {
         query: String,
         hits: Vec<KnowledgeHit>,
+    },
+    KnowledgeDocument {
+        doc: KnowledgeDoc,
     },
     // Bi-Temporal ACT-R Cognitive Memory
     MemoryList {

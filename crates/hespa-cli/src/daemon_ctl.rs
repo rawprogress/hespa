@@ -293,6 +293,8 @@ async fn run_daemon_with(
     );
     manager.set_jobs_config(&cfg.jobs);
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);
+    manager.set_knowledge_vault(cfg.knowledge.vault_path.as_deref());
+    manager.set_knowledge_vault_untrusted_access(cfg.knowledge.vault_untrusted_access);
 
     // Shared voice transcriber for channels, composer audio attachments and Playbook ingest.
     let voice = crate::voice_cmd::build_transcriber(cfg, data_dir);
