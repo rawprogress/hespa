@@ -6,6 +6,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added
+- **Web PWA URLs**: every view has its own URL (`/b/<bot>`, `/b/<bot>/s/<session>#seq-<n>`, `/room/<id>`, `/kanban`, `/needs`, `/running`, `/inbox`, `/settings`, …), so back/forward, reload, bookmarks and the installed PWA restore the view. The daemon serves the app for these paths; legacy `/?session=<id>` notification links are rewritten.
+- **Web keyboard layer**: `⌘/Ctrl+1`–`9` switch bots, `⌘/Ctrl+N` opens a new thread (`Alt+1`–`9` / `Alt+N` in a browser tab, where the browser keeps the `⌘/Ctrl` versions), `⌘/Ctrl+.` interrupts the running turn, `⌘/Ctrl+/` (or `/help`, or the palette) opens a keyboard shortcuts & slash commands overlay.
+- **Prompt history in the Web composer**: `↑` / `↓` in an empty composer walk through the thread's previous prompts (per thread, last 100, stored in the browser's local storage), like the TUI.
+- **Search jumps to the hit**: clicking a search result in the Web PWA or pressing `Enter` / clicking one in the TUI opens the thread scrolled to that message and highlights it briefly (nearest following message when the exact one is no longer in the transcript). `hespa search` prints a deep link per hit (`<base>/b/<bot>/s/<session>#seq-<n>`, `url` in `--json`).
+- Frontend unit tests (Vitest) for the router and prompt-history helpers run in `make check` and CI.
 - **Autopilot resilience** for unattended runs, configured in `[autopilot]` (`config.toml`):
   - Restart resume: running Kanban tasks and active goals interrupted by a daemon restart get a continuation prompt instead of being blocked. Idempotent, limited to `max_restart_resumes` consecutive restarts (default 3); `resume_after_restart = false` restores blocking.
   - Rate-limit sit-out: turns that fail on an engine rate/usage limit park the session until the reported reset (or `rate_limit_fallback_minutes`) plus jitter, without using a Kanban retry or a goal turn, and resume by themselves. Parks survive restarts, and a parked scheduled job run stays open across a restart and finishes (with its delivery) after the resume. The TUI (dock, sidebar, Kanban card and detail; demo mode), the Web PWA (composer dock, sidebar, Kanban card and detail) and the CLI (`hespa session list`, `hespa kanban list|show`) show "Waiting for rate limit reset at HH:MM".
