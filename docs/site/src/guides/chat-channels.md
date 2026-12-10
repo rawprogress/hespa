@@ -104,8 +104,8 @@ trusted_authserv_id = "mx.example.org"    # authserv-id your own mail server wri
 ```
 
 - **Matrix** also reaches WhatsApp, Signal or Telegram contacts through mautrix bridges: allow the portal room and the puppet users. Replies are rendered Markdown; media is uploaded and downloaded.
-- **Matrix** applies `allowed_user_ids` in every room. A room counts as a direct chat only when the homeserver reports exactly two joined members, and a paired DM room only accepts the user who paired it.
-- **Signal** drives an auto-detected [`signal-cli`](https://github.com/AsamK/signal-cli) in JSON-RPC mode (spawned over stdio and restarted when it exits, or an existing `signal-cli daemon --http`). Groups are addressed as `group.<id>`. Senders are identified by their ACI UUID; pairing pins it and the phone number is only shown as a name.
+- **Matrix** needs `https://` for the homeserver (plain `http://` only for loopback hosts) and applies `allowed_user_ids` in every room. A room counts as a direct chat only when the homeserver reports exactly two joined members, and a paired DM room only accepts the user who paired it.
+- **Signal** drives an auto-detected [`signal-cli`](https://github.com/AsamK/signal-cli) in JSON-RPC mode (spawned over stdio and restarted when it exits, or an existing `signal-cli daemon --http`). Groups are addressed as `group.<id>`. With `http_url`, the event stream resumes after a reconnect, so messages sent meanwhile are not lost. Senders are identified by their ACI UUID; pairing pins it and the phone number is only shown as a name.
 - **Email** is always untrusted: every mail conversation gets its own tainted thread (never Main) that runs with `manual` permissions unless `[email] trust_tools = true`, there is no pairing and no remote control. Replies keep `In-Reply-To` / `References`, so the conversation stays one thread; old mail is never answered.
 - **Email authentication:** with `require_authentication = true` (the default) the bridge needs `trusted_authserv_id` and refuses to start without it. Only `Authentication-Results` headers with that id count, and a mail needs `dmarc=pass` or an aligned `dkim=pass`; anything else is dropped. Mail with more than one `From` header or address is rejected. `require_authentication = false` filters by address only and is reported as a warning.
 
@@ -137,6 +137,10 @@ language, inline code, bold, italic, links, headings, quotes, lists; tables as
 preformatted text), with a plain-text fallback if Telegram rejects the markup. When you
 reply to a message, the quoted message reaches the bot as context; shared locations and
 venues arrive as text with an OpenStreetMap link.
+
+On Telegram, Matrix and Signal the first reply of a turn quotes your message in group
+chats, and in direct chats when newer messages arrived while the agent was working, so it
+is clear what the answer refers to. Email keeps its `In-Reply-To` threading.
 
 To continue a session from the terminal in a chat, hand it off: `hespa handoff <session> telegram`
 (or `/handoff telegram|discord|slack [chat]` in the TUI and Web). The chat then continues

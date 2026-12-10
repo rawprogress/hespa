@@ -45,6 +45,7 @@ Permission notifications on ntfy and Web Push carry **Allow** and **Deny** butto
 
    ```bash
    hespa notify test
+   hespa notify status
    ```
 
    The TUI has the same test in `/devices` (`t`), the Web PWA a "Send test notification" button. The result lists which channel accepted the message.
@@ -55,15 +56,52 @@ Permission notifications on ntfy and Web Push carry **Allow** and **Deny** butto
 [notifications]
 quiet_hours = "22:00-07:00"          # may wrap midnight
 timezone = "Europe/Berlin"           # IANA zone; default: the daemon's local time
+quiet_hours_mode = "hold"            # hold (default) | silent
 quiet_hours_bypass = ["permission"]  # kinds that still alert during quiet hours
+urgent_bypasses_quiet_hours = true   # urgent notifications always get through
 long_turn_secs = 120                 # 0 = no "turn finished" notifications
 
-[notifications.priority]             # min | low | default | high | urgent
+[notifications.priority]             # min | low | normal | high | urgent
 turn_finished = "low"
 inbox = "low"
 ```
 
-During quiet hours, phone notifications arrive silently and desktop banners are skipped, except for the kinds in `quiet_hours_bypass`. Priorities map to ntfy priorities 1 to 5 and to the Web Push `Urgency` header.
+- **Hold (default):** notifications during quiet hours are collected and delivered as one
+  summary ("Hespa: N notifications during quiet hours") when quiet hours end. Kinds in
+  `quiet_hours_bypass` and `urgent` notifications still get through.
+- **Silent:** `quiet_hours_mode = "silent"` delivers phone notifications silently and skips
+  desktop banners instead, as earlier versions did.
+- Held notifications survive a daemon restart or update (`<data_dir>/notify_state.json`).
+  Chat channels (Telegram, Discord, Slack) are never held.
+
+Priorities (`normal` is the same as `default`) map to ntfy priorities 1 to 5 with
+`exclamation` / `rotating_light` tags, to the Web Push urgency (urgent ones ask the browser to
+keep them on screen until you act), and to a "High" / "Urgent" badge on Inbox items posted to chat
+channels.
+
+## Escalation
+
+If a permission prompt, question or plan review stays unanswered, Hespa reminds you:
+
+```toml
+[notifications.escalation]
+enabled = true      # default
+after_mins = 15     # wait before each reminder
+max_retries = 2     # the last reminder is sent as urgent
+```
+
+Permission reminders carry Allow / Deny again. Answering or acknowledging the item in any
+client stops the escalation; reminders that quiet hours would hold are postponed.
+
+## Check the setup
+
+```bash
+hespa notify status                # time zone, quiet hours mode, what gets through, held and escalating items
+hespa notify test --priority high  # test every channel at a priority
+```
+
+The TUI Devices dialog (`/devices`, `u` cycles the test priority) and the Web PWA's Devices
+dialog show the same status and send a test at the chosen priority.
 
 ## How it works
 
