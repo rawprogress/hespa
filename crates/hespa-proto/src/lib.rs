@@ -27,6 +27,8 @@ pub mod prompts;
 pub mod remote;
 pub mod session_ops;
 pub mod update;
+#[cfg(feature = "ws")]
+pub mod ws_close;
 
 pub use acp::{AcpAgentConfig, AcpPresetInfo, acp_config_from_command_line, split_command_line};
 pub use autopilot::{
