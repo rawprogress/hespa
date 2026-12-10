@@ -78,6 +78,7 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
 - **Deliverable Mode**: Auto-detects generated local artifacts inside the bot's workspace jail, serves them via authenticated `GET /deliverables/{id}`, renders clickable chips in the TUI/Web PWA, and uploads them natively to Telegram, Discord, and Slack.
 - **Faithful engine rendering**: Claude Code and Codex sessions show subagents nested under their `Agent` cards, the engine checklist (Claude Code `TodoWrite` / `TaskCreate` / `TaskUpdate`, Codex `todo_list`) as one task list that updates in place, and images returned by tools (MCP screenshots, `Read` of a PNG) as inline thumbnails (Web PWA), `[image: name WxH] open` rows plus `/image` (TUI), links in `hespa send` and exports, and photo/file uploads in Telegram, Discord and Slack replies. Tool images are stored under `<data_dir>/tool-images/<session_id>/` (PNG, JPEG, GIF or WebP, at most 10 MiB each), included in `hespa backup` / `hespa restore`, and removed with their session. Claude Code sessions are labeled with the thread title (`--name`), so they are recognizable in `claude --resume`; a notice is shown once when the running Claude Code version is outside the pinned or tested set.
 - **Telegram, Discord & Slack Socket Mode Bridges**: Strict fail-closed allowlists with **8-char DM pairing codes** (approve via `hespa pairing approve <channel> <CODE>`, the TUI or the Web PWA; the daemon saves approvals to the `config.toml` allowlist), interactive permission buttons on **all three** platforms (Telegram inline keyboards, Discord ActionRow buttons, Slack Block Kit `block_actions` with automatic `chat.update` button clearing), Claude question cards (option buttons or reply with text) and plan reviews (approve / keep planning with feedback), **durable disk-backed outbound retry queues** (`outbound-<channel>.jsonl`; 24 h backoff with jitter, chunk-level resume, dead letters surfaced in the Inbox), burst **`collect_debounce_ms` coalescing**, HTTP 429 `retry_after` retries, missed-reply delivery on reconnect replay, `/stop` / `/cancel` turn interrupts, `/needs` (the local "What needs me?" queue with one-tap Allow / Always / Deny / Approve / Reject / Resume / Ack buttons, plus `/needs <action> <id> [reason]` and `/needs reply <id> <message>`), code-fence-safe chunking, and Inbox push notifications.
+- **Matrix, Signal & Email channels**: Three more bridges on a shared chat core with the same allowlists, pairing, `[[routes]]`, Inbox pushes, `deliver_to` targets (`matrix:<room>`, `signal:<number|group.id>`, `email:<address>`), durable retry queue and voice-note transcription. **Matrix** speaks the plain Client-Server API (`/sync` long-poll, access token or password login, no SDK) and also reaches WhatsApp, Signal or Telegram contacts through mautrix bridges; end-to-end encrypted rooms are not supported. **Signal** drives an auto-detected [`signal-cli`](https://github.com/AsamK/signal-cli) in JSON-RPC mode (`jsonRpc` over stdio, or an existing `signal-cli daemon --http`). **Email** watches an IMAP mailbox with IDLE (polling as fallback) and answers over SMTP with proper `In-Reply-To` / `References` headers, one thread per mail conversation; mail is always untrusted (tainted thread, never Main, no pairing, no remote control). `hespa channels`, TUI `/channels` and the Web "Channels" dialog show every channel's state, account, allowlist size, routes, pending outbound messages and last inbound message; `hespa doctor` lists them too.
 - **Fail-Closed Per-Bot Container Sandbox (`docker` / `podman`)**: Wrap any bot's engine CLI subprocess (`claude`, `codex`, `gemini`, `agy`) in a hardened ephemeral container (`--cap-drop ALL`, `--security-opt no-new-privileges`, `--pids-limit 256`, `--memory 4g`, workspace bind-mount, optional `--network none`). Fails closed if the container runtime is unavailable—never silently falls back to host execution.
 - **ACP agents as engines (`--engine acp`)**: Any [Agent Client Protocol](https://agentclientprotocol.com) agent can run a bot, e.g. Gemini CLI (`gemini --acp`), Antigravity CLI (`agy acp`), opencode (`opencode acp`) or Goose (`goose acp`). Built-in presets are detected on `PATH` and listed in `hespa doctor`, the TUI and the Web PWA bot editors; any other agent works with a custom command line. Hespa keeps one warm agent process per session over stdio JSON-RPC and maps the agent's `session/update` stream (text, thoughts, tool calls with diffs and locations, plans, slash commands, modes, usage) onto Hespa events. Permission requests go through the regular Hespa flow (allow once / always / reject; `bypassPermissions` answers them automatically, `manual` asks). The Hespa MCP server and the bot's library MCP servers are passed in `session/new`, sessions resume with `session/resume` or `session/load` when the agent supports it, and `/model` / `/mode` switch live via `session/set_model` / `session/set_mode` (or the matching config options). File reads and writes requested by the agent are limited to the workspace; the terminal capability is not offered, so the agent's own shell tools (and the container sandbox) apply.
 - **OpenAI-Compatible HTTP API (`/v1/*`) & Editor ACP (`hespa acp`)**:
@@ -357,10 +358,44 @@ desktop = true
 # default_bot = "coder"
 # push_postfach = true
 
+# Optional Matrix bridge (Client-Server API; end-to-end encrypted rooms are not supported).
+# Works with mautrix bridges: allow the portal room and the puppet users (e.g. @whatsapp_49...).
+# [matrix]
+# homeserver_url = "https://matrix.example.org"
+# access_token_env = "HESPA_MATRIX_TOKEN"   # or user_id + password_env for a password login
+# # user_id = "@hespa:example.org"
+# # password_env = "HESPA_MATRIX_PASSWORD"
+# allowed_room_ids = ["!abc123:example.org"]
+# allowed_user_ids = ["@you:example.org"]  # who may act in allowed shared rooms
+# default_bot = "coder"
+# auto_join = true                # join invites to allowlisted rooms / from allowed users
+
+# Optional Signal bridge (needs `signal-cli` on PATH with a registered or linked account)
+# [signal]
+# account = "+15551234567"
+# # http_url = "http://127.0.0.1:8080"  # use a running `signal-cli daemon --http` instead
+# # cli_path = "/opt/signal-cli/bin/signal-cli"
+# allowed_chat_ids = ["+15557654321", "group.BASE64GROUPID="]
+# allowed_user_ids = ["+15557654321"]   # who may act in allowed groups
+# default_bot = "coder"
+
+# Optional Email bridge (IMAP IDLE in, SMTP out). Mail is always untrusted: every mail
+# conversation gets its own tainted thread; there is no pairing and no remote control.
+# [email]
+# imap_host = "imap.example.org"    # imap_port = 993, imap_security = "tls" | "starttls" | "none" (loopback only)
+# smtp_host = "smtp.example.org"    # smtp_port = 465, smtp_security = "tls" | "starttls" | "none" (loopback only)
+# username = "hespa@example.org"
+# password_env = "HESPA_EMAIL_PASSWORD"     # an app password; or "secret:<ref>"
+# allowed_senders = ["you@example.org", "@your-company.example"]
+# default_bot = "research"
+# # from_address = "hespa@example.org"  # default: username
+# # mailbox = "INBOX"
+# # poll_interval_secs = 60          # only when the server has no IDLE
+
 # Channel routes: which bot (and session) answers a chat, and where Inbox items are pushed.
 # Inbox pushes go to direct messages only unless a route sets `inbox = true`.
 # [[routes]]
-# channel = "telegram"            # telegram | discord | slack
+# channel = "telegram"            # telegram | discord | slack | matrix | signal | email
 # chat = "-1001234567890"         # chat / channel id (must be in the bridge allowlist)
 # user = "123456789"              # optional: only messages from this sender
 # bot = "research"
@@ -641,6 +676,9 @@ hespa inbox approve <proposal-id>
 hespa inbox reject <proposal-id>
 hespa inbox read <item-id>
 
+# Channels: state of every chat bridge (connected, account, allowlist, routes, queue)
+hespa channels [--json]
+
 # Voice: transcribe an audio file with the [voice] backends (no daemon needed)
 hespa transcribe ./voice-note.ogg
 hespa --json transcribe ./meeting.m4a
@@ -796,7 +834,7 @@ crates/
 ├── hespa-proto     # Versioned WebSocket v5 frames, domain types (goals, loops, kanban, playbooks, hooks, deliverables), and HespaConfig
 ├── hespa-memory    # Bi-temporal ACT-R cognitive memory engine (memory.db, FTS5, power-law decay, 1-hop spreading)
 ├── hespa-engine    # Engine traits, untouched Claude Code / Codex / Gemini / Antigravity adapters, persistent session resume, replay fixtures
-├── hespa-channels  # Telegram long-polling & Discord Gateway v10 bridges (interactive permissions, RESUME, 429 retry, deliverable uploads)
+├── hespa-channels  # Telegram, Discord, Slack bridges plus Matrix, Signal and Email on a shared chat core (allowlists, pairing, routes, retry queue, deliverables)
 ├── hespa-web       # Embedded React/TypeScript/Tailwind/shadcn Web PWA (frontend/ -> assets/) served straight from the daemon binary
 ├── hespa-daemon    # Single-owner SQLite + FTS5 store, session manager, Playbooks, Coding Autopilot, Kanban, `@`-refs, deliverables, hooks, GitHub webhook, worktrees, War-Rooms, scheduler, audit, Tailscale mesh, loopback MCP
 ├── hespa-tui       # 60 FPS custom Ratatui TUI, Sidebar Workspace Dock, startup intro, markdown & diff renderer, full-canvas views, themes, demo mode
