@@ -363,6 +363,12 @@ async fn activate_item(
             state.modal = Modal::PlanReview(draft);
             state.trigger_modal_scrim();
         }
+        (NeedsYouKind::KanbanPlan, _) if item.host.is_none() => {
+            if let Some(board) = item.id.strip_prefix("plan:") {
+                state.kanban_board_filter = Some(board.to_owned());
+            }
+            super::actions::open_kanban(state, client_tx).await;
+        }
         _ => open_item_session(item, state, client_tx).await,
     }
 }

@@ -1706,6 +1706,73 @@ mod tests {
     }
 
     #[test]
+    fn parses_epic_plan_subcommands() -> Result<()> {
+        let plans = Cli::try_parse_from(["hespa", "epic", "plans"])?;
+        assert!(matches!(
+            plans.command,
+            Some(Commands::Epic {
+                action: Some(EpicAction::Plans),
+                ..
+            })
+        ));
+        let approve = Cli::try_parse_from(["hespa", "epic", "approve", "auth"])?;
+        assert!(matches!(
+            approve.command,
+            Some(Commands::Epic { action: Some(EpicAction::Approve { ref board }), .. }) if board == "auth"
+        ));
+        let reject =
+            Cli::try_parse_from(["hespa", "epic", "reject", "auth", "--feedback", "split it"])?;
+        assert!(matches!(
+            reject.command,
+            Some(Commands::Epic {
+                action: Some(EpicAction::Reject { ref board, feedback: Some(ref f) }),
+                ..
+            }) if board == "auth" && f == "split it"
+        ));
+        let auto = Cli::try_parse_from([
+            "hespa",
+            "epic",
+            "--bot",
+            "architect",
+            "--auto-approve",
+            "Overnight epic",
+        ])?;
+        assert!(matches!(
+            auto.command,
+            Some(Commands::Epic {
+                action: None,
+                plan: EpicPlanArgs {
+                    auto_approve: true,
+                    ..
+                },
+            })
+        ));
+        let settings = Cli::try_parse_from([
+            "hespa",
+            "epic",
+            "settings",
+            "auth",
+            "--auto-approve-plan",
+            "on",
+            "--max-conflict-rounds",
+            "3",
+        ])?;
+        match settings.command {
+            Some(Commands::Epic {
+                action: Some(EpicAction::Settings { patch, .. }),
+                ..
+            }) => {
+                let mut s = hespa_proto::KanbanBoardSettings::default();
+                patch.apply(&mut s);
+                assert_eq!(s.auto_approve_plan, Some(true));
+                assert_eq!(s.max_conflict_rounds, Some(3));
+            }
+            other => anyhow::bail!("expected epic settings, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
     fn parses_epic_ship_flags_and_subcommands() -> Result<()> {
         use crate::commands_v04::{CliShipMode, SettingPatch};
         use hespa_proto::KanbanShipMode;
@@ -1917,6 +1984,7 @@ mod tests {
                     spec: Some(ref spec),
                     ship: None,
                     auto_merge: None,
+                    auto_approve: false,
                 },
             }) if bot == "architect"
                 && coder == "claude-dev"

@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 22;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 23;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -809,6 +809,23 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             sql.push_str("ALTER TABLE parked_job_runs ADD COLUMN job_id TEXT;\n");
         }
         apply_step(conn, 22, &sql)?;
+    }
+
+    if user_version < 23 {
+        // Epic plans: a board's DAG of `planned` tasks waits for operator approval.
+        apply_step(
+            conn,
+            23,
+            "CREATE TABLE IF NOT EXISTS kanban_plans (
+                board TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                session_id TEXT,
+                feedback TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_kanban_plans_session ON kanban_plans(session_id);",
+        )?;
     }
 
     Ok(())

@@ -45,6 +45,8 @@ pub enum NeedsYouKind {
     DeadLetter,
     /// A Kanban card waits in the review column.
     KanbanReview,
+    /// An epic plan (DAG of planned tasks) waits for approval.
+    KanbanPlan,
     /// A pending `shared/USER.md` proposal.
     Proposal,
     /// An unread Inbox digest.
@@ -68,6 +70,7 @@ impl NeedsYouKind {
             Self::JobFailed => "job_failed",
             Self::DeadLetter => "dead_letter",
             Self::KanbanReview => "kanban_review",
+            Self::KanbanPlan => "kanban_plan",
             Self::Proposal => "proposal",
             Self::InboxItem => "inbox_item",
             Self::RunStalled => "run_stalled",
@@ -87,6 +90,7 @@ impl NeedsYouKind {
             Self::JobFailed => "Job failed",
             Self::DeadLetter => "Undelivered",
             Self::KanbanReview => "Review",
+            Self::KanbanPlan => "Epic plan",
             Self::Proposal => "Proposal",
             Self::InboxItem => "Inbox",
             Self::RunStalled => "Stalled",
@@ -104,7 +108,8 @@ impl NeedsYouKind {
             | Self::JobFailed
             | Self::DeadLetter
             | Self::RunStalled
-            | Self::ResumeExhausted => NeedsYouUrgency::Normal,
+            | Self::ResumeExhausted
+            | Self::KanbanPlan => NeedsYouUrgency::Normal,
             Self::KanbanReview | Self::Proposal | Self::InboxItem => NeedsYouUrgency::Low,
         }
     }

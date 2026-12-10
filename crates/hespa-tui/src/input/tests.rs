@@ -3702,6 +3702,7 @@ async fn open_kanban_and_refresh_fetch_all_boards_and_b_cycles_board_filter() {
         rx.try_recv(),
         Ok(ClientFrame::ListKanbanContracts)
     ));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListKanbanPlans)));
     assert_eq!(state.kanban_board_filter, None);
     assert_eq!(state.visible_kanban_tasks(None).len(), 2);
 
@@ -6352,6 +6353,7 @@ async fn kanban_board_settings_modal_loads_edits_and_saves_settings() {
             labels: Some(vec!["bot".to_owned()]),
             max_review_rounds: Some(2),
             max_ci_fix_rounds: None,
+            ..Default::default()
         },
     });
     match &state.modal {
@@ -6401,6 +6403,7 @@ async fn kanban_board_settings_modal_loads_edits_and_saves_settings() {
                     labels: Some(vec!["bot".to_owned(), "nightly".to_owned()]),
                     max_review_rounds: Some(2),
                     max_ci_fix_rounds: Some(0),
+                    ..Default::default()
                 }
             );
         }
@@ -6624,4 +6627,376 @@ async fn demo_mode_ship_actions_work_offline() {
     let report = state.kanban_epic_report.as_ref().unwrap();
     assert!(report.markdown.contains("PR #129"));
     assert!(draw_frame(140, 30, &state).contains("Epic Report · all boards"));
+}
+
+#[tokio::test]
+async fn kanban_plan_banner_keys_approve_and_reject_with_feedback() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::KanbanPlanStatus;
+
+    // Demo fixtures (pending plan on `default`) wired to a daemon channel.
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+
+    // `A` approves the banner plan.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ApproveKanbanPlan { board }) if board == "default"
+    ));
+
+    // `X` opens the reject form; typed feedback goes to the architect.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        &state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::RejectPlan { board, back_to_plans: false, .. },
+            ..
+        } if board == "default"
+    ));
+    assert!(state.modal.is_text_input_submode());
+    for c in "Split the gateway task".chars() {
+        handle_key(key(KeyCode::Char(c)), &mut state, Some(&tx)).await;
+    }
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::RejectKanbanPlan { board, feedback }) => {
+            assert_eq!(board, "default");
+            assert_eq!(feedback.as_deref(), Some("Split the gateway task"));
+        }
+        other => panic!("expected RejectKanbanPlan, got {other:?}"),
+    }
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Browse,
+            ..
+        }
+    ));
+
+    // A blank reject discards the plan (no feedback); Esc backs out without sending.
+    handle_key(key(KeyCode::Char('X')), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Esc), &mut state, Some(&tx)).await;
+    assert!(rx.try_recv().is_err());
+    handle_key(key(KeyCode::Char('X')), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::RejectKanbanPlan { feedback: None, .. })
+    ));
+
+    // A drafting plan cannot be approved yet.
+    state.kanban_plans[0].status = KanbanPlanStatus::Drafting;
+    handle_key(key(KeyCode::Char('A')), &mut state, Some(&tx)).await;
+    assert!(rx.try_recv().is_err());
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("still being drafted"))
+    );
+
+    // Without open plans the keys only explain.
+    state.kanban_plans.clear();
+    handle_key(key(KeyCode::Char('X')), &mut state, Some(&tx)).await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("No epic plan waiting for approval")
+    );
+}
+
+#[tokio::test]
+async fn epic_plan_slash_commands_and_plans_list() {
+    use crate::app::KanbanModalMode;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel(32);
+
+    // `/plans` opens the board's plan list and fetches tasks + plans.
+    state.focus = Focus::Composer;
+    state.composer_set("/plans");
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Plans { selected: 0 },
+            ..
+        }
+    ));
+    let mut sent = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        sent.push(frame);
+    }
+    assert!(
+        sent.iter()
+            .any(|f| matches!(f, ClientFrame::ListKanban { board: None }))
+    );
+    assert!(
+        sent.iter()
+            .any(|f| matches!(f, ClientFrame::ListKanbanPlans))
+    );
+
+    // `a` approves the selected plan; Enter jumps to its board.
+    handle_key(key(KeyCode::Char('a')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ApproveKanbanPlan { board }) if board == "default"
+    ));
+    handle_key(key(KeyCode::Char('x')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        &state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::RejectPlan {
+                back_to_plans: true,
+                ..
+            },
+            ..
+        }
+    ));
+    handle_key(key(KeyCode::Esc), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Plans { .. },
+            ..
+        }
+    ));
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert_eq!(state.kanban_board_filter.as_deref(), Some("default"));
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::Browse,
+            ..
+        }
+    ));
+
+    // `/epic approve` defaults to the current plan's board.
+    state.modal = Modal::None;
+    state.focus = Focus::Composer;
+    state.composer_set("/epic approve");
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ApproveKanbanPlan { board }) if board == "default"
+    ));
+
+    // `/epic reject <board> <feedback>` sends right away.
+    state.focus = Focus::Composer;
+    state.composer_set("/epic reject default fewer, larger tasks");
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::RejectKanbanPlan { board, feedback }) => {
+            assert_eq!(board, "default");
+            assert_eq!(feedback.as_deref(), Some("fewer, larger tasks"));
+        }
+        other => panic!("expected RejectKanbanPlan, got {other:?}"),
+    }
+
+    // `/epic reject` without feedback asks first (discarding needs an Enter).
+    state.modal = Modal::None;
+    state.focus = Focus::Composer;
+    state.composer_set("/epic reject");
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        &state.modal,
+        Modal::Kanban {
+            mode: KanbanModalMode::RejectPlan { board, .. },
+            ..
+        } if board == "default"
+    ));
+    while let Ok(frame) = rx.try_recv() {
+        assert!(
+            !matches!(frame, ClientFrame::RejectKanbanPlan { .. }),
+            "reject must wait for confirmation"
+        );
+    }
+
+    // Plans broadcasts replace the list and announce newly pending plans.
+    let mut drafting = state.kanban_plans[0].clone();
+    drafting.board = "web".to_owned();
+    drafting.status = hespa_proto::KanbanPlanStatus::Drafting;
+    let mut plans = state.kanban_plans.clone();
+    plans.push(drafting.clone());
+    state.apply_server_frame(ServerFrame::KanbanPlans {
+        plans: plans.clone(),
+    });
+    assert_eq!(state.kanban_plans.len(), 2);
+    drafting.status = hespa_proto::KanbanPlanStatus::Pending;
+    drafting.task_count = 4;
+    plans[1] = drafting;
+    state.apply_server_frame(ServerFrame::KanbanPlans { plans });
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Epic plan `web` is ready for approval (4 tasks)")
+    );
+}
+
+#[tokio::test]
+async fn plan_epic_auto_approve_and_board_settings_plan_fields() {
+    use crate::app::KanbanModalMode;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let (tx, mut rx) = mpsc::channel(16);
+
+    // Plan Epic field 5 = auto-approve (inherit → on).
+    handle_key(key(KeyCode::Char('E')), &mut state, Some(&tx)).await;
+    for c in "Overnight epic".chars() {
+        handle_key(key(KeyCode::Char(c)), &mut state, Some(&tx)).await;
+    }
+    for _ in 0..5 {
+        handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    }
+    handle_key(key(KeyCode::Right), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::PlanEpic {
+            auto_approve,
+            auto_merge,
+            ..
+        }) => {
+            assert_eq!(auto_approve, Some(true));
+            assert_eq!(auto_merge, None);
+        }
+        other => panic!("expected PlanEpic, got {other:?}"),
+    }
+
+    // Board settings: field 6 auto-approve plans (inherit → off), field 7 max conflict rounds.
+    handle_key(key(KeyCode::Char('S')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::GetKanbanBoardSettings { .. })
+    ));
+    for _ in 0..6 {
+        handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    }
+    handle_key(key(KeyCode::Left), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Tab), &mut state, Some(&tx)).await;
+    // Demo fixture stores 2; replace it with 0 (never resolve automatically).
+    handle_key(key(KeyCode::Backspace), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Char('z')), &mut state, Some(&tx)).await;
+    handle_paste("0", &mut state);
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::SetKanbanBoardSettings { settings }) => {
+            assert_eq!(settings.auto_approve_plan, Some(false));
+            assert_eq!(settings.max_conflict_rounds, Some(0));
+            assert_eq!(settings.max_review_rounds, Some(3));
+        }
+        other => panic!("expected SetKanbanBoardSettings, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn planned_tasks_keep_their_status_on_edit_and_status_cycle() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::KanbanStatus;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel(16);
+    let planned_idx = state
+        .visible_kanban_tasks(Some(KanbanStatus::Planned))
+        .len();
+    assert_eq!(planned_idx, 2);
+    state.modal = Modal::Kanban {
+        status_filter: Some(KanbanStatus::Planned),
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+
+    // `s` does not release a planned task.
+    handle_key(key(KeyCode::Char('s')), &mut state, Some(&tx)).await;
+    assert!(rx.try_recv().is_err());
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("wait for plan approval"))
+    );
+
+    // Editing the title leaves the status untouched (`status: None`).
+    handle_key(key(KeyCode::Char('a')), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Char('!')), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    match rx.try_recv() {
+        Ok(ClientFrame::UpdateKanbanTask { status, title, .. }) => {
+            assert_eq!(status, None);
+            assert!(title.is_some_and(|t| t.ends_with('!')));
+        }
+        other => panic!("expected UpdateKanbanTask, got {other:?}"),
+    }
+
+    // `9` filters the Planned column; the detail view's `A` approves the task's plan.
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    handle_key(key(KeyCode::Char('9')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        state.modal,
+        Modal::Kanban {
+            status_filter: Some(KanbanStatus::Planned),
+            ..
+        }
+    ));
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::GetKanbanTask { .. })
+    ));
+    handle_key(key(KeyCode::Char('A')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ApproveKanbanPlan { board }) if board == "default"
+    ));
+}
+
+#[tokio::test]
+async fn demo_plan_approve_releases_planned_tasks_offline() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::{KanbanPlanStatus, KanbanStatus};
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    handle_key(key(KeyCode::Char('A')), &mut state, None).await;
+    assert_eq!(state.kanban_plans[0].status, KanbanPlanStatus::Approved);
+    let released: Vec<KanbanStatus> = state
+        .kanban_tasks
+        .iter()
+        .filter(|t| t.title.contains("rate"))
+        .map(|t| t.status)
+        .collect();
+    // The root task is ready; its dependent waits in Todo.
+    assert_eq!(released, vec![KanbanStatus::Ready, KanbanStatus::Todo]);
+    assert!(state.banner_kanban_plan().is_none());
 }

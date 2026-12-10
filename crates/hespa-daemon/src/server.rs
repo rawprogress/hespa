@@ -1256,6 +1256,15 @@ fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
+                Ok(DaemonBroadcast::KanbanPlans(plans)) => {
+                    if out_bcast
+                        .send(ServerFrame::KanbanPlans { plans })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Ok(DaemonBroadcast::EvolutionCandidateUpdated(candidate)) => {
                     if out_bcast
                         .send(ServerFrame::EvolutionCandidateUpdated { candidate })
@@ -2116,6 +2125,31 @@ async fn dispatch_frame(
             .epic_report(board.as_deref())
             .map(|report| Some(ServerFrame::EpicReport { report }))
             .map_err(|e| e.to_string()),
+        ClientFrame::ListKanbanPlans => manager
+            .list_kanban_plans()
+            .map(|plans| Some(ServerFrame::KanbanPlans { plans }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::ApproveKanbanPlan { board } => {
+            match manager.approve_kanban_plan(&board).await {
+                Ok(_) => manager
+                    .list_kanban_plans()
+                    .map(|plans| Some(ServerFrame::KanbanPlans { plans }))
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        ClientFrame::RejectKanbanPlan { board, feedback } => {
+            match manager
+                .reject_kanban_plan(&board, feedback.as_deref())
+                .await
+            {
+                Ok(_) => manager
+                    .list_kanban_plans()
+                    .map(|plans| Some(ServerFrame::KanbanPlans { plans }))
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
         ClientFrame::DeleteKanbanTask { task_id } => manager
             .delete_kanban_task(task_id)
             .map(|()| None)
@@ -2288,13 +2322,14 @@ async fn dispatch_frame(
             spec,
             ship,
             auto_merge,
+            auto_approve,
         } => {
             let board_name = board
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(DEFAULT_KANBAN_BOARD);
-            let settings_res = if ship.is_some() || auto_merge.is_some() {
+            let settings_res = if ship.is_some() || auto_merge.is_some() || auto_approve.is_some() {
                 manager
                     .get_kanban_board_settings(board_name)
                     .and_then(|mut settings| {
@@ -2303,6 +2338,9 @@ async fn dispatch_frame(
                         }
                         if auto_merge.is_some() {
                             settings.auto_merge = auto_merge;
+                        }
+                        if auto_approve.is_some() {
+                            settings.auto_approve_plan = auto_approve;
                         }
                         manager.set_kanban_board_settings(&settings)
                     })

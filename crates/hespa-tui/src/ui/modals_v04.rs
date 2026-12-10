@@ -2,8 +2,8 @@
 //! and the dismissible `/btw` side-answer panel.
 
 use hespa_proto::{
-    HookAction, HookEvent, KanbanCiState, KanbanMergeState, KanbanStatus, KanbanTask,
-    KanbanWorkspaceMode,
+    HookAction, HookEvent, KanbanCiState, KanbanMergeState, KanbanPlanStatus, KanbanStatus,
+    KanbanTask, KanbanWorkspaceMode,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -144,6 +144,17 @@ fn draw_kanban_modal(
 
     match mode {
         KanbanModalMode::Browse => {
+            let browse_area = match state.banner_kanban_plan() {
+                Some(plan) if inner.height >= 10 => {
+                    draw_kanban_plan_banner(frame, Rect { height: 1, ..inner }, state, plan);
+                    Rect {
+                        y: inner.y.saturating_add(2),
+                        height: inner.height.saturating_sub(2),
+                        ..inner
+                    }
+                }
+                _ => inner,
+            };
             let layout = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints([
@@ -151,7 +162,7 @@ fn draw_kanban_modal(
                     Constraint::Min(4),    // Multi-column board OR filtered list
                     Constraint::Length(1), // Hint
                 ])
-                .split(inner);
+                .split(browse_area);
 
             let filter_tabs = KANBAN_FILTER_TABS;
             let mut tab_spans = vec![Span::raw(" ")];
@@ -220,21 +231,24 @@ fn draw_kanban_modal(
             let multi_board = state.distinct_kanban_boards().len() > 1;
 
             if status_filter.is_none() && layout[1].width >= 88 {
-                // True 5-Column Architectural Kanban Board (always rendered even when empty)!
-                let board_cols: &[KanbanStatus] = &[
+                // True 5-Column Architectural Kanban Board (always rendered even when empty),
+                // plus a leading `Planned` column while an epic plan holds tasks.
+                let mut board_cols: Vec<KanbanStatus> = Vec::with_capacity(6);
+                if tasks.iter().any(|tk| tk.status == KanbanStatus::Planned) {
+                    board_cols.push(KanbanStatus::Planned);
+                }
+                board_cols.extend([
                     KanbanStatus::Todo,
                     KanbanStatus::Ready,
                     KanbanStatus::Running,
                     KanbanStatus::Review,
                     KanbanStatus::Done,
-                ];
-                let col_constraints = [
-                    Constraint::Ratio(1, 5),
-                    Constraint::Ratio(1, 5),
-                    Constraint::Ratio(1, 5),
-                    Constraint::Ratio(1, 5),
-                    Constraint::Ratio(1, 5),
-                ];
+                ]);
+                let n_cols = u32::try_from(board_cols.len()).unwrap_or(5);
+                let col_constraints: Vec<Constraint> = board_cols
+                    .iter()
+                    .map(|_| Constraint::Ratio(1, n_cols))
+                    .collect();
                 let col_rects = Layout::default()
                     .direction(Direction::Horizontal)
                     .constraints(col_constraints)
@@ -385,6 +399,8 @@ fn draw_kanban_modal(
                         } else {
                             t.surface_elevated
                         };
+                        let planned = tk.status == KanbanStatus::Planned;
+                        let rail = if planned { "┆ " } else { "▎ " };
                         let rail_fg = if is_sel {
                             t.text
                         } else if tk.status == KanbanStatus::Blocked
@@ -447,13 +463,21 @@ fn draw_kanban_modal(
                                 format!("{meta} {ship_meta}")
                             };
                         }
+                        if planned {
+                            meta = format!("planned · {meta}");
+                        }
+                        let title_fg = if planned && !is_sel {
+                            t.text_muted
+                        } else {
+                            t.text
+                        };
 
                         let card_lines = vec![
                             Line::from(vec![
-                                Span::styled("▎ ", Style::default().fg(rail_fg).bg(card_bg)),
+                                Span::styled(rail, Style::default().fg(rail_fg).bg(card_bg)),
                                 Span::styled(
                                     truncate(&tk.title, card_w),
-                                    Style::default().fg(t.text).bg(card_bg).add_modifier(
+                                    Style::default().fg(title_fg).bg(card_bg).add_modifier(
                                         if is_sel {
                                             Modifier::BOLD
                                         } else {
@@ -463,7 +487,7 @@ fn draw_kanban_modal(
                                 ),
                             ]),
                             Line::from(vec![
-                                Span::styled("▎ ", Style::default().fg(rail_fg).bg(card_bg)),
+                                Span::styled(rail, Style::default().fg(rail_fg).bg(card_bg)),
                                 Span::styled(
                                     truncate(&meta, card_w),
                                     Style::default().fg(t.text_muted).bg(card_bg),
@@ -695,7 +719,7 @@ fn draw_kanban_modal(
             }
             frame.render_widget(
                 Paragraph::new(modal_hint(
-                    "←/→/↑/↓ nav  Tab/1-8 filter  b board  Enter detail  a edit  n new  e/E epic  s status  d dispatch  S ship settings  R report  x del",
+                    "←/→/↑/↓ nav  Tab/1-9 filter  b board  Enter detail  a edit  n new  e/E epic  P plans  s status  d dispatch  S ship settings  R report  x del",
                     t,
                 )),
                 layout[2],
@@ -785,7 +809,26 @@ fn draw_kanban_modal(
                         ),
                     ]));
                 }
-                push_ship_detail_lines(&mut lines, task, t);
+                if task.status == KanbanStatus::Planned {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            "  Planned: ",
+                            Style::default()
+                                .fg(t.border_focus)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            "waits for epic plan approval (A approve · X reject)",
+                            Style::default().fg(t.text_muted),
+                        ),
+                    ]));
+                }
+                push_ship_detail_lines(
+                    &mut lines,
+                    task,
+                    kanban_ship::stack_label(task, &state.kanban_tasks),
+                    t,
+                );
                 if let Some(gate) = &task.quality_gate_cmd {
                     lines.push(Line::from(vec![
                         Span::styled("  Gate: ", Style::default().fg(t.text_muted)),
@@ -937,6 +980,10 @@ fn draw_kanban_modal(
                     let mut spans = vec![Span::raw("  ")];
                     if let Some(task) = detail_task {
                         let mut ship_hints: Vec<&str> = Vec::new();
+                        if task.status == KanbanStatus::Planned {
+                            ship_hints.push("A approve plan");
+                            ship_hints.push("X reject plan");
+                        }
                         if kanban_ship::can_review(task) {
                             ship_hints.push("y approve");
                             ship_hints.push("n changes");
@@ -1077,6 +1124,7 @@ fn draw_kanban_modal(
             reviewer_idx,
             ship_idx,
             auto_merge_idx,
+            auto_approve_idx,
             field,
         } => {
             let layout = Layout::default()
@@ -1126,8 +1174,19 @@ fn draw_kanban_modal(
                     t,
                 ),
                 Line::from(""),
+                modal_selector(
+                    "Auto-approve",
+                    tri_bool_label(tri_bool_at(*auto_approve_idx)),
+                    *field == 5,
+                    t,
+                ),
+                Line::from(""),
                 Line::from(Span::styled(
-                    "  Ship / auto-merge are stored as board settings; inherit uses .hespa.toml.",
+                    "  Ship / auto-merge / auto-approve are stored as board settings; inherit uses .hespa.toml.",
+                    Style::default().fg(t.text_muted),
+                )),
+                Line::from(Span::styled(
+                    "  Without auto-approve the plan waits for your approval before any task starts.",
                     Style::default().fg(t.text_muted),
                 )),
             ];
@@ -1148,6 +1207,8 @@ fn draw_kanban_modal(
             labels,
             max_review_rounds,
             max_ci_fix_rounds,
+            auto_approve_plan_idx,
+            max_conflict_rounds,
             field,
         } => {
             let layout = Layout::default()
@@ -1203,9 +1264,25 @@ fn draw_kanban_modal(
                     *field == 5,
                     t,
                 ),
+                modal_selector(
+                    "Auto-approve",
+                    tri_bool_label(tri_bool_at(*auto_approve_plan_idx)),
+                    *field == 6,
+                    t,
+                ),
+                modal_field(
+                    "Max conflicts",
+                    &inherit_hint(max_conflict_rounds, *field == 7),
+                    *field == 7,
+                    t,
+                ),
                 Line::from(""),
                 Line::from(Span::styled(
                     "  Labels are comma separated. Round limits: blank = inherit, 0 = never escalate.",
+                    Style::default().fg(t.text_muted),
+                )),
+                Line::from(Span::styled(
+                    "  Auto-approve starts epic plans without approval. Max conflicts: resolver turns per rebase (0 = never).",
                     Style::default().fg(t.text_muted),
                 )),
             ];
@@ -1289,6 +1366,55 @@ fn draw_kanban_modal(
                 layout[2],
             );
         }
+        KanbanModalMode::Plans { selected } => {
+            draw_kanban_plans(frame, inner, state, *selected);
+        }
+        KanbanModalMode::RejectPlan {
+            board, feedback, ..
+        } => {
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(6), Constraint::Length(1)])
+                .split(inner);
+            let task_count = state
+                .kanban_plans
+                .iter()
+                .find(|p| p.board == *board)
+                .map_or(0, |p| p.task_count);
+            let lines = vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("  Reject epic plan · board `{board}`"),
+                    Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    format!("  Removes the {task_count} planned tasks."),
+                    Style::default().fg(t.text_muted),
+                )),
+                Line::from(""),
+                modal_field("Feedback", feedback, true, t),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  With feedback the architect re-plans; leave it blank to discard the plan.",
+                    Style::default().fg(t.text_muted),
+                )),
+            ];
+            frame.render_widget(
+                Paragraph::new(lines).style(Style::default().bg(t.bg)),
+                layout[0],
+            );
+            frame.render_widget(
+                Paragraph::new(modal_hint(
+                    if feedback.trim().is_empty() {
+                        "Enter discard plan   Ctrl+U clear   Esc back"
+                    } else {
+                        "Enter reject & re-plan   Ctrl+U clear   Esc back"
+                    },
+                    t,
+                )),
+                layout[1],
+            );
+        }
         KanbanModalMode::Edit {
             title,
             body,
@@ -1296,7 +1422,7 @@ fn draw_kanban_modal(
             reviewer_idx,
             status_idx,
             field,
-            ..
+            task_id,
         } => {
             let layout = Layout::default()
                 .direction(Direction::Vertical)
@@ -1318,11 +1444,17 @@ fn draw_kanban_modal(
                     .get(*reviewer_idx - 1)
                     .map_or("none", |b| b.name.as_str())
             };
-            let status_label = KANBAN_STATUS_CYCLE
-                .get(*status_idx)
-                .copied()
-                .unwrap_or(KanbanStatus::Todo)
-                .as_str();
+            let status_label = KANBAN_STATUS_CYCLE.get(*status_idx).map_or_else(
+                || {
+                    let current = state
+                        .kanban_tasks
+                        .iter()
+                        .find(|tk| tk.id == *task_id)
+                        .map_or("unchanged", |tk| tk.status.as_str());
+                    format!("{current} (unchanged)")
+                },
+                |st| st.as_str().to_owned(),
+            );
             let lines = vec![
                 Line::from(""),
                 Line::from(Span::styled(
@@ -1334,7 +1466,7 @@ fn draw_kanban_modal(
                 modal_field("Details", body, *field == 1, t),
                 modal_selector("Assignee", assignee_label, *field == 2, t),
                 modal_selector("Reviewer", reviewer_label, *field == 3, t),
-                modal_selector("Status", status_label, *field == 4, t),
+                modal_selector("Status", &status_label, *field == 4, t),
             ];
             frame.render_widget(Paragraph::new(lines), layout[0]);
             frame.render_widget(
@@ -1720,6 +1852,204 @@ fn draw_kanban_detail_input(
     }
 }
 
+/// One-line banner above the board for an open epic plan (pending approval or drafting).
+fn draw_kanban_plan_banner(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AppState,
+    plan: &hespa_proto::KanbanPlan,
+) {
+    let t = &state.theme;
+    let bg = t.surface_elevated;
+    let key_style = Style::default()
+        .fg(t.text)
+        .bg(bg)
+        .add_modifier(Modifier::BOLD);
+    let muted = Style::default().fg(t.text_muted).bg(bg);
+    let others = state.other_open_kanban_plans();
+    let mut spans = if plan.status == KanbanPlanStatus::Pending {
+        vec![
+            Span::styled(" ◆ ", Style::default().fg(t.warning).bg(bg)),
+            Span::styled(
+                "Plan pending approval",
+                Style::default()
+                    .fg(t.text)
+                    .bg(bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    " · {} · {} task{}",
+                    plan.board,
+                    plan.task_count,
+                    if plan.task_count == 1 { "" } else { "s" }
+                ),
+                muted,
+            ),
+        ]
+    } else {
+        let what = if plan.feedback.is_some() {
+            "Architect is re-planning with your feedback…"
+        } else {
+            "Architect is drafting the plan…"
+        };
+        vec![
+            Span::styled(" ◇ ", Style::default().fg(t.text_muted).bg(bg)),
+            Span::styled(what, Style::default().fg(t.text).bg(bg)),
+            Span::styled(format!(" · {}", plan.board), muted),
+        ]
+    };
+    if others > 0 {
+        spans.push(Span::styled(format!(" · +{others} more"), muted));
+    }
+    spans.push(Span::styled("   ", muted));
+    if plan.status == KanbanPlanStatus::Pending {
+        spans.push(Span::styled("A", key_style));
+        spans.push(Span::styled(" approve  ", muted));
+        spans.push(Span::styled("X", key_style));
+        spans.push(Span::styled(" reject  ", muted));
+    } else {
+        spans.push(Span::styled("X", key_style));
+        spans.push(Span::styled(" cancel  ", muted));
+    }
+    spans.push(Span::styled("P", key_style));
+    spans.push(Span::styled(" plans", muted));
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
+        area,
+    );
+}
+
+/// Epic plans list (`/epic plans`): status, task count, feedback; approve / reject actions.
+fn draw_kanban_plans(frame: &mut Frame<'_>, inner: Rect, state: &AppState, selected: usize) {
+    let t = &state.theme;
+    let layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(2),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+    let plans = kanban_ship::sorted_plans(&state.kanban_plans);
+    let open = plans.iter().filter(|p| p.status.is_open()).count();
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                "  Epic Plans",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {open} open · {} total", plans.len()),
+                Style::default().fg(t.text_muted),
+            ),
+        ]))
+        .style(Style::default().bg(t.bg)),
+        Rect {
+            height: 1,
+            ..layout[0]
+        },
+    );
+    draw_hairline_h(
+        frame,
+        Rect {
+            y: layout[0].y.saturating_add(1),
+            height: 1,
+            ..layout[0]
+        },
+        t.border,
+        t.bg,
+    );
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if plans.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  No epic plans. Press Esc, then E to plan an epic; the architect's DAG waits here for approval.",
+            Style::default().fg(t.text_muted),
+        )));
+    }
+    let sel = selected.min(plans.len().saturating_sub(1));
+    let mut selected_line = 0usize;
+    for (idx, plan) in plans.iter().enumerate() {
+        let is_sel = idx == sel;
+        if is_sel {
+            selected_line = lines.len();
+        }
+        let row_bg = if is_sel { t.surface_active } else { t.bg };
+        let status_fg = match plan.status {
+            KanbanPlanStatus::Pending => t.warning,
+            KanbanPlanStatus::Drafting => t.text_muted,
+            KanbanPlanStatus::Approved => t.success,
+            KanbanPlanStatus::Rejected => t.danger,
+        };
+        lines.push(
+            Line::from(vec![
+                Span::styled(
+                    if is_sel { " ▎ " } else { "   " },
+                    Style::default().fg(t.text).bg(row_bg),
+                ),
+                Span::styled(
+                    format!("{:<24}", truncate(&plan.board, 24)),
+                    Style::default()
+                        .fg(t.text)
+                        .bg(row_bg)
+                        .add_modifier(if is_sel {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(
+                    format!("{:<18}", kanban_ship::plan_status_label(plan.status)),
+                    Style::default().fg(status_fg).bg(row_bg),
+                ),
+                Span::styled(
+                    format!(
+                        "{:>3} task{}",
+                        plan.task_count,
+                        if plan.task_count == 1 { " " } else { "s" }
+                    ),
+                    Style::default().fg(t.text).bg(row_bg),
+                ),
+                Span::styled(
+                    format!(
+                        "   updated {}",
+                        plan.updated_at
+                            .with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                    ),
+                    Style::default().fg(t.text_muted).bg(row_bg),
+                ),
+            ])
+            .style(Style::default().bg(row_bg)),
+        );
+        if let Some(fb) = plan.feedback.as_deref().filter(|f| !f.trim().is_empty()) {
+            lines.push(Line::from(Span::styled(
+                format!("     feedback: {}", fb.lines().next().unwrap_or_default()),
+                Style::default().fg(t.text_muted),
+            )));
+        }
+    }
+    let view_h = usize::from(layout[1].height);
+    let scroll = if view_h > 0 && selected_line >= view_h {
+        selected_line + 1 - view_h
+    } else {
+        0
+    };
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(Style::default().bg(t.bg))
+            .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
+        layout[1],
+    );
+    frame.render_widget(
+        Paragraph::new(modal_hint(
+            "↑/↓ select   a approve   x reject   Enter open board   r refresh   Esc back",
+            t,
+        )),
+        layout[2],
+    );
+}
+
 /// Compact ship marker for 2-line board cards (`CI failing #42 lint`, `#42 rev 2`).
 fn card_ship_meta(task: &KanbanTask) -> Option<String> {
     if task.status == KanbanStatus::AwaitingCi {
@@ -1746,6 +2076,12 @@ fn card_ship_meta(task: &KanbanTask) -> Option<String> {
     if task.ship.review_rounds > 0 {
         parts.push(format!("rev {}", task.ship.review_rounds));
     }
+    if task.ship.resolving {
+        parts.push("resolving".to_owned());
+    }
+    if task.ship.stack_parent.is_some() {
+        parts.push("stacked".to_owned());
+    }
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
@@ -1753,9 +2089,39 @@ fn card_ship_meta(task: &KanbanTask) -> Option<String> {
 fn push_ship_detail_lines(
     lines: &mut Vec<Line<'static>>,
     task: &KanbanTask,
+    stack: Option<String>,
     t: &crate::theme::Theme,
 ) {
     let ship = &task.ship;
+    if ship.branch.is_some() || stack.is_some() {
+        let mut spans = vec![Span::styled(
+            "  Branch: ",
+            Style::default().fg(t.text_muted),
+        )];
+        if let Some(branch) = &ship.branch {
+            spans.push(Span::styled(branch.clone(), Style::default().fg(t.text)));
+        }
+        if let Some(stack) = stack {
+            spans.push(Span::styled(
+                if ship.branch.is_some() {
+                    format!("  · {stack}")
+                } else {
+                    stack
+                },
+                Style::default().fg(t.accent_secondary),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    if let Some(conflict) = kanban_ship::conflict_label(task) {
+        lines.push(Line::from(vec![
+            Span::styled("  Rebase: ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                conflict,
+                Style::default().fg(if ship.resolving { t.warning } else { t.text }),
+            ),
+        ]));
+    }
     if let Some(n) = ship.pr_number {
         let mut spans = vec![
             Span::styled("  Ship: ", Style::default().fg(t.text_muted)),
@@ -1884,6 +2250,7 @@ fn kanban_status_style(
     t: &crate::theme::Theme,
 ) -> (&'static str, ratatui::style::Color) {
     match status {
+        KanbanStatus::Planned => ("Planned", t.border_focus),
         KanbanStatus::Todo => ("Todo", t.text_muted),
         KanbanStatus::Ready => ("Ready", t.accent_secondary),
         KanbanStatus::Running => ("Running", t.accent),

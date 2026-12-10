@@ -57,8 +57,9 @@ pub use goals::{
 pub use hooks::{DEFAULT_HOOK_TIMEOUT_SECS, HookAction, HookConfig, HookEvent};
 pub use kanban::{
     DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, EpicReport, EpicReportItem,
-    KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState, KanbanReviewVerdict,
-    KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask, KanbanWorkspaceMode,
+    KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState, KanbanPlan,
+    KanbanPlanStatus, KanbanReviewVerdict, KanbanShipMode, KanbanShipState, KanbanStatus,
+    KanbanTask, KanbanWorkspaceMode,
 };
 pub use playbooks::{
     DEFAULT_PLAYBOOK_FRAME_WIDTH, DEFAULT_PLAYBOOK_MAX_FRAMES, PlaybookCapabilities,
@@ -2818,6 +2819,18 @@ pub enum ClientFrame {
         #[serde(default)]
         board: Option<String>,
     },
+    /// Lists epic plans (open ones first). Replies with `kanban_plans`.
+    ListKanbanPlans,
+    /// Releases a board's planned tasks into the DAG.
+    ApproveKanbanPlan {
+        board: String,
+    },
+    /// Removes a board's planned tasks; feedback goes back to the architect to re-plan.
+    RejectKanbanPlan {
+        board: String,
+        #[serde(default)]
+        feedback: Option<String>,
+    },
     // Power-User Session Commands (`/btw`, `/bg`, `/handoff`, `/save`) & `@`-ContextRef
     AskBtw {
         session_id: Uuid,
@@ -2896,6 +2909,9 @@ pub enum ClientFrame {
         /// Optional per-epic merge-queue override stored as board settings.
         #[serde(default)]
         auto_merge: Option<bool>,
+        /// Start the planned tasks without waiting for plan approval (stored as board settings).
+        #[serde(default)]
+        auto_approve: Option<bool>,
     },
     // Native Multi-Media AI Playbooks
     ListPlaybooks,
@@ -3515,6 +3531,10 @@ pub enum ServerFrame {
     },
     EpicReport {
         report: EpicReport,
+    },
+    /// Epic plans (reply to `list_kanban_plans`, also broadcast when a plan changes).
+    KanbanPlans {
+        plans: Vec<KanbanPlan>,
     },
     /// Reply to `backup_databases`: absolute snapshot directory and the database files in it.
     DatabasesBackedUp {

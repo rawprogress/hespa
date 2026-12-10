@@ -128,7 +128,16 @@ pub(super) async fn handle_modal_key(
                     };
                     return false;
                 }
+                KanbanModalMode::RejectPlan {
+                    back_to_plans: true,
+                    ..
+                } => {
+                    *mode = KanbanModalMode::Plans { selected: 0 };
+                    return false;
+                }
                 KanbanModalMode::Detail { .. }
+                | KanbanModalMode::Plans { .. }
+                | KanbanModalMode::RejectPlan { .. }
                 | KanbanModalMode::Create { .. }
                 | KanbanModalMode::PlanEpic { .. }
                 | KanbanModalMode::BoardSettings { .. }

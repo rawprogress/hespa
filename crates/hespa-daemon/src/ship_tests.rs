@@ -132,6 +132,7 @@ max_review_rounds = 5
         labels: Some(Vec::new()),
         max_review_rounds: Some(0),
         max_ci_fix_rounds: Some(1),
+        ..KanbanBoardSettings::default()
     };
     let over = ShipSettings::resolve(&board, &manifest);
     assert_eq!(over.mode, KanbanShipMode::None);
@@ -206,7 +207,7 @@ fn epic_report_lists_prs_blockers_and_decisions() {
 // Integration fixtures: real git repo + bare remote, scripted fake `gh`, replay engine
 // -----------------------------------------------------------------------------
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -386,7 +387,7 @@ impl Fixture {
     }
 }
 
-async fn wait_turn_idle(mgr: &Arc<SessionManager>, session_id: Uuid) {
+pub(crate) async fn wait_turn_idle(mgr: &Arc<SessionManager>, session_id: Uuid) {
     for _ in 0..200 {
         if !mgr.is_session_running(session_id).await
             && mgr
@@ -419,7 +420,7 @@ async fn wait_status(fx: &Fixture, id: Uuid, status: KanbanStatus) -> KanbanTask
     );
 }
 
-fn user_messages(mgr: &SessionManager, session_id: Uuid) -> Vec<String> {
+pub(crate) fn user_messages(mgr: &SessionManager, session_id: Uuid) -> Vec<String> {
     mgr.store
         .replay_events(session_id, 0)
         .unwrap()

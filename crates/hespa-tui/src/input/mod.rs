@@ -315,16 +315,21 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
             KanbanModalMode::Contract { input, .. } => {
                 input.push_str(&single_line);
             }
+            KanbanModalMode::RejectPlan { feedback, .. } => {
+                feedback.push_str(&single_line);
+            }
             KanbanModalMode::BoardSettings {
                 labels,
                 max_review_rounds,
                 max_ci_fix_rounds,
+                max_conflict_rounds,
                 field,
                 ..
             } => match *field {
                 3 => labels.push_str(&single_line),
                 4 => max_review_rounds.extend(single_line.chars().filter(char::is_ascii_digit)),
                 5 => max_ci_fix_rounds.extend(single_line.chars().filter(char::is_ascii_digit)),
+                7 => max_conflict_rounds.extend(single_line.chars().filter(char::is_ascii_digit)),
                 _ => {}
             },
             _ => {}

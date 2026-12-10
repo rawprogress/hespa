@@ -146,6 +146,7 @@ pub enum DaemonBroadcast {
         scratch: String,
     },
     KanbanContracts(Vec<(Uuid, String)>),
+    KanbanPlans(Vec<hespa_proto::KanbanPlan>),
     EvolutionCandidateUpdated(EvolutionCandidate),
     EvolutionVariantUpdated(EvolutionVariant),
     EvolutionSummaryUpdated(EvolutionSummary),

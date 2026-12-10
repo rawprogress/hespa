@@ -105,6 +105,7 @@ pub(crate) fn spawn_ws_supervisor(
                     ClientFrame::ListPairingCodes,
                     ClientFrame::ListLibraryMeta,
                     ClientFrame::ListKanbanContracts,
+                    ClientFrame::ListKanbanPlans,
                     ClientFrame::GetAutoConfirm,
                 ];
 

@@ -141,6 +141,21 @@ pub enum EpicAction {
         #[command(flatten)]
         patch: BoardSettingsPatch,
     },
+    /// List epic plans (planned DAGs) and their approval state.
+    Plans,
+    /// Approve a board's pending plan: its planned tasks start as dependencies finish.
+    Approve {
+        /// Board (epic) name.
+        board: String,
+    },
+    /// Reject a board's plan: removes the planned tasks; feedback makes the architect re-plan.
+    Reject {
+        /// Board (epic) name.
+        board: String,
+        /// What the architect should change (omit to just discard the plan).
+        #[arg(long)]
+        feedback: Option<String>,
+    },
 }
 
 /// Arguments that plan a new epic (`hespa epic --bot <architect> "<spec>"`).
@@ -173,6 +188,10 @@ pub struct EpicPlanArgs {
     /// Merge shipped pull requests automatically once CI is green (`true`/`false`).
     #[arg(long, value_parser = BoolishValueParser::new())]
     pub auto_merge: Option<bool>,
+
+    /// Start the planned tasks without waiting for plan approval (overnight runs).
+    #[arg(long)]
+    pub auto_approve: bool,
 }
 
 /// Ship mode accepted by `hespa epic --ship`.
@@ -284,6 +303,14 @@ pub struct BoardSettingsPatch {
     /// Maximum CI-fix rounds before escalating: a number or `inherit`.
     #[arg(long, value_name = "N|inherit", value_parser = parse_rounds_setting)]
     pub max_ci_fix_rounds: Option<SettingPatch<u32>>,
+
+    /// Start epic plans without approval: `on`, `off` or `inherit`.
+    #[arg(long, value_name = "on|off|inherit", value_parser = parse_bool_setting)]
+    pub auto_approve_plan: Option<SettingPatch<bool>>,
+
+    /// Conflict-resolver turns before a rebase conflict escalates (0 = no limit): a number or `inherit`.
+    #[arg(long, value_name = "N|inherit", value_parser = parse_rounds_setting)]
+    pub max_conflict_rounds: Option<SettingPatch<u32>>,
 }
 
 impl BoardSettingsPatch {
@@ -295,6 +322,8 @@ impl BoardSettingsPatch {
             && self.labels.is_none()
             && self.max_review_rounds.is_none()
             && self.max_ci_fix_rounds.is_none()
+            && self.auto_approve_plan.is_none()
+            && self.max_conflict_rounds.is_none()
     }
 
     /// Applies every given flag onto `settings`, leaving omitted ones untouched.
@@ -316,6 +345,12 @@ impl BoardSettingsPatch {
         }
         if let Some(patch) = self.max_ci_fix_rounds {
             settings.max_ci_fix_rounds = patch.into_option();
+        }
+        if let Some(patch) = self.auto_approve_plan {
+            settings.auto_approve_plan = patch.into_option();
+        }
+        if let Some(patch) = self.max_conflict_rounds {
+            settings.max_conflict_rounds = patch.into_option();
         }
     }
 }
@@ -765,6 +800,12 @@ fn ship_suffix(ship: &KanbanShipState) -> String {
     if ship.ci_fix_rounds > 0 {
         parts.push(format!("ci-fix={}", ship.ci_fix_rounds));
     }
+    if ship.stack_parent.is_some() {
+        parts.push("stacked".to_owned());
+    }
+    if ship.resolving {
+        parts.push("resolving-conflict".to_owned());
+    }
     if parts.is_empty() {
         String::new()
     } else {
@@ -808,6 +849,23 @@ fn ship_detail_lines(ship: &KanbanShipState) -> Vec<String> {
                 detail.join("; ")
             ));
         }
+    }
+    if let Some(branch) = &ship.branch {
+        lines.push(format!("Branch   : {branch}"));
+    }
+    if let Some(parent) = ship.stack_parent {
+        let mut line = format!("Stacked  : on parent task {parent}");
+        if let Some(sha) = &ship.stack_fork_sha {
+            line.push_str(&format!(" (fork {})", sha.get(..7).unwrap_or(sha)));
+        }
+        lines.push(line);
+    }
+    if ship.resolving || ship.conflict_rounds > 0 {
+        lines.push(format!(
+            "Conflict : {}{} resolver round(s)",
+            if ship.resolving { "resolving, " } else { "" },
+            ship.conflict_rounds
+        ));
     }
     if ship.merge != KanbanMergeState::None {
         lines.push(format!("Merge    : {}", ship.merge.as_str()));
@@ -1781,6 +1839,7 @@ pub async fn run_epic_command(url: &str, plan: EpicPlanArgs) -> Result<()> {
         board,
         ship,
         auto_merge,
+        auto_approve,
     } = plan;
     let bot = bot.context("`--bot <architect>` is required to plan an epic")?;
     let spec = spec.context("an epic specification is required")?;
@@ -1805,6 +1864,7 @@ pub async fn run_epic_command(url: &str, plan: EpicPlanArgs) -> Result<()> {
             reviewer_bot_id,
             ship: ship.map(Into::into),
             auto_merge,
+            auto_approve: auto_approve.then_some(true),
         },
     )
     .await?;
@@ -1816,6 +1876,13 @@ pub async fn run_epic_command(url: &str, plan: EpicPlanArgs) -> Result<()> {
                 architect.name, board, session.id
             );
             println!("Title: {}", session.title);
+            if auto_approve {
+                println!("The plan starts without approval (auto-approve).");
+            } else {
+                println!(
+                    "The plan waits for approval: `hespa epic plans`, then `hespa epic approve {board}`."
+                );
+            }
             Ok(())
         }
         ServerFrame::Error { message, .. } => bail!("{message}"),
@@ -1867,8 +1934,102 @@ pub async fn run_epic_action(url: &str, action: EpicAction, json_output: bool) -
                 }
             }
         }
+        EpicAction::Plans => {
+            let plans = request_kanban_plans(&mut ws, &ClientFrame::ListKanbanPlans).await?;
+            print_kanban_plans(&plans, json_output)?;
+        }
+        EpicAction::Approve { board } => {
+            let plans = request_kanban_plans(
+                &mut ws,
+                &ClientFrame::ApproveKanbanPlan {
+                    board: board.clone(),
+                },
+            )
+            .await?;
+            if json_output {
+                print_kanban_plans(&plans, true)?;
+            } else {
+                println!("Plan `{board}` approved; its tasks start as their dependencies finish.");
+            }
+        }
+        EpicAction::Reject { board, feedback } => {
+            let had_feedback = feedback.as_deref().is_some_and(|f| !f.trim().is_empty());
+            let plans = request_kanban_plans(
+                &mut ws,
+                &ClientFrame::RejectKanbanPlan {
+                    board: board.clone(),
+                    feedback,
+                },
+            )
+            .await?;
+            if json_output {
+                print_kanban_plans(&plans, true)?;
+            } else if had_feedback {
+                println!("Plan `{board}` rejected; feedback sent, the architect re-plans.");
+            } else {
+                println!("Plan `{board}` rejected; the planned tasks were removed.");
+            }
+        }
     }
     Ok(())
+}
+
+async fn request_kanban_plans(
+    ws: &mut crate::client::WsStream,
+    frame: &ClientFrame,
+) -> Result<Vec<hespa_proto::KanbanPlan>> {
+    send_frame(ws, frame).await?;
+    loop {
+        match recv_frame(ws).await? {
+            ServerFrame::KanbanPlans { plans } => return Ok(plans),
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
+        }
+    }
+}
+
+fn print_kanban_plans(plans: &[hespa_proto::KanbanPlan], json_output: bool) -> Result<()> {
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(plans)?);
+        return Ok(());
+    }
+    for line in kanban_plan_lines(plans) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn kanban_plan_lines(plans: &[hespa_proto::KanbanPlan]) -> Vec<String> {
+    if plans.is_empty() {
+        return vec!["No epic plans.".to_owned()];
+    }
+    let mut lines = vec![format!(
+        "{:<24} {:<9} {:>5}  {}",
+        "BOARD", "STATUS", "TASKS", "UPDATED"
+    )];
+    for plan in plans {
+        lines.push(format!(
+            "{:<24} {:<9} {:>5}  {}",
+            plan.board,
+            plan.status.as_str(),
+            plan.task_count,
+            plan.updated_at.format("%Y-%m-%d %H:%M")
+        ));
+        if let Some(feedback) = plan.feedback.as_deref() {
+            lines.push(format!("  feedback: {feedback}"));
+        }
+    }
+    if plans
+        .iter()
+        .any(|p| p.status == hespa_proto::KanbanPlanStatus::Pending)
+    {
+        lines.push(String::new());
+        lines.push(
+            "Approve with `hespa epic approve <board>`, or `hespa epic reject <board> --feedback \"...\"`."
+                .to_owned(),
+        );
+    }
+    lines
 }
 
 async fn request_board_settings(
@@ -1901,19 +2062,27 @@ fn board_settings_lines(settings: &KanbanBoardSettings) -> Vec<String> {
     vec![
         format!("Board settings `{}`:", settings.board),
         format!(
-            "  ship              : {}",
+            "  ship               : {}",
             settings.ship.map_or(INHERIT, KanbanShipMode::as_str)
         ),
-        format!("  auto-merge        : {}", on_off(settings.auto_merge)),
-        format!("  draft             : {}", on_off(settings.draft)),
-        format!("  labels            : {labels}"),
+        format!("  auto-merge         : {}", on_off(settings.auto_merge)),
+        format!("  draft              : {}", on_off(settings.draft)),
+        format!("  labels             : {labels}"),
         format!(
-            "  max-review-rounds : {}",
+            "  max-review-rounds  : {}",
             number(settings.max_review_rounds)
         ),
         format!(
-            "  max-ci-fix-rounds : {}",
+            "  max-ci-fix-rounds  : {}",
             number(settings.max_ci_fix_rounds)
+        ),
+        format!(
+            "  auto-approve-plan  : {}",
+            on_off(settings.auto_approve_plan)
+        ),
+        format!(
+            "  max-conflict-rounds: {}",
+            number(settings.max_conflict_rounds)
         ),
     ]
 }
@@ -2496,6 +2665,7 @@ mod tests {
             labels: Some(vec!["old".to_owned()]),
             max_review_rounds: Some(5),
             max_ci_fix_rounds: Some(5),
+            ..KanbanBoardSettings::default()
         };
         assert!(BoardSettingsPatch::default().is_empty());
         let patch = BoardSettingsPatch {
@@ -2516,10 +2686,10 @@ mod tests {
 
         let lines = board_settings_lines(&settings);
         assert_eq!(lines[0], "Board settings `auth`:");
-        assert_eq!(lines[1], "  ship              : pr");
-        assert_eq!(lines[2], "  auto-merge        : inherit");
-        assert_eq!(lines[3], "  draft             : on");
-        assert_eq!(lines[4], "  labels            : autopilot");
+        assert_eq!(lines[1], "  ship               : pr");
+        assert_eq!(lines[2], "  auto-merge         : inherit");
+        assert_eq!(lines[3], "  draft              : on");
+        assert_eq!(lines[4], "  labels             : autopilot");
         Ok(())
     }
 }

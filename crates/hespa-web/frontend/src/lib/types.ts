@@ -35,6 +35,8 @@ export type InboxMode = "queue" | "steer";
 export type GoalStatus = "active" | "paused" | "achieved" | "failed" | "cancelled";
 export type LoopStatus = "active" | "paused" | "completed" | "stopped";
 export type KanbanStatus =
+  /** Part of an epic plan waiting for approval; never dispatched until approved. */
+  | "planned"
   | "todo"
   | "ready"
   | "running"
@@ -480,6 +482,16 @@ export interface KanbanShipState {
   merge: KanbanMergeState;
   checked_at: string | null;
   note: string | null;
+  /** Worktree branch of the task (`hespa/<slug>-<id>`), recorded at launch. */
+  branch?: string | null;
+  /** Parent task whose (not yet merged) branch this task is stacked on. */
+  stack_parent?: string | null;
+  /** Parent branch commit this task's branch was created from / last rebased onto. */
+  stack_fork_sha?: string | null;
+  /** A conflict-resolver turn is running in the coder's session. */
+  resolving?: boolean;
+  /** Conflict-resolver turns dispatched so far. */
+  conflict_rounds?: number;
 }
 
 /** Per-board ship overrides; `null` inherits from the repo `.hespa.toml` / defaults. */
@@ -493,6 +505,27 @@ export interface KanbanBoardSettings {
   max_review_rounds: number | null;
   /** `0` = never escalate. */
   max_ci_fix_rounds: number | null;
+  /** Start planned tasks right away instead of waiting for plan approval. */
+  auto_approve_plan?: boolean | null;
+  /** Conflict-resolver turns before a rebase conflict escalates (default 2, `0` = never). */
+  max_conflict_rounds?: number | null;
+}
+
+/** Lifecycle of an epic plan (a DAG of `planned` tasks on one board). */
+export type KanbanPlanStatus = "drafting" | "pending" | "approved" | "rejected";
+
+/** An epic plan: the architect's DAG for one board, gated by operator approval. */
+export interface KanbanPlan {
+  board: string;
+  status: KanbanPlanStatus;
+  /** Session that writes the plan (the architect's epic thread), when known. */
+  session_id?: string | null;
+  /** Number of `planned` tasks on the board. */
+  task_count: number;
+  /** Operator feedback from the last rejection. */
+  feedback?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface EpicReportItem {
@@ -1327,6 +1360,9 @@ export type ClientFrame =
   | { type: "get_kanban_board_settings"; board: string }
   | { type: "set_kanban_board_settings"; settings: KanbanBoardSettings }
   | { type: "get_epic_report"; board?: string | null }
+  | { type: "list_kanban_plans" }
+  | { type: "approve_kanban_plan"; board: string }
+  | { type: "reject_kanban_plan"; board: string; feedback?: string | null }
   | {
       type: "reply_kanban_task";
       task_id: string;
@@ -1381,6 +1417,7 @@ export type ServerFrame =
   | { type: "kanban_contracts"; contracts: [string, string][] }
   | { type: "kanban_board_settings"; settings: KanbanBoardSettings }
   | { type: "epic_report"; report: EpicReport }
+  | { type: "kanban_plans"; plans: KanbanPlan[] }
   | {
       type: "evolution_snapshot";
       episodes: FrictionEpisode[];
@@ -1508,6 +1545,7 @@ export type NeedsYouKind =
   | "job_failed"
   | "dead_letter"
   | "kanban_review"
+  | "kanban_plan"
   | "proposal"
   | "inbox_item"
   | "run_stalled"
@@ -1538,7 +1576,7 @@ export type NeedsYouAction =
   | { kind: "ack" };
 
 export interface NeedsYouItem {
-  /** Stable key (`perm:<session>:<request>`, `inbox:<id>`, `kanban:<id>`, …). */
+  /** Stable key (`perm:<session>:<request>`, `inbox:<id>`, `kanban:<id>`, `plan:<board>`, …). */
   id: string;
   kind: NeedsYouKind;
   urgency: NeedsYouUrgency;

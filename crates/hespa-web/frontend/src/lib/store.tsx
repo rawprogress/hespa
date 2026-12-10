@@ -46,6 +46,7 @@ import type {
   EpicReport,
   KanbanBoardSettings,
   KanbanComment,
+  KanbanPlan,
   KanbanTask,
   KnowledgeDoc,
   KnowledgeHit,
@@ -415,6 +416,12 @@ export interface HespaStore extends SelfUpdateState {
   setSelectedKanbanTask: (v: { task: KanbanTask; comments: KanbanComment[] } | null) => void;
   /** Per-board ship settings keyed by board name (from `kanban_board_settings`). */
   kanbanBoardSettings: Record<string, KanbanBoardSettings>;
+  /** Epic plans keyed by board name (from `kanban_plans`). */
+  kanbanPlans: Record<string, KanbanPlan>;
+  /** Releases a board's planned tasks into the DAG. */
+  approveKanbanPlan: (board: string) => boolean;
+  /** Rejects a board's plan: feedback re-plans, none discards the planned tasks. */
+  rejectKanbanPlan: (board: string, feedback?: string | null) => boolean;
   /** Last epic report received from the daemon. */
   epicReport: EpicReport | null;
   epicReportLoading: boolean;
@@ -1005,6 +1012,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [kanbanBoardSettings, setKanbanBoardSettings] = useState<
     Record<string, KanbanBoardSettings>
   >({});
+  const [kanbanPlans, setKanbanPlans] = useState<Record<string, KanbanPlan>>({});
   const [epicReport, setEpicReport] = useState<EpicReport | null>(null);
   const [epicReportLoading, setEpicReportLoading] = useState(false);
   const [kanbanShipDialog, setKanbanShipDialog] = useState<KanbanShipDialogRequest | null>(
@@ -1518,6 +1526,17 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     [sendFrame]
   );
 
+  const approveKanbanPlan = useCallback(
+    (board: string): boolean => sendFrame({ type: "approve_kanban_plan", board }),
+    [sendFrame]
+  );
+
+  const rejectKanbanPlan = useCallback(
+    (board: string, feedback?: string | null): boolean =>
+      sendFrame({ type: "reject_kanban_plan", board, feedback: feedback?.trim() || null }),
+    [sendFrame]
+  );
+
   const openKanbanShipDialog = useCallback(
     (kind: KanbanShipDialogRequest["kind"], board?: string | null) => {
       const clean = board?.trim();
@@ -1535,6 +1554,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "kanban":
           sendFrame({ type: "list_kanban", board: null });
           sendFrame({ type: "list_kanban_contracts" }, { silent: true });
+          sendFrame({ type: "list_kanban_plans" }, { silent: true });
           break;
         case "playbooks":
           sendFrame({ type: "list_playbooks" });
@@ -2920,6 +2940,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           sendFrame({ type: "list_library_meta" }, { silent: true });
           sendFrame({ type: "list_kanban", board: null }, { silent: true });
           sendFrame({ type: "list_kanban_contracts" }, { silent: true });
+          sendFrame({ type: "list_kanban_plans" }, { silent: true });
           sendFrame({ type: "list_evolution" }, { silent: true });
           sendFrame({ type: "get_auto_confirm" }, { silent: true });
           onCockpitHello();
@@ -3818,6 +3839,15 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           break;
         }
+        case "kanban_plans": {
+          const frame = msg as unknown as Extract<ServerFrame, { type: "kanban_plans" }>;
+          const map: Record<string, KanbanPlan> = {};
+          for (const plan of Array.isArray(frame.plans) ? frame.plans : []) {
+            if (plan && typeof plan.board === "string") map[plan.board] = plan;
+          }
+          setKanbanPlans(map);
+          break;
+        }
         case "epic_report": {
           const frame = msg as unknown as Extract<ServerFrame, { type: "epic_report" }>;
           if (frame.report) setEpicReport(frame.report);
@@ -4354,6 +4384,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       selectedKanbanTask,
       setSelectedKanbanTask,
       kanbanBoardSettings,
+      kanbanPlans,
+      approveKanbanPlan,
+      rejectKanbanPlan,
       epicReport,
       epicReportLoading,
       requestEpicReport,
@@ -4548,6 +4581,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       kanbanOpenCount,
       selectedKanbanTask,
       kanbanBoardSettings,
+      kanbanPlans,
+      approveKanbanPlan,
+      rejectKanbanPlan,
       epicReport,
       epicReportLoading,
       requestEpicReport,

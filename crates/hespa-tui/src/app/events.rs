@@ -1002,6 +1002,9 @@ impl AppState {
             ServerFrame::KanbanBoardSettings { settings } => {
                 self.apply_kanban_board_settings(settings);
             }
+            ServerFrame::KanbanPlans { plans } => {
+                self.apply_kanban_plans(plans);
+            }
             ServerFrame::EpicReport { report } => {
                 let scope = report.board.clone();
                 self.kanban_epic_report = Some(report);

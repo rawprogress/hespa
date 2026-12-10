@@ -10,6 +10,8 @@ import {
   GitBranch,
   GitPullRequest,
   Link2,
+  ListChecks,
+  Loader2,
   MessageSquare,
   PauseCircle,
   Play,
@@ -22,6 +24,7 @@ import {
   Sparkles,
   Target,
   Trash2,
+  X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,6 +41,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/
 import { formatDateTime, formatTime, parkStatusLine } from "@/lib/format";
 import { useHespa } from "@/lib/store";
 import type {
+  KanbanPlan,
   KanbanShipMode,
   KanbanStatus,
   KanbanTask,
@@ -54,6 +58,7 @@ import {
 } from "./KanbanShip";
 
 const BOARD_COLUMNS: { id: KanbanStatus; label: string; dot: string }[] = [
+  { id: "planned", label: "Planned", dot: "border border-dashed border-muted-foreground/70" },
   { id: "todo", label: "Todo", dot: "bg-muted-foreground/50" },
   { id: "ready", label: "Ready", dot: "bg-sky-500" },
   { id: "running", label: "Running", dot: "bg-amber-500" },
@@ -81,6 +86,9 @@ export function KanbanView() {
     showToast,
     kanbanShipDialog,
     clearKanbanShipDialog,
+    kanbanPlans,
+    approveKanbanPlan,
+    rejectKanbanPlan,
   } = useHespa();
 
   const [knownBoards, setKnownBoards] = useState<string[]>(["default"]);
@@ -92,6 +100,9 @@ export function KanbanView() {
   const [epicSpec, setEpicSpec] = useState("");
   const [epicShip, setEpicShip] = useState<"" | KanbanShipMode>("");
   const [epicAutoMerge, setEpicAutoMerge] = useState<"" | "on" | "off">("");
+  const [epicAutoApprove, setEpicAutoApprove] = useState<"" | "on" | "off">("");
+  const [rejectPlanBoard, setRejectPlanBoard] = useState<string | null>(null);
+  const [rejectFeedback, setRejectFeedback] = useState("");
   const [reportOpen, setReportOpen] = useState(false);
   const [reportBoard, setReportBoard] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -199,6 +210,70 @@ export function KanbanView() {
 
   const targetBoard = kanbanBoardName || "default";
 
+  // Open (drafting / pending) epic plans of the selected board, or of every board.
+  const openPlans = useMemo(
+    () =>
+      Object.values(kanbanPlans)
+        .filter((p) => p.status === "drafting" || p.status === "pending")
+        .filter((p) => !kanbanBoardName || p.board === kanbanBoardName)
+        .sort((a, b) => a.board.localeCompare(b.board)),
+    [kanbanPlans, kanbanBoardName]
+  );
+
+  // The Planned column only shows while it has cards or a plan is open.
+  const columns = useMemo(
+    () =>
+      BOARD_COLUMNS.filter(
+        (c) =>
+          c.id !== "planned" ||
+          openPlans.length > 0 ||
+          visibleTasks.some((t) => t.status === "planned")
+      ),
+    [openPlans, visibleTasks]
+  );
+
+  const openPlanSession = (plan: KanbanPlan) => {
+    const sid = plan.session_id;
+    if (!sid) return;
+    for (const [bid, list] of Object.entries(sessionsByBot)) {
+      if (list.some((x) => x.id === sid)) {
+        selectSession(bid, sid);
+        return;
+      }
+    }
+    showToast("The architect's thread is not loaded on this device", false);
+  };
+
+  const handleApprovePlan = (plan: KanbanPlan) => {
+    if (approveKanbanPlan(plan.board)) {
+      showToast(`Plan approved — tasks on "${plan.board}" start as dependencies finish`, true);
+    }
+  };
+
+  const openRejectPlan = (plan: KanbanPlan) => {
+    setRejectFeedback("");
+    setRejectPlanBoard(plan.board);
+  };
+
+  const submitRejectPlan = (withFeedback: boolean) => {
+    if (!rejectPlanBoard) return;
+    const feedback = withFeedback ? rejectFeedback.trim() : "";
+    if (withFeedback && !feedback) return;
+    if (rejectKanbanPlan(rejectPlanBoard, feedback || null)) {
+      const replans = Boolean(feedback && kanbanPlans[rejectPlanBoard]?.session_id);
+      showToast(
+        replans
+          ? "Feedback sent — the architect re-plans"
+          : feedback
+            ? "Plan rejected — feedback saved (no architect thread to re-plan)"
+            : "Plan discarded — planned tasks removed",
+        true
+      );
+      setRejectPlanBoard(null);
+      setRejectFeedback("");
+    }
+  };
+
   const botName = (id: string | null) =>
     id ? bots.find((b) => b.id === id)?.name || "bot" : "unassigned";
 
@@ -245,6 +320,7 @@ export function KanbanView() {
       spec: epicSpec.trim(),
       ship: epicShip || null,
       auto_merge: epicAutoMerge === "" ? null : epicAutoMerge === "on",
+      auto_approve: epicAutoApprove === "" ? null : epicAutoApprove === "on",
     });
     setEpicSpec("");
     setEpicOpen(false);
@@ -350,6 +426,7 @@ export function KanbanView() {
             onClick={() => {
               sendFrame({ type: "list_kanban", board: null });
               sendFrame({ type: "list_kanban_contracts" }, { silent: true });
+              sendFrame({ type: "list_kanban_plans" }, { silent: true });
             }}
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -392,6 +469,7 @@ export function KanbanView() {
               setEpicCoderId(bots[0]?.id || "");
               setEpicShip("");
               setEpicAutoMerge("");
+              setEpicAutoApprove("");
               setEpicOpen(true);
             }}
           >
@@ -405,15 +483,35 @@ export function KanbanView() {
         </div>
       </div>
 
+      {/* Epic plans waiting for approval */}
+      {openPlans.length > 0 && (
+        <div className="space-y-2 border-b border-border px-4 py-2.5 sm:px-6">
+          {openPlans.map((plan) => (
+            <EpicPlanBanner
+              key={plan.board}
+              plan={plan}
+              showBoard={!kanbanBoardName}
+              onApprove={() => handleApprovePlan(plan)}
+              onReject={() => openRejectPlan(plan)}
+              onOpenThread={plan.session_id ? () => openPlanSession(plan) : undefined}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Multi-Column Board */}
       <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-4 sm:p-5">
         <div className="flex h-full min-w-max gap-3.5">
-          {BOARD_COLUMNS.map((col) => {
+          {columns.map((col) => {
             const colTasks = visibleTasks.filter((t) => t.status === col.id);
+            const planned = col.id === "planned";
             return (
               <div
                 key={col.id}
-                className="flex h-full w-[286px] shrink-0 flex-col rounded-xl border border-border bg-muted/30"
+                className={cn(
+                  "flex h-full w-[286px] shrink-0 flex-col rounded-xl border border-border bg-muted/30",
+                  planned && "border-dashed bg-transparent"
+                )}
               >
                 <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
                   <div className="flex items-center gap-2">
@@ -428,14 +526,17 @@ export function KanbanView() {
                 <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
                   {colTasks.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-border/80 px-3 py-6 text-center text-xs text-muted-foreground">
-                      Empty
+                      {planned ? "No planned tasks yet" : "Empty"}
                     </div>
                   ) : (
                     colTasks.map((task) => (
                       <div
                         key={task.id}
                         onClick={() => openTaskDetail(task)}
-                        className="group cursor-pointer rounded-lg border border-border bg-card p-3 shadow-2xs transition-colors hover:border-ring/50 space-y-2"
+                        className={cn(
+                          "group cursor-pointer rounded-lg border border-border bg-card p-3 shadow-2xs transition-colors hover:border-ring/50 space-y-2",
+                          planned && "border-dashed bg-card/60 shadow-none"
+                        )}
                       >
                         <div className="text-[13px] font-medium leading-snug text-foreground">
                           {task.title}
@@ -770,7 +871,7 @@ export function KanbanView() {
                 </NativeSelect>
               </div>
             </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1">
                 <label className="text-xs font-medium" htmlFor="epic-ship">
                   Ship
@@ -799,7 +900,24 @@ export function KanbanView() {
                   <option value="off">Off</option>
                 </NativeSelect>
               </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium" htmlFor="epic-auto-approve">
+                  Auto-approve plan
+                </label>
+                <NativeSelect
+                  id="epic-auto-approve"
+                  value={epicAutoApprove}
+                  onChange={(e) => setEpicAutoApprove(e.target.value as "" | "on" | "off")}
+                >
+                  <option value="">Inherit</option>
+                  <option value="on">On</option>
+                  <option value="off">Off</option>
+                </NativeSelect>
+              </div>
             </div>
+            <p className="text-[11px] text-muted-foreground">
+              Without auto-approve, the planned tasks wait in Planned until you approve the plan.
+            </p>
             <div className="space-y-1">
               <label className="text-xs font-medium">Epic Specification</label>
               <Textarea
@@ -817,6 +935,63 @@ export function KanbanView() {
               <Button type="submit" variant="default">
                 <Sparkles className="h-3.5 w-3.5" />
                 Plan DAG
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Reject Epic Plan Dialog */}
+      <Dialog
+        open={rejectPlanBoard !== null}
+        onOpenChange={(o) => {
+          if (!o) setRejectPlanBoard(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reject Epic Plan</DialogTitle>
+            <DialogDescription>
+              Board <span className="font-mono text-foreground">{rejectPlanBoard}</span>. With
+              feedback the architect re-plans; without it the planned tasks are deleted.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitRejectPlan(true);
+            }}
+          >
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-foreground" htmlFor="plan-feedback">
+                Feedback (optional)
+              </label>
+              <Textarea
+                id="plan-feedback"
+                rows={4}
+                value={rejectFeedback}
+                onChange={(e) => setRejectFeedback(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && rejectFeedback.trim()) {
+                    e.preventDefault();
+                    submitRejectPlan(true);
+                  }
+                }}
+                placeholder="What should change? e.g. split the API task, drop the migration…"
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setRejectPlanBoard(null)}>
+                Cancel
+              </Button>
+              <Button type="button" variant="destructive" onClick={() => submitRejectPlan(false)}>
+                <Trash2 className="h-3.5 w-3.5" />
+                Discard plan
+              </Button>
+              <Button type="submit" variant="default" disabled={!rejectFeedback.trim()}>
+                <Send className="h-3.5 w-3.5" />
+                Send feedback &amp; re-plan
               </Button>
             </DialogFooter>
           </form>
@@ -1030,10 +1205,24 @@ export function KanbanView() {
                   </NativeSelect>
                 </div>
 
+                {selectedKanbanTask.task.status === "planned" && (
+                  <div className="flex items-start gap-2 rounded-lg border border-dashed border-border bg-muted/20 p-2.5 text-xs">
+                    <ListChecks className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <div className="min-w-0 text-muted-foreground">
+                      Part of the epic plan for board{" "}
+                      <span className="font-mono text-foreground">
+                        {selectedKanbanTask.task.board || "default"}
+                      </span>
+                      . It starts once the plan is approved; edit or delete it until then.
+                    </div>
+                  </div>
+                )}
+
                 {hasShipSection(selectedKanbanTask.task) && (
                   <KanbanShipSection
                     key={selectedKanbanTask.task.id}
                     task={selectedKanbanTask.task}
+                    onOpenTask={openTaskDetail}
                   />
                 )}
 
@@ -1251,6 +1440,99 @@ export function KanbanView() {
           )}
         </SheetContent>
       </Sheet>
+    </div>
+  );
+}
+
+/** One open epic plan: drafting (Cancel) or pending approval (Approve / Reject). */
+function EpicPlanBanner({
+  plan,
+  showBoard,
+  onApprove,
+  onReject,
+  onOpenThread,
+}: {
+  plan: KanbanPlan;
+  showBoard: boolean;
+  onApprove: () => void;
+  onReject: () => void;
+  onOpenThread?: () => void;
+}) {
+  const pending = plan.status === "pending";
+  const count = plan.task_count;
+  return (
+    <div
+      className={cn(
+        "flex flex-col gap-2 rounded-lg border px-3 py-2 sm:flex-row sm:items-center sm:gap-3",
+        pending ? "border-border bg-card" : "border-dashed border-border bg-muted/20"
+      )}
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">
+        {pending ? (
+          <ListChecks className="h-3.5 w-3.5 shrink-0 text-foreground" />
+        ) : (
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
+        )}
+        <div className="min-w-0">
+          <div className="truncate">
+            {pending ? (
+              <span className="font-medium text-foreground">
+                Plan pending approval ·{" "}
+                <span className="font-mono tabular-nums">
+                  {count} {count === 1 ? "task" : "tasks"}
+                </span>
+              </span>
+            ) : (
+              <span className="text-muted-foreground">Architect is drafting the plan…</span>
+            )}
+            {showBoard && (
+              <span className="text-muted-foreground">
+                {" "}
+                · <span className="font-mono">{plan.board}</span>
+              </span>
+            )}
+          </div>
+          {plan.feedback && (
+            <div
+              className="truncate text-[11px] text-muted-foreground"
+              title={plan.feedback}
+            >
+              Last feedback: {plan.feedback}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        {onOpenThread && (
+          <Button variant="ghost" size="xs" onClick={onOpenThread}>
+            <MessageSquare className="h-3 w-3" />
+            Architect thread
+          </Button>
+        )}
+        {!pending && (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={onReject}
+            title="Stop waiting for this plan (discard it or send feedback)"
+          >
+            <X className="h-3 w-3" />
+            Cancel
+          </Button>
+        )}
+        {pending && (
+          <>
+            <Button variant="outline" size="xs" onClick={onReject}>
+              <X className="h-3 w-3" />
+              Reject
+            </Button>
+            <Button variant="success" size="xs" onClick={onApprove}>
+              <Check className="h-3 w-3" />
+              Approve
+            </Button>
+          </>
+        )}
+      </div>
     </div>
   );
 }

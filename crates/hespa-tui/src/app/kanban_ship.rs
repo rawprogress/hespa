@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
 use hespa_proto::{
-    EpicReport, EpicReportItem, KanbanBoardSettings, KanbanCiState, KanbanMergeState,
-    KanbanShipMode, KanbanStatus, KanbanTask, KanbanWorkspaceMode,
+    EpicReport, EpicReportItem, KanbanBoardSettings, KanbanCiState, KanbanMergeState, KanbanPlan,
+    KanbanPlanStatus, KanbanShipMode, KanbanStatus, KanbanTask, KanbanWorkspaceMode,
 };
 
 use super::KanbanModalMode;
@@ -32,6 +32,7 @@ pub const KANBAN_FILTER_TABS: &[(Option<KanbanStatus>, &str)] = &[
     (Some(KanbanStatus::AwaitingCi), "CI"),
     (Some(KanbanStatus::Blocked), "Blocked"),
     (Some(KanbanStatus::Done), "Done"),
+    (Some(KanbanStatus::Planned), "Planned"),
 ];
 
 /// Ship mode choices (`None` = inherit from `.hespa.toml` / built-in default).
@@ -42,10 +43,10 @@ pub const KANBAN_SHIP_CHOICES: &[Option<KanbanShipMode>] =
 pub const KANBAN_TRI_BOOL_CHOICES: &[Option<bool>] = &[None, Some(true), Some(false)];
 
 /// Number of editable fields in `KanbanModalMode::BoardSettings`.
-pub const BOARD_SETTINGS_FIELDS: usize = 6;
+pub const BOARD_SETTINGS_FIELDS: usize = 8;
 
 /// Number of editable fields in `KanbanModalMode::PlanEpic`.
-pub const PLAN_EPIC_FIELDS: usize = 5;
+pub const PLAN_EPIC_FIELDS: usize = 6;
 
 pub const fn ship_choice_label(choice: Option<KanbanShipMode>) -> &'static str {
     match choice {
@@ -166,7 +167,35 @@ pub fn ship_summary(task: &KanbanTask, max_checks: usize) -> Option<String> {
     if task.ship.ci_fix_rounds > 0 {
         parts.push(format!("CI fixes {}", task.ship.ci_fix_rounds));
     }
+    if let Some(conflict) = conflict_label(task) {
+        parts.push(conflict);
+    }
+    if task.ship.stack_parent.is_some() {
+        parts.push("stacked".to_owned());
+    }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Conflict-resolver state (`resolving conflict (round 2)`, `conflict rounds 1`), if any.
+pub fn conflict_label(task: &KanbanTask) -> Option<String> {
+    let rounds = task.ship.conflict_rounds;
+    if task.ship.resolving {
+        Some(format!("resolving conflict (round {})", rounds.max(1)))
+    } else if rounds > 0 {
+        Some(format!("conflict rounds {rounds}"))
+    } else {
+        None
+    }
+}
+
+/// `stacked on <parent title>` (or the parent's short id when it is not loaded).
+pub fn stack_label(task: &KanbanTask, tasks: &[KanbanTask]) -> Option<String> {
+    let parent = task.ship.stack_parent?;
+    let name = tasks.iter().find(|t| t.id == parent).map_or_else(
+        || parent.to_string().chars().take(8).collect::<String>(),
+        |t| t.title.clone(),
+    );
+    Some(format!("stacked on {name}"))
 }
 
 /// The operator can approve or request changes while the task waits in `Review`.
@@ -178,7 +207,10 @@ pub fn can_review(task: &KanbanTask) -> bool {
 pub fn can_ship(task: &KanbanTask) -> bool {
     let has_worktree = task.worktree_path.is_some()
         || matches!(task.workspace_mode, KanbanWorkspaceMode::Worktree);
-    has_worktree && !task.ship.is_shipped() && task.status.is_open()
+    has_worktree
+        && !task.ship.is_shipped()
+        && task.status.is_open()
+        && task.status != KanbanStatus::Planned
 }
 
 /// The shipped pull request's CI can be polled right away.
@@ -225,6 +257,11 @@ pub fn board_settings_mode(settings: &KanbanBoardSettings) -> KanbanModalMode {
             .max_ci_fix_rounds
             .map(|n| n.to_string())
             .unwrap_or_default(),
+        auto_approve_plan_idx: tri_bool_idx(settings.auto_approve_plan),
+        max_conflict_rounds: settings
+            .max_conflict_rounds
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
         field: 0,
     }
 }
@@ -252,6 +289,8 @@ pub fn board_settings_from_form(
         labels,
         max_review_rounds,
         max_ci_fix_rounds,
+        auto_approve_plan_idx,
+        max_conflict_rounds,
         ..
     } = mode
     else {
@@ -272,6 +311,8 @@ pub fn board_settings_from_form(
             labels: (!labels.is_empty()).then_some(labels),
             max_review_rounds: parse_round_limit(max_review_rounds, "Max review rounds")?,
             max_ci_fix_rounds: parse_round_limit(max_ci_fix_rounds, "Max CI-fix rounds")?,
+            auto_approve_plan: tri_bool_at(*auto_approve_plan_idx),
+            max_conflict_rounds: parse_round_limit(max_conflict_rounds, "Max conflict rounds")?,
         })
     };
     Some(build())
@@ -479,4 +520,113 @@ pub fn demo_request_changes(task: &mut KanbanTask, now: DateTime<Utc>) -> String
         "Requested changes on `{}` (review round {})",
         task.title, task.ship.review_rounds
     )
+}
+
+/// Human label for an epic plan status.
+pub const fn plan_status_label(status: KanbanPlanStatus) -> &'static str {
+    match status {
+        KanbanPlanStatus::Drafting => "drafting",
+        KanbanPlanStatus::Pending => "pending approval",
+        KanbanPlanStatus::Approved => "approved",
+        KanbanPlanStatus::Rejected => "rejected",
+    }
+}
+
+/// Plans in display order: open ones first (pending before drafting), then most recent.
+pub fn sorted_plans(plans: &[KanbanPlan]) -> Vec<&KanbanPlan> {
+    let rank = |p: &KanbanPlan| match p.status {
+        KanbanPlanStatus::Pending => 0,
+        KanbanPlanStatus::Drafting => 1,
+        KanbanPlanStatus::Approved | KanbanPlanStatus::Rejected => 2,
+    };
+    let mut out: Vec<&KanbanPlan> = plans.iter().collect();
+    out.sort_by(|a, b| {
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    out
+}
+
+/// Splits `/epic reject [board] [feedback]`: the first word is the board when an epic plan
+/// with that name exists, otherwise everything is feedback for `fallback_board`.
+pub fn split_reject_arg(
+    rest: Option<&str>,
+    plans: &[KanbanPlan],
+    fallback_board: &str,
+) -> (String, Option<String>) {
+    let rest = rest.map(str::trim).unwrap_or_default();
+    let mut parts = rest.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or_default();
+    if !first.is_empty() && plans.iter().any(|p| p.board == first) {
+        let feedback = parts.next().map(str::trim).filter(|f| !f.is_empty());
+        return (first.to_owned(), feedback.map(str::to_owned));
+    }
+    (
+        fallback_board.to_owned(),
+        (!rest.is_empty()).then(|| rest.to_owned()),
+    )
+}
+
+/// Approves a board's plan locally (offline `--demo` mode): planned tasks are released,
+/// those without unfinished parents become `Ready`. Returns the banner.
+pub fn demo_approve_plan(
+    plans: &mut [KanbanPlan],
+    tasks: &mut [KanbanTask],
+    board: &str,
+    now: DateTime<Utc>,
+) -> String {
+    let Some(plan) = plans.iter_mut().find(|p| p.board == board) else {
+        return format!("No epic plan on board `{board}`");
+    };
+    if plan.status != KanbanPlanStatus::Pending {
+        return format!(
+            "Plan `{board}` is {}, nothing to approve",
+            plan_status_label(plan.status)
+        );
+    }
+    plan.status = KanbanPlanStatus::Approved;
+    plan.updated_at = now;
+    let done: Vec<uuid::Uuid> = tasks
+        .iter()
+        .filter(|t| t.status == KanbanStatus::Done)
+        .map(|t| t.id)
+        .collect();
+    for task in tasks
+        .iter_mut()
+        .filter(|t| t.board == board && t.status == KanbanStatus::Planned)
+    {
+        task.status = if task.parent_ids.iter().all(|p| done.contains(p)) {
+            KanbanStatus::Ready
+        } else {
+            KanbanStatus::Todo
+        };
+        task.updated_at = now;
+    }
+    format!("Plan `{board}` approved; its tasks start as their dependencies finish")
+}
+
+/// Rejects a board's plan locally (offline `--demo` mode): planned tasks are removed; with
+/// feedback the architect re-plans (`Drafting`), without it the plan is discarded.
+pub fn demo_reject_plan(
+    plans: &mut [KanbanPlan],
+    tasks: &mut Vec<KanbanTask>,
+    board: &str,
+    feedback: Option<String>,
+    now: DateTime<Utc>,
+) -> String {
+    let Some(plan) = plans.iter_mut().find(|p| p.board == board) else {
+        return format!("No epic plan on board `{board}`");
+    };
+    tasks.retain(|t| !(t.board == board && t.status == KanbanStatus::Planned));
+    plan.task_count = 0;
+    plan.updated_at = now;
+    if feedback.is_some() {
+        plan.status = KanbanPlanStatus::Drafting;
+        plan.feedback = feedback;
+        format!("Plan `{board}` rejected; feedback sent, the architect re-plans")
+    } else {
+        plan.status = KanbanPlanStatus::Rejected;
+        format!("Plan `{board}` rejected; the planned tasks were removed")
+    }
 }

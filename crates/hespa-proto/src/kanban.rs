@@ -33,6 +33,8 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum KanbanStatus {
+    /// Part of an epic plan that waits for approval; never dispatched until approved.
+    Planned,
     #[default]
     Todo,
     Ready,
@@ -48,6 +50,7 @@ pub enum KanbanStatus {
 impl KanbanStatus {
     /// All workflow columns in canonical display order.
     pub const ALL: &'static [Self] = &[
+        Self::Planned,
         Self::Todo,
         Self::Ready,
         Self::Running,
@@ -61,6 +64,7 @@ impl KanbanStatus {
     /// Returns the canonical snake_case wire/storage name.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Planned => "planned",
             Self::Todo => "todo",
             Self::Ready => "ready",
             Self::Running => "running",
@@ -75,6 +79,7 @@ impl KanbanStatus {
     /// Parses a column name (case-insensitive), falling back to [`Self::Todo`].
     pub fn parse_str(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
+            "planned" | "plan" => Self::Planned,
             "ready" => Self::Ready,
             "running" | "in_progress" => Self::Running,
             "review" => Self::Review,
@@ -276,6 +281,27 @@ pub struct KanbanShipState {
     /// Short human-readable note about the last pipeline step.
     #[serde(default)]
     pub note: Option<String>,
+    /// Worktree branch of the task (`hespa/<slug>-<id>`), recorded at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Parent task whose (not yet merged) branch this task is stacked on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_parent: Option<Uuid>,
+    /// Parent branch commit this task's branch was created from / last rebased onto
+    /// (`git rebase --onto <new base> <stack_fork_sha>` drops the parent's commits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_fork_sha: Option<String>,
+    /// A conflict-resolver turn is running in the coder's session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolving: bool,
+    /// Conflict-resolver turns dispatched so far.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub conflict_rounds: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl KanbanShipState {
@@ -302,6 +328,70 @@ pub struct KanbanBoardSettings {
     pub max_review_rounds: Option<u32>,
     #[serde(default)]
     pub max_ci_fix_rounds: Option<u32>,
+    /// Start planned tasks right away instead of waiting for plan approval (overnight runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_approve_plan: Option<bool>,
+    /// Conflict-resolver turns before a rebase conflict escalates (default 2, 0 = no limit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_conflict_rounds: Option<u32>,
+}
+
+/// Lifecycle of an epic plan (a DAG of `Planned` tasks on one board).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanPlanStatus {
+    /// The architect is still writing the plan; its tasks wait.
+    #[default]
+    Drafting,
+    /// The plan is complete and waits for the operator's approval.
+    Pending,
+    /// Approved: the tasks were released into the DAG.
+    Approved,
+    /// Rejected: the planned tasks were removed.
+    Rejected,
+}
+
+impl KanbanPlanStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Drafting => "drafting",
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pending" => Self::Pending,
+            "approved" => Self::Approved,
+            "rejected" => Self::Rejected,
+            _ => Self::Drafting,
+        }
+    }
+
+    /// Whether the plan still needs a decision (drafting or pending).
+    pub const fn is_open(self) -> bool {
+        matches!(self, Self::Drafting | Self::Pending)
+    }
+}
+
+/// An epic plan: the architect's DAG for one board, gated by operator approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanPlan {
+    pub board: String,
+    pub status: KanbanPlanStatus,
+    /// Session that writes the plan (the architect's epic thread), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<Uuid>,
+    /// Number of `Planned` tasks on the board.
+    #[serde(default)]
+    pub task_count: u32,
+    /// Operator feedback from the last rejection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 /// Reviewer decision on a task in `Review`.

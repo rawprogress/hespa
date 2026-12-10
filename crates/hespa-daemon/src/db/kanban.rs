@@ -109,96 +109,97 @@ impl Store {
     }
 
     pub fn create_kanban_task(&self, spec: &CreateKanbanSpec) -> Result<KanbanTask, DbError> {
-        let title = spec.title.trim();
-        if title.is_empty() {
-            return Err(DbError::InvalidInput(
-                "kanban task title cannot be empty".to_owned(),
-            ));
+        self.create_kanban_task_with_status(spec, KanbanStatus::Todo)
+    }
+
+    /// Creates one task in `status` (`Todo` or `Planned`).
+    pub fn create_kanban_task_with_status(
+        &self,
+        spec: &CreateKanbanSpec,
+        status: KanbanStatus,
+    ) -> Result<KanbanTask, DbError> {
+        self.validate_kanban_spec_bots(spec)?;
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        let task_id = insert_kanban_task_tx(&tx, spec, status, &[])?;
+        let task = get_kanban_task_inner(&tx, task_id)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    /// Creates a whole DAG atomically: every task or none. `parents[i]` lists, for item
+    /// `i`, indices of EARLIER items it depends on (in addition to `spec.parent_ids`,
+    /// which must reference existing tasks).
+    pub fn create_kanban_tasks_batch(
+        &self,
+        items: &[(CreateKanbanSpec, Vec<usize>)],
+        status: KanbanStatus,
+    ) -> Result<Vec<KanbanTask>, DbError> {
+        for (spec, _) in items {
+            self.validate_kanban_spec_bots(spec)?;
         }
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        let mut ids: Vec<Uuid> = Vec::with_capacity(items.len());
+        for (idx, (spec, parents)) in items.iter().enumerate() {
+            let mut batch_parents = Vec::with_capacity(parents.len());
+            for &p in parents {
+                if p >= idx {
+                    return Err(DbError::InvalidInput(format!(
+                        "task #{idx} depends on #{p}, which is not an earlier task in the batch"
+                    )));
+                }
+                batch_parents.push(ids[p]);
+            }
+            ids.push(insert_kanban_task_tx(&tx, spec, status, &batch_parents)?);
+        }
+        let mut tasks = Vec::with_capacity(ids.len());
+        for id in &ids {
+            tasks.push(get_kanban_task_inner(&tx, *id)?);
+        }
+        tx.commit()?;
+        Ok(tasks)
+    }
+
+    fn validate_kanban_spec_bots(&self, spec: &CreateKanbanSpec) -> Result<(), DbError> {
         if let Some(bot_id) = spec.assignee_bot_id {
             let _ = self.get_bot(bot_id)?;
         }
         if let Some(rev_id) = spec.reviewer_bot_id {
             let _ = self.get_bot(rev_id)?;
         }
+        Ok(())
+    }
 
-        let board = spec
-            .board
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_KANBAN_BOARD)
-            .to_owned();
-        let quality_gate_cmd = spec
-            .quality_gate_cmd
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-
-        let mut unique_parents = Vec::with_capacity(spec.parent_ids.len());
-        for &pid in &spec.parent_ids {
-            if !unique_parents.contains(&pid) {
-                unique_parents.push(pid);
-            }
-        }
-
-        let now = Utc::now();
-        let task_id = Uuid::new_v4();
-        let ws_mode_json = serde_json::to_string(&spec.workspace_mode)?;
-
+    /// Moves every `Planned` task of `board` to `Todo`; returns how many moved.
+    pub fn release_planned_kanban_tasks(&self, board: &str) -> Result<usize, DbError> {
         let conn = self.lock_conn();
-        let tx = conn.unchecked_transaction()?;
-
-        // Verify all parent tasks exist before linking.
-        for &pid in &unique_parents {
-            let exists: bool = tx
-                .query_row(
-                    "SELECT 1 FROM kanban_tasks WHERE id = ?1",
-                    params![pid.to_string()],
-                    |_| Ok(true),
-                )
-                .optional()?
-                .unwrap_or(false);
-            if !exists {
-                return Err(DbError::KanbanTaskNotFound(pid));
-            }
-        }
-
-        let ts = now.to_rfc3339();
-        tx.execute(
-            "INSERT INTO kanban_tasks (
-                id, board, title, body, status, assignee_bot_id, reviewer_bot_id,
-                workspace_mode_json, worktree_path, session_id, pr_url, goal_mode,
-                quality_gate_cmd, artifacts_json, retries, max_retries, last_error,
-                created_at, updated_at, quality_gate_from_agent
-             ) VALUES (?1, ?2, ?3, ?4, 'todo', ?5, ?6, ?7, NULL, NULL, NULL, ?8, ?9, '[]', 0, ?10, NULL, ?11, ?11, ?12)",
-            params![
-                task_id.to_string(),
-                board,
-                title,
-                spec.body,
-                spec.assignee_bot_id.map(|u| u.to_string()),
-                spec.reviewer_bot_id.map(|u| u.to_string()),
-                ws_mode_json,
-                i64::from(spec.goal_mode),
-                quality_gate_cmd,
-                i64::from(DEFAULT_KANBAN_MAX_RETRIES),
-                ts,
-                i64::from(spec.quality_gate_from_agent && quality_gate_cmd.is_some()),
-            ],
+        let n = conn.execute(
+            "UPDATE kanban_tasks SET status = 'todo', updated_at = ?1
+             WHERE board = ?2 AND status = 'planned'",
+            params![Utc::now().to_rfc3339(), board],
         )?;
+        Ok(n)
+    }
 
-        for &pid in &unique_parents {
-            tx.execute(
-                "INSERT OR IGNORE INTO kanban_links (task_id, parent_id) VALUES (?1, ?2)",
-                params![task_id.to_string(), pid.to_string()],
-            )?;
-        }
+    /// Deletes every `Planned` task of `board`; returns how many were removed.
+    pub fn delete_planned_kanban_tasks(&self, board: &str) -> Result<usize, DbError> {
+        let conn = self.lock_conn();
+        let n = conn.execute(
+            "DELETE FROM kanban_tasks WHERE board = ?1 AND status = 'planned'",
+            params![board],
+        )?;
+        Ok(n)
+    }
 
-        let task = get_kanban_task_inner(&tx, task_id)?;
-        tx.commit()?;
-        Ok(task)
+    pub fn count_planned_kanban_tasks(&self, board: &str) -> Result<u32, DbError> {
+        let conn = self.lock_conn();
+        let n: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM kanban_tasks WHERE board = ?1 AND status = 'planned'",
+            params![board],
+            |row| row.get(0),
+        )?;
+        Ok(u32::try_from(n.max(0)).unwrap_or(u32::MAX))
     }
 
     pub fn update_kanban_task(
@@ -596,7 +597,7 @@ impl Store {
     }
 }
 
-fn normalize_board_name(board: &str) -> String {
+pub(super) fn normalize_board_name(board: &str) -> String {
     let trimmed = board.trim();
     if trimmed.is_empty() {
         DEFAULT_KANBAN_BOARD.to_owned()
@@ -619,6 +620,90 @@ fn load_all_kanban_links(conn: &Connection) -> Result<HashMap<Uuid, Vec<Uuid>>, 
         }
     }
     Ok(map)
+}
+
+/// Inserts one task (with its parent links) inside `tx`; `extra_parents` are batch
+/// siblings created in the same transaction.
+fn insert_kanban_task_tx(
+    tx: &Connection,
+    spec: &CreateKanbanSpec,
+    status: KanbanStatus,
+    extra_parents: &[Uuid],
+) -> Result<Uuid, DbError> {
+    let title = spec.title.trim();
+    if title.is_empty() {
+        return Err(DbError::InvalidInput(
+            "kanban task title cannot be empty".to_owned(),
+        ));
+    }
+    let board = spec
+        .board
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_KANBAN_BOARD)
+        .to_owned();
+    let quality_gate_cmd = spec
+        .quality_gate_cmd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let mut unique_parents = Vec::with_capacity(spec.parent_ids.len() + extra_parents.len());
+    for &pid in spec.parent_ids.iter().chain(extra_parents) {
+        if !unique_parents.contains(&pid) {
+            unique_parents.push(pid);
+        }
+    }
+    // Verify all parent tasks exist before linking.
+    for &pid in &unique_parents {
+        let exists: bool = tx
+            .query_row(
+                "SELECT 1 FROM kanban_tasks WHERE id = ?1",
+                params![pid.to_string()],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !exists {
+            return Err(DbError::KanbanTaskNotFound(pid));
+        }
+    }
+
+    let task_id = Uuid::new_v4();
+    let ws_mode_json = serde_json::to_string(&spec.workspace_mode)?;
+    let ts = Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO kanban_tasks (
+            id, board, title, body, status, assignee_bot_id, reviewer_bot_id,
+            workspace_mode_json, worktree_path, session_id, pr_url, goal_mode,
+            quality_gate_cmd, artifacts_json, retries, max_retries, last_error,
+            created_at, updated_at, quality_gate_from_agent
+         ) VALUES (?1, ?2, ?3, ?4, ?13, ?5, ?6, ?7, NULL, NULL, NULL, ?8, ?9, '[]', 0, ?10, NULL, ?11, ?11, ?12)",
+        params![
+            task_id.to_string(),
+            board,
+            title,
+            spec.body,
+            spec.assignee_bot_id.map(|u| u.to_string()),
+            spec.reviewer_bot_id.map(|u| u.to_string()),
+            ws_mode_json,
+            i64::from(spec.goal_mode),
+            quality_gate_cmd,
+            i64::from(DEFAULT_KANBAN_MAX_RETRIES),
+            ts,
+            i64::from(spec.quality_gate_from_agent && quality_gate_cmd.is_some()),
+            status.as_str(),
+        ],
+    )?;
+    for &pid in &unique_parents {
+        tx.execute(
+            "INSERT OR IGNORE INTO kanban_links (task_id, parent_id) VALUES (?1, ?2)",
+            params![task_id.to_string(), pid.to_string()],
+        )?;
+    }
+    Ok(task_id)
 }
 
 fn get_kanban_task_inner(conn: &Connection, task_id: Uuid) -> Result<KanbanTask, DbError> {

@@ -10,12 +10,13 @@ use hespa_proto::{
     EvolutionVariantStatus, FrictionEpisode, FrictionKind, GateStage, GoalContract, GoalStatus,
     HookAction, HookConfig, HookEvent, HostNode, Job, JobAction, JobDelivery, JobKind, JobRun,
     JobRunOutcome, JobTarget, KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState,
-    KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask, KanbanWorkspaceMode, KnowledgeDoc,
-    LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind,
-    PendingPermission, PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy,
-    QuotaStats, RateLimitStatus, ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode,
-    Session, SessionEvent, SessionGoal, SessionKind, SessionPark, SessionStatus, TaskListItem,
-    TaskListStatus, TaskUsage, TurnUsage, UserCoreProposal,
+    KanbanPlan, KanbanPlanStatus, KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask,
+    KanbanWorkspaceMode, KnowledgeDoc, LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact,
+    MemoryStats, ParetoStatus, ParkKind, PendingPermission, PermissionMode, PostfachItem,
+    ProposalStatus, QualityGate, QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort,
+    RemoteHostState, Room, RoomMessage, SandboxMode, Session, SessionEvent, SessionGoal,
+    SessionKind, SessionPark, SessionStatus, TaskListItem, TaskListStatus, TaskUsage, TurnUsage,
+    UserCoreProposal,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -1252,6 +1253,8 @@ impl AppState {
         let kb4 = Uuid::new_v4();
         let kb5 = Uuid::new_v4();
         let kb6 = Uuid::new_v4();
+        let kb7 = Uuid::new_v4();
+        let kb8 = Uuid::new_v4();
         self.kanban_board = DEFAULT_KANBAN_BOARD.to_owned();
         // A goal with a turn gate and a final-stage repository gate (`.hespa.toml`).
         self.goals_by_session.insert(
@@ -1402,6 +1405,8 @@ impl AppState {
                     merge: KanbanMergeState::None,
                     checked_at: Some(now - ChronoDuration::minutes(3)),
                     note: Some("CI-fix turn dispatched for 2 failing checks".to_owned()),
+                    branch: Some("hespa/webhook-backoff-3f9c".to_owned()),
+                    ..KanbanShipState::default()
                 },
                 created_at: now - ChronoDuration::hours(5),
                 updated_at: now - ChronoDuration::minutes(3),
@@ -1420,7 +1425,7 @@ impl AppState {
                 pr_url: None,
                 goal_mode: false,
                 quality_gate_cmd: None,
-                parent_ids: Vec::new(),
+                parent_ids: vec![kb5],
                 artifacts: Vec::new(),
                 retries: 0,
                 max_retries: 2,
@@ -1428,12 +1433,72 @@ impl AppState {
                 ship: KanbanShipState {
                     review_rounds: 2,
                     note: Some("Reviewer asked for an index on (ts, id)".to_owned()),
+                    branch: Some("hespa/audit-pagination-8d21".to_owned()),
+                    stack_parent: Some(kb5),
+                    stack_fork_sha: Some("3f9c2a17b04e".to_owned()),
+                    conflict_rounds: 1,
                     ..KanbanShipState::default()
                 },
                 created_at: now - ChronoDuration::hours(4),
                 updated_at: now - ChronoDuration::minutes(20),
             },
+            KanbanTask {
+                id: kb7,
+                board: DEFAULT_KANBAN_BOARD.to_owned(),
+                title: "Design rate-limit config schema".to_owned(),
+                body: "Per-token and per-route limits in config.toml with sane defaults."
+                    .to_owned(),
+                status: KanbanStatus::Planned,
+                assignee_bot_id: Some(bot1_id),
+                reviewer_bot_id: Some(bot2_id),
+                workspace_mode: KanbanWorkspaceMode::Worktree,
+                worktree_path: None,
+                session_id: None,
+                pr_url: None,
+                goal_mode: false,
+                quality_gate_cmd: None,
+                parent_ids: Vec::new(),
+                artifacts: Vec::new(),
+                retries: 0,
+                max_retries: 2,
+                last_error: None,
+                ship: KanbanShipState::default(),
+                created_at: now - ChronoDuration::minutes(4),
+                updated_at: now - ChronoDuration::minutes(4),
+            },
+            KanbanTask {
+                id: kb8,
+                board: DEFAULT_KANBAN_BOARD.to_owned(),
+                title: "Enforce rate limits in the WebSocket gateway".to_owned(),
+                body: "Token-bucket limiter keyed by token; 429 frame with retry-after.".to_owned(),
+                status: KanbanStatus::Planned,
+                assignee_bot_id: Some(bot1_id),
+                reviewer_bot_id: Some(bot2_id),
+                workspace_mode: KanbanWorkspaceMode::Worktree,
+                worktree_path: None,
+                session_id: None,
+                pr_url: None,
+                goal_mode: false,
+                quality_gate_cmd: Some("cargo test".to_owned()),
+                parent_ids: vec![kb7],
+                artifacts: Vec::new(),
+                retries: 0,
+                max_retries: 2,
+                last_error: None,
+                ship: KanbanShipState::default(),
+                created_at: now - ChronoDuration::minutes(4),
+                updated_at: now - ChronoDuration::minutes(4),
+            },
         ];
+        self.kanban_plans = vec![KanbanPlan {
+            board: DEFAULT_KANBAN_BOARD.to_owned(),
+            status: KanbanPlanStatus::Pending,
+            session_id: Some(main1),
+            task_count: 2,
+            feedback: None,
+            created_at: now - ChronoDuration::minutes(6),
+            updated_at: now - ChronoDuration::minutes(4),
+        }];
         self.kanban_open_count = self
             .kanban_tasks
             .iter()
@@ -1449,6 +1514,8 @@ impl AppState {
                 labels: Some(vec!["autopilot".to_owned()]),
                 max_review_rounds: Some(3),
                 max_ci_fix_rounds: None,
+                auto_approve_plan: None,
+                max_conflict_rounds: Some(2),
             },
         );
         self.kanban_epic_report = Some(super::kanban_ship::local_epic_report(

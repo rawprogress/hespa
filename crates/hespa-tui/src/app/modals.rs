@@ -167,6 +167,8 @@ pub enum KanbanModalMode {
         ship_idx: usize,
         /// Index into `KANBAN_TRI_BOOL_CHOICES` (`0` = inherit).
         auto_merge_idx: usize,
+        /// Index into `KANBAN_TRI_BOOL_CHOICES` (`0` = inherit): start without plan approval.
+        auto_approve_idx: usize,
         field: usize,
     },
     /// Per-board ship pipeline overrides (blank / `inherit` falls back to `.hespa.toml`).
@@ -184,7 +186,22 @@ pub enum KanbanModalMode {
         max_review_rounds: String,
         /// Blank = inherit, `0` = never escalate.
         max_ci_fix_rounds: String,
+        /// Index into `KANBAN_TRI_BOOL_CHOICES`: start epic plans without approval.
+        auto_approve_plan_idx: usize,
+        /// Blank = inherit (2), `0` = never resolve conflicts automatically.
+        max_conflict_rounds: String,
         field: usize,
+    },
+    /// Epic plans (`/epic plans`): approve or reject the architect's DAGs.
+    Plans {
+        selected: usize,
+    },
+    /// Reject an epic plan: feedback makes the architect re-plan, blank discards the plan.
+    RejectPlan {
+        board: String,
+        feedback: String,
+        /// Return to the plans list (instead of the board) afterwards.
+        back_to_plans: bool,
     },
     /// Read-only, scrollable epic report digest (`AppState::kanban_epic_report`).
     EpicReport {
@@ -763,6 +780,7 @@ impl Modal {
                     | KanbanModalMode::PlanEpic { .. }
                     | KanbanModalMode::Edit { .. }
                     | KanbanModalMode::Contract { .. }
+                    | KanbanModalMode::RejectPlan { .. }
                     | KanbanModalMode::BoardSettings { .. }
                     | KanbanModalMode::Detail {
                         input_mode: KanbanDetailInputMode::Comment
