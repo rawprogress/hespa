@@ -17,6 +17,7 @@ mod composer;
 mod kanban;
 mod layout;
 mod modals;
+mod perf;
 mod tasks;
 
 fn render_to_string(width: u16, height: u16, state: &AppState) -> String {

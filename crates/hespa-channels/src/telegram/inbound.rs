@@ -531,6 +531,7 @@ impl BridgeState {
             self.send_ws(ClientFrame::Subscribe {
                 session_id,
                 after_seq,
+                tail: None,
             })
             .await;
         }

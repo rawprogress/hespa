@@ -814,6 +814,7 @@ async fn handle_kanban_modal_key(
                                     .send(ClientFrame::Subscribe {
                                         session_id: sid,
                                         after_seq: 0,
+                                        tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
                                     })
                                     .await;
                             }

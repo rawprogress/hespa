@@ -21,6 +21,7 @@ impl BridgeState {
                     self.send_ws(ClientFrame::Subscribe {
                         session_id,
                         after_seq,
+                        tail: None,
                     })
                     .await;
                 }
@@ -185,6 +186,7 @@ impl BridgeState {
                 session_id,
                 events,
                 pending_permissions,
+                ..
             } => {
                 let prev_seq = self.session_last_seq.get(&session_id).copied().unwrap_or(0);
                 let origin_chat = self.session_origin_chat.get(&session_id).copied();

@@ -374,14 +374,49 @@ impl SessionManager {
         after_seq: i64,
     ) -> Result<(Vec<SessionEvent>, Vec<PendingPermission>), ManagerError> {
         let events = self.store.replay_events(session_id, after_seq)?;
-        let perms = {
-            let guard = self.pending_perms.lock().await;
-            guard
-                .get(&session_id)
-                .map(|m| m.values().cloned().collect())
-                .unwrap_or_default()
-        };
+        let perms = self.pending_permissions_of(session_id).await;
         Ok((events, perms))
+    }
+
+    async fn pending_permissions_of(&self, session_id: Uuid) -> Vec<PendingPermission> {
+        let guard = self.pending_perms.lock().await;
+        guard
+            .get(&session_id)
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Like [`Self::replay`], but only the newest `tail` events after `after_seq` (see
+    /// [`crate::db::Store::tail_events`]).
+    pub async fn replay_tail(
+        &self,
+        session_id: Uuid,
+        after_seq: i64,
+        tail: u32,
+    ) -> Result<(crate::db::TailWindow, Vec<PendingPermission>), ManagerError> {
+        let window = self.store.tail_events(
+            session_id,
+            after_seq,
+            tail.min(hespa_proto::MAX_HISTORY_PAGE),
+        )?;
+        let perms = self.pending_permissions_of(session_id).await;
+        Ok((window, perms))
+    }
+
+    /// A page of history older than `before_seq` (see [`crate::db::Store::events_before`]).
+    pub fn older_events(
+        &self,
+        session_id: Uuid,
+        before_seq: i64,
+        limit: u32,
+        down_to_seq: Option<i64>,
+    ) -> Result<(Vec<SessionEvent>, bool), ManagerError> {
+        Ok(self.store.events_before(
+            session_id,
+            before_seq,
+            limit.clamp(1, hespa_proto::MAX_HISTORY_PAGE),
+            down_to_seq,
+        )?)
     }
 
     pub fn mark_read(&self, session_id: Uuid) -> Result<Session, ManagerError> {

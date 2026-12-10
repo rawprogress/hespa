@@ -343,8 +343,17 @@ impl AppState {
                 session_id,
                 events,
                 pending_permissions,
+                window,
             } => {
-                self.apply_replay(session_id, events, pending_permissions);
+                self.apply_replay(session_id, events, pending_permissions, window);
+            }
+            ServerFrame::OlderEvents {
+                session_id,
+                before_seq,
+                events,
+                has_older,
+            } => {
+                self.apply_older_events(session_id, before_seq, events, has_older);
             }
             ServerFrame::Event { event } => {
                 self.apply_session_event(event);
@@ -665,7 +674,7 @@ impl AppState {
                 pending_permissions,
                 ..
             } => {
-                self.apply_replay(session_id, events, pending_permissions);
+                self.apply_replay(session_id, events, pending_permissions, None);
             }
             ServerFrame::RemoteEvent { event, .. } => {
                 self.apply_session_event(event);
@@ -1168,37 +1177,6 @@ impl AppState {
                 self.status_banner = Some(format!("Error ({code}): {message}"));
             }
         }
-    }
-
-    fn apply_replay(
-        &mut self,
-        session_id: Uuid,
-        events: Vec<SessionEvent>,
-        pending_permissions: Vec<PendingPermission>,
-    ) {
-        for ev in &events {
-            if let EventPayload::SessionInit {
-                model,
-                slash_commands,
-                ..
-            } = &ev.payload
-            {
-                self.active_model = Some(model.clone());
-                if !slash_commands.is_empty() {
-                    self.engine_slash_commands = slash_commands.clone();
-                }
-            }
-        }
-        let entry = self.events_by_session.entry(session_id).or_default();
-        for ev in events {
-            if !entry.iter().any(|existing| existing.seq == ev.seq) {
-                entry.push(ev);
-            }
-        }
-        entry.sort_by_key(|e| e.seq);
-        self.pending_permissions
-            .insert(session_id, pending_permissions);
-        self.reconcile_prompt_ui(None);
     }
 
     fn apply_session_event(&mut self, event: SessionEvent) {

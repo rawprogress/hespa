@@ -488,6 +488,7 @@ async fn ws_clear_session_rotates_context_and_broadcasts_notice() {
     let sub = serde_json::to_string(&ClientFrame::Subscribe {
         session_id: main.id,
         after_seq: 0,
+        tail: None,
     })
     .unwrap();
     ws.send(WsMsg::Text(sub.into())).await.unwrap();
@@ -1236,6 +1237,7 @@ async fn ws_subscribe_sends_running_background_task_snapshot_after_replay() {
     ws.send(send(&ClientFrame::Subscribe {
         session_id: main.id,
         after_seq: 0,
+        tail: None,
     }))
     .await
     .unwrap();
@@ -1410,5 +1412,162 @@ async fn ws_rejected_handshake_ends_with_a_close_handshake() {
         .await
         .unwrap();
     assert_eq!(received, ["handshake_required", "close"]);
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn ws_tail_subscribe_is_feature_gated_and_older_pages_load_on_request() {
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+    let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+    let (bot, main) = mgr
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "pages".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: tmp.path().join("pages-bot").to_string_lossy().into_owned(),
+            persona: String::new(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    // 30 turns of a user message and two replies: seqs 1..=90.
+    for t in 0..30 {
+        store
+            .append_event(
+                main.id,
+                bot.id,
+                EventPayload::UserMessage {
+                    delivery_id: uuid::Uuid::new_v4(),
+                    text: format!("q{t}"),
+                    attachments: Vec::new(),
+                    steered: false,
+                },
+            )
+            .unwrap();
+        for r in 0..2 {
+            store
+                .append_event(
+                    main.id,
+                    bot.id,
+                    EventPayload::AssistantText {
+                        text: format!("a{t}.{r}"),
+                        thinking_duration_ms: None,
+                    },
+                )
+                .unwrap();
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(Arc::clone(&mgr))).await;
+    });
+
+    async fn connect(
+        addr: std::net::SocketAddr,
+        features: Vec<String>,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        let hello = ClientFrame::Hello {
+            protocol_version: PROTOCOL_VERSION,
+            client_name: "pager-test".to_owned(),
+            client_version: "0.1".to_owned(),
+            features,
+        };
+        ws.send(WsMsg::Text(serde_json::to_string(&hello).unwrap().into()))
+            .await
+            .unwrap();
+        ws
+    }
+    async fn next_matching<T>(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        pick: impl Fn(ServerFrame) -> Option<T>,
+    ) -> T {
+        loop {
+            if let Some(Ok(WsMsg::Text(txt))) = ws.next().await
+                && let Some(found) = pick(serde_json::from_str::<ServerFrame>(&txt).unwrap())
+            {
+                return found;
+            }
+        }
+    }
+    let subscribe = |tail| {
+        WsMsg::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                session_id: main.id,
+                after_seq: 0,
+                tail,
+            })
+            .unwrap()
+            .into(),
+        )
+    };
+    let replay = |frame| match frame {
+        ServerFrame::Replay { events, window, .. } => Some((events, window)),
+        _ => None,
+    };
+
+    // An older client (no feature) asking for a tail still gets the full replay.
+    let mut legacy = connect(addr, Vec::new()).await;
+    legacy.send(subscribe(Some(5))).await.unwrap();
+    let (events, window) = next_matching(&mut legacy, replay).await;
+    assert_eq!(events.len(), 90);
+    assert_eq!(window, None);
+
+    let mut paged = connect(addr, vec![hespa_proto::FEATURE_PAGED_HISTORY.to_owned()]).await;
+    // Without `tail` the feature changes nothing.
+    paged.send(subscribe(None)).await.unwrap();
+    let (events, window) = next_matching(&mut paged, replay).await;
+    assert_eq!((events.len(), window), (90, None));
+
+    paged.send(subscribe(Some(5))).await.unwrap();
+    let (events, window) = next_matching(&mut paged, replay).await;
+    // The newest 5 events (86..=90) widened back to their turn's user message (85).
+    assert_eq!(
+        events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![85, 86, 87, 88, 89, 90]
+    );
+    let window = window.expect("tail window");
+    assert_eq!((window.start_seq, window.has_older), (85, true));
+
+    let older = ClientFrame::LoadOlderEvents {
+        session_id: main.id,
+        before_seq: window.start_seq,
+        limit: 10,
+        down_to_seq: None,
+    };
+    paged
+        .send(WsMsg::Text(serde_json::to_string(&older).unwrap().into()))
+        .await
+        .unwrap();
+    let (before_seq, events, has_older) = next_matching(&mut paged, |frame| match frame {
+        ServerFrame::OlderEvents {
+            session_id,
+            before_seq,
+            events,
+            has_older,
+        } if session_id == main.id => Some((before_seq, events, has_older)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(before_seq, 85);
+    assert_eq!(
+        events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        (75..85).collect::<Vec<_>>()
+    );
+    assert!(has_older);
+
     server_task.abort();
 }

@@ -1390,6 +1390,7 @@ impl<T: ChatTransport> CoreState<T> {
                     self.send_ws(ClientFrame::Subscribe {
                         session_id,
                         after_seq,
+                        tail: None,
                     })
                     .await;
                 }
@@ -1486,6 +1487,7 @@ impl<T: ChatTransport> CoreState<T> {
                 session_id,
                 events,
                 pending_permissions,
+                ..
             } => {
                 let had_prior = self.last_seq.contains_key(&session_id);
                 let prev = self.last_seq.get(&session_id).copied().unwrap_or(0);
@@ -2585,6 +2587,7 @@ impl<T: ChatTransport> CoreState<T> {
             self.send_ws(ClientFrame::Subscribe {
                 session_id: session.id,
                 after_seq,
+                tail: None,
             })
             .await;
         }

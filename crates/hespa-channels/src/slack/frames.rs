@@ -73,6 +73,7 @@ impl SlackBridgeState {
                     self.send_ws(ClientFrame::Subscribe {
                         session_id,
                         after_seq,
+                        tail: None,
                     })
                     .await;
                 }
@@ -204,6 +205,7 @@ impl SlackBridgeState {
                 session_id,
                 events,
                 pending_permissions,
+                ..
             } => {
                 let had_prior_seq = self.session_last_seq.contains_key(&session_id);
                 let prev_seq = self.session_last_seq.get(&session_id).copied().unwrap_or(0);
@@ -405,6 +407,7 @@ impl SlackBridgeState {
                             self.send_ws(ClientFrame::Subscribe {
                                 session_id: session.id,
                                 after_seq: 0,
+                                tail: None,
                             })
                             .await;
                         }

@@ -399,6 +399,11 @@ async fn main() -> Result<()> {
         Some(Commands::Follow { session, history }) => {
             commands_session::run_follow(&ws_url, &session, history, json_output).await
         }
+        Some(Commands::History {
+            session,
+            limit,
+            before,
+        }) => commands_session::run_history(&ws_url, &session, limit, before, json_output).await,
         Some(Commands::Copy { session, print }) => {
             commands_session::run_copy(&ws_url, &session, print, json_output).await
         }

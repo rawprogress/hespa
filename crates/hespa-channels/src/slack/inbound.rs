@@ -161,6 +161,7 @@ impl SlackBridgeState {
             self.send_ws(ClientFrame::Subscribe {
                 session_id: session.id,
                 after_seq,
+                tail: None,
             })
             .await;
         }

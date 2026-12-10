@@ -217,6 +217,13 @@ async fn event_loop(
             let _ = tx.send(ClientFrame::ListRunning).await;
         }
 
+        // Older history wanted by a scroll to the top or a search jump.
+        if let Some(tx) = client_tx
+            && let Some(frame) = state.take_history_request()
+        {
+            let _ = tx.send(frame).await;
+        }
+
         tokio::select! {
             _ = tokio::time::sleep(frame_interval) => {
                 let dt_ms = last_frame.elapsed().as_millis().min(250) as u64;
@@ -284,6 +291,7 @@ async fn event_loop(
                                 let _ = tx.send(ClientFrame::Subscribe {
                                     session_id: sid,
                                     after_seq,
+                                    tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
                                 }).await;
                             }
                         }
@@ -348,6 +356,7 @@ async fn event_loop(
                                 let _ = tx.send(ClientFrame::Subscribe {
                                     session_id: sid,
                                     after_seq,
+                                    tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
                                 }).await;
                                 let _ = tx.send(ClientFrame::MarkRead { session_id: sid }).await;
                             }

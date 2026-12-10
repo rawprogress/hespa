@@ -18,7 +18,8 @@ use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
 use crate::commands_session::{
-    history_start, run_copy, run_diff, run_follow, run_pr, run_rewind, run_worktree_change,
+    history_start, run_copy, run_diff, run_follow, run_history, run_pr, run_rewind,
+    run_worktree_change,
 };
 
 const BOT: &str = "b0000000-0000-4000-8000-000000000001";
@@ -149,6 +150,39 @@ fn reply(frame: &ClientFrame) -> Vec<ServerFrame> {
             checkpoint_id: *checkpoint_id,
             message: "Rewound".to_owned(),
         }],
+        // Two pages: the newest holds only a tool call, the one before it the reply.
+        ClientFrame::LoadOlderEvents {
+            session_id,
+            before_seq,
+            ..
+        } => {
+            let event = |seq, payload| SessionEvent {
+                seq,
+                session_id: *session_id,
+                ts: Utc::now(),
+                payload,
+            };
+            let (events, has_older) = if *before_seq > 42 {
+                let call = EventPayload::ToolCall {
+                    tool_use_id: "toolu_1".to_owned(),
+                    tool_name: "Bash".to_owned(),
+                    input: serde_json::json!({"command": "cargo test"}),
+                };
+                (vec![event(42, call)], true)
+            } else {
+                let reply = EventPayload::AssistantText {
+                    text: "All green.".to_owned(),
+                    thinking_duration_ms: None,
+                };
+                (vec![event(41, reply)], false)
+            };
+            vec![ServerFrame::OlderEvents {
+                session_id: *session_id,
+                before_seq: *before_seq,
+                events,
+                has_older,
+            }]
+        }
         ClientFrame::Subscribe { session_id, .. } => vec![ServerFrame::Replay {
             session_id: *session_id,
             events: vec![SessionEvent {
@@ -161,6 +195,7 @@ fn reply(frame: &ClientFrame) -> Vec<ServerFrame> {
                 },
             }],
             pending_permissions: Vec::new(),
+            window: None,
         }],
         _ => Vec::new(),
     }
@@ -293,13 +328,47 @@ async fn rewind_lists_then_rewinds_to_the_selected_checkpoint() -> Result<()> {
 }
 
 #[tokio::test]
-async fn copy_print_replays_recent_history_for_the_last_reply() -> Result<()> {
+async fn copy_print_pages_back_until_it_finds_the_last_reply() -> Result<()> {
     let (url, seen) = mock_daemon(None).await;
     run_copy(&url, "1a2b3c", true, false).await?;
-    assert!(sent(&seen).iter().any(|f| matches!(
-        f,
-        ClientFrame::Subscribe { session_id, after_seq: 0 } if *session_id == id(MAIN)
-    )));
+    let pages: Vec<i64> = sent(&seen)
+        .iter()
+        .filter_map(|f| match f {
+            ClientFrame::LoadOlderEvents {
+                session_id,
+                before_seq,
+                ..
+            } if *session_id == id(MAIN) => Some(*before_seq),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pages,
+        vec![43, 42],
+        "newest page first, then the one before it"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_prints_one_page_before_the_given_seq() -> Result<()> {
+    let pages = |seen: &Arc<Mutex<Vec<ClientFrame>>>| -> Vec<(i64, u32)> {
+        sent(seen)
+            .iter()
+            .filter_map(|f| match f {
+                ClientFrame::LoadOlderEvents {
+                    before_seq, limit, ..
+                } => Some((*before_seq, *limit)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (url, seen) = mock_daemon(None).await;
+    run_history(&url, "1a2b3c", 5, None, true).await?;
+    assert_eq!(pages(&seen), vec![(43, 5)], "newest page by default");
+    let (url, seen) = mock_daemon(None).await;
+    run_history(&url, "1a2b3c", 5, Some(42), false).await?;
+    assert_eq!(pages(&seen), vec![(42, 5)]);
     Ok(())
 }
 
@@ -311,7 +380,7 @@ async fn follow_subscribes_with_the_requested_history_window() -> Result<()> {
     assert!(result.is_err(), "follow ends when the daemon hangs up");
     assert!(sent(&seen).iter().any(|f| matches!(
         f,
-        ClientFrame::Subscribe { session_id, after_seq }
+        ClientFrame::Subscribe { session_id, after_seq, .. }
             if *session_id == id(FEATURE) && *after_seq == history_start(42, 5)
     )));
     Ok(())

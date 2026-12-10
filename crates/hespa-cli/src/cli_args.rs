@@ -252,6 +252,23 @@ pub(super) enum Commands {
         history: u32,
     },
 
+    /// Print a page of a session's history, oldest first.
+    ///
+    /// Shows the newest `--limit` events before `--before` and the `--before` value that
+    /// loads the page before it.
+    History {
+        #[arg(help = SESSION_REF_HELP)]
+        session: String,
+
+        /// Events per page.
+        #[arg(long, default_value_t = commands_session::DEFAULT_HISTORY_LIMIT)]
+        limit: u32,
+
+        /// Only events older than this seq (default: the newest events).
+        #[arg(long)]
+        before: Option<i64>,
+    },
+
     /// Copy a session's last assistant reply to the clipboard (pbcopy, wl-copy, xclip or
     /// xsel; prints it when none is available).
     Copy {

@@ -24,8 +24,8 @@
 //!
 //! The first turn whose `match` substrings (case-insensitive) occur in the user message and
 //! whose optional `engines` filter contains the session's engine runs; otherwise the first
-//! turn without `match` (the default). Strings support `{{prompt}}`, `{{engine}}` and, after a
-//! question was answered, `{{answer}}`.
+//! turn without `match` (the default). Strings support `{{prompt}}`, `{{engine}}`, after a
+//! question was answered `{{answer}}`, and inside a `repeat` step `{{i}}` (1-based).
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -64,6 +64,9 @@ pub const REPLAY_ENGINES: &[EngineKind] = &[
 
 /// Upper bound for a single `delay` step (keeps a bad fixture from hanging a session).
 const MAX_DELAY_MS: u64 = 10_000;
+
+/// Upper bound for a `repeat` step's `count` (long transcripts for paging tests).
+const MAX_REPEAT: u32 = 5_000;
 
 /// A parsed scenario document.
 #[derive(Debug, Clone, Deserialize)]
@@ -145,6 +148,8 @@ pub enum Step {
     Emit { event: Value },
     /// Ends the turn as failed with `message`.
     Fail { message: String },
+    /// Runs `steps` `count` times (at most 5000); `{{i}}` is the 1-based iteration.
+    Repeat { count: u32, steps: Vec<Step> },
 }
 
 impl Scenario {
@@ -314,6 +319,8 @@ struct TurnRun {
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<Decision>>>>,
     counter: Arc<AtomicU64>,
     final_text: String,
+    /// Current iteration of the innermost `repeat` step (`{{i}}`).
+    iteration: u32,
 }
 
 enum Flow {
@@ -327,6 +334,7 @@ impl TurnRun {
         s.replace("{{prompt}}", &self.prompt)
             .replace("{{engine}}", self.engine.as_str())
             .replace("{{answer}}", &self.answer)
+            .replace("{{i}}", &self.iteration.to_string())
     }
 
     fn fill_value(&self, v: &Value) -> Value {
@@ -561,6 +569,21 @@ impl TurnRun {
                 }
             }
             Step::Fail { message } => return Flow::Failed(self.fill(message)),
+            Step::Repeat { count, steps } => {
+                let outer = self.iteration;
+                for i in 1..=(*count).min(MAX_REPEAT) {
+                    self.iteration = i;
+                    match Box::pin(self.run_steps(steps, parent)).await {
+                        Flow::Continue => {}
+                        other => {
+                            self.iteration = outer;
+                            return other;
+                        }
+                    }
+                }
+                self.iteration = outer;
+                true
+            }
         };
         if ok { Flow::Continue } else { Flow::Stop }
     }
@@ -626,6 +649,7 @@ impl EngineHandle for ScenarioHandle {
             pending: Arc::clone(&self.pending),
             counter: Arc::clone(&self.counter),
             final_text: String::new(),
+            iteration: 0,
         };
         let init = EventPayload::SessionInit {
             model: self.model.clone(),

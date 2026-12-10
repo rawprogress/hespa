@@ -1171,6 +1171,33 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         .min(max_scroll);
     let top = max_scroll.saturating_sub(effective_offset);
 
+    // At the top of a paged transcript: say that older messages load on scroll.
+    if top == 0
+        && let Some(window) = state.active_history_window()
+        && window.has_older
+    {
+        let hint = if window.loading {
+            " Loading older messages… "
+        } else {
+            " ↑ Scroll up or PgUp for older messages "
+        };
+        let hint_w = unicode_width::UnicodeWidthStr::width(hint) as u16;
+        if hint_w + 2 <= area.width {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    hint,
+                    Style::default().fg(t.text_muted).bg(t.surface_elevated),
+                ))),
+                Rect {
+                    x: area.x.saturating_add(1),
+                    y: area.y,
+                    width: hint_w,
+                    height: 1,
+                },
+            );
+        }
+    }
+
     // Floating scroll-position pill pinned cleanly at the top-right edge when scrolled up.
     let mut jump_rect = Rect::default();
     if effective_offset > 0 {
@@ -1307,7 +1334,10 @@ fn resolve_pending_chat_jump(
     if Some(jump.session_id) != state.active_session_id() {
         return None;
     }
-    let target = {
+    let target = if state.jump_waits_for_history(jump.session_id, jump.seq) {
+        // The target is older than the loaded window: its page is on the way.
+        JumpTarget::Wait
+    } else {
         let cache = state.chat_cache.borrow();
         crate::app::chat_jump::resolve_jump(&cache.seq_rows, jump.seq)
     };

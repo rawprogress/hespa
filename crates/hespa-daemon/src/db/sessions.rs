@@ -11,6 +11,19 @@ use uuid::Uuid;
 
 use super::{DbError, InboxItem, Store, parse_rfc3339_or_now};
 
+/// A tail window of a session's history (see [`Store::tail_events`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TailWindow {
+    pub events: Vec<SessionEvent>,
+    /// Lowest seq in `events`, or `after_seq + 1` when it is empty.
+    pub start_seq: i64,
+    pub has_older: bool,
+    /// Events between `after_seq` and `start_seq` were skipped.
+    pub reset: bool,
+    /// The latest `session_init` before `start_seq` (at most one event).
+    pub context: Vec<SessionEvent>,
+}
+
 /// `(interrupted (session_id, bot_id) pairs, running Kanban task ids)` found at boot.
 pub type BootRecoveryRows = (Vec<(Uuid, Uuid)>, Vec<Uuid>);
 
@@ -458,31 +471,108 @@ impl Store {
         after_seq: i64,
     ) -> Result<Vec<SessionEvent>, DbError> {
         let conn = self.lock_conn();
-        let mut stmt = conn.prepare(
-            "SELECT seq, ts, payload_json FROM events
-             WHERE session_id = ?1 AND seq > ?2
-             ORDER BY seq ASC",
-        )?;
-        let rows = stmt.query_map(params![session_id.to_string(), after_seq], |row| {
-            let seq: i64 = row.get(0)?;
-            let ts_str: String = row.get(1)?;
-            let payload_json: String = row.get(2)?;
-            Ok((seq, ts_str, payload_json))
-        })?;
+        query_events(&conn, session_id, after_seq.saturating_add(1), i64::MAX)
+    }
 
-        let mut events = Vec::new();
-        for row in rows {
-            let (seq, ts_str, payload_json) = row?;
-            let ts = parse_rfc3339_or_now(&ts_str);
-            let payload: EventPayload = serde_json::from_str(&payload_json)?;
-            events.push(SessionEvent {
-                seq,
-                session_id,
-                ts,
-                payload,
-            });
-        }
-        Ok(events)
+    /// The newest durable events after `after_seq`: about `tail` of them, widened back to
+    /// the `user_message` that opened their turn (looking at most `tail` events further),
+    /// so a window rarely starts in the middle of a turn. Every query walks the
+    /// `(session_id, seq)` index from the newest end.
+    pub fn tail_events(
+        &self,
+        session_id: Uuid,
+        after_seq: i64,
+        tail: u32,
+    ) -> Result<TailWindow, DbError> {
+        let sid = session_id.to_string();
+        let conn = self.lock_conn();
+        let cutoff: Option<i64> = if tail == 0 {
+            // No events wanted: the window starts after the newest one.
+            conn.query_row(
+                "SELECT MAX(seq) FROM events WHERE session_id = ?1 AND seq > ?2",
+                params![sid, after_seq],
+                |row| row.get::<_, Option<i64>>(0),
+            )?
+            .map(|newest| newest.saturating_add(1))
+        } else {
+            conn.query_row(
+                "SELECT seq FROM events WHERE session_id = ?1 AND seq > ?2
+                 ORDER BY seq DESC LIMIT 1 OFFSET ?3",
+                params![sid, after_seq, i64::from(tail) - 1],
+                |row| row.get(0),
+            )
+            .optional()?
+        };
+        let start_seq = match cutoff {
+            // Everything after `after_seq` fits into the window.
+            None => after_seq.saturating_add(1),
+            Some(cutoff) if tail == 0 => cutoff,
+            Some(cutoff) => {
+                // `+event_kind` keeps the planner on the (session_id, seq) index.
+                let turn_start: Option<i64> = conn.query_row(
+                    "SELECT MAX(seq) FROM events
+                     WHERE session_id = ?1 AND seq <= ?2 AND seq > ?3
+                       AND +event_kind = 'user_message'",
+                    params![
+                        sid,
+                        cutoff,
+                        after_seq.max(cutoff.saturating_sub(i64::from(tail)))
+                    ],
+                    |row| row.get(0),
+                )?;
+                turn_start.unwrap_or(cutoff)
+            }
+        };
+        let events = query_events(&conn, session_id, start_seq, i64::MAX)?;
+        let start_seq = events.first().map_or(start_seq, |e| e.seq);
+        let reset = start_seq > after_seq.saturating_add(1)
+            && events_exist_between(&conn, &sid, after_seq, start_seq)?;
+        let has_older = events_exist_between(&conn, &sid, i64::MIN, start_seq)?;
+        let context = if has_older {
+            latest_event_of_kind(&conn, session_id, "session_init", start_seq)?
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Ok(TailWindow {
+            events,
+            start_seq,
+            has_older,
+            reset,
+            context,
+        })
+    }
+
+    /// A page of durable events older than `before_seq`, ascending: the newest `limit` of
+    /// them, extended down to `down_to_seq` when that is lower. Returns the events and
+    /// whether even older ones exist.
+    pub fn events_before(
+        &self,
+        session_id: Uuid,
+        before_seq: i64,
+        limit: u32,
+        down_to_seq: Option<i64>,
+    ) -> Result<(Vec<SessionEvent>, bool), DbError> {
+        let sid = session_id.to_string();
+        let conn = self.lock_conn();
+        let page_floor: i64 = if limit == 0 {
+            before_seq
+        } else {
+            conn.query_row(
+                "SELECT seq FROM events WHERE session_id = ?1 AND seq < ?2
+                 ORDER BY seq DESC LIMIT 1 OFFSET ?3",
+                params![sid, before_seq, i64::from(limit) - 1],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(i64::MIN)
+        };
+        let floor = down_to_seq.map_or(page_floor, |down| down.min(page_floor));
+        let events = query_events(&conn, session_id, floor, before_seq)?;
+        let first = events.first().map_or(before_seq.min(floor), |e| e.seq);
+        let has_older = events_exist_between(&conn, &sid, i64::MIN, first)?;
+        Ok((events, has_older))
     }
 
     /// Inserts an idempotent inbox entry. Returns `Ok(Some(item))` if newly
@@ -839,6 +929,84 @@ impl Store {
         .optional()?
         .ok_or(DbError::CheckpointNotFound(checkpoint_id))
     }
+}
+
+/// Durable events with `from_seq <= seq < before_seq`, ascending.
+fn query_events(
+    conn: &Connection,
+    session_id: Uuid,
+    from_seq: i64,
+    before_seq: i64,
+) -> Result<Vec<SessionEvent>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, ts, payload_json FROM events
+         WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3
+         ORDER BY seq ASC",
+    )?;
+    let rows = stmt.query_map(
+        params![session_id.to_string(), from_seq, before_seq],
+        |row| {
+            let seq: i64 = row.get(0)?;
+            let ts_str: String = row.get(1)?;
+            let payload_json: String = row.get(2)?;
+            Ok((seq, ts_str, payload_json))
+        },
+    )?;
+    let mut events = Vec::new();
+    for row in rows {
+        let (seq, ts_str, payload_json) = row?;
+        events.push(SessionEvent {
+            seq,
+            session_id,
+            ts: parse_rfc3339_or_now(&ts_str),
+            payload: serde_json::from_str(&payload_json)?,
+        });
+    }
+    Ok(events)
+}
+
+/// Whether a durable event with `after < seq < before` exists.
+fn events_exist_between(
+    conn: &Connection,
+    sid: &str,
+    after: i64,
+    before: i64,
+) -> Result<bool, DbError> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM events WHERE session_id = ?1 AND seq > ?2 AND seq < ?3 LIMIT 1",
+            params![sid, after, before],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// The newest durable event of `kind` with `seq < before_seq`.
+fn latest_event_of_kind(
+    conn: &Connection,
+    session_id: Uuid,
+    kind: &str,
+    before_seq: i64,
+) -> Result<Option<SessionEvent>, DbError> {
+    let row: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT seq, ts, payload_json FROM events
+             WHERE session_id = ?1 AND seq < ?2 AND +event_kind = ?3
+             ORDER BY seq DESC LIMIT 1",
+            params![session_id.to_string(), before_seq, kind],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(seq, ts_str, payload_json)| {
+        Ok(SessionEvent {
+            seq,
+            session_id,
+            ts: parse_rfc3339_or_now(&ts_str),
+            payload: serde_json::from_str(&payload_json)?,
+        })
+    })
+    .transpose()
 }
 
 fn event_payload_kind(payload: &EventPayload) -> &'static str {

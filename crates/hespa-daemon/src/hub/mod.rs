@@ -54,6 +54,7 @@ pub fn peer_requirement(frame: &ClientFrame) -> PeerRequirement {
         ClientFrame::ListBots
         | ClientFrame::ListSessions { .. }
         | ClientFrame::Subscribe { .. }
+        | ClientFrame::LoadOlderEvents { .. }
         | ClientFrame::Unsubscribe { .. }
         | ClientFrame::ListNeedsYou { .. }
         | ClientFrame::ListPostfach { .. }

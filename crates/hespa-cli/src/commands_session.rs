@@ -1,5 +1,5 @@
 //! Session-level CLI commands mirroring TUI slash commands: `hespa diff`, `merge`,
-//! `discard`, `pr`, `rewind`, `follow` and `copy`.
+//! `discard`, `pr`, `rewind`, `follow`, `history` and `copy`.
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -20,8 +20,11 @@ use crate::resolve::{ResolvedSession, normalize_prefix, resolve_session, short_i
 /// Default number of history events `hespa follow` prints before tailing.
 pub const DEFAULT_FOLLOW_HISTORY: u32 = 20;
 
-/// Durable events scanned for the last reply before falling back to the full history.
-const COPY_SCAN_WINDOW: i64 = 200;
+/// Default number of events `hespa history` prints per page.
+pub const DEFAULT_HISTORY_LIMIT: u32 = 50;
+
+/// Durable events fetched per page while `hespa copy` looks for the last reply.
+const COPY_SCAN_WINDOW: u32 = 200;
 
 /// Waits for the reply `pick` accepts, skipping unrelated pushes (session updates,
 /// events, broadcasts) and failing on an error frame.
@@ -620,6 +623,7 @@ pub async fn run_follow(url: &str, session: &str, history: u32, json_output: boo
         &ClientFrame::Subscribe {
             session_id,
             after_seq: history_start(resolved.session.last_seq, history),
+            tail: None,
         },
     )
     .await?;
@@ -639,6 +643,7 @@ pub async fn run_follow(url: &str, session: &str, history: u32, json_output: boo
                     session_id: sid,
                     events,
                     pending_permissions,
+                    ..
                 } if sid == session_id => {
                     for event in &events {
                         follower.event(event, false)?;
@@ -673,6 +678,116 @@ pub fn last_assistant_reply(events: &[SessionEvent]) -> Option<&str> {
     })
 }
 
+/// Pages back from the newest event until a page holds an assistant reply (or the history
+/// ends); returns that page. Daemons without `load_older_events` get one full replay.
+async fn find_last_reply_page(
+    ws: &mut WsStream,
+    session_id: Uuid,
+    last_seq: i64,
+) -> Result<Vec<SessionEvent>> {
+    let mut before_seq = last_seq.saturating_add(1);
+    loop {
+        let (events, has_older) =
+            match load_older_events(ws, session_id, before_seq, COPY_SCAN_WINDOW).await {
+                Ok(page) => page,
+                Err(_) if before_seq == last_seq.saturating_add(1) => {
+                    return replay_events(ws, session_id, 0).await;
+                }
+                Err(err) => return Err(err),
+            };
+        let first_seq = events.first().map(|e| e.seq);
+        if last_assistant_reply(&events).is_some() || !has_older {
+            return Ok(events);
+        }
+        match first_seq {
+            Some(first) => before_seq = first,
+            None => return Ok(events),
+        }
+    }
+}
+
+/// One `load_older_events` page: events before `before_seq` (ascending) and whether even
+/// older ones exist.
+pub(crate) async fn load_older_events(
+    ws: &mut WsStream,
+    session_id: Uuid,
+    before_seq: i64,
+    limit: u32,
+) -> Result<(Vec<SessionEvent>, bool)> {
+    send_frame(
+        ws,
+        &ClientFrame::LoadOlderEvents {
+            session_id,
+            before_seq,
+            limit,
+            down_to_seq: None,
+        },
+    )
+    .await?;
+    await_reply(ws, |frame| match frame {
+        ServerFrame::OlderEvents {
+            session_id: sid,
+            before_seq: before,
+            events,
+            has_older,
+        } if sid == session_id && before == before_seq => Some((events, has_older)),
+        _ => None,
+    })
+    .await
+}
+
+/// `hespa history`: prints one page of a session's history, oldest first, and how to get
+/// the page before it.
+pub async fn run_history(
+    url: &str,
+    session: &str,
+    limit: u32,
+    before: Option<i64>,
+    json_output: bool,
+) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    let resolved = resolve_session(&mut ws, session).await?;
+    let session_id = resolved.session.id;
+    let before_seq = before.unwrap_or_else(|| resolved.session.last_seq.saturating_add(1));
+    let (events, has_older) =
+        load_older_events(&mut ws, session_id, before_seq, limit.max(1)).await?;
+    let next_before = events.first().map(|e| e.seq).filter(|_| has_older);
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "session_id": session_id,
+                "events": events,
+                "has_older": has_older,
+                "next_before": next_before,
+            }))?
+        );
+        return Ok(());
+    }
+    if events.is_empty() {
+        eprintln!(
+            "[no events before #{before_seq} in {}]",
+            session_label(&resolved)
+        );
+        return Ok(());
+    }
+    let mut follower = Follower {
+        session_id,
+        json: false,
+        printer: EventPrinter::default(),
+    };
+    for event in &events {
+        follower.event(event, false)?;
+    }
+    if let Some(next) = next_before {
+        eprintln!(
+            "\n[older: hespa history {} --before {next}]",
+            short_id(session_id)
+        );
+    }
+    Ok(())
+}
+
 async fn replay_events(
     ws: &mut WsStream,
     session_id: Uuid,
@@ -683,6 +798,7 @@ async fn replay_events(
         &ClientFrame::Subscribe {
             session_id,
             after_seq,
+            tail: None,
         },
     )
     .await?;
@@ -769,15 +885,7 @@ pub async fn run_copy(url: &str, session: &str, print_only: bool, json_output: b
     let mut ws = connect_and_hello(url).await?;
     let resolved = resolve_session(&mut ws, session).await?;
     let session_id = resolved.session.id;
-    let window_start = resolved
-        .session
-        .last_seq
-        .saturating_sub(COPY_SCAN_WINDOW)
-        .max(0);
-    let mut events = replay_events(&mut ws, session_id, window_start).await?;
-    if last_assistant_reply(&events).is_none() && window_start > 0 {
-        events = replay_events(&mut ws, session_id, 0).await?;
-    }
+    let events = find_last_reply_page(&mut ws, session_id, resolved.session.last_seq).await?;
     let Some(text) = last_assistant_reply(&events) else {
         bail!("no assistant reply in {} yet", session_label(&resolved));
     };

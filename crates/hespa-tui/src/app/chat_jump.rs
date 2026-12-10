@@ -97,6 +97,7 @@ impl AppState {
             requested_at: Instant::now(),
         }));
         self.chat_highlight.set(None);
+        self.queue_jump_history();
     }
 
     /// Applies the scroll offset and notice the chat renderer resolved for a jump.

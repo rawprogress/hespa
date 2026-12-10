@@ -866,6 +866,7 @@ async fn search_hit_opens_the_session_and_jumps_to_the_message_after_replay() {
         session_id,
         events,
         pending_permissions: Vec::new(),
+        window: None,
     });
     draw_frame(100, 24, &state);
     state.apply_chat_jump_results();
@@ -926,4 +927,81 @@ async fn clicking_a_demo_search_result_jumps_to_it() {
     draw_frame(120, 40, &state);
     state.apply_chat_jump_results();
     assert_eq!(state.chat_highlight.get().map(|h| h.seq), Some(seq));
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn page_up_at_the_top_of_a_paged_transcript_loads_the_older_page_in_place() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let (tx, _rx) = mpsc::channel::<ClientFrame>(16);
+    let session_id = state.selected_session_id.unwrap();
+    state.events_by_session.remove(&session_id);
+    let reply = |seq: i64| hespa_proto::SessionEvent {
+        seq,
+        session_id,
+        ts: chrono::Utc::now(),
+        payload: EventPayload::AssistantText {
+            text: format!("reply number {seq}"),
+            thinking_duration_ms: None,
+        },
+    };
+    // A tail window of seqs 101..=140 with older history on the daemon.
+    state.apply_server_frame(ServerFrame::Replay {
+        session_id,
+        events: (101..=140).map(reply).collect(),
+        pending_permissions: Vec::new(),
+        window: Some(hespa_proto::ReplayWindow {
+            start_seq: 101,
+            has_older: true,
+            reset: true,
+            context: Vec::new(),
+        }),
+    });
+    state.focus = Focus::Chat;
+    draw_frame(100, 24, &state);
+    assert_eq!(
+        state.take_history_request(),
+        None,
+        "at the bottom nothing loads"
+    );
+
+    // Page up until the top: the hint shows and the older page is requested.
+    for _ in 0..40 {
+        press_key(&mut state, &tx, KeyCode::PageUp).await;
+        draw_frame(100, 24, &state);
+    }
+    let rendered = draw_frame(100, 24, &state);
+    assert!(
+        rendered.contains("Scroll up or PgUp for older messages"),
+        "{rendered}"
+    );
+    assert_eq!(
+        state.take_history_request(),
+        Some(ClientFrame::LoadOlderEvents {
+            session_id,
+            before_seq: 101,
+            limit: hespa_proto::DEFAULT_HISTORY_PAGE,
+            down_to_seq: None,
+        })
+    );
+    assert!(draw_frame(100, 24, &state).contains("Loading older messages"));
+
+    // The page arrives: prepended above, the rows on screen stay where they were.
+    let top_before = state.last_max_scroll.get() - state.scroll_offset;
+    assert_eq!(top_before, 0);
+    state.apply_server_frame(ServerFrame::OlderEvents {
+        session_id,
+        before_seq: 101,
+        events: (61..=100).map(reply).collect(),
+        has_older: false,
+    });
+    let rendered = draw_frame(100, 24, &state);
+    assert!(
+        state.last_max_scroll.get() > state.scroll_offset,
+        "older rows are above"
+    );
+    assert!(rendered.contains("reply number 101"), "{rendered}");
+    assert!(!rendered.contains("older messages"), "history fully loaded");
+    assert_eq!(state.events_by_session[&session_id].len(), 80);
 }

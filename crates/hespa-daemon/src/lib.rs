@@ -138,6 +138,7 @@ mod tests {
             &ClientFrame::Subscribe {
                 session_id: main_sid,
                 after_seq: 0,
+                tail: None,
             },
         )
         .await;

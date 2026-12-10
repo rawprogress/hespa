@@ -1466,6 +1466,7 @@ async fn discord_replay_delivers_missed_replies_and_stop_and_errors() {
             session_id: sid,
             events: vec![old_ev, missed_ev],
             pending_permissions: Vec::new(),
+            window: None,
         })
         .await;
 

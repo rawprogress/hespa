@@ -21,6 +21,7 @@ impl DiscordBridgeState {
                     self.send_ws(ClientFrame::Subscribe {
                         session_id,
                         after_seq,
+                        tail: None,
                     })
                     .await;
                 }
@@ -187,6 +188,7 @@ impl DiscordBridgeState {
                 session_id,
                 events,
                 pending_permissions,
+                ..
             } => {
                 let prev_seq = self.session_last_seq.get(&session_id).copied().unwrap_or(0);
                 let origin_channel = self.session_origin_channel.get(&session_id).cloned();

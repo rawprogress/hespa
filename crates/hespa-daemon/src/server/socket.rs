@@ -126,6 +126,8 @@ pub(super) async fn handle_socket(
     // daemon did (handshake rejected, token revoked) and closes with a handshake below.
     let mut client_closed = false;
     let mut bridge_channel: Option<hespa_proto::ChannelKind> = None;
+    // Set once the client's `hello` advertises `FEATURE_PAGED_HISTORY`.
+    let mut paged_history = false;
 
     loop {
         let next = tokio::select! {
@@ -215,6 +217,7 @@ pub(super) async fn handle_socket(
                                 features.iter().any(|f| f == FEATURE_INTERACTIVE_PROMPTS),
                                 Ordering::Relaxed,
                             );
+                            paged_history = features.iter().any(|f| f == FEATURE_PAGED_HISTORY);
                             if wants_update_status {
                                 let _ = out_tx
                                     .send(ServerFrame::UpdateStatus {
@@ -309,6 +312,7 @@ pub(super) async fn handle_socket(
                     &remote_proxies,
                     &out_tx,
                     peer.as_ref(),
+                    paged_history,
                 )
                 .await;
             }
@@ -407,12 +411,28 @@ pub(super) fn gate_client_frame(frame: ServerFrame, wants_prompts: bool) -> Opti
             session_id,
             mut events,
             pending_permissions,
+            window,
         } => {
             events.retain(|e| !is_gated(e));
             Some(ServerFrame::Replay {
                 session_id,
                 events,
                 pending_permissions,
+                window,
+            })
+        }
+        ServerFrame::OlderEvents {
+            session_id,
+            before_seq,
+            mut events,
+            has_older,
+        } => {
+            events.retain(|e| !is_gated(e));
+            Some(ServerFrame::OlderEvents {
+                session_id,
+                before_seq,
+                events,
+                has_older,
             })
         }
         ServerFrame::RemoteReplay {

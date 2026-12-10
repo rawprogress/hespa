@@ -551,6 +551,7 @@ pub async fn open_remote_stream_with_auth(
         &ClientFrame::Subscribe {
             session_id,
             after_seq,
+            tail: None,
         },
     )
     .await?;
