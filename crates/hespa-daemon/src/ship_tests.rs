@@ -13,6 +13,7 @@ use hespa_proto::{
 use uuid::Uuid;
 
 use super::*;
+use crate::ci_events::CiFailureEvent;
 use crate::db::{CreateKanbanSpec, Store, UpdateKanbanPatch};
 
 // -----------------------------------------------------------------------------
@@ -257,6 +258,18 @@ case "$1 $2" in
   "run view")
     cat "$S/run.log"
     exit 0 ;;
+  "run list")
+    if [ -f "$S/runs.json" ]; then cat "$S/runs.json"; else echo '[]'; fi
+    exit 0 ;;
+  "api graphql")
+    case "$*" in
+      *resolveReviewThread*) echo '{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}' ;;
+      *) if [ -f "$S/threads.json" ]; then cat "$S/threads.json"; else echo '{"data":{}}'; fi ;;
+    esac
+    exit 0 ;;
+  "api --method")
+    echo '{}'
+    exit 0 ;;
   "repo view")
     echo '{"autoMergeAllowed":false}'
     exit 0 ;;
@@ -269,18 +282,18 @@ echo "unexpected gh call: $*" >&2
 exit 2
 "#;
 
-struct Fixture {
+pub(crate) struct Fixture {
     _tmp: tempfile::TempDir,
-    mgr: Arc<SessionManager>,
-    state: PathBuf,
-    remote: PathBuf,
-    repo: PathBuf,
-    coder: Uuid,
-    reviewer: Uuid,
+    pub(crate) mgr: Arc<SessionManager>,
+    pub(crate) state: PathBuf,
+    pub(crate) remote: PathBuf,
+    pub(crate) repo: PathBuf,
+    pub(crate) coder: Uuid,
+    pub(crate) reviewer: Uuid,
 }
 
 impl Fixture {
-    async fn new(manifest: &str) -> Self {
+    pub(crate) async fn new(manifest: &str) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let remote = root.join("remote.git");
@@ -348,20 +361,20 @@ impl Fixture {
         }
     }
 
-    fn set_checks(&self, json: &str) {
+    pub(crate) fn set_checks(&self, json: &str) {
         std::fs::write(self.state.join("checks.json"), json).unwrap();
     }
 
-    fn calls(&self) -> String {
+    pub(crate) fn calls(&self) -> String {
         std::fs::read_to_string(self.state.join("calls.log")).unwrap_or_default()
     }
 
-    fn task(&self, id: Uuid) -> KanbanTask {
+    pub(crate) fn task(&self, id: Uuid) -> KanbanTask {
         self.mgr.store.get_kanban_task(id).unwrap()
     }
 
     /// Creates a worktree task and dispatches it (replay turn on the coder session).
-    async fn dispatched_task(&self, reviewer: bool) -> KanbanTask {
+    pub(crate) async fn dispatched_task(&self, reviewer: bool) -> KanbanTask {
         let task = self
             .mgr
             .create_kanban_task(&CreateKanbanSpec {
@@ -406,7 +419,7 @@ pub(crate) async fn wait_turn_idle(mgr: &Arc<SessionManager>, session_id: Uuid) 
     panic!("turn on {session_id} did not finish");
 }
 
-async fn wait_status(fx: &Fixture, id: Uuid, status: KanbanStatus) -> KanbanTask {
+pub(crate) async fn wait_status(fx: &Fixture, id: Uuid, status: KanbanStatus) -> KanbanTask {
     for _ in 0..200 {
         let t = fx.task(id);
         if t.status == status {
@@ -432,7 +445,7 @@ pub(crate) fn user_messages(mgr: &SessionManager, session_id: Uuid) -> Vec<Strin
         .collect()
 }
 
-const PENDING: &str =
+pub(crate) const PENDING: &str =
     r#"[{"name":"test","state":"IN_PROGRESS","bucket":"pending","workflow":"ci","link":""}]"#;
 const FAILING: &str = r#"[{"name":"test","state":"FAILURE","bucket":"fail","workflow":"ci","link":"https://github.com/acme/demo/actions/runs/42/job/1"},{"name":"lint","state":"SUCCESS","bucket":"pass","workflow":"ci","link":""}]"#;
 const GREEN: &str = r#"[{"name":"test","state":"SUCCESS","bucket":"pass","workflow":"ci","link":""},{"name":"lint","state":"SUCCESS","bucket":"pass","workflow":"ci","link":""}]"#;
@@ -822,35 +835,145 @@ async fn ci_failure_webhook_revives_done_non_pipeline_tasks_once_per_commit() {
     let done = fx.mgr.approve_kanban_task(task.id, true).await.unwrap();
     assert_eq!(done.status, KanbanStatus::Done);
     std::fs::write(fx.state.join("run.log"), "boom: test failed").unwrap();
-    let ev = CiFailureEvent {
+    std::fs::write(
+        fx.state.join("runs.json"),
+        r#"[{"databaseId":5,"name":"test","workflowName":"ci","status":"completed","conclusion":"failure","url":"https://github.com/acme/demo/actions/runs/5"},
+            {"databaseId":6,"name":"lint","workflowName":"lint","status":"completed","conclusion":"failure","url":"https://github.com/acme/demo/actions/runs/6"},
+            {"databaseId":7,"name":"docs","workflowName":"docs","status":"completed","conclusion":"success","url":""}]"#,
+    )
+    .unwrap();
+    let ev = |run_id: u64, name: &'static str| CiFailureEvent {
         head_sha: Some("abc1234def"),
-        run_name: "ci",
+        run_name: name,
         conclusion: "failure",
         branch: "hespa/x",
         html_url: "https://github.com/acme/demo/actions/runs/5",
-        run_id: Some(5),
+        run_id: Some(run_id),
         owner_repo: Some("acme/demo"),
     };
-    let sid = fx
-        .mgr
-        .dispatch_ci_fix_from_event(&fx.task(task.id), &ev)
-        .await
-        .unwrap();
-    let revived = fx.task(task.id);
-    assert_eq!(revived.status, KanbanStatus::Running);
-    assert!(!fx.mgr.store.get_session(sid).unwrap().archived);
-    assert!(fx.mgr.is_session_untrusted(sid).await);
-    assert!(
-        user_messages(&fx.mgr, sid)
-            .iter()
-            .any(|m| m.contains("boom: test failed"))
+    // A burst of events for one commit is collected, not dispatched one by one.
+    assert_eq!(
+        fx.mgr
+            .queue_ci_failure(&fx.task(task.id), &ev(5, "ci"))
+            .await,
+        Ok(1)
     );
     assert_eq!(
         fx.mgr
-            .dispatch_ci_fix_from_event(&fx.task(task.id), &ev)
+            .queue_ci_failure(&fx.task(task.id), &ev(5, "ci"))
+            .await,
+        Ok(1)
+    );
+    let batched = fx.task(task.id);
+    assert_eq!(batched.status, KanbanStatus::Done, "nothing dispatched yet");
+    assert_eq!(batched.ship.ci, KanbanCiState::Failing);
+    fx.mgr.ci_batch_tick(false).await;
+    assert_eq!(
+        fx.task(task.id).status,
+        KanbanStatus::Done,
+        "burst not settled yet"
+    );
+
+    // Settled: every failed run of the commit is aggregated into one fix turn.
+    fx.mgr.ci_batch_tick(true).await;
+    let revived = fx.task(task.id);
+    let sid = revived.session_id.unwrap();
+    assert_eq!(revived.ship.ci_batch, None);
+    assert_eq!(revived.ship.ci_fix_rounds, 1);
+    assert_eq!(
+        revived.ship.fix_dispatched_sha.as_deref(),
+        Some("abc1234def")
+    );
+    assert_eq!(revived.ship.failing_checks, vec!["ci", "lint"]);
+    assert!(!fx.mgr.store.get_session(sid).unwrap().archived);
+    assert!(fx.mgr.is_session_untrusted(sid).await);
+    let calls = fx.calls();
+    assert!(
+        calls.contains("run list --commit abc1234def --repo acme/demo"),
+        "{calls}"
+    );
+    assert!(calls.contains("run view 5 --log-failed"), "{calls}");
+    assert!(calls.contains("run view 6 --log-failed"), "{calls}");
+    let prompts: Vec<String> = user_messages(&fx.mgr, sid)
+        .into_iter()
+        .filter(|m| m.contains("[GitHub CI Failure"))
+        .collect();
+    assert_eq!(prompts.len(), 1, "one fix turn per commit");
+    assert!(prompts[0].contains("boom: test failed"));
+    assert!(prompts[0].contains("`ci` (failure)") && prompts[0].contains("`lint` (failure)"));
+    assert_eq!(
+        fx.mgr
+            .queue_ci_failure(&fx.task(task.id), &ev(5, "ci"))
             .await,
         Err("a CI fix for this commit is already underway")
     );
+
+    // The fix turn ends without a goal: the task returns to Done instead of staying Running.
+    for _ in 0..200 {
+        if fx
+            .mgr
+            .list_kanban_comments(task.id)
+            .unwrap()
+            .iter()
+            .any(|c| c.body.contains("Follow-up turn finished; back to done."))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let back = wait_status(&fx, task.id, KanbanStatus::Done).await;
+    assert_eq!(back.ship.resume_status, None);
+    assert!(
+        fx.mgr
+            .list_kanban_comments(task.id)
+            .unwrap()
+            .iter()
+            .any(|c| c.body.contains("Follow-up turn finished; back to done.")),
+        "the fix turn ran and the task came back"
+    );
+}
+
+#[tokio::test]
+async fn ci_event_bursts_for_one_commit_poll_once() {
+    let fx = Fixture::new("ship = \"pr\"\n").await;
+    let task = fx.dispatched_task(false).await;
+    let task = fx
+        .mgr
+        .save_ship(task.id, |s| s.pr_number = Some(7))
+        .unwrap();
+    let task = fx
+        .mgr
+        .set_status(&task, KanbanStatus::AwaitingCi, None)
+        .unwrap();
+    assert_eq!(
+        fx.mgr.on_kanban_ci_event(&task, Some("abc123"), true).await,
+        CiEventDisposition::Polling
+    );
+    assert_eq!(
+        fx.mgr
+            .on_kanban_ci_event(&fx.task(task.id), Some("abc123"), true)
+            .await,
+        CiEventDisposition::Ignored("coalesced with an earlier CI event for this commit")
+    );
+    // Another commit is a new event.
+    assert_eq!(
+        fx.mgr
+            .on_kanban_ci_event(&fx.task(task.id), Some("def456"), true)
+            .await,
+        CiEventDisposition::Polling
+    );
+    // A shipped task that already reached Done comes back for a CI fix.
+    let done = fx
+        .mgr
+        .set_status(&fx.task(task.id), KanbanStatus::Done, None)
+        .unwrap();
+    assert_eq!(
+        fx.mgr.on_kanban_ci_event(&done, Some("0a1b2c"), true).await,
+        CiEventDisposition::Polling
+    );
+    let revived = fx.task(task.id);
+    assert_eq!(revived.status, KanbanStatus::AwaitingCi);
+    assert_eq!(revived.ship.ci, KanbanCiState::Failing);
 }
 
 #[tokio::test]

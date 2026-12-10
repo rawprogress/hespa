@@ -412,7 +412,18 @@ impl SessionManager {
             {
                 continue;
             }
+            let integrity_flags = task.ship.open_integrity_flags();
             let (kind, title, actions) = match task.status {
+                // Gate-integrity findings need a person even when a reviewer bot exists.
+                KanbanStatus::Review if !integrity_flags.is_empty() => (
+                    NeedsYouKind::KanbanReview,
+                    format!("Gate integrity: {}", task.title),
+                    vec![
+                        NeedsYouActionKind::Approve,
+                        NeedsYouActionKind::Reply,
+                        NeedsYouActionKind::Ack,
+                    ],
+                ),
                 KanbanStatus::Review if task.reviewer_bot_id.is_none() => (
                     NeedsYouKind::KanbanReview,
                     format!("Review: {}", task.title),
@@ -439,11 +450,14 @@ impl SessionManager {
             if is_dismissed(&item) {
                 continue;
             }
-            item.detail = task
-                .last_error
-                .as_deref()
-                .map(|e| truncate(e, 300))
-                .unwrap_or_else(|| truncate(&task.body, 200));
+            item.detail = if task.status == KanbanStatus::Review && !integrity_flags.is_empty() {
+                truncate(&integrity_flags.join(" · "), 300)
+            } else {
+                task.last_error
+                    .as_deref()
+                    .map(|e| truncate(e, 300))
+                    .unwrap_or_else(|| truncate(&task.body, 200))
+            };
             item.actions = actions;
             item.task_id = Some(task.id);
             item.url = task.pr_url.clone();

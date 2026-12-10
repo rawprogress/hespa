@@ -255,7 +255,7 @@ pub(super) fn spawn_broadcast_forwarder(
                 }
                 Ok(DaemonBroadcast::KanbanTaskUpdated(task)) => {
                     if out_bcast
-                        .send(ServerFrame::KanbanTaskUpdated { task })
+                        .send(ServerFrame::KanbanTaskUpdated { task: *task })
                         .await
                         .is_err()
                     {

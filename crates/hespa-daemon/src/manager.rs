@@ -206,7 +206,7 @@ pub enum DaemonBroadcast {
     RoomMessageAdded(RoomMessage),
     GoalUpdated(Uuid, Option<SessionGoal>),
     LoopUpdated(Uuid, Option<SessionLoop>),
-    KanbanTaskUpdated(KanbanTask),
+    KanbanTaskUpdated(Box<KanbanTask>),
     KanbanTaskDeleted(Uuid),
     PlaybookIngestProgress(hespa_proto::PlaybookIngestProgress),
     BotSandboxes(Vec<BotSandboxConfig>),

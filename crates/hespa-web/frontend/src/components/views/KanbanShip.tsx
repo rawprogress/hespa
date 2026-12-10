@@ -10,8 +10,10 @@ import {
   GitPullRequest,
   Layers,
   Loader2,
+  MessageSquare,
   RefreshCw,
   Rocket,
+  ShieldAlert,
   XCircle,
 } from "lucide-react";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
@@ -27,10 +29,12 @@ import {
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { formatDateTime, handleMarkdownCopyClick } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
+import { feedbackCount, feedbackSummary, openIntegrityFlags } from "@/lib/kanbanShip";
 import { useHespa } from "@/lib/store";
 import type {
   KanbanBoardSettings,
   KanbanCiState,
+  KanbanGateIntegrityMode,
   KanbanMergeState,
   KanbanShipMode,
   KanbanShipState,
@@ -62,6 +66,16 @@ export function shipOf(task: KanbanTask): KanbanShipState {
     stack_fork_sha: s.stack_fork_sha ?? null,
     resolving: s.resolving ?? false,
     conflict_rounds: s.conflict_rounds ?? 0,
+    pr_feedback: Array.isArray(s.pr_feedback) ? s.pr_feedback : [],
+    pr_feedback_sent: Array.isArray(s.pr_feedback_sent) ? s.pr_feedback_sent : [],
+    pr_feedback_sha: s.pr_feedback_sha ?? null,
+    pr_feedback_rounds: s.pr_feedback_rounds ?? 0,
+    pr_feedback_replied: s.pr_feedback_replied ?? 0,
+    integrity_flags: Array.isArray(s.integrity_flags) ? s.integrity_flags : [],
+    integrity_accepted: Array.isArray(s.integrity_accepted) ? s.integrity_accepted : [],
+    integrity_rounds: s.integrity_rounds ?? 0,
+    resume_status: s.resume_status ?? null,
+    ci_batch: s.ci_batch ?? null,
   };
 }
 
@@ -166,7 +180,9 @@ export function ShipCardBadges({ task }: { task: KanbanTask }) {
     ship.ci_fix_rounds === 0 &&
     !ship.stack_parent &&
     !ship.resolving &&
-    conflictRounds === 0
+    conflictRounds === 0 &&
+    openIntegrityFlags(ship).length === 0 &&
+    feedbackCount(ship) === 0
   ) {
     return null;
   }
@@ -205,6 +221,18 @@ export function ShipCardBadges({ task }: { task: KanbanTask }) {
               <span className="font-mono tabular-nums">conflict ×{conflictRounds}</span>
             </Badge>
           )
+        )}
+        {openIntegrityFlags(ship).length > 0 && (
+          <Badge variant="warning" title={openIntegrityFlags(ship).join("\n")}>
+            <ShieldAlert className="h-3 w-3" />
+            Gate integrity
+          </Badge>
+        )}
+        {feedbackCount(ship) > 0 && (
+          <Badge variant="outline" title="Pull request review feedback being handled">
+            <MessageSquare className="h-3 w-3" />
+            <span className="font-mono tabular-nums">feedback ×{feedbackCount(ship)}</span>
+          </Badge>
         )}
       </div>
       {ship.ci === "failing" && ship.failing_checks.length > 0 && (
@@ -247,7 +275,10 @@ export function hasShipSection(task: KanbanTask): boolean {
     Boolean(ship.branch) ||
     Boolean(ship.stack_parent) ||
     Boolean(ship.resolving) ||
-    (ship.conflict_rounds ?? 0) > 0
+    (ship.conflict_rounds ?? 0) > 0 ||
+    (ship.integrity_flags?.length ?? 0) > 0 ||
+    feedbackSummary(ship) !== null ||
+    Boolean(ship.ci_batch)
   );
 }
 
@@ -442,6 +473,87 @@ export function KanbanShipSection({
         </div>
       )}
 
+      {ship.ci_batch && (
+        <div className="space-y-1">
+          <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+            CI failures collected at {ship.ci_batch.head_sha.slice(0, 7)} ({ship.ci_batch.runs.length})
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {ship.ci_batch.runs.map((r) => (
+              <Badge
+                key={`${r.run_id ?? ""}-${r.name}`}
+                variant="destructive"
+                className="max-w-full"
+                title={r.conclusion}
+              >
+                <span className="truncate font-mono">{r.name}</span>
+              </Badge>
+            ))}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            One CI-fix turn with the failed job logs follows once the runs of this commit settle.
+          </p>
+        </div>
+      )}
+
+      {(ship.integrity_flags?.length ?? 0) > 0 && (
+        <div className="space-y-1.5" data-testid="gate-integrity">
+          <div className="flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+            <ShieldAlert className="h-3 w-3" />
+            Gate integrity
+          </div>
+          <ul className="space-y-1">
+            {(ship.integrity_flags ?? []).map((flag) => {
+              const accepted = (ship.integrity_accepted ?? []).includes(flag);
+              return (
+                <li key={flag} className="flex min-w-0 items-start gap-1.5 text-xs">
+                  <Badge
+                    variant={accepted ? "outline" : "warning"}
+                    className="shrink-0 px-1.5 py-0 text-[10px]"
+                  >
+                    {accepted ? "accepted" : "open"}
+                  </Badge>
+                  <span className="min-w-0 break-words font-mono text-[11px]">{flag}</span>
+                </li>
+              );
+            })}
+          </ul>
+          {openIntegrityFlags(ship).length > 0 && (
+            <p className="text-[11px] text-muted-foreground">
+              The diff weakens tests or gates. Approve to accept these findings, or request changes.
+            </p>
+          )}
+        </div>
+      )}
+
+      {feedbackSummary(ship) && (
+        <div className="space-y-1.5" data-testid="pr-feedback">
+          <div className="flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+            <MessageSquare className="h-3 w-3" />
+            PR review feedback
+          </div>
+          <div className="font-mono text-[11px] text-foreground">{feedbackSummary(ship)}</div>
+          {[...(ship.pr_feedback ?? []), ...(ship.pr_feedback_sent ?? [])].slice(0, 8).map((f) => (
+            <div
+              key={`${f.kind}-${f.id}`}
+              className="min-w-0 rounded-md border border-border bg-background/80 px-2 py-1.5 text-xs"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span className="font-medium text-foreground">@{f.author}</span>
+                <span>{f.kind.replace("_", " ")}</span>
+                {f.path && (
+                  <span className="truncate font-mono">
+                    {f.path}
+                    {f.line != null ? `:${f.line}` : ""}
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 line-clamp-2 break-words">{f.body}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {ship.note && (
         <div className="rounded-lg border border-border bg-background/80 px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words text-foreground">
           {ship.note}
@@ -605,6 +717,7 @@ export function BoardSettingsDialog({
   const [maxCi, setMaxCi] = useState("");
   const [autoApprovePlan, setAutoApprovePlan] = useState<TriState>("inherit");
   const [maxConflict, setMaxConflict] = useState("");
+  const [integrity, setIntegrity] = useState<"inherit" | KanbanGateIntegrityMode>("inherit");
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingFromRef = useRef<KanbanBoardSettings | undefined>(undefined);
@@ -618,6 +731,7 @@ export function BoardSettingsDialog({
     setMaxCi(s?.max_ci_fix_rounds != null ? String(s.max_ci_fix_rounds) : "");
     setAutoApprovePlan(toTri(s?.auto_approve_plan));
     setMaxConflict(s?.max_conflict_rounds != null ? String(s.max_conflict_rounds) : "");
+    setIntegrity(s?.gate_integrity ?? "inherit");
   };
 
   // Request fresh settings whenever the dialog opens (or the board changes while open).
@@ -671,6 +785,7 @@ export function BoardSettingsDialog({
       max_ci_fix_rounds: ci,
       auto_approve_plan: fromTri(autoApprovePlan),
       max_conflict_rounds: conflict,
+      gate_integrity: integrity === "inherit" ? null : integrity,
     };
     savingFromRef.current = current;
     if (sendFrame({ type: "set_kanban_board_settings", settings })) {
@@ -812,6 +927,27 @@ export function BoardSettingsDialog({
             </NativeSelect>
             <p className="text-[11px] text-muted-foreground">
               On: epic plans start right away instead of waiting in Planned for approval.
+            </p>
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium" htmlFor="board-gate-integrity">
+              Gate integrity
+            </label>
+            <NativeSelect
+              id="board-gate-integrity"
+              value={integrity}
+              onChange={(e) =>
+                setIntegrity(e.target.value as "inherit" | KanbanGateIntegrityMode)
+              }
+              className="sm:w-1/3"
+            >
+              <option value="inherit">Inherit</option>
+              <option value="flag">Flag (wait for you)</option>
+              <option value="fail">Fail (back to the coder)</option>
+              <option value="off">Off</option>
+            </NativeSelect>
+            <p className="text-[11px] text-muted-foreground">
+              Deleted tests, new skip markers or changed gate/CI configuration in a task&apos;s diff.
             </p>
           </div>
           <DialogFooter>

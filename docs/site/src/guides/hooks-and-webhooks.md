@@ -96,14 +96,14 @@ Create a routine of kind `webhook`; the command prints its endpoint and Bearer s
 
 1. Set a secret in the daemon's environment: `HESPA_GITHUB_WEBHOOK_SECRET=<random string>`. Without it, `/hooks/github` rejects every request.
 2. Make `https://<your-host>/hooks/github` reachable for GitHub through an authenticating TLS reverse proxy or tunnel that exposes only this path.
-3. In the repository settings, add a webhook with that URL, content type `application/json`, the same secret, and the events *Issues*, *Check runs*, *Check suites*, *Workflow runs*, *Issue comments* and *Pull request review comments*.
+3. In the repository settings, add a webhook with that URL, content type `application/json`, the same secret, and the events *Issues*, *Check runs*, *Check suites*, *Workflow runs*, *Issue comments*, *Pull request reviews* and *Pull request review comments*.
 4. Make sure a bot's workspace is a clone of the repository; the daemon matches deliveries to bots by repository.
 
 What happens:
 
 - An issue opened or labeled with the trigger label (`github_label` in `.hespa.toml`, default `hespa`) becomes a Kanban task with its own worktree and goal.
-- Failed CI on a Hespa branch wakes the task's session with the failing logs, also after it reached Review or Done.
-- Review comments on a Hespa pull request are routed to the matching worktree session.
+- Failed CI on a Hespa branch wakes the task's session with the failing logs, also after it reached Review or Done. The events of one commit are collected first, so a red push produces one fix turn with every failed run, not one per check.
+- Reviews, review comments and PR comments on a Hespa pull request are collected and handed to the matching worktree session as one follow-up; once the fix is pushed, Hespa answers the comments and resolves their threads. See [PR review comments](overnight-autopilot.md#pr-review-comments).
 
 Only people with write access can trigger work: issues and comments must come from an owner, member or collaborator, or a trusted person must apply the label. Events from fork branches are ignored, redeliveries are processed once, and all GitHub-triggered turns are marked as untrusted input. Tasks born this way are never shipped or merged without your approval.
 

@@ -5,8 +5,9 @@ use std::fmt::Write as _;
 
 use chrono::{DateTime, Utc};
 use hespa_proto::{
-    EpicReport, EpicReportItem, KanbanBoardSettings, KanbanCiState, KanbanMergeState, KanbanPlan,
-    KanbanPlanStatus, KanbanShipMode, KanbanStatus, KanbanTask, KanbanWorkspaceMode,
+    EpicReport, EpicReportItem, KanbanBoardSettings, KanbanCiState, KanbanGateIntegrityMode,
+    KanbanMergeState, KanbanPlan, KanbanPlanStatus, KanbanShipMode, KanbanShipState, KanbanStatus,
+    KanbanTask, KanbanWorkspaceMode,
 };
 
 use super::KanbanModalMode;
@@ -43,7 +44,35 @@ pub const KANBAN_SHIP_CHOICES: &[Option<KanbanShipMode>] =
 pub const KANBAN_TRI_BOOL_CHOICES: &[Option<bool>] = &[None, Some(true), Some(false)];
 
 /// Number of editable fields in `KanbanModalMode::BoardSettings`.
-pub const BOARD_SETTINGS_FIELDS: usize = 8;
+pub const BOARD_SETTINGS_FIELDS: usize = 9;
+
+/// Gate-integrity choices (`None` = inherit from `.hespa.toml` / default `flag`).
+pub const KANBAN_INTEGRITY_CHOICES: &[Option<KanbanGateIntegrityMode>] = &[
+    None,
+    Some(KanbanGateIntegrityMode::Flag),
+    Some(KanbanGateIntegrityMode::Fail),
+    Some(KanbanGateIntegrityMode::Off),
+];
+
+pub const fn integrity_choice_label(choice: Option<KanbanGateIntegrityMode>) -> &'static str {
+    match choice {
+        None => "inherit",
+        Some(KanbanGateIntegrityMode::Flag) => "flag (wait for you)",
+        Some(KanbanGateIntegrityMode::Fail) => "fail (back to the coder)",
+        Some(KanbanGateIntegrityMode::Off) => "off",
+    }
+}
+
+pub fn integrity_choice_idx(choice: Option<KanbanGateIntegrityMode>) -> usize {
+    KANBAN_INTEGRITY_CHOICES
+        .iter()
+        .position(|c| *c == choice)
+        .unwrap_or(0)
+}
+
+pub fn integrity_choice_at(idx: usize) -> Option<KanbanGateIntegrityMode> {
+    KANBAN_INTEGRITY_CHOICES.get(idx).copied().flatten()
+}
 
 /// Number of editable fields in `KanbanModalMode::PlanEpic`.
 pub const PLAN_EPIC_FIELDS: usize = 6;
@@ -173,7 +202,98 @@ pub fn ship_summary(task: &KanbanTask, max_checks: usize) -> Option<String> {
     if task.ship.stack_parent.is_some() {
         parts.push("stacked".to_owned());
     }
+    let open_flags = task.ship.open_integrity_flags().len();
+    if open_flags > 0 {
+        parts.push(format!("integrity flags {open_flags}"));
+    }
+    let feedback = task.ship.pr_feedback.len() + task.ship.pr_feedback_sent.len();
+    if feedback > 0 {
+        parts.push(format!("PR feedback {feedback}"));
+    }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// PR review feedback state (`2 collecting · 1 with the coder · 3 answered`), if any.
+pub fn feedback_summary(ship: &KanbanShipState) -> Option<String> {
+    if ship.pr_feedback.is_empty()
+        && ship.pr_feedback_sent.is_empty()
+        && ship.pr_feedback_rounds == 0
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if !ship.pr_feedback.is_empty() {
+        parts.push(format!("{} collecting", ship.pr_feedback.len()));
+    }
+    if !ship.pr_feedback_sent.is_empty() {
+        parts.push(format!("{} with the coder", ship.pr_feedback_sent.len()));
+    }
+    parts.push(format!(
+        "{} round{}",
+        ship.pr_feedback_rounds,
+        if ship.pr_feedback_rounds == 1 {
+            ""
+        } else {
+            "s"
+        }
+    ));
+    parts.push(format!("{} answered", ship.pr_feedback_replied));
+    Some(parts.join(" · "))
+}
+
+/// One line per pending / handed-over feedback item (`@alice src/a.rs:4: Rename this`).
+pub fn feedback_items(ship: &KanbanShipState, max: usize) -> Vec<String> {
+    ship.pr_feedback
+        .iter()
+        .chain(&ship.pr_feedback_sent)
+        .take(max)
+        .map(|item| {
+            let loc = match (&item.path, item.line) {
+                (Some(p), Some(l)) => format!(" {p}:{l}"),
+                (Some(p), None) => format!(" {p}"),
+                _ => String::new(),
+            };
+            let first: String = item
+                .body
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(90)
+                .collect();
+            format!("@{}{loc}: {first}", item.author)
+        })
+        .collect()
+}
+
+/// Collected CI failures of one commit (`2 failed runs at abc1234: ci, lint`), if any.
+pub fn ci_batch_summary(ship: &KanbanShipState) -> Option<String> {
+    let batch = ship.ci_batch.as_ref()?;
+    let names: Vec<String> = batch.runs.iter().map(|r| r.name.clone()).collect();
+    Some(format!(
+        "{} failed run{} at {}: {} (one fix turn follows)",
+        batch.runs.len(),
+        if batch.runs.len() == 1 { "" } else { "s" },
+        batch.head_sha.chars().take(7).collect::<String>(),
+        summarize_checks(&names, 4)
+    ))
+}
+
+/// Gate-integrity headline (`2 findings need you`, `accepted`), if the check found anything.
+pub fn integrity_summary(ship: &KanbanShipState) -> Option<String> {
+    if ship.integrity_flags.is_empty() {
+        return None;
+    }
+    let open = ship.open_integrity_flags().len();
+    Some(if open == 0 {
+        "findings accepted by the operator".to_owned()
+    } else {
+        format!(
+            "{open} finding{} need{} you",
+            if open == 1 { "" } else { "s" },
+            if open == 1 { "s" } else { "" }
+        )
+    })
 }
 
 /// Conflict-resolver state (`resolving conflict (round 2)`, `conflict rounds 1`), if any.
@@ -262,6 +382,7 @@ pub fn board_settings_mode(settings: &KanbanBoardSettings) -> KanbanModalMode {
             .max_conflict_rounds
             .map(|n| n.to_string())
             .unwrap_or_default(),
+        integrity_idx: integrity_choice_idx(settings.gate_integrity),
         field: 0,
     }
 }
@@ -291,6 +412,7 @@ pub fn board_settings_from_form(
         max_ci_fix_rounds,
         auto_approve_plan_idx,
         max_conflict_rounds,
+        integrity_idx,
         ..
     } = mode
     else {
@@ -313,6 +435,7 @@ pub fn board_settings_from_form(
             max_ci_fix_rounds: parse_round_limit(max_ci_fix_rounds, "Max CI-fix rounds")?,
             auto_approve_plan: tri_bool_at(*auto_approve_plan_idx),
             max_conflict_rounds: parse_round_limit(max_conflict_rounds, "Max conflict rounds")?,
+            gate_integrity: integrity_choice_at(*integrity_idx),
         })
     };
     Some(build())
@@ -327,6 +450,9 @@ fn attention_for(task: &KanbanTask) -> Option<String> {
                 .unwrap_or("blocked: needs a decision")
                 .to_owned(),
         ),
+        KanbanStatus::Review if !task.ship.open_integrity_flags().is_empty() => {
+            Some("gate integrity: approve or send back".to_owned())
+        }
         KanbanStatus::Review => Some("waiting for review verdict".to_owned()),
         KanbanStatus::AwaitingCi if task.ship.ci == KanbanCiState::Failing => Some(format!(
             "CI failing: {}",

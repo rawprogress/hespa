@@ -766,6 +766,8 @@ fn parses_epic_plan_subcommands() -> Result<()> {
         "on",
         "--max-conflict-rounds",
         "3",
+        "--gate-integrity",
+        "fail",
     ])?;
     match settings.command {
         Some(Commands::Epic {
@@ -776,6 +778,10 @@ fn parses_epic_plan_subcommands() -> Result<()> {
             patch.apply(&mut s);
             assert_eq!(s.auto_approve_plan, Some(true));
             assert_eq!(s.max_conflict_rounds, Some(3));
+            assert_eq!(
+                s.gate_integrity,
+                Some(hespa_proto::KanbanGateIntegrityMode::Fail)
+            );
         }
         other => anyhow::bail!("expected epic settings, got {other:?}"),
     }

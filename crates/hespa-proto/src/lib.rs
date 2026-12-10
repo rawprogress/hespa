@@ -72,8 +72,9 @@ pub use hub::{
 pub use identity::{IdentityGroup, IdentityRef, link_into, unlink_from};
 pub use kanban::{
     DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, EpicReport, EpicReportItem,
-    KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState, KanbanPlan,
-    KanbanPlanStatus, KanbanReviewVerdict, KanbanShipMode, KanbanShipState, KanbanStatus,
+    KanbanBoardSettings, KanbanCiBatch, KanbanCiRun, KanbanCiState, KanbanComment,
+    KanbanGateIntegrityMode, KanbanMergeState, KanbanPlan, KanbanPlanStatus, KanbanPrFeedback,
+    KanbanPrFeedbackKind, KanbanReviewVerdict, KanbanShipMode, KanbanShipState, KanbanStatus,
     KanbanTask, KanbanWorkspaceMode,
 };
 pub use memory::{

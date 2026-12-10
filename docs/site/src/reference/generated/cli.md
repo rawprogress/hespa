@@ -2993,6 +2993,9 @@ Options:
       --max-conflict-rounds <N|inherit>
           Conflict-resolver turns before a rebase conflict escalates (0 = no limit): a number or `inherit`
 
+      --gate-integrity <flag|fail|off|inherit>
+          Gate-integrity check (deleted tests, new skips, gate/CI config changes): `flag` (wait for the operator), `fail` (back to the coder), `off` or `inherit`
+
   -h, --help
           Print help
 ```

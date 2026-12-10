@@ -1777,10 +1777,105 @@ fn kanban_ship_helpers_summarize_state_and_convert_board_settings() {
         max_ci_fix_rounds: None,
         auto_approve_plan: Some(true),
         max_conflict_rounds: Some(0),
+        gate_integrity: Some(hespa_proto::KanbanGateIntegrityMode::Fail),
     };
     let mode = board_settings_mode(&settings);
     assert_eq!(board_settings_from_form(&mode), Some(Ok(settings)));
     assert_eq!(board_settings_from_form(&KanbanModalMode::Browse), None);
+}
+
+#[test]
+fn ship_helpers_summarize_feedback_ci_batches_and_integrity() {
+    use super::kanban_ship::{
+        ci_batch_summary, feedback_items, feedback_summary, integrity_summary, ship_summary,
+    };
+    use hespa_proto::{
+        KanbanCiBatch, KanbanCiRun, KanbanPrFeedback, KanbanPrFeedbackKind, KanbanShipState,
+        KanbanWorkspaceMode,
+    };
+
+    let now = chrono::Utc::now();
+    let mut ship = KanbanShipState::default();
+    assert_eq!(feedback_summary(&ship), None);
+    assert_eq!(ci_batch_summary(&ship), None);
+    assert_eq!(integrity_summary(&ship), None);
+    let fb = |id: u64, author: &str, path: Option<&str>| KanbanPrFeedback {
+        id,
+        kind: KanbanPrFeedbackKind::ReviewComment,
+        author: author.to_owned(),
+        body: "Rename this\nmore".to_owned(),
+        path: path.map(str::to_owned),
+        line: path.map(|_| 4),
+        url: None,
+        received_at: now,
+    };
+    ship.pr_feedback = vec![fb(1, "alice", Some("src/a.rs"))];
+    ship.pr_feedback_sent = vec![fb(2, "bob", None)];
+    ship.pr_feedback_rounds = 1;
+    ship.pr_feedback_replied = 3;
+    assert_eq!(
+        feedback_summary(&ship).as_deref(),
+        Some("1 collecting · 1 with the coder · 1 round · 3 answered")
+    );
+    assert_eq!(
+        feedback_items(&ship, 5),
+        vec!["@alice src/a.rs:4: Rename this", "@bob: Rename this"]
+    );
+    ship.ci_batch = Some(KanbanCiBatch {
+        head_sha: "0123456789".to_owned(),
+        runs: vec![KanbanCiRun {
+            name: "ci".to_owned(),
+            conclusion: "failure".to_owned(),
+            run_id: None,
+            url: None,
+        }],
+        owner_repo: None,
+        first_at: now,
+        last_at: now,
+    });
+    assert_eq!(
+        ci_batch_summary(&ship).as_deref(),
+        Some("1 failed run at 0123456: ci (one fix turn follows)")
+    );
+    ship.integrity_flags = vec!["a".to_owned(), "b".to_owned()];
+    ship.integrity_accepted = vec!["a".to_owned()];
+    assert_eq!(
+        integrity_summary(&ship).as_deref(),
+        Some("1 finding needs you")
+    );
+    ship.integrity_accepted.push("b".to_owned());
+    assert_eq!(
+        integrity_summary(&ship).as_deref(),
+        Some("findings accepted by the operator")
+    );
+    ship.integrity_accepted.clear();
+    let task = KanbanTask {
+        id: Uuid::new_v4(),
+        board: "web".to_owned(),
+        title: "x".to_owned(),
+        body: String::new(),
+        status: KanbanStatus::Review,
+        assignee_bot_id: None,
+        reviewer_bot_id: None,
+        workspace_mode: KanbanWorkspaceMode::Worktree,
+        worktree_path: None,
+        session_id: None,
+        pr_url: None,
+        goal_mode: false,
+        quality_gate_cmd: None,
+        parent_ids: Vec::new(),
+        artifacts: Vec::new(),
+        retries: 0,
+        max_retries: 2,
+        last_error: None,
+        ship,
+        created_at: now,
+        updated_at: now,
+    };
+    assert_eq!(
+        ship_summary(&task, 2).as_deref(),
+        Some("integrity flags 2 · PR feedback 2")
+    );
 }
 
 #[test]
@@ -1890,8 +1985,9 @@ fn epic_plan_commands_helpers_and_banner_selection() {
         Some("resolving conflict (round 2)")
     );
     assert!(
-        ship_summary(&resolving, 2)
-            .is_some_and(|s| s.ends_with("resolving conflict (round 2) · stacked"))
+        ship_summary(&resolving, 2).is_some_and(
+            |s| s.contains("resolving conflict (round 2) · stacked · integrity flags 1")
+        )
     );
 }
 

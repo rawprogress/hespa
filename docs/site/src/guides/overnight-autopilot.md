@@ -69,12 +69,26 @@ For an unattended night, skip the approval step: `hespa epic --auto-approve …`
 1. **Code**: each task runs in its own worktree with a [goal](../concepts/goals-and-loops.md) and the quality gates. A failing gate sends the output back to the agent. **Stacked branches:** a task whose parent is not merged yet starts on the parent's branch, so it sees the parent's code (with several unmerged parents, the other branches are merged in).
 2. **Review**: the reviewer records a verdict. `changes` sends the findings back into the coder's session, the gates run again, and the task returns for review. After `max_review_rounds` the task is blocked and appears in Needs You. A coder can never approve its own task.
 3. **Ship**: after approval the daemon rebases the branch onto `origin/<base>` (or the open parent branch), commits leftover changes, pushes the branch and opens the pull request with `gh pr create`. A stacked task's pull request targets its parent's branch; when the parent merges, it is retargeted to the base branch and rebased without the parent's commits. The task moves to **Awaiting CI**.
-4. **CI**: the daemon polls the checks. Red CI starts one fix turn per head commit with the failing job logs; the fix is pushed automatically. Green CI marks the task **Done**. After `max_ci_fix_rounds` the task is escalated.
+4. **CI**: the daemon polls the checks. Red CI starts one fix turn per head commit with the failing job logs; the fix is pushed automatically. Green CI marks the task **Done**. After `max_ci_fix_rounds` fix rounds (default 3) the task is escalated to **Blocked** and appears in Needs You for a decision; `0` keeps fixing without ever escalating.
 5. **Merge queue** (only with `auto_merge = true`): green pull requests are merged one at a time in dependency order, rebasing and re-running the gates when the base branch moved. A stacked pull request waits until its parent has merged.
+
+**Gate integrity:** before a task is approved or completed, the daemon checks its diff for changes that make the gates pass without fixing anything: deleted test files or test cases, new skip or focus markers (`#[ignore]`, `.skip(`, `xit(`, `.only(`, `@pytest.mark.skip`, `t.Skip(`, `@Disabled`, …) and changes to `.hespa.toml`, CI workflow files or the repository's `protected_paths`. With `gate_integrity = "flag"` (the default) such a task stays in **Review** and appears in Needs You, even when the reviewer bot approves; your approval accepts the findings and ships or completes it. With `"fail"` the findings go back to the coder like a failing gate (after `max_review_rounds` attempts the task falls back to `flag`); `"off"` disables the check. Override it per epic with `hespa epic settings login --gate-integrity fail`.
 
 **Conflicts:** whenever one of these rebases hits a conflict, the coder's session gets a resolver turn with the conflicting files and hunks. When the rebase is finished, the gates run again and the branch is pushed. After `max_conflict_rounds` failed attempts (default 2; per board with `hespa epic settings <board> --max-conflict-rounds N`, `0` = no limit) the rebase is aborted and the task goes to Needs You.
 
 The daemon also survives the night: after a restart, running tasks continue; when an engine hits a rate limit, the task waits for the reset instead of failing; a turn that stops producing output is interrupted and continued. See [Autopilot](../concepts/autopilot.md) for the `[autopilot]` settings.
+
+### PR review comments
+
+With the [GitHub webhook](hooks-and-webhooks.md#github) set up (including the *Pull request reviews* and *Pull request review comments* events), review feedback on a task's pull request goes back to its coder without you relaying it:
+
+1. Reviews, inline review comments and PR comments from people with write access are collected on the task. Comments from authors in `review_ignore_authors` and Hespa's own replies are dropped.
+2. When no new comment arrived for `review_debounce_secs` (default 90) and the coder is not mid-turn, everything collected goes to the coder's worktree session as one follow-up. The comments are untrusted input: the session runs with the untrusted tool rules (`[github] trust_tools` decides about elevated permissions), and the task's goal runs its gates again.
+3. Once the fix is pushed (Hespa pushes shipped tasks itself), each handled inline comment gets a reply ("Addressed in `abc1234`") and its review thread is resolved; reviews and PR comments get one summary comment. Set `review_resolve_threads = false` to leave the threads for a person. If the coder decides no change is needed and makes no commit, the threads stay open and the task notes say so.
+
+Task details in every client show how many comments are collected, with the coder and answered.
+
+**CI events:** GitHub sends one webhook per check run, check suite and workflow run. The daemon collects the failures of one head commit and starts one CI-fix turn per commit with every failed run of that commit and their failed job logs, also when the task already reached Review or Done. When the fix turn ends, the task's goal routes it again; without a goal the task returns to the column it came from. The same `max_ci_fix_rounds` escalation to Needs You applies (`0` never escalates).
 
 ## 4. Read the morning digest
 

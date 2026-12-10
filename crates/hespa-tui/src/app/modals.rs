@@ -190,6 +190,8 @@ pub enum KanbanModalMode {
         auto_approve_plan_idx: usize,
         /// Blank = inherit (2), `0` = never resolve conflicts automatically.
         max_conflict_rounds: String,
+        /// Index into `KANBAN_INTEGRITY_CHOICES`.
+        integrity_idx: usize,
         field: usize,
     },
     /// Epic plans (`/epic plans`): approve or reject the architect's DAGs.

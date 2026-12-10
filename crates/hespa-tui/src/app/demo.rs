@@ -9,8 +9,9 @@ use hespa_proto::{
     EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus, EvolutionVariant,
     EvolutionVariantStatus, FrictionEpisode, FrictionKind, GateStage, GoalContract, GoalStatus,
     HookAction, HookConfig, HookEvent, HostNode, Job, JobAction, JobDelivery, JobKind, JobRun,
-    JobRunOutcome, JobTarget, KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState,
-    KanbanPlan, KanbanPlanStatus, KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask,
+    JobRunOutcome, JobTarget, KanbanBoardSettings, KanbanCiBatch, KanbanCiRun, KanbanCiState,
+    KanbanComment, KanbanMergeState, KanbanPlan, KanbanPlanStatus, KanbanPrFeedback,
+    KanbanPrFeedbackKind, KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask,
     KanbanWorkspaceMode, KnowledgeDoc, KnowledgeSource, LibraryItem, LibraryItemKind,
     LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission,
     PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaStats,
@@ -1472,6 +1473,29 @@ impl AppState {
                     checked_at: Some(now - ChronoDuration::minutes(3)),
                     note: Some("CI-fix turn dispatched for 2 failing checks".to_owned()),
                     branch: Some("hespa/webhook-backoff-3f9c".to_owned()),
+                    pr_feedback: vec![KanbanPrFeedback {
+                        id: 3012,
+                        kind: KanbanPrFeedbackKind::ReviewComment,
+                        author: "maintainer".to_owned(),
+                        body: "Cap the jitter so retries never exceed the 60s ceiling.".to_owned(),
+                        path: Some("src/webhooks/backoff.rs".to_owned()),
+                        line: Some(41),
+                        url: None,
+                        received_at: now - ChronoDuration::seconds(40),
+                    }],
+                    pr_feedback_sent: vec![KanbanPrFeedback {
+                        id: 3007,
+                        kind: KanbanPrFeedbackKind::Review,
+                        author: "maintainer".to_owned(),
+                        body: "Please log each retry at debug level.".to_owned(),
+                        path: None,
+                        line: None,
+                        url: None,
+                        received_at: now - ChronoDuration::minutes(25),
+                    }],
+                    pr_feedback_sha: Some("3f9c2a17b04e".to_owned()),
+                    pr_feedback_rounds: 2,
+                    pr_feedback_replied: 3,
                     ..KanbanShipState::default()
                 },
                 created_at: now - ChronoDuration::hours(5),
@@ -1503,6 +1527,33 @@ impl AppState {
                     stack_parent: Some(kb5),
                     stack_fork_sha: Some("3f9c2a17b04e".to_owned()),
                     conflict_rounds: 1,
+                    integrity_flags: vec![
+                        "Added `#[ignore` in `tests/audit_api.rs`".to_owned(),
+                        "Changed gate/CI configuration `.github/workflows/ci.yml`".to_owned(),
+                    ],
+                    integrity_accepted: vec![
+                        "Changed gate/CI configuration `.github/workflows/ci.yml`".to_owned(),
+                    ],
+                    ci_batch: Some(KanbanCiBatch {
+                        head_sha: "8d21b0c4e9fa".to_owned(),
+                        runs: vec![
+                            KanbanCiRun {
+                                name: "ci".to_owned(),
+                                conclusion: "failure".to_owned(),
+                                run_id: Some(9182),
+                                url: None,
+                            },
+                            KanbanCiRun {
+                                name: "lint".to_owned(),
+                                conclusion: "failure".to_owned(),
+                                run_id: Some(9183),
+                                url: None,
+                            },
+                        ],
+                        owner_repo: None,
+                        first_at: now - ChronoDuration::seconds(50),
+                        last_at: now - ChronoDuration::seconds(20),
+                    }),
                     ..KanbanShipState::default()
                 },
                 created_at: now - ChronoDuration::hours(4),
@@ -1582,6 +1633,7 @@ impl AppState {
                 max_ci_fix_rounds: None,
                 auto_approve_plan: None,
                 max_conflict_rounds: Some(2),
+                gate_integrity: None,
             },
         );
         self.kanban_epic_report = Some(super::kanban_ship::local_epic_report(

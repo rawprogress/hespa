@@ -17,8 +17,8 @@ use super::{
     bot_name_for, centered_rect, modal_block, modal_field, modal_hint, modal_selector, truncate,
 };
 use crate::app::kanban_ship::{
-    self, KANBAN_FILTER_TABS, KANBAN_STATUS_CYCLE, ship_choice_at, ship_choice_label, tri_bool_at,
-    tri_bool_label,
+    self, KANBAN_FILTER_TABS, KANBAN_STATUS_CYCLE, integrity_choice_at, integrity_choice_label,
+    ship_choice_at, ship_choice_label, tri_bool_at, tri_bool_label,
 };
 use crate::app::{
     AppState, BtwOverlay, ComposerLayout, HooksModalMode, KanbanDetailInputMode, KanbanModalMode,
@@ -1209,6 +1209,7 @@ fn draw_kanban_modal(
             max_ci_fix_rounds,
             auto_approve_plan_idx,
             max_conflict_rounds,
+            integrity_idx,
             field,
         } => {
             let layout = Layout::default()
@@ -1276,6 +1277,12 @@ fn draw_kanban_modal(
                     *field == 7,
                     t,
                 ),
+                modal_selector(
+                    "Gate integrity",
+                    integrity_choice_label(integrity_choice_at(*integrity_idx)),
+                    *field == 8,
+                    t,
+                ),
                 Line::from(""),
                 Line::from(Span::styled(
                     "  Labels are comma separated. Round limits: blank = inherit, 0 = never escalate.",
@@ -1283,6 +1290,10 @@ fn draw_kanban_modal(
                 )),
                 Line::from(Span::styled(
                     "  Auto-approve starts epic plans without approval. Max conflicts: resolver turns per rebase (0 = never).",
+                    Style::default().fg(t.text_muted),
+                )),
+                Line::from(Span::styled(
+                    "  Gate integrity: deleted tests, new skips or gate/CI config changes hold the task for you (flag) or go back to the coder (fail).",
                     Style::default().fg(t.text_muted),
                 )),
             ];
@@ -2082,6 +2093,13 @@ fn card_ship_meta(task: &KanbanTask) -> Option<String> {
     if task.ship.stack_parent.is_some() {
         parts.push("stacked".to_owned());
     }
+    if !task.ship.open_integrity_flags().is_empty() {
+        parts.push("integrity".to_owned());
+    }
+    let feedback = task.ship.pr_feedback.len() + task.ship.pr_feedback_sent.len();
+    if feedback > 0 {
+        parts.push(format!("fb {feedback}"));
+    }
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
@@ -2210,6 +2228,47 @@ fn push_ship_detail_lines(
             Span::styled("  Rounds: ", Style::default().fg(t.text_muted)),
             Span::styled(parts.join(" · "), Style::default().fg(t.text)),
         ]));
+    }
+    if let Some(batch) = kanban_ship::ci_batch_summary(ship) {
+        lines.push(Line::from(vec![
+            Span::styled("  CI batch: ", Style::default().fg(t.text_muted)),
+            Span::styled(batch, Style::default().fg(t.danger)),
+        ]));
+    }
+    if let Some(feedback) = kanban_ship::feedback_summary(ship) {
+        lines.push(Line::from(vec![
+            Span::styled("  PR feedback: ", Style::default().fg(t.text_muted)),
+            Span::styled(feedback, Style::default().fg(t.text)),
+        ]));
+        for item in kanban_ship::feedback_items(ship, 6) {
+            lines.push(Line::from(Span::styled(
+                format!("    {item}"),
+                Style::default().fg(t.text_muted),
+            )));
+        }
+    }
+    if let Some(integrity) = kanban_ship::integrity_summary(ship) {
+        let open = !ship.open_integrity_flags().is_empty();
+        lines.push(Line::from(vec![
+            Span::styled("  Gate integrity: ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                integrity,
+                Style::default()
+                    .fg(if open { t.warning } else { t.text_muted })
+                    .add_modifier(if open {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+        ]));
+        for flag in &ship.integrity_flags {
+            let accepted = ship.integrity_accepted.contains(flag);
+            lines.push(Line::from(Span::styled(
+                format!("    {} {flag}", if accepted { "✓" } else { "!" }),
+                Style::default().fg(if accepted { t.text_muted } else { t.warning }),
+            )));
+        }
     }
     if let Some(note) = ship.note.as_deref().filter(|n| !n.trim().is_empty()) {
         lines.push(Line::from(vec![

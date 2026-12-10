@@ -1163,7 +1163,9 @@ impl SessionManager {
                 && n > 0
                 && let Ok(task) = self.store.get_kanban_task(*task_id)
             {
-                let _ = self.tx.send(DaemonBroadcast::KanbanTaskUpdated(task));
+                let _ = self
+                    .tx
+                    .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(task)));
             }
         }
 
