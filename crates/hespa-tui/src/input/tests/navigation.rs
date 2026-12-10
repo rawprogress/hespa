@@ -960,7 +960,11 @@ async fn page_up_at_the_top_of_a_paged_transcript_loads_the_older_page_in_place(
     });
     state.focus = Focus::Chat;
     draw_frame(100, 24, &state);
-    assert_eq!(state.take_history_request(), None, "at the bottom nothing loads");
+    assert_eq!(
+        state.take_history_request(),
+        None,
+        "at the bottom nothing loads"
+    );
 
     // Page up until the top: the hint shows and the older page is requested.
     for _ in 0..40 {
@@ -968,7 +972,10 @@ async fn page_up_at_the_top_of_a_paged_transcript_loads_the_older_page_in_place(
         draw_frame(100, 24, &state);
     }
     let rendered = draw_frame(100, 24, &state);
-    assert!(rendered.contains("Scroll up or PgUp for older messages"), "{rendered}");
+    assert!(
+        rendered.contains("Scroll up or PgUp for older messages"),
+        "{rendered}"
+    );
     assert_eq!(
         state.take_history_request(),
         Some(ClientFrame::LoadOlderEvents {
@@ -990,7 +997,10 @@ async fn page_up_at_the_top_of_a_paged_transcript_loads_the_older_page_in_place(
         has_older: false,
     });
     let rendered = draw_frame(100, 24, &state);
-    assert!(state.last_max_scroll.get() > state.scroll_offset, "older rows are above");
+    assert!(
+        state.last_max_scroll.get() > state.scroll_offset,
+        "older rows are above"
+    );
     assert!(rendered.contains("reply number 101"), "{rendered}");
     assert!(!rendered.contains("older messages"), "history fully loaded");
     assert_eq!(state.events_by_session[&session_id].len(), 80);

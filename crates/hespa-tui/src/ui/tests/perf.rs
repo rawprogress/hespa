@@ -85,7 +85,7 @@ pub(super) fn synthetic_history(sid: Uuid, events: i64) -> Vec<SessionEvent> {
     out
 }
 
-fn open_ms(events: Vec<SessionEvent>) -> (u128, u128) {
+fn open_ms(events: Vec<SessionEvent>, window: Option<hespa_proto::ReplayWindow>) -> (u128, u128) {
     let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
     let sid = state.selected_session_id.unwrap();
     state.events_by_session.remove(&sid);
@@ -101,7 +101,7 @@ fn open_ms(events: Vec<SessionEvent>) -> (u128, u128) {
         session_id: sid,
         events,
         pending_permissions: Vec::new(),
-        window: None,
+        window,
     });
     let applied = t0.elapsed().as_millis();
     let _ = render_rows(160, 48, &state);
@@ -114,8 +114,14 @@ fn open_time_for_long_sessions() {
     let sid = Uuid::new_v4();
     let full = synthetic_history(sid, 20_000);
     let tail: Vec<SessionEvent> = full[full.len() - 400..].to_vec();
-    let (a_full, r_full) = open_ms(full);
-    let (a_tail, r_tail) = open_ms(tail);
+    let window = hespa_proto::ReplayWindow {
+        start_seq: tail[0].seq,
+        has_older: true,
+        reset: true,
+        context: Vec::new(),
+    };
+    let (a_full, r_full) = open_ms(full, None);
+    let (a_tail, r_tail) = open_ms(tail, Some(window));
     println!("TUI open 20k events: apply {a_full} ms, apply+first render {r_full} ms");
     println!("TUI open 400-event tail: apply {a_tail} ms, apply+first render {r_tail} ms");
 }

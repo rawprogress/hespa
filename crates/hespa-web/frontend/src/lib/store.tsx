@@ -3146,7 +3146,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             lastEventSeqRef.current = ev.seq;
           }
           if (ev.seq > 0) {
-            loadedEventsRef.current = mergeEvents(loadedEventsRef.current, [ev]);
+            const loaded = loadedEventsRef.current;
+            if (!loaded.length || ev.seq > loaded[loaded.length - 1].seq) loaded.push(ev);
+            else loadedEventsRef.current = mergeEvents(loaded, [ev]);
           }
           applyLiveEvent(ev);
           if (ev.payload.kind === "turn_complete") {

@@ -1390,8 +1390,14 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
           ) : (
             /* Standard session / remote live session timeline */
             <>
+              {virtual && pagedWindow && !pagedWindow.hasOlder && (
+                // Same height as the button it replaces, so the rows below do not move.
+                <div className="flex h-8 items-center justify-center text-xs text-muted-foreground">
+                  Start of the conversation
+                </div>
+              )}
               {pagedWindow?.hasOlder && (
-                <div className="flex justify-center">
+                <div className="flex h-8 items-center justify-center">
                   <Button
                     variant="ghost"
                     size="sm"
