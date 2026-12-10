@@ -898,7 +898,7 @@ export function Composer({
                 size="icon"
                 disabled={!activeSessionId}
                 onClick={() => fileInputRef.current?.click()}
-                title="Attach files or images (or drag & drop / paste)"
+                title="Attach files, images or audio (audio is transcribed; or drag & drop / paste)"
                 aria-label="Attach files"
                 className="min-h-10 min-w-10 sm:min-h-0 sm:min-w-0 sm:h-7 sm:w-7"
               >

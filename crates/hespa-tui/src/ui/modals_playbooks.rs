@@ -282,7 +282,7 @@ pub(super) fn draw_playbooks_modal(
             for (label, ok) in [
                 ("yt-dlp", caps.yt_dlp),
                 ("ffmpeg", caps.ffmpeg),
-                ("whisper", caps.whisper_cli),
+                ("voice", caps.whisper_cli),
                 ("pdftotext", caps.pdftotext),
             ] {
                 rail_lines.push(Line::from(vec![
@@ -644,7 +644,7 @@ pub(super) fn draw_playbooks_modal(
                     )));
                     lines.push(Line::from(Span::styled(
                         format!(
-                            "  Tools   : yt-dlp={}  ffmpeg={}  whisper={}  pdf={}  unzip={}",
+                            "  Tools   : yt-dlp={}  ffmpeg={}  voice={}  pdf={}  unzip={}",
                             yn(caps.yt_dlp),
                             yn(caps.ffmpeg),
                             yn(caps.whisper_cli),

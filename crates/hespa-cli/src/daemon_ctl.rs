@@ -200,7 +200,7 @@ pub async fn run_daemon(
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);
 
     // Shared voice transcriber for channels, composer audio attachments and Playbook ingest.
-    let voice = crate::voice_cmd::build_transcriber(&cfg, &data_dir);
+    let voice = crate::voice_cmd::build_transcriber(cfg, data_dir);
     tracing::info!(status = %voice.status().summary(), "voice transcription");
     hespa_voice::install(voice);
 
@@ -897,7 +897,7 @@ pub async fn run_doctor(
     }
     let tool_status = |ok: bool| if ok { "ready" } else { "optional (missing)" };
     println!(
-        "  Media Tools  : yt-dlp={} | ffmpeg={} | whisper={} | pdftotext={} | pdftoppm={} | unzip={}",
+        "  Media Tools  : yt-dlp={} | ffmpeg={} | voice={} | pdftotext={} | pdftoppm={} | unzip={}",
         tool_status(pb_caps.yt_dlp),
         tool_status(pb_caps.ffmpeg),
         tool_status(pb_caps.whisper_cli),

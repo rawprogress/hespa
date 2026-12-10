@@ -61,7 +61,7 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
 
 ### Core Capabilities
 
-- **Native Multi-Media AI Playbooks (`hespa playbook`, experimental)**: Build curated domain knowledge bases under `<data_dir>/playbooks/<slug>/` from YouTube/videos, podcasts/audio, web articles, RSS feeds, PDFs, DOCX, EPUB, images, local codebases, or past sessions (`session:<uuid>`). Supports chapter-level SQLite FTS5 BM25 search, synthesis into `PLAYBOOK.md` and emergent topic guides, grounded Q&A (`consult`), batch queues (`queue.txt`), optional auto-detected media tools (`yt-dlp`, `ffmpeg`, `whisper-cli`, `pdftotext`, `pdftoppm`, `unzip`), and either a generic OpenAI-compatible LLM endpoint (Ollama, oMLX, LM Studio, vLLM, llama.cpp, cloud APIs) or Hespa bot fallback.
+- **Native Multi-Media AI Playbooks (`hespa playbook`, experimental)**: Build curated domain knowledge bases under `<data_dir>/playbooks/<slug>/` from YouTube/videos, podcasts/audio, web articles, RSS feeds, PDFs, DOCX, EPUB, images, local codebases, or past sessions (`session:<uuid>`). Supports chapter-level SQLite FTS5 BM25 search, synthesis into `PLAYBOOK.md` and emergent topic guides, grounded Q&A (`consult`), batch queues (`queue.txt`), optional auto-detected media tools (`yt-dlp`, `ffmpeg`, `pdftotext`, `pdftoppm`, `unzip`; audio and video go through the shared `[voice]` transcriber), and either a generic OpenAI-compatible LLM endpoint (Ollama, oMLX, LM Studio, vLLM, llama.cpp, cloud APIs) or Hespa bot fallback.
 - **Experimental features**: AI Playbooks, Evolution (`hespa evolve`, `/evolve`) and War-Rooms (`hespa room`, `/room`) ship and work today, but they are marked *experimental* in the TUI, Web PWA and CLI help. Their behavior, on-disk layout and MCP tools may still change between releases.
 - **Coding Autopilot (`hespa epic`, `--reviewer`, `.hespa.toml`, `/hooks/github`)**:
   - Decompose high-level specs into parallel Kanban DAGs with `hespa epic --bot <architect> --coder <coder> --reviewer <reviewer>`.
@@ -74,6 +74,7 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
   - **TUI**: Linear/Vercel Neutral Dark (default) + Light toggle + custom TOML themes, collapsible Sidebar Workspace Dock, procedural jellyfish logo intro that adapts to terminal size, color depth and light/dark theme (`--no-intro` / `HESPA_NO_INTRO` / `REDUCED_MOTION`), full-canvas views (Kanban, DiffView, Playbooks, Memory, Rooms, Knowledge, Inbox, Jobs, Hooks, Audit, Library, Hosts), mouse wheel/click navigation, and one-click code-block copy.
   - **Web PWA**: Built with React + TypeScript + Vite + Tailwind CSS v4 + shadcn/ui in `crates/hespa-web/frontend/` and embedded statically into the single `hespa` binary (`/`).
 - **Inline `@`-Context References & Power Commands**: `@file:path[:start-end]`, `@folder:path`, `@diff`, `@staged`, `@git:N` with live autocomplete, plus `/btw`, `/bg`, `/handoff telegram|discord`, and `/save [md|json|html]` with automatic secret redaction.
+- **Voice transcription (`[voice]`)**: One shared module transcribes Telegram voice notes and audio (Opus/OGG included), Discord voice messages and audio attachments, Slack audio files, audio attached in the TUI (`/attach`), Web PWA and CLI composers, Playbook audio/video ingest, and `hespa transcribe <file>`. Backends are auto-detected: local whisper.cpp (`whisper-cli`, with `ffmpeg` converting to 16 kHz mono WAV and `-l auto` language detection; the ggml model comes from `[voice] model`, `$HESPA_WHISPER_MODEL` or `<data_dir>/models/ggml-*.bin`), any OpenAI-compatible `/v1/audio/transcriptions` endpoint (`base_url`, `model`, optional `api_key_env`; OpenAI, Groq, LocalAI, speaches, whisper.cpp `whisper-server`), a custom command, or the Python `whisper` CLI. If one fails the next is tried; with none installed, chats get a short setup hint and the file is forwarded as is. Chats see `Heard: …` before the bot answers (`echo_transcript`). `hespa doctor` shows which backend is ready. Slack needs the `files:read` scope.
 - **Deliverable Mode**: Auto-detects generated local artifacts inside the bot's workspace jail, serves them via authenticated `GET /deliverables/{id}`, renders clickable chips in the TUI/Web PWA, and uploads them natively to Telegram, Discord, and Slack.
 - **Faithful engine rendering**: Claude Code and Codex sessions show subagents nested under their `Agent` cards, the engine checklist (Claude Code `TodoWrite` / `TaskCreate` / `TaskUpdate`, Codex `todo_list`) as one task list that updates in place, and images returned by tools (MCP screenshots, `Read` of a PNG) as inline thumbnails (Web PWA), `[image: name WxH] open` rows plus `/image` (TUI), links in `hespa send` and exports, and photo/file uploads in Telegram, Discord and Slack replies. Tool images are stored under `<data_dir>/tool-images/<session_id>/` (PNG, JPEG, GIF or WebP, at most 10 MiB each), included in `hespa backup` / `hespa restore`, and removed with their session. Claude Code sessions are labeled with the thread title (`--name`), so they are recognizable in `claude --resume`; a notice is shown once when the running Claude Code version is outside the pinned or tested set.
 - **Telegram, Discord & Slack Socket Mode Bridges**: Strict fail-closed allowlists with **8-char DM pairing codes** (approve via `hespa pairing approve <channel> <CODE>`, the TUI or the Web PWA; the daemon saves approvals to the `config.toml` allowlist), interactive permission buttons on **all three** platforms (Telegram inline keyboards, Discord ActionRow buttons, Slack Block Kit `block_actions` with automatic `chat.update` button clearing), Claude question cards (option buttons or reply with text) and plan reviews (approve / keep planning with feedback), **durable disk-backed outbound retry queues** (`outbound-<channel>.jsonl`; 24 h backoff with jitter, chunk-level resume, dead letters surfaced in the Inbox), burst **`collect_debounce_ms` coalescing**, HTTP 429 `retry_after` retries, missed-reply delivery on reconnect replay, `/stop` / `/cancel` turn interrupts, `/needs` (the local "What needs me?" queue with one-tap Allow / Always / Deny / Approve / Reject / Resume / Ack buttons, plus `/needs <action> <id> [reason]` and `/needs reply <id> <message>`), code-fence-safe chunking, and Inbox push notifications.
@@ -317,8 +318,7 @@ desktop = true
 # allowed_chat_ids = [123456789]
 # allowed_user_ids = [123456789]  # who may act in allowed group chats (empty = every member)
 # default_bot = "coder"
-# whisper_cmd = "whisper-cli -m /path/to/ggml-base.bin"
-# push_postfach = true
+# push_postfach = true            # voice notes: see [voice] below (`whisper_cmd` is deprecated)
 
 # Optional Discord bridge (Gateway v10 + ActionRow permission buttons)
 # [discord]
@@ -358,6 +358,21 @@ desktop = true
 # Scheduled jobs
 # [jobs]
 # archive_nothing_to_do = true    # archive job threads whose run ended with nothing_to_do
+
+# Optional voice transcription for chat voice notes, composer audio and Playbooks.
+# Without this section Hespa auto-detects `whisper-cli` + `ffmpeg` with a model in
+# <data_dir>/models/ (e.g. ggml-base.bin from https://huggingface.co/ggerganov/whisper.cpp).
+# [voice]
+# backend = "auto"                # auto | local | http | off
+# model = "~/models/ggml-base.bin" # whisper.cpp model (or $HESPA_WHISPER_MODEL)
+# language = "auto"               # or "en", "de", ...
+# echo_transcript = true          # reply "Heard: ..." in chats before answering
+# timeout_secs = 300
+# command = "my-stt {input}"      # custom transcriber printing text to stdout (tried first)
+# [voice.endpoint]                # any OpenAI-compatible /v1/audio/transcriptions server
+# base_url = "http://127.0.0.1:8000/v1"
+# model = "whisper-1"
+# api_key_env = "OPENAI_API_KEY"  # or "secret:op://vault/openai/key"
 
 # Optional: route library/Playbook URL fetches through the system HTTPS proxy (disables DNS pinning)
 # [network]
@@ -613,6 +628,10 @@ hespa inbox list --json
 hespa inbox approve <proposal-id>
 hespa inbox reject <proposal-id>
 hespa inbox read <item-id>
+
+# Voice: transcribe an audio file with the [voice] backends (no daemon needed)
+hespa transcribe ./voice-note.ogg
+hespa --json transcribe ./meeting.m4a
 
 # War-Rooms, Audit Trail, Quota, Jobs, Knowledge, Library, Tailscale Hosts
 hespa room list

@@ -1012,7 +1012,7 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/attach",
-        tooltip: "Attach file or image path",
+        tooltip: "Attach file, image or audio path (audio is transcribed)",
         takes_arg: true,
     },
     SlashCommandDef {

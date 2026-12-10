@@ -1328,11 +1328,10 @@ async fn normalize_online_video(
 
     if transcript.is_empty()
         && let Some(ref vf) = video_file
+        && let Some((tx, backend)) = transcribe_media(vf).await
     {
-        if let Some((tx, backend)) = transcribe_media(vf).await {
-            transcript = tx;
-            transcript_source = backend;
-        }
+        transcript = tx;
+        transcript_source = backend;
     }
 
     // 4. Build chapters from official metadata or uniform 7-min chunks
