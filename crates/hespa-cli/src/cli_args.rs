@@ -608,6 +608,27 @@ pub(super) enum Commands {
         #[arg(long, short = 'y')]
         yes: bool,
     },
+
+    /// Print a shell completion script to stdout.
+    ///
+    /// Examples: `hespa completions zsh > ~/.zfunc/_hespa`,
+    /// `hespa completions fish > ~/.config/fish/completions/hespa.fish`,
+    /// `source <(hespa completions bash)`.
+    Completions {
+        /// Shell to generate the script for.
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+
+    /// Generate man pages: `hespa(1)` to stdout, or every page into `--out-dir`.
+    ///
+    /// `hespa man | man -l -` shows the top-level page; `--out-dir` writes `hespa.1` and
+    /// one `hespa-<command>.1` page per subcommand (put the directory's parent on `MANPATH`).
+    Man {
+        /// Write `hespa.1` and all subcommand pages into this directory (created when missing).
+        #[arg(long, value_name = "DIR")]
+        out_dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
