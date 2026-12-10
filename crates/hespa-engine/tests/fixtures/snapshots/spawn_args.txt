@@ -30,5 +30,5 @@ claude Plan resume=true: ["-p","--input-format","stream-json","--output-format",
 codex-exec Plan resume=true: ["exec","resume","--json","--skip-git-repo-check","--model","model-x","-c","model_reasoning_effort=\"high\"","-c","mcp_servers.docs.command=\"docs-mcp\"","-c","mcp_servers.docs.args=[\"--stdio\"]","-c","mcp_servers.docs.env_vars=[\"DOCS_TOKEN\"]","-c","sandbox_mode=\"read-only\"","-c","approval_policy=\"never\"","-c","approvals_reviewer=\"user\"","thread-1","-"]
 gemini Plan resume=true: ["-p","--output-format","stream-json","--model","model-x","--resume","gem-1"]
 antigravity-print Plan resume=true: ["--print=hi","--output-format","stream-json","--disable-slash-commands","--model","model-x","--effort","high","--mode","plan","--resume","conv-1"]
-acp initialize fs=true: {"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":false},"clientInfo":{"name":"hespa","title":"Hespa","version":"0.5.0"},"protocolVersion":1}
-acp initialize fs=false: {"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"hespa","title":"Hespa","version":"0.5.0"},"protocolVersion":1}
+acp initialize fs=true: {"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":false},"clientInfo":{"name":"hespa","title":"Hespa","version":"<version>"},"protocolVersion":1}
+acp initialize fs=false: {"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"hespa","title":"Hespa","version":"<version>"},"protocolVersion":1}

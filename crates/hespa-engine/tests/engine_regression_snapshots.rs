@@ -140,6 +140,11 @@ fn spawn_args_snapshot_for_every_engine() {
         "acp initialize fs=false: {}\n",
         wire::initialize_params(false)
     ));
+    // The client version changes with every release; it is not part of the contract.
+    let out = out.replace(
+        &format!("\"version\":\"{}\"", env!("CARGO_PKG_VERSION")),
+        "\"version\":\"<version>\"",
+    );
     assert_snapshot("spawn_args.txt", &out);
 }
 
