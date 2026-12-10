@@ -1488,13 +1488,15 @@ async fn read_events(
     Ok(())
 }
 
-/// Whether `listAccounts` proves that `account` is unknown to the daemon.
-fn account_missing(list: &Value, account: &str) -> bool {
+/// Whether `listAccounts` proves that `account` is unknown to the daemon. An empty list
+/// only counts when `empty_is_proof` (the daemon also refused the account's event stream):
+/// a multi-account daemon without accounts answers `[]`.
+fn account_missing(list: &Value, account: &str, empty_is_proof: bool) -> bool {
     let Some(items) = list.as_array() else {
         return false;
     };
     let account = normalize_number(account);
-    !items.is_empty()
+    (empty_is_proof || !items.is_empty())
         && !items.iter().any(|item| {
             item.as_str()
                 .or_else(|| item.get("number").and_then(Value::as_str))
@@ -1534,7 +1536,7 @@ async fn supervise_http(
         }
     }
     if let Ok(Ok(list)) = rpc.call_raw("listAccounts", json!({})).await
-        && account_missing(&list, &account)
+        && account_missing(&list, &account, false)
     {
         let err = ChannelError::Config(format!(
             "account {account} is not registered with the signal-cli daemon at {}",
@@ -1570,7 +1572,21 @@ async fn supervise_http(
                     Err(err) => err.to_string(),
                 }
             }
-            Ok(resp) => format!("event stream returned {}", resp.status()),
+            Ok(resp) => {
+                // signal-cli answers 400 for an account it does not know.
+                if resp.status() == reqwest::StatusCode::BAD_REQUEST
+                    && let Ok(Ok(list)) = rpc.call_raw("listAccounts", json!({})).await
+                    && account_missing(&list, &account, true)
+                {
+                    let err = ChannelError::Config(format!(
+                        "account {account} is not registered with the signal-cli daemon at {}",
+                        endpoints.base
+                    ));
+                    fail_config(&handle, err).await;
+                    return;
+                }
+                format!("event stream returned {}", resp.status())
+            }
             Err(err) => format!("event stream failed: {}", err.without_url()),
         };
         if handle.is_closed() {
