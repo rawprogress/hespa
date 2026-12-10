@@ -509,6 +509,28 @@ impl SessionManager {
         if parent.ship.merge == hespa_proto::KanbanMergeState::Merged {
             return true;
         }
+        // A finished parent's pull request may have been merged by hand on GitHub.
+        if let Some(url) = parent.pr_url.as_deref() {
+            let view = run_gh(
+                &self.ship_runtime,
+                Some(repo_dir),
+                &["pr", "view", url, "--json", "state"],
+            )
+            .await;
+            let merged = view.ok().filter(|o| o.ok).is_some_and(|o| {
+                serde_json::from_str::<serde_json::Value>(o.stdout.trim())
+                    .ok()
+                    .and_then(|v| v.get("state").and_then(|s| s.as_str()).map(str::to_owned))
+                    .is_some_and(|s| s == "MERGED")
+            });
+            if merged {
+                let _ = self.save_ship(parent.id, |s| {
+                    s.merge = hespa_proto::KanbanMergeState::Merged;
+                    s.note = Some("Pull request merged".to_owned());
+                });
+                return true;
+            }
+        }
         let Some(branch) = self.task_branch(parent).await else {
             return true;
         };
@@ -740,8 +762,13 @@ impl SessionManager {
             Some(pid) => self.store.get_kanban_task(pid).ok(),
             None => None,
         };
+        // "Landed" is judged from the main checkout (the worktree contains the parent).
+        let repo_dir = self
+            .ship_target(task)
+            .repo_dir
+            .unwrap_or_else(|| worktree.to_path_buf());
         let parent_open = match &stacked_parent {
-            Some(parent) => !self.parent_landed(parent, worktree, &base_ref).await,
+            Some(parent) => !self.parent_landed(parent, &repo_dir, &base_ref).await,
             None => false,
         };
         let (onto, cut, pr_base, keep_stack) =
@@ -1021,7 +1048,11 @@ impl SessionManager {
         };
         let base = self.default_base_for(task, worktree).await;
         let base_ref = fetched_base_ref(worktree, &base).await;
-        if !self.parent_landed(&parent, worktree, &base_ref).await {
+        let repo_dir = self
+            .ship_target(task)
+            .repo_dir
+            .unwrap_or_else(|| worktree.to_path_buf());
+        if !self.parent_landed(&parent, &repo_dir, &base_ref).await {
             return Ok(false);
         }
         let Some(pr_url) = task.pr_url.clone() else {

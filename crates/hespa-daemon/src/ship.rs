@@ -2292,4 +2292,4 @@ pub fn build_epic_report(board: Option<&str>, tasks: &[KanbanTask]) -> EpicRepor
 
 #[cfg(test)]
 #[path = "ship_tests.rs"]
-mod tests;
+pub(crate) mod tests;
