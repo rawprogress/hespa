@@ -112,6 +112,7 @@ impl SessionManager {
             loop_deliveries: Arc::new(Mutex::new(HashSet::new())),
             attended_deliveries: Arc::new(Mutex::new(HashSet::new())),
             unattended_turns: Arc::new(Mutex::new(HashSet::new())),
+            queued_origins: Arc::new(std::sync::Mutex::new(HashMap::new())),
             active_loop_turns: Arc::new(Mutex::new(HashSet::new())),
             active_turn_text: Arc::new(Mutex::new(HashMap::new())),
             active_turn_errors: Arc::new(Mutex::new(HashMap::new())),

@@ -151,7 +151,10 @@ A reply goes where the message that started it came from:
 - You continue the same session from the TUI, the Web PWA or the CLI: those turns stay
   local and are not mirrored to the chat. Their prompts appear in the app that sent them
   (and, as always, in Needs-You and its [notifications](notifications.md)).
-- Turns the daemon starts on its own (goal continuations, loop ticks) follow the message
+- A turn keeps its chat until it ends: a message queued behind it (from the TUI or another
+  chat) gets its own turn and its own destination; a message steered into the running turn
+  joins it.
+- Turns the daemon starts on its own (goal continuations, loop ticks) follow the turn
   before them. Job and routine runs deliver through their `deliver_to` targets
   ([Reminders and routines](reminders-and-routines.md#delivery)), not through the chat.
 - After a daemon restart, a chat keeps getting the replies of the session it last wrote to

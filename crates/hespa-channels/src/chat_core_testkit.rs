@@ -252,6 +252,19 @@ pub(crate) fn user_message(
     event(session_id, seq, payload)
 }
 
+/// The daemon started a turn (from a message with `origin`).
+pub(crate) fn turn_started(
+    session_id: Uuid,
+    seq: i64,
+    origin: Option<hespa_proto::MessageOrigin>,
+) -> SessionEvent {
+    let mut payload = json!({"kind": "turn_started", "delivery_id": Uuid::new_v4()});
+    if let Some(origin) = origin {
+        payload["origin"] = serde_json::to_value(origin).unwrap_or_default();
+    }
+    event(session_id, seq, payload)
+}
+
 /// A permission request for `Bash`.
 pub(crate) fn permission_request(session_id: Uuid, seq: i64, request_id: &str) -> SessionEvent {
     event(

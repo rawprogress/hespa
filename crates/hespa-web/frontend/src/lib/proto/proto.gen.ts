@@ -793,12 +793,11 @@ export type EventPayload = { "kind": "user_message", delivery_id: string, text: 
  */
 steered?: boolean, 
 /**
- * Where the message came from: a connected client or a channel chat. `None` for
- * messages the daemon queued itself (goal continuations, loop ticks, jobs, hooks).
- * Channel bridges deliver a session's replies only to the chat of the latest
- * message (`[[routes]] mirror = true` opts a chat into every reply).
+ * Where the message came from: a connected client, a job or a channel chat. `None`
+ * for messages the daemon queued itself (goal continuations, loop ticks, hooks).
+ * The turn the message starts keeps this origin (see [`Self::TurnStarted`]).
  */
-origin?: MessageOrigin | null, } | { "kind": "text_delta", text: string, } | { "kind": "thinking_delta", text: string, } | { "kind": "assistant_thinking", text: string, duration_ms: number | null, } | { "kind": "assistant_text", text: string, thinking_duration_ms: number | null, } | { "kind": "tool_call", tool_use_id: string, tool_name: string, input: JsonValue, } | { "kind": "tool_result", tool_use_id: string, content: string, is_error: boolean, } | { "kind": "permission_request", request_id: string, tool_use_id: string | null, tool_name: string, description: string | null, input: JsonValue, 
+origin?: MessageOrigin | null, } | { "kind": "turn_started", delivery_id: string, origin?: MessageOrigin | null, } | { "kind": "text_delta", text: string, } | { "kind": "thinking_delta", text: string, } | { "kind": "assistant_thinking", text: string, duration_ms: number | null, } | { "kind": "assistant_text", text: string, thinking_duration_ms: number | null, } | { "kind": "tool_call", tool_use_id: string, tool_name: string, input: JsonValue, } | { "kind": "tool_result", tool_use_id: string, content: string, is_error: boolean, } | { "kind": "permission_request", request_id: string, tool_use_id: string | null, tool_name: string, description: string | null, input: JsonValue, 
 /**
  * Engine-suggested permission updates applied by "always allow"; empty when the
  * engine offers none (then only "allow once" is available).

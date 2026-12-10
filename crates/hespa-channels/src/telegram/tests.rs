@@ -2936,17 +2936,14 @@ async fn telegram_linked_identities_share_threads_and_latest_surface_gets_replie
         tg_out_rx.try_recv().ok(),
         Some(TgOutbound::SendMessage { chat_id: 42, ref text, .. }) if text == "Found it."
     ));
-    // The person wrote from Slack last: replies go there, not to Telegram.
+    // The person's next turn came from Slack: replies go there, not to Telegram.
     state
         .handle_session_event(SessionEvent {
             seq: 6,
             session_id: thread_id,
             ts: chrono::Utc::now(),
-            payload: EventPayload::UserMessage {
+            payload: EventPayload::TurnStarted {
                 delivery_id: Uuid::new_v4(),
-                text: "from slack".to_owned(),
-                attachments: Vec::new(),
-                steered: false,
                 origin: Some(hespa_proto::MessageOrigin::channel(
                     ChannelKind::Slack,
                     "D9",
@@ -3212,7 +3209,7 @@ async fn shutdown_sends_the_queued_daemon_frames_and_closes_with_a_handshake() {
 
 #[tokio::test]
 async fn telegram_replies_follow_the_origin_of_each_turn() {
-    use crate::chat_core::testkit::{assistant_text, permission_request, user_message};
+    use crate::chat_core::testkit::{assistant_text, permission_request, turn_started};
     use crate::common::route_fixtures::{bot, route, session};
     use hespa_proto::MessageOrigin;
     let tg = |chat: &str| Some(MessageOrigin::channel(ChannelKind::Telegram, chat));
@@ -3252,7 +3249,7 @@ async fn telegram_replies_follow_the_origin_of_each_turn() {
         assert_eq!(origin, Some(tg("42")));
         let _ = sent_texts(&mut tg_out_rx);
         state
-            .handle_session_event(user_message(sid, 1, tg("42")))
+            .handle_session_event(turn_started(sid, 1, tg("42")))
             .await;
         state
             .handle_session_event(assistant_text(sid, 2, "Hi there."))
@@ -3265,7 +3262,7 @@ async fn telegram_replies_follow_the_origin_of_each_turn() {
         // The user continues from the TUI: the turn, its prompt and daemon-queued follow-ups
         // stay local unless the chat mirrors every reply.
         state
-            .handle_session_event(user_message(sid, 3, Some(MessageOrigin::Local)))
+            .handle_session_event(turn_started(sid, 3, Some(MessageOrigin::Local)))
             .await;
         state
             .handle_session_event(assistant_text(sid, 4, "Local answer."))
@@ -3273,12 +3270,12 @@ async fn telegram_replies_follow_the_origin_of_each_turn() {
         state
             .handle_session_event(permission_request(sid, 5, "req-local"))
             .await;
-        state.handle_session_event(user_message(sid, 6, None)).await;
+        state.handle_session_event(turn_started(sid, 6, None)).await;
         state
             .handle_session_event(assistant_text(sid, 7, "Goal step."))
             .await;
         state
-            .handle_session_event(user_message(sid, 8, Some(MessageOrigin::Job)))
+            .handle_session_event(turn_started(sid, 8, Some(MessageOrigin::Job)))
             .await;
         state
             .handle_session_event(assistant_text(sid, 9, "Job output."))
@@ -3300,7 +3297,7 @@ async fn telegram_replies_follow_the_origin_of_each_turn() {
             .handle_server_frame(ServerFrame::Replay {
                 session_id: sid,
                 events: vec![
-                    user_message(sid, 10, Some(MessageOrigin::Local)),
+                    turn_started(sid, 10, Some(MessageOrigin::Local)),
                     assistant_text(sid, 11, "Missed local."),
                 ],
                 pending_permissions: Vec::new(),
@@ -3312,7 +3309,7 @@ async fn telegram_replies_follow_the_origin_of_each_turn() {
 
         // The chat writes again: its replies come back.
         state
-            .handle_session_event(user_message(sid, 12, tg("42")))
+            .handle_session_event(turn_started(sid, 12, tg("42")))
             .await;
         state
             .handle_session_event(assistant_text(sid, 13, "Back on Telegram."))
@@ -3322,4 +3319,89 @@ async fn telegram_replies_follow_the_origin_of_each_turn() {
             vec![(42, "Back on Telegram.".to_owned())]
         );
     }
+}
+
+#[tokio::test]
+async fn telegram_turn_keeps_its_chat_when_a_local_message_is_queued_behind_it() {
+    use crate::chat_core::testkit::{
+        assistant_text, permission_request, turn_complete, turn_started, user_message,
+    };
+    use crate::common::route_fixtures::{bot, session};
+    use hespa_proto::MessageOrigin;
+    let (mut state, _ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42], false);
+    state.handle_ws_event(WsBridgeEvent::Connected).await;
+    let b = bot("coder");
+    let main = session(b.id, "main", "Main");
+    let sid = main.id;
+    state
+        .handle_server_frame(ServerFrame::BotCreated {
+            bot: b,
+            main_session: main,
+        })
+        .await;
+    state.bots_loaded = true;
+    state.handle_message(tg_text(42, 42, "run the tests")).await;
+    let mut sent = || {
+        let mut out = Vec::new();
+        while let Ok(item) = tg_out_rx.try_recv() {
+            if let TgOutbound::SendMessage { chat_id, text, .. } = item {
+                out.push((chat_id, text));
+            }
+        }
+        out
+    };
+    let _ = sent();
+    let tg = Some(MessageOrigin::channel(ChannelKind::Telegram, "42"));
+
+    // The Telegram turn runs; a TUI message is queued behind it.
+    let tg_delivery = Uuid::new_v4();
+    let mut queued_tg = user_message(sid, 1, tg.clone());
+    if let EventPayload::UserMessage { delivery_id, .. } = &mut queued_tg.payload {
+        *delivery_id = tg_delivery;
+    }
+    state.handle_session_event(queued_tg).await;
+    state.handle_session_event(turn_started(sid, 2, tg)).await;
+    state
+        .handle_session_event(assistant_text(sid, 3, "Running them now."))
+        .await;
+    state
+        .handle_session_event(user_message(sid, 4, Some(MessageOrigin::Local)))
+        .await;
+    // The rest of the Telegram turn still goes to Telegram: blocks, prompt, final.
+    state
+        .handle_session_event(assistant_text(sid, 5, "Two failures."))
+        .await;
+    state
+        .handle_session_event(permission_request(sid, 6, "req-tg"))
+        .await;
+    state
+        .handle_session_event(assistant_text(sid, 7, "Fixed, all green."))
+        .await;
+    state
+        .handle_session_event(turn_complete(sid, 8, Some("Fixed, all green.")))
+        .await;
+    let texts: Vec<String> = sent()
+        .into_iter()
+        .map(|(c, t)| {
+            assert_eq!(c, 42);
+            t
+        })
+        .collect();
+    assert_eq!(texts[0], "Running them now.");
+    assert_eq!(texts[1], "Two failures.");
+    assert!(texts[2].contains("cargo test"), "{texts:?}");
+    assert_eq!(texts[3], "Fixed, all green.");
+    assert_eq!(texts.len(), 4, "{texts:?}");
+
+    // The queued local message's own turn stays local.
+    state
+        .handle_session_event(turn_started(sid, 9, Some(MessageOrigin::Local)))
+        .await;
+    state
+        .handle_session_event(assistant_text(sid, 10, "Local answer."))
+        .await;
+    state
+        .handle_session_event(turn_complete(sid, 11, Some("Local answer.")))
+        .await;
+    assert!(sent().is_empty());
 }

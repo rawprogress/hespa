@@ -290,7 +290,6 @@ impl DiscordBridgeState {
         self.note_request_channel(channel_id);
         self.session_origin_channel
             .insert(session.id, channel_id.to_owned());
-        self.continuity.note_sent(session.id, channel_id);
         self.ensure_subscribed(session.id, session.last_seq).await;
         self.sent_text_in_turn.remove(&session.id);
         self.send_typing(channel_id).await;

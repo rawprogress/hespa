@@ -60,6 +60,10 @@ impl SessionManager {
             SteerClaim::NotSteerable
         };
 
+        let steered = matches!(claim, SteerClaim::Steer(_));
+        if !steered && let Some(origin) = &origin {
+            self.note_queued_origin(delivery_id, origin.clone());
+        }
         let user_ev = self.store.append_event(
             session_id,
             session.bot_id,
@@ -67,7 +71,7 @@ impl SessionManager {
                 delivery_id,
                 text: text.clone(),
                 attachments: attachments.clone(),
-                steered: matches!(claim, SteerClaim::Steer(_)),
+                steered,
                 origin,
             },
         )?;
@@ -78,6 +82,25 @@ impl SessionManager {
             SteerClaim::AlreadyClaimed => Ok(()),
             SteerClaim::NotSteerable => self.pump_inbox(session_id).await,
         }
+    }
+
+    /// Remembers where a queued message came from until its turn starts.
+    fn note_queued_origin(&self, delivery_id: Uuid, origin: MessageOrigin) {
+        if let Ok(mut map) = self.queued_origins.lock() {
+            // Messages removed from the queue never start a turn: keep the map bounded.
+            if map.len() >= 4096 {
+                map.clear();
+            }
+            map.insert(delivery_id, origin);
+        }
+    }
+
+    /// The origin of the queued message `delivery_id` (taken when its turn starts).
+    pub(super) fn take_queued_origin(&self, delivery_id: Uuid) -> Option<MessageOrigin> {
+        self.queued_origins
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&delivery_id))
     }
 
     /// Steers `item` into the session's running turn. Returns `false` when no turn is

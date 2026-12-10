@@ -1052,7 +1052,7 @@ pub(crate) struct CoreState<T: ChatTransport> {
     subscribed: HashSet<Uuid>,
     last_seq: HashMap<Uuid, i64>,
     origin: HashMap<Uuid, ChatTarget>,
-    /// Where each session's latest message came from: replies go only there.
+    /// Where each session's current turn came from: replies go only there.
     reply_origins: ReplyOrigins,
     /// Session → `(chat, message_ref)` the next reply quotes ([`TransportCaps::quote_replies`]).
     pending_quote: HashMap<Uuid, (String, String)>,
@@ -1702,7 +1702,7 @@ impl<T: ChatTransport> CoreState<T> {
         }
     }
 
-    /// Whether replies of `session_id` go to `target`: its latest message came from that
+    /// Whether replies of `session_id` go to `target`: its current turn came from that
     /// chat (or is unknown), or the chat mirrors every reply (`[[routes]] mirror = true`).
     fn delivers_to(&self, session_id: Uuid, target: &ChatTarget) -> bool {
         self.reply_origins.should_deliver(
@@ -1846,7 +1846,7 @@ impl<T: ChatTransport> CoreState<T> {
         let Some(target) = self.target_for_session(session_id) else {
             return;
         };
-        // The session's latest message came from a local client or another chat: its
+        // The session's current turn came from a local client or another chat: its
         // replies go there (unless this chat mirrors every reply).
         if !self.delivers_to(session_id, &target) {
             match event.payload {
@@ -1854,17 +1854,16 @@ impl<T: ChatTransport> CoreState<T> {
                 | EventPayload::PermissionCancelled { request_id, .. } => {
                     self.forget_prompt(&request_id).await;
                 }
-                EventPayload::UserMessage { .. } | EventPayload::TurnComplete { .. } => {
+                EventPayload::TurnStarted { .. } | EventPayload::TurnComplete { .. } => {
                     self.sent_text_in_turn.remove(&session_id);
                     self.turn_buffer.remove(&session_id);
-                    self.pending_quote.remove(&session_id);
                 }
                 _ => {}
             }
             return;
         }
         match event.payload {
-            EventPayload::UserMessage { .. } => {
+            EventPayload::TurnStarted { .. } => {
                 self.sent_text_in_turn.remove(&session_id);
             }
             EventPayload::PermissionRequest {
@@ -2621,7 +2620,6 @@ impl<T: ChatTransport> CoreState<T> {
         }
         self.note_request_target(&d.target);
         self.origin.insert(session.id, d.target.clone());
-        self.reply_origins.note_sent(session.id, &d.target.chat);
         match d.quote {
             Some(message_ref) => {
                 self.pending_quote
@@ -3485,6 +3483,7 @@ fn spawn_ws_supervisor(
                         features: vec![
                             FEATURE_INTERACTIVE_PROMPTS.to_owned(),
                             FEATURE_CHANNEL_DELIVERY.to_owned(),
+                            hespa_proto::FEATURE_TURN_STARTED.to_owned(),
                         ],
                     };
                     let sent = match serde_json::to_string(&hello) {

@@ -2592,7 +2592,9 @@ async fn shutdown_sends_the_queued_daemon_frames_and_closes_with_a_handshake() {
 
 #[tokio::test]
 async fn discord_replies_follow_the_origin_of_each_turn() {
-    use crate::chat_core::testkit::{assistant_text, permission_request, user_message};
+    use crate::chat_core::testkit::{
+        assistant_text, permission_request, turn_started, user_message,
+    };
     use crate::common::route_fixtures::{bot, route, session};
     use hespa_proto::MessageOrigin;
     let here = || Some(MessageOrigin::channel(ChannelKind::Discord, "100"));
@@ -2634,7 +2636,7 @@ async fn discord_replies_follow_the_origin_of_each_turn() {
         assert_eq!(origin, Some(here()));
         let _ = replies(&mut out_rx);
         state
-            .handle_session_event(user_message(sid, 1, here()))
+            .handle_session_event(turn_started(sid, 1, here()))
             .await;
         state
             .handle_session_event(assistant_text(sid, 2, "Hi."))
@@ -2642,7 +2644,7 @@ async fn discord_replies_follow_the_origin_of_each_turn() {
         assert_eq!(replies(&mut out_rx), 1);
 
         state
-            .handle_session_event(user_message(sid, 3, Some(MessageOrigin::Local)))
+            .handle_session_event(turn_started(sid, 3, Some(MessageOrigin::Local)))
             .await;
         state
             .handle_session_event(assistant_text(sid, 4, "Local."))
@@ -2653,11 +2655,27 @@ async fn discord_replies_follow_the_origin_of_each_turn() {
         assert_eq!(replies(&mut out_rx), if mirror { 2 } else { 0 });
 
         state
-            .handle_session_event(user_message(sid, 6, here()))
+            .handle_session_event(turn_started(sid, 6, here()))
             .await;
         state
             .handle_session_event(assistant_text(sid, 7, "Back."))
             .await;
         assert_eq!(replies(&mut out_rx), 1);
+
+        // A local message queued behind this turn does not take its remaining replies.
+        state
+            .handle_session_event(user_message(sid, 8, Some(MessageOrigin::Local)))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 9, "Still here."))
+            .await;
+        assert_eq!(replies(&mut out_rx), 1);
+        state
+            .handle_session_event(turn_started(sid, 10, Some(MessageOrigin::Local)))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 11, "Local again."))
+            .await;
+        assert_eq!(replies(&mut out_rx), usize::from(mirror));
     }
 }

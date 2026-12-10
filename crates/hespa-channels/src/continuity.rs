@@ -3,12 +3,14 @@
 //! * Identity links (`hespa identity link telegram:1 slack:U2`): linked identities share
 //!   the routed session per bot, so switching threads in one chat switches the others
 //!   (Telegram, Discord, Slack).
-//! * Replies follow the message: a session's replies, prompts, deliverables and spoken
-//!   replies go only to the chat that sent the session its latest message
-//!   ([`ReplyOrigins`], from `UserMessage.origin`). A turn started from a local client
-//!   (TUI, Web, CLI) stays local; a person who moved from Telegram to Slack gets the answer
-//!   in Slack and not in both. `[[routes]] mirror = true` opts a chat into every reply.
-use std::collections::HashMap;
+//! * Replies follow the turn: a turn's replies, prompts, deliverables and spoken replies
+//!   go only to the chat whose message started it ([`ReplyOrigins`], from
+//!   `TurnStarted.origin` / `UserMessage.origin`). A turn started from a local client
+//!   (TUI, Web, CLI) stays local, a Telegram turn answers in Telegram even when a local
+//!   message is queued behind it, and a person who moved from Telegram to Slack gets the
+//!   answer in Slack and not in both. `[[routes]] mirror = true` opts a chat into every
+//!   reply.
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 use hespa_proto::{ChannelKind, EventPayload, IdentityGroup, IdentityRef, MessageOrigin};
@@ -83,62 +85,91 @@ pub(crate) fn is_linked(identities: &[IdentityRef]) -> bool {
     with_state(|s| group_of(s, identities).is_some()).unwrap_or(false)
 }
 
-/// Where each session's latest message came from, as one bridge saw it.
+/// Messages remembered per bridge until their turn starts.
+const QUEUED_ORIGINS_CAP: usize = 256;
+
+/// Where each session's current turn came from, as one bridge saw it.
 ///
-/// Each bridge tracks this from its own ordered event stream (`UserMessage.origin`), so
-/// the replies that follow a message are judged against that message, not against a
-/// newer one another bridge already saw. Messages the daemon queued itself (goal
-/// continuations, loop ticks, jobs) carry no origin and keep the previous one; a message
-/// steered into a running turn keeps the turn's origin.
+/// A turn is bound to the origin of the message that starts it (`TurnStarted`): the turn's
+/// replies stay with that chat even when newer messages are queued behind it, and a queued
+/// message takes its own origin into its own turn. Each bridge reads this from its own
+/// ordered event stream. Messages steered into a running turn join it and keep its origin;
+/// turns of messages the daemon queued itself (goal continuations, loop ticks, hooks)
+/// carry no origin and keep the previous turn's.
 #[derive(Debug)]
 pub(crate) struct ReplyOrigins {
     channel: ChannelKind,
-    latest: HashMap<Uuid, MessageOrigin>,
+    /// Origin of each session's current (or last) turn.
+    turns: HashMap<Uuid, MessageOrigin>,
+    /// Origins of queued messages by delivery id (oldest first), for `TurnStarted` events
+    /// without an origin (the daemon restarted while the message was queued).
+    queued: VecDeque<(Uuid, Option<MessageOrigin>)>,
 }
 
 impl ReplyOrigins {
     pub(crate) fn new(channel: ChannelKind) -> Self {
         Self {
             channel,
-            latest: HashMap::new(),
+            turns: HashMap::new(),
+            queued: VecDeque::new(),
         }
     }
 
-    /// `chat` just sent a message to `session_id` (or a command moved the session there).
-    pub(crate) fn note_sent(&mut self, session_id: Uuid, chat: &str) {
-        self.latest.insert(
+    /// `/handoff` moved `session_id` to `chat`: its replies go there from now on.
+    pub(crate) fn retarget(&mut self, session_id: Uuid, chat: &str) {
+        self.turns.insert(
             session_id,
             MessageOrigin::channel(self.channel, chat.trim()),
         );
     }
 
-    /// Records the origin of a `UserMessage` event of `session_id`.
+    /// Follows the turns of `session_id` through its events.
     pub(crate) fn observe(&mut self, session_id: Uuid, payload: &EventPayload) {
-        if let EventPayload::UserMessage {
-            origin: Some(origin),
-            steered: false,
-            ..
-        } = payload
-        {
-            self.latest.insert(session_id, origin.clone());
+        match payload {
+            EventPayload::UserMessage {
+                delivery_id,
+                origin,
+                steered: false,
+                ..
+            } => {
+                if self.queued.len() >= QUEUED_ORIGINS_CAP {
+                    self.queued.pop_front();
+                }
+                self.queued.push_back((*delivery_id, origin.clone()));
+            }
+            EventPayload::TurnStarted {
+                delivery_id,
+                origin,
+            } => {
+                let queued = self
+                    .queued
+                    .iter()
+                    .position(|(id, _)| id == delivery_id)
+                    .and_then(|i| self.queued.remove(i))
+                    .and_then(|(_, origin)| origin);
+                if let Some(origin) = origin.clone().or(queued) {
+                    self.turns.insert(session_id, origin);
+                }
+            }
+            _ => {}
         }
     }
 
-    /// Whether replies of `session_id` go to `chat`: yes when its latest message came from
-    /// `chat`, when the origin is unknown (e.g. after a restart, before any message), or
-    /// when the chat mirrors every reply.
+    /// Whether replies of `session_id` go to `chat`: yes when its current turn came from
+    /// `chat`, when the origin is unknown (e.g. after a restart, before any turn), or when
+    /// the chat mirrors every reply.
     pub(crate) fn should_deliver(&self, session_id: Uuid, chat: &str, mirror: bool) -> bool {
         mirror
             || self
-                .latest
+                .turns
                 .get(&session_id)
                 .is_none_or(|origin| origin.is_chat(self.channel, chat))
     }
 
-    /// The recorded origin of `session_id` (tests).
+    /// The origin of `session_id`'s current turn (tests).
     #[cfg(test)]
     pub(crate) fn origin(&self, session_id: Uuid) -> Option<&MessageOrigin> {
-        self.latest.get(&session_id)
+        self.turns.get(&session_id)
     }
 }
 
@@ -197,12 +228,12 @@ impl ChatContinuity {
         self.origins.should_deliver(session_id, chat, mirror)
     }
 
-    /// Records that `chat` just sent a message to `session_id`.
-    pub(crate) fn note_sent(&mut self, session_id: Uuid, chat: &str) {
-        self.origins.note_sent(session_id, chat);
+    /// `/handoff` moved `session_id` to `chat`.
+    pub(crate) fn retarget(&mut self, session_id: Uuid, chat: &str) {
+        self.origins.retarget(session_id, chat);
     }
 
-    /// Records the origin of a session event (only `UserMessage` events carry one).
+    /// Follows the turns of a session (`UserMessage` and `TurnStarted` events).
     pub(crate) fn observe(&mut self, session_id: Uuid, payload: &EventPayload) {
         self.origins.observe(session_id, payload);
     }
@@ -287,9 +318,9 @@ mod tests {
         assert!(linked_session(&tg, bot).is_none());
     }
 
-    fn user_message(origin: Option<MessageOrigin>, steered: bool) -> EventPayload {
+    fn user_message(id: Uuid, origin: Option<MessageOrigin>, steered: bool) -> EventPayload {
         EventPayload::UserMessage {
-            delivery_id: Uuid::new_v4(),
+            delivery_id: id,
             text: "hi".to_owned(),
             attachments: Vec::new(),
             steered,
@@ -297,47 +328,89 @@ mod tests {
         }
     }
 
+    fn turn_started(id: Uuid, origin: Option<MessageOrigin>) -> EventPayload {
+        EventPayload::TurnStarted {
+            delivery_id: id,
+            origin,
+        }
+    }
+
+    /// A message that starts its turn right away (idle session).
+    fn turn(tg: &mut ReplyOrigins, sid: Uuid, origin: Option<MessageOrigin>) {
+        let id = Uuid::new_v4();
+        tg.observe(sid, &user_message(id, origin.clone(), false));
+        tg.observe(sid, &turn_started(id, origin));
+    }
+
     #[test]
-    fn replies_follow_the_origin_of_the_latest_message() {
+    fn replies_follow_the_origin_of_the_turn() {
         let sid = Uuid::new_v4();
+        let chat = MessageOrigin::channel(ChannelKind::Telegram, "1001");
         let mut tg = ReplyOrigins::new(ChannelKind::Telegram);
         // Unknown origin (e.g. after a restart): deliver as before.
         assert!(tg.should_deliver(sid, "1001", false));
-        tg.note_sent(sid, "1001");
+        tg.retarget(sid, "1001");
         assert!(tg.should_deliver(sid, "1001", false));
         assert!(!tg.should_deliver(sid, "1002", false));
 
         // A local client continued the session: nothing goes to the chat unless mirrored.
-        tg.observe(sid, &user_message(Some(MessageOrigin::Local), false));
+        turn(&mut tg, sid, Some(MessageOrigin::Local));
         assert!(!tg.should_deliver(sid, "1001", false));
         assert!(tg.should_deliver(sid, "1001", true));
 
         // Daemon-queued turns (goal continuations, loop ticks) keep the previous origin.
-        tg.observe(sid, &user_message(None, false));
+        turn(&mut tg, sid, None);
         assert_eq!(tg.origin(sid), Some(&MessageOrigin::Local));
 
         // Job runs deliver to `deliver_to`, not to the chat.
-        tg.observe(sid, &user_message(Some(MessageOrigin::Job), false));
+        turn(&mut tg, sid, Some(MessageOrigin::Job));
         assert!(!tg.should_deliver(sid, "1001", false));
 
         // The chat writes again: replies come back.
-        let chat = MessageOrigin::channel(ChannelKind::Telegram, "1001");
-        tg.observe(sid, &user_message(Some(chat.clone()), false));
+        turn(&mut tg, sid, Some(chat.clone()));
         assert!(tg.should_deliver(sid, "1001", false));
 
         // A local message steered into the running chat turn keeps the turn's origin.
-        tg.observe(sid, &user_message(Some(MessageOrigin::Local), true));
+        tg.observe(
+            sid,
+            &user_message(Uuid::new_v4(), Some(MessageOrigin::Local), true),
+        );
         assert_eq!(tg.origin(sid), Some(&chat));
 
-        // Another channel wrote last: its replies go there, not to Telegram.
+        // Another channel started the next turn: its replies go there, not to Telegram.
         let slack = MessageOrigin::channel(ChannelKind::Slack, "D99");
-        tg.observe(sid, &user_message(Some(slack.clone()), false));
+        turn(&mut tg, sid, Some(slack.clone()));
         assert!(!tg.should_deliver(sid, "1001", false));
         let mut sl = ReplyOrigins::new(ChannelKind::Slack);
-        sl.observe(sid, &user_message(Some(slack), false));
+        turn(&mut sl, sid, Some(slack));
         assert!(sl.should_deliver(sid, "D99", false));
         // The same chat id on another platform is a different chat.
-        sl.observe(sid, &user_message(Some(chat), false));
+        turn(&mut sl, sid, Some(chat));
         assert!(!sl.should_deliver(sid, "1001", false));
+    }
+
+    #[test]
+    fn a_queued_message_does_not_take_over_the_running_turn() {
+        let sid = Uuid::new_v4();
+        let chat = MessageOrigin::channel(ChannelKind::Telegram, "1001");
+        let mut tg = ReplyOrigins::new(ChannelKind::Telegram);
+        turn(&mut tg, sid, Some(chat.clone()));
+
+        // A local message is queued behind the running Telegram turn.
+        let local = Uuid::new_v4();
+        tg.observe(sid, &user_message(local, Some(MessageOrigin::Local), false));
+        assert_eq!(tg.origin(sid), Some(&chat));
+        assert!(tg.should_deliver(sid, "1001", false));
+
+        // Its own turn starts: local from now on.
+        tg.observe(sid, &turn_started(local, Some(MessageOrigin::Local)));
+        assert!(!tg.should_deliver(sid, "1001", false));
+
+        // After a daemon restart the event has no origin: the queued message's is used.
+        let again = Uuid::new_v4();
+        tg.observe(sid, &user_message(again, Some(chat.clone()), false));
+        assert!(!tg.should_deliver(sid, "1001", false));
+        tg.observe(sid, &turn_started(again, None));
+        assert_eq!(tg.origin(sid), Some(&chat));
     }
 }

@@ -444,7 +444,7 @@ impl BridgeState {
         }
         self.set_chat_thread(chat_id, bot_id, Some(session_id));
         self.session_origin_chat.insert(session_id, chat_id);
-        self.continuity.note_sent(session_id, &chat_id.to_string());
+        self.continuity.retarget(session_id, &chat_id.to_string());
         let fallback_seq = self
             .sessions_by_bot
             .get(&bot_id)
@@ -453,7 +453,7 @@ impl BridgeState {
         self.ensure_subscribed(session_id, fallback_seq).await;
     }
 
-    /// Whether replies of `session_id` go to `chat_id`: its latest message came from this
+    /// Whether replies of `session_id` go to `chat_id`: its current turn came from this
     /// chat (or is unknown), or the chat mirrors every reply (`[[routes]] mirror = true`).
     pub(super) fn delivers_to(&self, session_id: Uuid, chat_id: i64) -> bool {
         let chat = chat_id.to_string();

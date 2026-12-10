@@ -552,7 +552,7 @@ impl DiscordBridgeState {
         let Some(channel_id) = self.session_origin_channel.get(&event.session_id).cloned() else {
             return;
         };
-        // The session's latest message came from a local client, a linked identity or
+        // The session's current turn came from a local client, a linked identity or
         // another chat: its replies go there (unless this channel mirrors every reply).
         if !self.delivers_to(event.session_id, &channel_id) {
             match event.payload {
@@ -563,7 +563,7 @@ impl DiscordBridgeState {
                 EventPayload::PermissionCancelled { request_id, reason } => {
                     self.on_permission_cancelled(request_id, &reason).await;
                 }
-                EventPayload::UserMessage { .. } | EventPayload::TurnComplete { .. } => {
+                EventPayload::TurnStarted { .. } | EventPayload::TurnComplete { .. } => {
                     self.sent_text_in_turn.remove(&event.session_id);
                     self.voice_turns.clear(event.session_id);
                 }
@@ -573,7 +573,7 @@ impl DiscordBridgeState {
         }
 
         match event.payload {
-            EventPayload::UserMessage { .. } => {
+            EventPayload::TurnStarted { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
                 self.voice_turns.clear(event.session_id);
             }

@@ -299,10 +299,20 @@ pub enum EventPayload {
         /// mode); `false` (omitted) when it starts or waits for a turn of its own.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steered: bool,
-        /// Where the message came from: a connected client or a channel chat. `None` for
-        /// messages the daemon queued itself (goal continuations, loop ticks, jobs, hooks).
-        /// Channel bridges deliver a session's replies only to the chat of the latest
-        /// message (`[[routes]] mirror = true` opts a chat into every reply).
+        /// Where the message came from: a connected client, a job or a channel chat. `None`
+        /// for messages the daemon queued itself (goal continuations, loop ticks, hooks).
+        /// The turn the message starts keeps this origin (see [`Self::TurnStarted`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<MessageOrigin>,
+    },
+    /// The daemon handed the queued message `delivery_id` to the engine: a new turn starts.
+    /// Everything up to the next `turn_started` belongs to this turn (steered messages
+    /// join it). Channel bridges deliver the turn's replies only to the chat in `origin`
+    /// (`None`: the turn keeps the previous turn's origin, e.g. a goal continuation;
+    /// `[[routes]] mirror = true` opts a chat into every reply). Only sent to clients
+    /// advertising [`crate::FEATURE_TURN_STARTED`].
+    TurnStarted {
+        delivery_id: Uuid,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<MessageOrigin>,
     },

@@ -472,6 +472,10 @@ pub struct SessionManager {
     pub(crate) attended_deliveries: Arc<Mutex<HashSet<Uuid>>>,
     /// Sessions whose running turn started from an unattended delivery.
     unattended_turns: Arc<Mutex<HashSet<Uuid>>>,
+    /// Origin of each queued message (by delivery id) until its turn starts; carried into
+    /// the `turn_started` event. In memory only: after a restart bridges fall back to the
+    /// origin of the `user_message` they saw.
+    queued_origins: Arc<std::sync::Mutex<HashMap<Uuid, hespa_proto::MessageOrigin>>>,
     pub(crate) active_loop_turns: Arc<Mutex<HashSet<Uuid>>>,
     pub(crate) active_turn_text: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
     active_turn_errors: Arc<Mutex<HashMap<Uuid, u32>>>,

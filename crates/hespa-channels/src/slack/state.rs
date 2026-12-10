@@ -101,7 +101,7 @@ impl SlackBridgeState {
         self.set_chat_thread(channel_id, bot_id, Some(session_id));
         self.session_origin_target
             .insert(session_id, SlackTarget::new(channel_id.to_owned(), None));
-        self.continuity.note_sent(session_id, channel_id);
+        self.continuity.retarget(session_id, channel_id);
         if self.subscribed_sessions.insert(session_id) {
             let fallback_seq = self
                 .sessions_by_bot
@@ -122,7 +122,7 @@ impl SlackBridgeState {
         }
     }
 
-    /// Whether replies of `session_id` go to `channel_id`: its latest message came from
+    /// Whether replies of `session_id` go to `channel_id`: its current turn came from
     /// this channel (or is unknown), or the channel mirrors every reply
     /// (`[[routes]] mirror = true`).
     pub(super) fn delivers_to(&self, session_id: Uuid, channel_id: &str) -> bool {

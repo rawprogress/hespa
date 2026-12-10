@@ -14,6 +14,10 @@ use crate::ChannelKind;
 /// for one messaging channel). Channel bridges announce it; other clients never get them.
 pub const FEATURE_CHANNEL_DELIVERY: &str = "channel_delivery";
 
+/// Client capability: understands `turn_started` session events (which message started
+/// each turn, with its origin). Channel bridges announce it to route replies per turn.
+pub const FEATURE_TURN_STARTED: &str = "turn_started";
+
 /// One `[[routes]]` entry: which bot (and optionally which session) answers a chat,
 /// whether Inbox items are pushed there and whether the chat mirrors every reply.
 ///

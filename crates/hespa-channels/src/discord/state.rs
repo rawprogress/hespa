@@ -384,7 +384,7 @@ impl DiscordBridgeState {
         self.set_chat_thread(channel_id, bot_id, Some(session_id));
         self.session_origin_channel
             .insert(session_id, channel_id.to_owned());
-        self.continuity.note_sent(session_id, channel_id);
+        self.continuity.retarget(session_id, channel_id);
         let fallback_seq = self
             .sessions_by_bot
             .get(&bot_id)
@@ -393,7 +393,7 @@ impl DiscordBridgeState {
         self.ensure_subscribed(session_id, fallback_seq).await;
     }
 
-    /// Whether replies of `session_id` go to `channel_id`: its latest message came from
+    /// Whether replies of `session_id` go to `channel_id`: its current turn came from
     /// this channel (or is unknown), or the channel mirrors every reply
     /// (`[[routes]] mirror = true`).
     pub(super) fn delivers_to(&self, session_id: Uuid, channel_id: &str) -> bool {

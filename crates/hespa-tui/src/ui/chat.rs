@@ -725,6 +725,7 @@ fn build_history_entries(state: &AppState, wrap_width: Option<usize>) -> History
                 | EventPayload::PermissionRequest { .. }
                 | EventPayload::PermissionDecision { .. }
                 | EventPayload::PermissionCancelled { .. }
+                | EventPayload::TurnStarted { .. }
                 | EventPayload::SessionInit { .. }
                 | EventPayload::RateLimit { .. }
                 | EventPayload::BackgroundTasksChanged { .. }

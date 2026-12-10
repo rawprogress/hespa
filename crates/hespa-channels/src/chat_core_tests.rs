@@ -1523,7 +1523,7 @@ async fn first_reply_of_a_turn_quotes_the_user_message_where_it_helps() {
 
 #[tokio::test]
 async fn replies_and_prompts_follow_the_origin_of_each_turn() {
-    use super::testkit::{permission_request, user_message};
+    use super::testkit::{permission_request, turn_started};
     use hespa_proto::MessageOrigin;
     let dm = || Some(MessageOrigin::channel(ChannelKind::Matrix, DM));
     for mirror in [false, true] {
@@ -1545,7 +1545,7 @@ async fn replies_and_prompts_follow_the_origin_of_each_turn() {
         assert_eq!(origins, vec![dm()]);
         let sid = h.main.id;
         h.state
-            .handle_session_event(user_message(sid, 1, dm()))
+            .handle_session_event(turn_started(sid, 1, dm()))
             .await;
         h.state
             .handle_session_event(assistant_text(sid, 2, "Hi!"))
@@ -1554,7 +1554,7 @@ async fn replies_and_prompts_follow_the_origin_of_each_turn() {
 
         // Continued from a local client: reply, prompt and result stay local.
         h.state
-            .handle_session_event(user_message(sid, 3, Some(MessageOrigin::Local)))
+            .handle_session_event(turn_started(sid, 3, Some(MessageOrigin::Local)))
             .await;
         h.state
             .handle_session_event(assistant_text(sid, 4, "Local answer."))
@@ -1589,7 +1589,7 @@ async fn replies_and_prompts_follow_the_origin_of_each_turn() {
             .handle_server_frame(ServerFrame::Replay {
                 session_id: sid,
                 events: vec![
-                    user_message(sid, 7, Some(MessageOrigin::Local)),
+                    turn_started(sid, 7, Some(MessageOrigin::Local)),
                     assistant_text(sid, 8, "Missed local."),
                 ],
                 pending_permissions: Vec::new(),
@@ -1600,11 +1600,74 @@ async fn replies_and_prompts_follow_the_origin_of_each_turn() {
 
         // The chat writes again: replies come back.
         h.state
-            .handle_session_event(user_message(sid, 9, dm()))
+            .handle_session_event(turn_started(sid, 9, dm()))
             .await;
         h.state
             .handle_session_event(assistant_text(sid, 10, "Back."))
             .await;
         assert_eq!(h.texts().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_chat_turn_keeps_its_chat_when_a_local_message_is_queued_behind_it() {
+    use super::testkit::{permission_request, turn_started, user_message};
+    use hespa_proto::MessageOrigin;
+    let dm = || Some(MessageOrigin::channel(ChannelKind::Matrix, DM));
+    let mut h = harness();
+    h.connect().await;
+    h.say(DM, "run the tests").await;
+    let _ = h.frames();
+    let sid = h.main.id;
+    h.state
+        .handle_session_event(user_message(sid, 1, dm()))
+        .await;
+    h.state
+        .handle_session_event(turn_started(sid, 2, dm()))
+        .await;
+    h.state
+        .handle_session_event(assistant_text(sid, 3, "Running them now."))
+        .await;
+    // A local message is queued behind the running chat turn.
+    h.state
+        .handle_session_event(user_message(sid, 4, Some(MessageOrigin::Local)))
+        .await;
+    h.state
+        .handle_session_event(assistant_text(sid, 5, "Two failures."))
+        .await;
+    h.state
+        .handle_session_event(permission_request(sid, 6, "req-dm"))
+        .await;
+    h.state
+        .handle_session_event(assistant_text(sid, 7, "Fixed, all green."))
+        .await;
+    h.state
+        .handle_session_event(turn_complete(sid, 8, Some("Fixed, all green.")))
+        .await;
+    let texts = h.texts();
+    assert!(texts.iter().all(|t| t.0 == DM), "{texts:?}");
+    let joined: Vec<&str> = texts.iter().map(|t| t.2.as_str()).collect();
+    for part in [
+        "Running them now.",
+        "Two failures.",
+        "cargo test",
+        "Fixed, all green.",
+    ] {
+        assert!(
+            joined.iter().any(|t| t.contains(part)),
+            "{part}: {joined:?}"
+        );
+    }
+
+    // The queued local message's own turn stays local.
+    h.state
+        .handle_session_event(turn_started(sid, 9, Some(MessageOrigin::Local)))
+        .await;
+    h.state
+        .handle_session_event(assistant_text(sid, 10, "Local answer."))
+        .await;
+    h.state
+        .handle_session_event(turn_complete(sid, 11, Some("Local answer.")))
+        .await;
+    assert!(h.texts().is_empty());
 }
