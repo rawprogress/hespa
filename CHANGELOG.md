@@ -150,6 +150,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Fixed
 - Matrix refuses a plain `http://` `homeserver_url` for anything but loopback hosts (`localhost`, `127.0.0.0/8`, `::1`): the access token and password would travel unencrypted. The bridge fails with a clear error in `hespa channels`.
+- Tests that reopen a store right after dropping it no longer fail intermittently with `AlreadyLocked` (a child process forked by a parallel test can briefly hold the lock file descriptor); they retry the open, production locking is unchanged.
 - `install.sh` no longer aborts after a successful install when there is no controlling terminal (CI, cron, `setsid`, some IDE terminals): `[ -r /dev/tty ]` passed there, but opening `/dev/tty` failed ("Device not configured") and `set -e` ended the script with exit code 1. It now probes the terminal first and falls back silently to the next-step hint. Offline installer smoke tests (`scripts/test-install.sh`) run in `make check` and CI.
 - Telegram voice notes failed with the documented `whisper_cmd = "whisper-cli -m …"` example: whisper.cpp cannot decode Telegram's Opus/OGG (`error: 1 input file(s) failed`) and printed timestamps into the transcript. Voice notes are now converted with ffmpeg and transcribed with `-nt`; the README example was replaced by the `[voice]` section.
 - Voice transcription retries briefly when a backend executable is busy (`ETXTBSY` on Linux) instead of failing over to the next backend. This also fixes a flaky composer-audio test.
