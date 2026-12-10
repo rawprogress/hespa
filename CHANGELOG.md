@@ -151,6 +151,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - `channel_push` now delivers straight to the channels (`deliver_to`, or each bridge's Inbox chats, regardless of `push_postfach`) and records the output quietly in the Inbox, instead of relying on the generic Inbox push with a `[ChannelPush]` prefix. Output delivered to explicit targets is recorded quietly too, so it is never sent twice.
 
 ### Fixed
+- Email: mail that arrived while the bridge was handling the previous batch waited until the next mail (or the 29-minute IDLE renewal). Servers announce it in the response to the bridge's own commands and do not repeat it once `IDLE` starts; the bridge now checks again before idling (found by the GreenMail integration test).
 - Matrix refuses a plain `http://` `homeserver_url` for anything but loopback hosts (`localhost`, `127.0.0.0/8`, `::1`): the access token and password would travel unencrypted. The bridge fails with a clear error in `hespa channels`.
 - Tests that reopen a store right after dropping it no longer fail intermittently with `AlreadyLocked` (a child process forked by a parallel test can briefly hold the lock file descriptor); they retry the open, production locking is unchanged.
 - Signal: a `signal-cli daemon --http` that does not know the account (multi-account mode lists `[]` and refuses the event stream with 400) now stops the bridge with "account … is not registered" instead of reconnecting forever.

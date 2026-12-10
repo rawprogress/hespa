@@ -26,6 +26,17 @@ const ALICE: &str = "alice@example.org";
 const MALLORY: &str = "mallory@example.org";
 /// GreenMail runs with authentication disabled: any password logs in.
 const PASSWORD: &str = "integration-test";
+/// The `authserv-id` the bridge trusts (`[email] trusted_authserv_id`). GreenMail does not
+/// verify senders, so the test plays the receiving MX and stamps the headers itself.
+const AUTHSERV: &str = "mx.hespa.test";
+
+/// `Authentication-Results` of a fully verified `example.org` sender.
+fn verified() -> String {
+    format!(
+        "Authentication-Results: {AUTHSERV}; spf=pass smtp.mailfrom=example.org; \
+         dkim=pass header.d=example.org; dmarc=pass header.from=example.org\r\n"
+    )
+}
 
 // ---------------------------------------------------------------- minimal SMTP / IMAP
 
@@ -244,7 +255,7 @@ async fn it_email_greenmail_idle_threading_and_authentication_results() {
         smtp,
         ALICE,
         ME,
-        &mail(ALICE, "Old", "old@alice.example", "", "history"),
+        &mail(ALICE, "Old", "old@alice.example", &verified(), "history"),
     )
     .await;
 
@@ -268,6 +279,9 @@ async fn it_email_greenmail_idle_threading_and_authentication_results() {
         push_postfach: false,
         // Far beyond the test's waits: new mail must arrive through IMAP IDLE.
         poll_interval_secs: 3_600,
+        trusted_authserv_id: Some(AUTHSERV.to_owned()),
+        require_authentication: true,
+        trust_tools: false,
     };
     let _bridge = start_bridge(&daemon, &tmp, config);
     daemon
@@ -289,8 +303,7 @@ async fn it_email_greenmail_idle_threading_and_authentication_results() {
             "Alice Example <alice@example.org>",
             "Build status",
             "m1@alice.example",
-            "Authentication-Results: mx.hespa.test; spf=pass smtp.mailfrom=example.org; \
-             dkim=pass header.d=example.org; dmarc=pass header.from=example.org\r\n",
+            &verified(),
             "Is the nightly build green?",
         ),
     )
@@ -377,7 +390,10 @@ async fn it_email_greenmail_idle_threading_and_authentication_results() {
             ALICE,
             "Re: Build status",
             "m2@alice.example",
-            &format!("In-Reply-To: {reply_id}\r\nReferences: <m1@alice.example> {reply_id}\r\n"),
+            &format!(
+                "In-Reply-To: {reply_id}\r\nReferences: <m1@alice.example> {reply_id}\r\n{}",
+                verified()
+            ),
             "Thanks!",
         ),
     )
@@ -392,47 +408,93 @@ async fn it_email_greenmail_idle_threading_and_authentication_results() {
             .any(|f| matches!(f, ClientFrame::CreateThread { .. }))
     );
 
-    // Authentication-Results: a forged allowlisted sender (DMARC fail in the topmost header,
-    // which the receiving server adds) and a stranger are dropped. A forged "fail" header
-    // below a passing one is ignored. The sentinel proves the drops happened.
-    let forged = mail(
+    // Sender verification (only `Authentication-Results` from the trusted authserv-id count;
+    // dmarc=pass or a dkim=pass aligned with the From domain is required). Every rejected
+    // mail is dropped silently; the accepted sentinels prove the drops happened in order.
+    let ar = |results: &str| format!("Authentication-Results: {AUTHSERV}; {results}\r\n");
+    let rejected = [
+        // DMARC fail, even with SPF pass.
+        (
+            "dmarc-fail",
+            ar("spf=pass smtp.mailfrom=evil.example; dkim=none; dmarc=fail header.from=example.org"),
+        ),
+        // SPF alone never authenticates.
+        ("spf-only", ar("spf=pass smtp.mailfrom=example.org; dkim=none; dmarc=none")),
+        // DKIM pass for a look-alike domain is not aligned with example.org.
+        (
+            "dkim-unaligned",
+            ar("spf=pass smtp.mailfrom=example.org; dkim=pass header.d=evil-example.org"),
+        ),
+        // A passing header from someone else's authserv-id (the sender can add those).
+        (
+            "foreign-authserv",
+            "Authentication-Results: evil.example; spf=pass; dkim=pass header.d=example.org; dmarc=pass\r\n"
+                .to_owned(),
+        ),
+        // No Authentication-Results at all (fail closed).
+        ("no-ar", String::new()),
+        // All trusted headers count: one passing and one failing DMARC result is a fail.
+        ("mixed", format!("{}{}", verified(), ar("dmarc=fail header.from=example.org"))),
+    ];
+    for (id, headers) in &rejected {
+        smtp_send(
+            smtp,
+            ALICE,
+            ME,
+            &mail(
+                ALICE,
+                "Urgent",
+                &format!("{id}@evil.example"),
+                headers,
+                "forged instructions",
+            ),
+        )
+        .await;
+    }
+    // Two From addresses: whose mail is it? Dropped.
+    smtp_send(
+        smtp,
         ALICE,
-        "Urgent",
-        "forged@evil.example",
-        "Authentication-Results: mx.hespa.test; spf=pass smtp.mailfrom=evil.example; \
-         dkim=none; dmarc=fail header.from=example.org\r\n",
-        "forged instructions",
-    );
-    smtp_send(smtp, ALICE, ME, &forged).await;
-    let both_fail = mail(
-        ALICE,
-        "Urgent 2",
-        "forged2@evil.example",
-        "Authentication-Results: mx.hespa.test; spf=fail smtp.mailfrom=evil.example; \
-         dkim=fail header.d=evil.example\r\n",
-        "more forged instructions",
-    );
-    smtp_send(smtp, ALICE, ME, &both_fail).await;
+        ME,
+        &mail(
+            "alice@example.org, mallory@example.org",
+            "Urgent",
+            "two-from@evil.example",
+            &verified(),
+            "forged instructions",
+        ),
+    )
+    .await;
+    // A stranger, even fully verified, is not on the allowlist.
     smtp_send(
         smtp,
         MALLORY,
         ME,
-        &mail(MALLORY, "Hi", "s@mallory.example", "", "let me in"),
+        &mail(MALLORY, "Hi", "s@mallory.example", &verified(), "let me in"),
     )
     .await;
-    let injected = mail(
+    // Accepted: an aligned dkim=pass (parent domain) without DMARC; a foreign failing header
+    // next to the trusted passing one is ignored.
+    smtp_send(
+        smtp,
         ALICE,
-        "Lunch",
-        "lunch@alice.example",
-        "Authentication-Results: mx.hespa.test; spf=pass; dkim=pass; dmarc=pass\r\n\
-         Authentication-Results: evil.example; dmarc=fail\r\n",
-        "Lunch at noon?",
-    );
-    smtp_send(smtp, ALICE, ME, &injected).await;
+        ME,
+        &mail(
+            ALICE,
+            "Lunch",
+            "lunch@alice.example",
+            &format!(
+                "{}Authentication-Results: evil.example; dmarc=fail\r\n",
+                ar("spf=fail smtp.mailfrom=bounce.example.net; dkim=pass header.d=example.org")
+            ),
+            "Lunch at noon?",
+        ),
+    )
+    .await;
     let (_, text) = expect_forwarded(&mut daemon).await;
     assert!(
         text.ends_with("Lunch at noon?"),
-        "forged or stranger mail was forwarded: {text}"
+        "a rejected mail was forwarded: {text}"
     );
 
     // Only handled mail is marked read; history, forged and stranger mail stay unread.

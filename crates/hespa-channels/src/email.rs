@@ -1229,9 +1229,14 @@ impl Receiver {
         let idle = imap.has_cap("IDLE");
         let poll = Duration::from_secs(cfg.poll_interval_secs.max(1));
         loop {
+            imap.take_mailbox_changed();
             if !self.check_new(&mut imap, &mut wm).await? || self.handle.is_closed() {
                 imap.logout().await;
                 return Ok(SessionEnd::CoreClosed);
+            }
+            if imap.take_mailbox_changed() {
+                // New mail arrived while the batch was handled: check again before IDLE.
+                continue;
             }
             if idle {
                 let (tag, pending) = imap.idle_start().await?;

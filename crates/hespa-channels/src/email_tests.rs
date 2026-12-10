@@ -79,6 +79,9 @@ struct ImapModel {
     commands: Vec<String>,
     seen: Vec<u32>,
     reported: usize,
+    /// Delivered (without an IDLE push) while the bridge marks the next mail read, like mail
+    /// arriving between a check and the next IDLE; announced in the STORE response.
+    arrive_on_store: Option<Vec<u8>>,
 }
 
 impl ImapModel {
@@ -93,6 +96,7 @@ impl ImapModel {
             commands: Vec::new(),
             seen: Vec::new(),
             reported: 0,
+            arrive_on_store: None,
         }
     }
 }
@@ -252,7 +256,17 @@ async fn serve_imap(stream: TcpStream, model: Arc<Mutex<ImapModel>>, notify: Arc
         } else if let Some(args) = upper.strip_prefix("UID STORE ") {
             let uid: u32 = args.split_whitespace().next().unwrap().parse().unwrap();
             assert!(args.contains("+FLAGS") && args.contains("\\SEEN"), "{args}");
-            lock(&model).seen.push(uid);
+            let mut m = lock(&model);
+            m.seen.push(uid);
+            if let Some(raw) = m.arrive_on_store.take() {
+                let uid = m.next_uid;
+                m.next_uid += 1;
+                m.messages.push((uid, raw));
+            }
+            if m.messages.len() != m.reported {
+                m.reported = m.messages.len();
+                out.extend_from_slice(format!("* {} EXISTS\r\n", m.messages.len()).as_bytes());
+            }
             out.extend_from_slice(format!("{tag} OK STORE completed\r\n").as_bytes());
         } else if upper == "NOOP" {
             let mut m = lock(&model);
@@ -1518,6 +1532,38 @@ async fn idle_mail_reaches_a_tainted_thread_and_the_reply_is_threaded() {
             .iter()
             .any(|f| matches!(f, ClientFrame::CreateThread { .. }))
     );
+}
+
+#[tokio::test]
+async fn mail_announced_outside_idle_is_not_left_waiting() {
+    let imap_mock = MockImap::start(ImapModel::new(true)).await;
+    let smtp_mock = MockSmtp::start(SmtpModel::default()).await;
+    let (mut daemon, _bot, _main) = FakeDaemon::start("assistant").await;
+    let tmp = TempDir::new().unwrap();
+    let _bridge = start_bridge(
+        &daemon,
+        &tmp,
+        config(imap_mock.port, smtp_mock.port),
+        Vec::new(),
+    );
+    expect_connected(&mut daemon).await;
+    imap_mock
+        .wait_for("IDLE", |m| m.commands.iter().any(|c| c == "IDLE"))
+        .await;
+    lock(&imap_mock.model).arrive_on_store = Some(mail(
+        ALICE,
+        "Second",
+        "late@x.example",
+        "",
+        "arrived meanwhile",
+    ));
+    imap_mock.add(mail(ALICE, "First", "early@x.example", "", "first"));
+    let (_, text, _) = daemon.expect_send_message().await;
+    assert!(text.ends_with("first"), "{text}");
+    // Only the STORE response announced the second mail; the server never repeats it in
+    // IDLE, so the bridge must check again before idling.
+    let (_, text, _) = daemon.expect_send_message().await;
+    assert!(text.ends_with("arrived meanwhile"), "{text}");
 }
 
 #[tokio::test]
