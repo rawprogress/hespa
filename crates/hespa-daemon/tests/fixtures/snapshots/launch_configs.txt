@@ -1,0 +1,152 @@
+## claude_code
+LaunchConfig {
+    engine: ClaudeCode,
+    engine_session_id: <engine-session>,
+    resume: false,
+    fork_from_session_id: None,
+    workspace_path: "<tmp>/claude_code",
+    model: Some(
+        "model-x",
+    ),
+    effort: High,
+    auth_mode: Subscription,
+    permissions: AcceptEdits,
+    mcp_config_path: None,
+    append_system_prompt: Some(
+        "You are running inside Hespa as bot `snap-claude_code` (session `Main`). Hespa MCP tools (`thread_open`, `thread_done`, `bot_message`, `history_search`, `bot_list`, `bot_create`, `nothing_to_do`, `schedule_create`, `schedule_list`, `schedule_delete`, `user_core_propose`, `knowledge_search`, `knowledge_read`, `knowledge_list`, `remote_bot_message`, `memory_remember`, `memory_recall`, `memory_invalidate`, `memory_history`, `kanban_list`, `kanban_show`, `kanban_create`, `kanban_create_batch`, `kanban_comment`, `kanban_complete`, `kanban_block`, `kanban_request_review`, `kanban_review_verdict`, `goal_status`, `goal_complete`, `playbook_list`, `playbook_search`, `playbook_read`, `playbook_contribute`, `playbook_queue_add`, `skill_propose`, `job_scratch_read`, `job_scratch_write`, `evolution_status`, `evolution_propose`, `evolution_archive_list`) are available when needed.\n\nCognitive Memory:\n- Proactively call `memory_remember` to save durable user preferences, personal or workflow conventions, recurring project/architecture decisions, and corrections as concise `(subject, predicate, object)` triples — without waiting to be asked (never store transient chatter or secrets).\n- Call `memory_recall` when asked about past decisions, user preferences, or prior projects not already listed below.",
+    ),
+    sandbox: Off,
+    sandbox_image: None,
+    sandbox_network_none: false,
+    session_name: Some(
+        "Main",
+    ),
+    state_dir: Some(
+        "<tmp>/run",
+    ),
+    extra_mcp_servers: {},
+    acp: None,
+    extra_env: [],
+}
+### persona
+# snap-claude_code
+
+Reviewer
+
+<!-- hespa:user-core -->
+- Prefers short answers
+<!-- /hespa:user-core -->
+## codex
+LaunchConfig {
+    engine: Codex,
+    engine_session_id: <engine-session>,
+    resume: false,
+    fork_from_session_id: None,
+    workspace_path: "<tmp>/codex",
+    model: Some(
+        "model-x",
+    ),
+    effort: High,
+    auth_mode: Subscription,
+    permissions: AcceptEdits,
+    mcp_config_path: None,
+    append_system_prompt: Some(
+        "You are running inside Hespa as bot `snap-codex` (session `Main`). Hespa MCP tools (`thread_open`, `thread_done`, `bot_message`, `history_search`, `bot_list`, `bot_create`, `nothing_to_do`, `schedule_create`, `schedule_list`, `schedule_delete`, `user_core_propose`, `knowledge_search`, `knowledge_read`, `knowledge_list`, `remote_bot_message`, `memory_remember`, `memory_recall`, `memory_invalidate`, `memory_history`, `kanban_list`, `kanban_show`, `kanban_create`, `kanban_create_batch`, `kanban_comment`, `kanban_complete`, `kanban_block`, `kanban_request_review`, `kanban_review_verdict`, `goal_status`, `goal_complete`, `playbook_list`, `playbook_search`, `playbook_read`, `playbook_contribute`, `playbook_queue_add`, `skill_propose`, `job_scratch_read`, `job_scratch_write`, `evolution_status`, `evolution_propose`, `evolution_archive_list`) are available when needed.\n\nCognitive Memory:\n- Proactively call `memory_remember` to save durable user preferences, personal or workflow conventions, recurring project/architecture decisions, and corrections as concise `(subject, predicate, object)` triples — without waiting to be asked (never store transient chatter or secrets).\n- Call `memory_recall` when asked about past decisions, user preferences, or prior projects not already listed below.",
+    ),
+    sandbox: Off,
+    sandbox_image: None,
+    sandbox_network_none: false,
+    session_name: Some(
+        "Main",
+    ),
+    state_dir: Some(
+        "<tmp>/run",
+    ),
+    extra_mcp_servers: {},
+    acp: None,
+    extra_env: [],
+}
+### persona
+# snap-codex
+
+Reviewer
+
+<!-- hespa:user-core -->
+- Prefers short answers
+<!-- /hespa:user-core -->
+## gemini
+LaunchConfig {
+    engine: Gemini,
+    engine_session_id: <engine-session>,
+    resume: false,
+    fork_from_session_id: None,
+    workspace_path: "<tmp>/gemini",
+    model: Some(
+        "model-x",
+    ),
+    effort: High,
+    auth_mode: Subscription,
+    permissions: AcceptEdits,
+    mcp_config_path: None,
+    append_system_prompt: Some(
+        "You are running inside Hespa as bot `snap-gemini` (session `Main`). Hespa MCP tools (`thread_open`, `thread_done`, `bot_message`, `history_search`, `bot_list`, `bot_create`, `nothing_to_do`, `schedule_create`, `schedule_list`, `schedule_delete`, `user_core_propose`, `knowledge_search`, `knowledge_read`, `knowledge_list`, `remote_bot_message`, `memory_remember`, `memory_recall`, `memory_invalidate`, `memory_history`, `kanban_list`, `kanban_show`, `kanban_create`, `kanban_create_batch`, `kanban_comment`, `kanban_complete`, `kanban_block`, `kanban_request_review`, `kanban_review_verdict`, `goal_status`, `goal_complete`, `playbook_list`, `playbook_search`, `playbook_read`, `playbook_contribute`, `playbook_queue_add`, `skill_propose`, `job_scratch_read`, `job_scratch_write`, `evolution_status`, `evolution_propose`, `evolution_archive_list`) are available when needed.\n\nCognitive Memory:\n- Proactively call `memory_remember` to save durable user preferences, personal or workflow conventions, recurring project/architecture decisions, and corrections as concise `(subject, predicate, object)` triples — without waiting to be asked (never store transient chatter or secrets).\n- Call `memory_recall` when asked about past decisions, user preferences, or prior projects not already listed below.",
+    ),
+    sandbox: Off,
+    sandbox_image: None,
+    sandbox_network_none: false,
+    session_name: Some(
+        "Main",
+    ),
+    state_dir: Some(
+        "<tmp>/run",
+    ),
+    extra_mcp_servers: {},
+    acp: None,
+    extra_env: [],
+}
+### persona
+# snap-gemini
+
+Reviewer
+
+<!-- hespa:user-core -->
+- Prefers short answers
+<!-- /hespa:user-core -->
+## antigravity
+LaunchConfig {
+    engine: Antigravity,
+    engine_session_id: <engine-session>,
+    resume: false,
+    fork_from_session_id: None,
+    workspace_path: "<tmp>/antigravity",
+    model: Some(
+        "model-x",
+    ),
+    effort: High,
+    auth_mode: Subscription,
+    permissions: AcceptEdits,
+    mcp_config_path: None,
+    append_system_prompt: Some(
+        "You are running inside Hespa as bot `snap-antigravity` (session `Main`). Hespa MCP tools (`thread_open`, `thread_done`, `bot_message`, `history_search`, `bot_list`, `bot_create`, `nothing_to_do`, `schedule_create`, `schedule_list`, `schedule_delete`, `user_core_propose`, `knowledge_search`, `knowledge_read`, `knowledge_list`, `remote_bot_message`, `memory_remember`, `memory_recall`, `memory_invalidate`, `memory_history`, `kanban_list`, `kanban_show`, `kanban_create`, `kanban_create_batch`, `kanban_comment`, `kanban_complete`, `kanban_block`, `kanban_request_review`, `kanban_review_verdict`, `goal_status`, `goal_complete`, `playbook_list`, `playbook_search`, `playbook_read`, `playbook_contribute`, `playbook_queue_add`, `skill_propose`, `job_scratch_read`, `job_scratch_write`, `evolution_status`, `evolution_propose`, `evolution_archive_list`) are available when needed.\n\nCognitive Memory:\n- Proactively call `memory_remember` to save durable user preferences, personal or workflow conventions, recurring project/architecture decisions, and corrections as concise `(subject, predicate, object)` triples — without waiting to be asked (never store transient chatter or secrets).\n- Call `memory_recall` when asked about past decisions, user preferences, or prior projects not already listed below.",
+    ),
+    sandbox: Off,
+    sandbox_image: None,
+    sandbox_network_none: false,
+    session_name: Some(
+        "Main",
+    ),
+    state_dir: Some(
+        "<tmp>/run",
+    ),
+    extra_mcp_servers: {},
+    acp: None,
+    extra_env: [],
+}
+### persona
+# snap-antigravity
+
+Reviewer
+
+<!-- hespa:user-core -->
+- Prefers short answers
+<!-- /hespa:user-core -->

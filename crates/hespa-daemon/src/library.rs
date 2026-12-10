@@ -1003,12 +1003,68 @@ fn is_managed_skill_content(content: &str) -> bool {
         .is_some_and(|line| line.trim() == MANAGED_SKILL_MARKER)
 }
 
-fn format_managed_skill(content: &str) -> String {
-    if is_managed_skill_content(content) {
-        content.to_owned()
-    } else {
-        format!("{MANAGED_SKILL_MARKER}\n{content}")
+/// Whether `content` opens (after blank lines and the managed marker) with a closed
+/// `--- ... ---` YAML frontmatter block.
+fn has_skill_frontmatter(content: &str) -> bool {
+    let mut lines = content
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| l.is_empty() || *l == MANAGED_SKILL_MARKER);
+    if lines.next() != Some("---") {
+        return false;
     }
+    lines.any(|l| l == "---" || l == "...")
+}
+
+/// Double-quoted YAML scalar on a single line.
+fn yaml_quoted(value: &str) -> String {
+    let single_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let escaped = single_line.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+/// Description for synthesized frontmatter: the library item's description, else the
+/// first prose line (or heading) of the skill body, else a generic label.
+fn skill_description(item: &LibraryItem, body: &str) -> String {
+    let desc = item.description.trim();
+    if !desc.is_empty() {
+        return desc.to_owned();
+    }
+    let lines: Vec<&str> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != MANAGED_SKILL_MARKER)
+        .collect();
+    lines
+        .iter()
+        .find(|l| !l.starts_with('#'))
+        .or_else(|| lines.first())
+        .map(|l| l.trim_start_matches('#').trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| format!("Hespa library skill {}", item.name.trim()))
+}
+
+/// Renders the managed `SKILL.md`: the managed marker on line 1 and, when the stored
+/// skill has none, `agentskills.io` frontmatter (`name` = directory slug, `description`)
+/// so every engine (Antigravity skips skills without it) can discover the skill.
+fn format_managed_skill(item: &LibraryItem, slug: &str) -> String {
+    let content = item.content.as_str();
+    let body = if is_managed_skill_content(content) {
+        content
+            .split_once('\n')
+            .map(|(_, rest)| rest)
+            .unwrap_or_default()
+    } else {
+        content
+    };
+    if has_skill_frontmatter(body) {
+        return format!("{MANAGED_SKILL_MARKER}\n{body}");
+    }
+    let description = skill_description(item, body);
+    format!(
+        "{MANAGED_SKILL_MARKER}\n---\nname: {slug}\ndescription: {}\n---\n{body}",
+        yaml_quoted(&description)
+    )
 }
 
 fn sync_skills_in_root(skills_root: &Path, skills: &[&LibraryItem]) -> io::Result<()> {
@@ -1035,7 +1091,7 @@ fn sync_skills_in_root(skills_root: &Path, skills: &[&LibraryItem]) -> io::Resul
             fs::create_dir_all(&skill_dir)?;
         }
 
-        let managed_body = format_managed_skill(&item.content);
+        let managed_body = format_managed_skill(item, &slug);
         fs::write(&skill_path, managed_body)?;
     }
 
@@ -1200,6 +1256,44 @@ mod tests {
             content: content.to_owned(),
             created_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn managed_skill_keeps_existing_frontmatter_byte_for_byte() {
+        let with_fm = "---\nname: rust-audit\ndescription: Audit Rust code\n---\n# Audit\nRun clippy.\n";
+        let item = make_skill("Rust Audit", with_fm);
+        assert_eq!(
+            format_managed_skill(&item, "rust-audit"),
+            format!("{MANAGED_SKILL_MARKER}\n{with_fm}")
+        );
+        // Already-managed content is not re-wrapped.
+        let managed = make_skill("Rust Audit", &format!("{MANAGED_SKILL_MARKER}\n{with_fm}"));
+        assert_eq!(
+            format_managed_skill(&managed, "rust-audit"),
+            format!("{MANAGED_SKILL_MARKER}\n{with_fm}")
+        );
+    }
+
+    #[test]
+    fn managed_skill_without_frontmatter_gets_agentskills_frontmatter() {
+        let mut item = make_skill("Check bot names first", "# Check bot names\nAlways call `bot_list` before \"bot_create\".\n");
+        let out = format_managed_skill(&item, "check-bot-names-first");
+        assert_eq!(
+            out,
+            "<!-- hespa:managed -->\n---\nname: check-bot-names-first\ndescription: \"Always call `bot_list` before \\\"bot_create\\\".\"\n---\n# Check bot names\nAlways call `bot_list` before \"bot_create\".\n"
+        );
+        assert!(has_skill_frontmatter(&out));
+        let fm = parse_skill_frontmatter(&out);
+        assert_eq!(fm.name.as_deref(), Some("check-bot-names-first"));
+
+        // The library description wins and multi-line text collapses to one line.
+        item.description = "Verify\nbot names".to_owned();
+        let out = format_managed_skill(&item, "check-bot-names-first");
+        assert!(out.contains("\ndescription: \"Verify bot names\"\n---\n"));
+
+        // Empty bodies still get a usable description.
+        let empty = make_skill("Empty", "");
+        assert!(format_managed_skill(&empty, "empty").contains("description: \"Hespa library skill Empty\""));
     }
 
     fn make_mcp(name: &str, content: &str) -> LibraryItem {

@@ -94,6 +94,21 @@ to review them in the Inbox first.
 
 ## User profile
 
+`shared/USER.md` is copied into every bot's persona file (`CLAUDE.md`, `AGENTS.md` or
+`GEMINI.md`) as a managed block, so every engine reads it the same way:
+
+```text
+<!-- hespa:user-core -->
+...contents of shared/USER.md...
+<!-- /hespa:user-core -->
+```
+
+Hespa refreshes the block when an engine starts, after an approved addition and at daemon
+start; edit `USER.md` itself, not the block. The block is capped at the `USER.md` budget
+(4 KB). Persona files from older versions had an `@<data_dir>/shared/USER.md` import line
+instead; it is replaced by the block. Files without the block or that line are never
+touched.
+
 Agents propose additions to `shared/USER.md` with `user_core_propose`. Like facts, they are
 applied directly by default or held for approval in the Inbox
 (`hespa inbox approve <id>`).

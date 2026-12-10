@@ -2508,3 +2508,130 @@ fn acp_bot_config_persists_validates_and_updates() {
         .unwrap();
     assert_eq!(switched.engine, EngineKind::Codex);
 }
+
+fn seed_bot(store: &Store, ws: &std::path::Path, name: &str, engine: EngineKind) -> hespa_proto::Bot {
+    store
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: name.to_owned(),
+            engine,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Helpful reviewer.".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap()
+        .0
+}
+
+/// Snapshot of the persona file every engine gets: identical content, engine-native
+/// filename, `shared/USER.md` inlined as a managed block instead of an `@` import.
+#[test]
+fn seeded_persona_files_snapshot_for_every_engine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    fs::write(store.shared_user_md_path(), "# User Core\n\n- Prefers short answers\n").unwrap();
+    let expected = "# {name}\n\nHelpful reviewer.\n\n<!-- hespa:user-core -->\n# User Core\n\n- Prefers short answers\n<!-- /hespa:user-core -->\n";
+    for (engine, file) in [
+        (EngineKind::ClaudeCode, "CLAUDE.md"),
+        (EngineKind::Codex, "AGENTS.md"),
+        (EngineKind::Gemini, "GEMINI.md"),
+        (EngineKind::Antigravity, "AGENTS.md"),
+    ] {
+        let name = format!("snap-{}", engine.as_str());
+        let ws = tmp.path().join(&name);
+        seed_bot(&store, &ws, &name, engine);
+        assert_eq!(
+            fs::read_to_string(ws.join(file)).unwrap(),
+            expected.replace("{name}", &name),
+            "{engine:?}"
+        );
+        let others: Vec<_> = ["CLAUDE.md", "AGENTS.md", "GEMINI.md"]
+            .into_iter()
+            .filter(|f| *f != file && ws.join(f).exists())
+            .collect();
+        assert!(others.is_empty(), "{engine:?} seeded extra files {others:?}");
+    }
+}
+
+#[test]
+fn legacy_user_md_import_is_migrated_and_refreshed_without_touching_hand_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    fs::write(store.shared_user_md_path(), "- v1\n").unwrap();
+    let ws = tmp.path().join("legacy");
+    let bot = seed_bot(&store, &ws, "legacy", EngineKind::ClaudeCode);
+    let legacy_line = format!("@{}", store.shared_user_md_path().display());
+
+    // A pre-upgrade CLAUDE.md with hand edits around the legacy import line.
+    let legacy = format!("# legacy\n\nMy rules.\n\n{legacy_line}\n\n<!-- hespa:evo:abcd1234 -->\n### Rule\nx\n<!-- /hespa:evo:abcd1234 -->\n");
+    fs::write(ws.join("CLAUDE.md"), &legacy).unwrap();
+    // An unrelated hand-written AGENTS.md (no import) must never be modified.
+    fs::write(ws.join("AGENTS.md"), "# mine\n").unwrap();
+
+    assert_eq!(store.sync_bot_user_core(&bot).unwrap(), 1);
+    let migrated = fs::read_to_string(ws.join("CLAUDE.md")).unwrap();
+    assert_eq!(
+        migrated,
+        legacy.replace(
+            &legacy_line,
+            "<!-- hespa:user-core -->\n- v1\n<!-- /hespa:user-core -->"
+        )
+    );
+    assert_eq!(fs::read_to_string(ws.join("AGENTS.md")).unwrap(), "# mine\n");
+    // Idempotent: nothing to write the second time.
+    assert_eq!(store.sync_bot_user_core(&bot).unwrap(), 0);
+
+    // A changed USER.md refreshes only the block.
+    fs::write(store.shared_user_md_path(), "- v2\n").unwrap();
+    let failures = store.sync_all_bots_user_core().unwrap();
+    assert!(failures.is_empty());
+    assert_eq!(
+        fs::read_to_string(ws.join("CLAUDE.md")).unwrap(),
+        migrated.replace("- v1", "- v2")
+    );
+}
+
+#[test]
+fn default_persona_with_legacy_import_still_follows_persona_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("old");
+    let bot = seed_bot(&store, &ws, "old", EngineKind::Codex);
+    // The default file as written by older versions.
+    let legacy_default = format!(
+        "# old\n\nHelpful reviewer.\n\n@{}\n",
+        store.shared_user_md_path().display()
+    );
+    fs::write(ws.join("AGENTS.md"), &legacy_default).unwrap();
+    store
+        .update_bot(
+            bot.id,
+            &UpdateBotSpec {
+                persona: Some("Strict reviewer.".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let updated = fs::read_to_string(ws.join("AGENTS.md")).unwrap();
+    assert!(updated.starts_with("# old\n\nStrict reviewer.\n\n<!-- hespa:user-core -->\n"));
+    assert!(!updated.contains('@'));
+}
+
+#[test]
+fn approved_user_core_proposal_is_appended_and_store_sync_refreshes_bots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("p");
+    let bot = seed_bot(&store, &ws, "p", EngineKind::Gemini);
+    let p = store
+        .create_proposal(bot.id, None, "- Works in UTC", "observed")
+        .unwrap();
+    store.resolve_proposal(p.id, true).unwrap();
+    store.sync_all_bots_user_core().unwrap();
+    let gemini = fs::read_to_string(ws.join("GEMINI.md")).unwrap();
+    assert!(gemini.contains("- Works in UTC\n<!-- /hespa:user-core -->"));
+    assert!(gemini.len() < USER_CORE_MAX_BYTES + 512);
+}

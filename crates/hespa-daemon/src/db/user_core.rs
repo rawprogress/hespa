@@ -1,0 +1,212 @@
+//! Shared User Core (`shared/USER.md`) materialized into bot persona files.
+//!
+//! Engines disagree on file imports: Claude Code skips `@/abs/path` imports outside the
+//! workspace in non-interactive runs, Codex has no import syntax, and Antigravity only
+//! expands `@[label](path)`. So instead of an `@`-import, every persona file
+//! (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) carries a Hespa-managed block:
+//!
+//! ```text
+//! <!-- hespa:user-core -->
+//! ...contents of shared/USER.md (at most USER_CORE_MAX_BYTES)...
+//! <!-- /hespa:user-core -->
+//! ```
+//!
+//! The block is refreshed in place on every engine spawn, after an approved `USER.md`
+//! proposal and once at daemon start. A legacy `@<data_dir>/shared/USER.md` line is
+//! replaced by the block; files without either are never touched.
+
+use std::fs;
+use std::path::Path;
+
+use hespa_proto::{Bot, EngineKind};
+
+use super::{DbError, Store, USER_CORE_MAX_BYTES, persona_filename};
+
+/// Opening marker of the managed User Core block.
+pub const USER_CORE_START: &str = "<!-- hespa:user-core -->";
+/// Closing marker of the managed User Core block.
+pub const USER_CORE_END: &str = "<!-- /hespa:user-core -->";
+
+/// Every engine-native persona filename a bot workspace may contain.
+pub(crate) fn all_persona_filenames() -> [&'static str; 3] {
+    [
+        persona_filename(EngineKind::ClaudeCode),
+        persona_filename(EngineKind::Codex),
+        persona_filename(EngineKind::Gemini),
+    ]
+}
+
+/// Largest prefix of `s` that fits in `max_bytes` without splitting a character.
+fn truncate_to_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Renders the managed block for `user_md` (trimmed, budget-capped, markers neutralized).
+pub(crate) fn render_user_core_block(user_md: &str) -> String {
+    let cleaned = user_md
+        .replace(USER_CORE_START, "")
+        .replace(USER_CORE_END, "");
+    let body = truncate_to_bytes(cleaned.trim(), USER_CORE_MAX_BYTES).trim_end();
+    if body.is_empty() {
+        format!("{USER_CORE_START}\n{USER_CORE_END}")
+    } else {
+        format!("{USER_CORE_START}\n{body}\n{USER_CORE_END}")
+    }
+}
+
+/// Byte range of the managed block (markers included) in `text`.
+fn block_span(text: &str) -> Option<(usize, usize)> {
+    let start = text.find(USER_CORE_START)?;
+    let rel_end = text[start..].find(USER_CORE_END)?;
+    Some((start, start + rel_end + USER_CORE_END.len()))
+}
+
+/// Byte range of the legacy `@<user_md_path>` import line (without its newline).
+fn legacy_line_span(text: &str, user_md_path: &Path) -> Option<(usize, usize)> {
+    let legacy = format!("@{}", user_md_path.display());
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        if content.trim_end() == legacy {
+            return Some((offset, offset + content.len()));
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Returns `text` with its managed block (or legacy import line) replaced by `block`, or
+/// `None` when `text` has neither. Unchanged surrounding bytes are preserved exactly.
+pub(crate) fn replace_user_core(text: &str, user_md_path: &Path, block: &str) -> Option<String> {
+    let (start, end) = block_span(text).or_else(|| legacy_line_span(text, user_md_path))?;
+    let mut out = String::with_capacity(text.len() + block.len());
+    out.push_str(&text[..start]);
+    out.push_str(block);
+    out.push_str(&text[end..]);
+    Some(out)
+}
+
+/// Collapses the managed block (or the legacy import line) to bare markers so a
+/// default-seeded persona file compares equal regardless of the current `USER.md`.
+pub(crate) fn normalize_user_core(text: &str, user_md_path: &Path) -> String {
+    let collapsed = format!("{USER_CORE_START}\n{USER_CORE_END}");
+    replace_user_core(text, user_md_path, &collapsed).unwrap_or_else(|| text.to_owned())
+}
+
+impl Store {
+    /// Current managed User Core block rendered from `shared/USER.md`.
+    pub(crate) fn user_core_block(&self) -> String {
+        let raw = fs::read_to_string(self.shared_user_md_path()).unwrap_or_default();
+        render_user_core_block(&raw)
+    }
+
+    /// Refreshes the User Core block in every persona file of `bot`'s workspace.
+    /// Writes only files whose content changes. Returns the number of files written.
+    pub fn sync_bot_user_core(&self, bot: &Bot) -> Result<usize, DbError> {
+        let block = self.user_core_block();
+        let user_md_path = self.shared_user_md_path();
+        let ws = Path::new(&bot.workspace_path);
+        let mut written = 0;
+        for name in all_persona_filenames() {
+            let path = ws.join(name);
+            if !path.is_file() {
+                continue;
+            }
+            let existing = fs::read_to_string(&path)?;
+            if let Some(updated) = replace_user_core(&existing, &user_md_path, &block)
+                && updated != existing
+            {
+                fs::write(&path, updated)?;
+                written += 1;
+            }
+        }
+        Ok(written)
+    }
+
+    /// Refreshes the User Core block for every bot. Per-bot failures are returned as
+    /// `(bot name, error)` so one unreadable workspace never blocks the others.
+    pub fn sync_all_bots_user_core(&self) -> Result<Vec<(String, DbError)>, DbError> {
+        let mut failures = Vec::new();
+        for bot in self.list_bots()? {
+            if let Err(err) = self.sync_bot_user_core(&bot) {
+                failures.push((bot.name.clone(), err));
+            }
+        }
+        Ok(failures)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn user_md() -> PathBuf {
+        PathBuf::from("/data dir/shared/USER.md")
+    }
+
+    #[test]
+    fn legacy_import_line_is_replaced_in_place_preserving_other_bytes() {
+        let text = "# bot\n\nPersona.\n\n@/data dir/shared/USER.md\n\n## Mine\nkeep\n";
+        let block = render_user_core_block("- likes tea\n");
+        let out = replace_user_core(text, &user_md(), &block).unwrap();
+        assert_eq!(
+            out,
+            "# bot\n\nPersona.\n\n<!-- hespa:user-core -->\n- likes tea\n<!-- /hespa:user-core -->\n\n## Mine\nkeep\n"
+        );
+        // A second refresh with new content only swaps the block.
+        let block2 = render_user_core_block("- likes coffee");
+        let out2 = replace_user_core(&out, &user_md(), &block2).unwrap();
+        assert!(out2.contains("- likes coffee\n<!-- /hespa:user-core -->\n\n## Mine\nkeep\n"));
+        assert!(!out2.contains("tea"));
+    }
+
+    #[test]
+    fn files_without_block_or_exact_legacy_line_are_untouched() {
+        let block = render_user_core_block("x");
+        assert!(replace_user_core("# bot\nno import\n", &user_md(), &block).is_none());
+        // Another path, or the line inside prose, is not the legacy import.
+        assert!(replace_user_core("@/other/USER.md\n", &user_md(), &block).is_none());
+        assert!(
+            replace_user_core("see @/data dir/shared/USER.md\n", &user_md(), &block).is_none()
+        );
+        // CRLF line endings keep their `\r\n`.
+        let out = replace_user_core("a\r\n@/data dir/shared/USER.md\r\nb\r\n", &user_md(), &block)
+            .unwrap();
+        assert!(out.ends_with("<!-- /hespa:user-core -->\r\nb\r\n"));
+    }
+
+    #[test]
+    fn block_respects_budget_and_neutralizes_markers() {
+        let huge = "é".repeat(USER_CORE_MAX_BYTES);
+        let block = render_user_core_block(&huge);
+        let body = block
+            .strip_prefix(&format!("{USER_CORE_START}\n"))
+            .and_then(|b| b.strip_suffix(&format!("\n{USER_CORE_END}")))
+            .unwrap();
+        assert!(body.len() <= USER_CORE_MAX_BYTES);
+        let tricky = render_user_core_block("a <!-- /hespa:user-core --> b");
+        assert_eq!(tricky.matches(USER_CORE_END).count(), 1);
+        assert_eq!(
+            render_user_core_block("  \n"),
+            format!("{USER_CORE_START}\n{USER_CORE_END}")
+        );
+    }
+
+    #[test]
+    fn normalize_treats_legacy_line_and_any_block_content_alike() {
+        let legacy = "# b\n\n@/data dir/shared/USER.md\n";
+        let fresh = format!("# b\n\n{}\n", render_user_core_block("anything"));
+        assert_eq!(
+            normalize_user_core(legacy, &user_md()),
+            normalize_user_core(&fresh, &user_md())
+        );
+    }
+}

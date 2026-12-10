@@ -826,6 +826,42 @@ async fn sandbox_config_and_default_image_propagate_into_launch_config() {
 }
 
 #[tokio::test]
+async fn harness_note_lists_every_mcp_tool_the_server_exposes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let factory = Arc::new(RecordingFactory {
+        launches: Arc::new(Mutex::new(Vec::new())),
+        stops: Arc::new(AtomicUsize::new(0)),
+    });
+    let mgr = SessionManager::new(store, factory, None, "test-host".to_owned());
+    let (bot, main) = mgr
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "lister".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
+            persona: String::new(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    let note = mgr.build_harness_note(&bot, &main);
+    let names = crate::mcp::harness_tool_names();
+    assert!(names.len() >= 41, "{names:?}");
+    for name in &names {
+        assert!(note.contains(&format!("`{name}`")), "harness note misses `{name}`");
+    }
+    // The list is exactly the server's tool list, in order, and nothing else.
+    let listed = format!(
+        "Hespa MCP tools ({}) are available when needed.",
+        names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
+    );
+    assert!(note.contains(&listed));
+}
+
+#[tokio::test]
 async fn build_harness_note_includes_memory_instructions_and_bounded_active_snapshot() {
     use hespa_proto::EpistemicState;
 
@@ -2060,4 +2096,73 @@ async fn engine_report_for_task_already_closed_as_lost_is_not_duplicated() {
         .collect();
     assert_eq!(recorded, ["bother02"]);
     assert!(!mgr.lost_tasks.lock().await.contains_key(&main.id));
+}
+
+/// Byte-for-byte snapshot of the `LaunchConfig` the daemon hands each engine adapter
+/// (and of the persona file it seeds), so engine-scoped changes cannot silently alter
+/// what Claude Code, Codex or Gemini receive. Regenerate with
+/// `HESPA_UPDATE_SNAPSHOTS=1 cargo test -p hespa-daemon launch_config_snapshot` only for
+/// intended changes.
+#[tokio::test]
+async fn launch_config_snapshot_for_every_engine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    std::fs::write(store.shared_user_md_path(), "- Prefers short answers\n").unwrap();
+    let launches = Arc::new(Mutex::new(Vec::new()));
+    let factory = Arc::new(RecordingFactory {
+        launches: Arc::clone(&launches),
+        stops: Arc::new(AtomicUsize::new(0)),
+    });
+    let mgr = SessionManager::new(store, factory, None, "test-host".to_owned());
+    let mut out = String::new();
+    for engine in [
+        EngineKind::ClaudeCode,
+        EngineKind::Codex,
+        EngineKind::Gemini,
+        EngineKind::Antigravity,
+    ] {
+        let ws = tmp.path().join(engine.as_str());
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                acp: None,
+                name: format!("snap-{}", engine.as_str()),
+                engine,
+                workspace_path: ws.to_string_lossy().into_owned(),
+                persona: "Reviewer".to_owned(),
+                model: Some("model-x".to_owned()),
+                effort: ReasoningEffort::High,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::AcceptEdits,
+            })
+            .unwrap();
+        launches.lock().await.clear();
+        mgr.send_message(main.id, Uuid::new_v4(), "hi".to_owned(), InboxMode::Queue)
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while launches.lock().await.is_empty() {
+            assert!(tokio::time::Instant::now() < deadline, "no launch for {engine:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let cfg = launches.lock().await[0].clone();
+        let persona = std::fs::read_to_string(ws.join(crate::db::persona_filename(engine))).unwrap();
+        let rendered = format!("## {}\n{cfg:#?}\n### persona\n{persona}", engine.as_str())
+            .replace(&tmp.path().display().to_string(), "<tmp>")
+            .replace(&main.engine_session_id.to_string(), "<engine-session>")
+            .replace(&bot.id.to_string(), "<bot>")
+            .replace(&main.id.to_string(), "<session>");
+        out.push_str(&rendered);
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/snapshots/launch_configs.txt");
+    if std::env::var("HESPA_UPDATE_SNAPSHOTS").is_ok_and(|v| v == "1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &out).unwrap();
+        return;
+    }
+    let expected = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        expected == out,
+        "launch config snapshot changed; regenerate only for intended changes.\n--- actual ---\n{out}"
+    );
 }

@@ -12,6 +12,7 @@ use hespa_proto::{
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
+use super::user_core::normalize_user_core;
 use super::{DbError, Store, parse_rfc3339_or_now};
 
 /// Returns the engine-native persona/instructions filename inside a bot workspace.
@@ -25,14 +26,23 @@ pub fn persona_filename(engine: EngineKind) -> &'static str {
 
 impl Store {
     fn render_default_persona_md(&self, bot_name: &str, persona: &str) -> String {
-        let shared_ref = self.shared_user_md_path();
         let mut content = format!("# {bot_name}\n\n");
         if !persona.trim().is_empty() {
             content.push_str(persona.trim());
             content.push_str("\n\n");
         }
-        content.push_str(&format!("@{}\n", shared_ref.display()));
+        content.push_str(&self.user_core_block());
+        content.push('\n');
         content
+    }
+
+    /// Whether `existing` is still the default persona content seeded for `persona`
+    /// (ignoring the User Core block's current content and the legacy `@` import form).
+    fn is_default_persona_md(&self, existing: &str, bot_name: &str, persona: &str) -> bool {
+        let user_md = self.shared_user_md_path();
+        let expected = self.render_default_persona_md(bot_name, persona);
+        normalize_user_core(existing, &user_md).trim()
+            == normalize_user_core(&expected, &user_md).trim()
     }
 
     pub fn list_bots(&self) -> Result<Vec<Bot>, DbError> {
@@ -232,13 +242,12 @@ impl Store {
 
         if spec.persona.is_some() || spec.engine.is_some() {
             let ws = Path::new(&bot.workspace_path);
-            let expected_old = self.render_default_persona_md(&bot.name, &old_persona);
             let updated_md = self.render_default_persona_md(&bot.name, &bot.persona);
 
             let target_file = ws.join(persona_filename(bot.engine));
             let should_update = if target_file.exists() {
                 fs::read_to_string(&target_file)
-                    .map(|existing| existing.trim() == expected_old.trim())
+                    .map(|existing| self.is_default_persona_md(&existing, &bot.name, &old_persona))
                     .unwrap_or(false)
             } else {
                 true
@@ -259,7 +268,9 @@ impl Store {
                 let old_file = ws.join(old_filename);
                 if old_file.exists()
                     && fs::read_to_string(&old_file)
-                        .map(|existing| existing.trim() == expected_old.trim())
+                        .map(|existing| {
+                            self.is_default_persona_md(&existing, &bot.name, &old_persona)
+                        })
                         .unwrap_or(false)
                 {
                     let _ = fs::write(&old_file, &updated_md);

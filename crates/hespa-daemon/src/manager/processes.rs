@@ -80,6 +80,10 @@ impl SessionManager {
             None
         };
 
+        // Picks up direct edits of shared/USER.md before the engine reads its persona file.
+        if let Err(err) = self.store.sync_bot_user_core(&bot) {
+            warn!(bot = %bot.name, error = %err, "failed refreshing USER.md block in persona file");
+        }
         let harness_note = self.build_harness_note(&bot, &session);
 
         let workspace_path = session
