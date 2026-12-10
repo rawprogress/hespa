@@ -433,6 +433,7 @@ pub(super) async fn handle_v03_modal_key(
                     .is_some_and(|c| c.uses_prompt());
                 let is_create = editing_job_id.is_none();
                 let is_selector = matches!(*field, 1 | 5 | 6 | 7);
+                let watch_kind = crate::app::is_watch_kind_idx(*kind_idx);
                 let name_accepts_preset = *field == 0
                     && (name.is_empty() || ROUTINE_PRESET_NAMES.contains(&name.as_str()));
 
@@ -454,9 +455,15 @@ pub(super) async fn handle_v03_modal_key(
                     KeyCode::Left if *field == 1 => {
                         *kind_idx =
                             (*kind_idx + JOB_KIND_CHOICES.len() - 1) % JOB_KIND_CHOICES.len();
+                        *action_idx = crate::app::fit_action_to_kind(*kind_idx, *action_idx);
                     }
                     KeyCode::Right if *field == 1 => {
                         *kind_idx = (*kind_idx + 1) % JOB_KIND_CHOICES.len();
+                        *action_idx = crate::app::fit_action_to_kind(*kind_idx, *action_idx);
+                    }
+                    // Feed / calendar watches only take Bot Prompt or Reminder.
+                    KeyCode::Left | KeyCode::Right if *field == 5 && watch_kind => {
+                        *action_idx = crate::app::next_watch_action_idx(*action_idx);
                     }
                     KeyCode::Left if *field == 5 => {
                         *action_idx =
@@ -2502,6 +2509,45 @@ async fn handle_knowledge_modal_key(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
+    handle_knowledge_modal_key_inner(query, selected, scroll, mode, key, state, client_tx).await;
+    request_selected_knowledge(state, client_tx).await;
+}
+
+/// Vault notes are listed without their text: fetch the selected one once.
+async fn request_selected_knowledge(
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Modal::Knowledge {
+        query, selected, ..
+    } = &state.modal
+    else {
+        return;
+    };
+    let name = {
+        let docs = state.filtered_knowledge_docs(query);
+        let idx = (*selected).min(docs.len().saturating_sub(1));
+        match docs.get(idx) {
+            Some(doc) if doc.truncated => doc.name.clone(),
+            _ => return,
+        }
+    };
+    if let Some(tx) = client_tx
+        && state.knowledge_reads_requested.insert(name.clone())
+    {
+        let _ = tx.send(ClientFrame::ReadKnowledge { name }).await;
+    }
+}
+
+async fn handle_knowledge_modal_key_inner(
+    query: String,
+    selected: usize,
+    scroll: u16,
+    mode: KnowledgeModalMode,
+    key: KeyEvent,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
     match mode {
         KnowledgeModalMode::Browse => {
             let docs = state.filtered_knowledge_docs(&query);
@@ -2514,6 +2560,7 @@ async fn handle_knowledge_modal_key(
             let selected_doc = docs
                 .get(clamped)
                 .map(|d| (d.name.clone(), d.content.clone()));
+            let read_only = docs.get(clamped).is_some_and(|d| !d.source.is_shared());
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
                     state.modal = Modal::Knowledge {
@@ -2572,6 +2619,10 @@ async fn handle_knowledge_modal_key(
                             is_new: true,
                         },
                     };
+                }
+                KeyCode::Char('e') if read_only => {
+                    state.status_banner =
+                        Some("Vault notes are read-only (edit them in your notes app)".to_owned());
                 }
                 KeyCode::Char('e') => {
                     if let Some((doc_name, doc_content)) = selected_doc {
@@ -2724,6 +2775,8 @@ async fn handle_knowledge_modal_key(
                             name: final_name.clone(),
                             content,
                             updated_at: now,
+                            source: hespa_proto::KnowledgeSource::Shared,
+                            truncated: false,
                         });
                     }
                     state.status_banner = Some(format!("Saved knowledge note `{final_name}`"));

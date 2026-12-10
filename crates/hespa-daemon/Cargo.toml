@@ -19,6 +19,7 @@ axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
 jiff.workspace = true
+roxmltree.workspace = true
 croner.workspace = true
 directories.workspace = true
 flate2.workspace = true

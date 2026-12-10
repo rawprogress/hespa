@@ -458,6 +458,14 @@ impl AppState {
             }
             ServerFrame::KnowledgeList { docs } => {
                 self.knowledge_docs = docs;
+                self.knowledge_reads_requested.clear();
+            }
+            ServerFrame::KnowledgeDocument { doc } => {
+                if let Some(slot) = self.knowledge_docs.iter_mut().find(|d| d.name == doc.name) {
+                    *slot = doc;
+                } else {
+                    self.knowledge_docs.push(doc);
+                }
             }
             ServerFrame::KnowledgeSearchResults { query, hits } => {
                 let count = hits.len();

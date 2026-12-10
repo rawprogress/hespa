@@ -176,6 +176,14 @@ pub fn trust_warnings(cfg: &HespaConfig) -> Vec<String> {
                 .to_owned(),
         );
     }
+    if cfg.watch.trust_tools {
+        out.push(
+            "[watch] trust_tools = true: feed_watch / calendar_watch job turns keep the bot's \
+             permission mode, so a feed item or calendar event can make the bot run commands \
+             or edit files without asking"
+                .to_owned(),
+        );
+    }
     if cfg.github.trust_tools {
         out.push(
             "[github] trust_tools = true: turns with GitHub issues, comments and CI logs keep \

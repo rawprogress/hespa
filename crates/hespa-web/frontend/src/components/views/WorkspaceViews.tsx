@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Archive,
@@ -26,6 +26,7 @@ import {
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { formatDateTime, formatTokens } from "@/lib/format";
 import { useHespa } from "@/lib/store";
+import { isVaultDoc, KNOWLEDGE_VAULT_PREFIX } from "@/lib/knowledge";
 import type { LibraryItemKind } from "@/lib/types";
 import { CatalogPanel } from "@/components/views/CatalogPanel";
 
@@ -435,15 +436,34 @@ export function KnowledgeView() {
   const [query, setQuery] = useState("");
   const [docName, setDocName] = useState("");
   const [docContent, setDocContent] = useState("");
+  const [pendingRead, setPendingRead] = useState<string | null>(null);
+  const readOnly = docName.startsWith(KNOWLEDGE_VAULT_PREFIX);
 
   const selectDoc = (name: string, content: string) => {
     setDocName(name);
-    setDocContent(content);
+    const known = knowledgeDocs.find((d) => d.name === name);
+    if (name.startsWith(KNOWLEDGE_VAULT_PREFIX) && (!known || known.truncated)) {
+      setDocContent("");
+      setPendingRead(name);
+      sendFrame({ type: "read_knowledge", name });
+      return;
+    }
+    setPendingRead(null);
+    setDocContent(known?.content ?? content);
   };
+
+  useEffect(() => {
+    if (!pendingRead) return;
+    const loaded = knowledgeDocs.find((d) => d.name === pendingRead && !d.truncated);
+    if (loaded) {
+      setDocContent(loaded.content);
+      setPendingRead(null);
+    }
+  }, [knowledgeDocs, pendingRead]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!docName.trim()) return;
+    if (!docName.trim() || readOnly) return;
     sendFrame({ type: "save_knowledge", name: docName.trim(), content: docContent });
     showToast(`Saved ${docName.trim()}`, true);
   };
@@ -468,7 +488,7 @@ export function KnowledgeView() {
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search shared/KNOWLEDGE/…"
+              placeholder="Search shared knowledge and vault…"
               className="pl-8"
             />
           </div>
@@ -502,7 +522,10 @@ export function KnowledgeView() {
                 }}
                 className="w-full rounded-lg border border-border bg-card p-2.5 text-left hover:bg-accent cursor-pointer space-y-1"
               >
-                <div className="font-mono text-xs font-semibold text-foreground">{h.name}</div>
+                <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-foreground">
+                  <span className="truncate">{h.name}</span>
+                  {isVaultDoc(h) && <Badge variant="outline" className="shrink-0 text-[10px]">vault</Badge>}
+                </div>
                 <div className="line-clamp-2 text-[11px] text-muted-foreground">{h.snippet}</div>
               </button>
             ))
@@ -521,7 +544,10 @@ export function KnowledgeView() {
                 }`}
               >
                 <div className="truncate font-mono">{d.name}</div>
-                <div className="text-[10px] opacity-70">{formatDateTime(d.updated_at)}</div>
+                <div className="text-[10px] opacity-70">
+                  {formatDateTime(d.updated_at)}
+                  {isVaultDoc(d) && " · vault · read-only"}
+                </div>
               </button>
             ))
           )}
@@ -534,15 +560,23 @@ export function KnowledgeView() {
               onChange={(e) => setDocName(e.target.value)}
               placeholder="document.md"
               className="font-mono text-xs"
+              readOnly={readOnly}
             />
-            <Button type="submit" variant="default" size="sm" disabled={!docName.trim()}>
-              <Save className="h-3.5 w-3.5" />
-              Save
-            </Button>
+            {readOnly ? (
+              <Badge variant="outline" className="shrink-0 text-[11px]">
+                Read-only vault note
+              </Badge>
+            ) : (
+              <Button type="submit" variant="default" size="sm" disabled={!docName.trim()}>
+                <Save className="h-3.5 w-3.5" />
+                Save
+              </Button>
+            )}
           </div>
           <Textarea
-            value={docContent}
+            value={pendingRead ? "Loading note…" : docContent}
             onChange={(e) => setDocContent(e.target.value)}
+            readOnly={readOnly}
             placeholder="Select a document or create a new shared Markdown note…"
             className="min-h-0 flex-1 resize-none font-mono text-xs leading-relaxed"
           />

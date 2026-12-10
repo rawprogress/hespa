@@ -242,6 +242,7 @@ mod tests {
             summary: summary.to_owned(),
             read: false,
             created_at: since,
+            untrusted: false,
         };
         let long = "y".repeat(400);
         let text = format_digest(

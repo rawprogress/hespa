@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 24;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 25;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -840,6 +840,21 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             );
             CREATE INDEX IF NOT EXISTS idx_identity_links_group ON identity_links(group_id);",
         )?;
+    }
+
+    if user_version < 25 {
+        // Inbox items carry the untrusted taint of their source (feeds, calendars,
+        // webhooks, tainted sessions) so digests that summarize them run untrusted.
+        let cols = table_columns(conn, "postfach")?;
+        let mut sql = String::new();
+        if !cols.contains("untrusted") {
+            sql.push_str("ALTER TABLE postfach ADD COLUMN untrusted INTEGER NOT NULL DEFAULT 0;\n");
+        }
+        sql.push_str(
+            "UPDATE postfach SET untrusted = 1
+                WHERE session_id IN (SELECT id FROM sessions WHERE untrusted != 0);\n",
+        );
+        apply_step(conn, 25, &sql)?;
     }
 
     Ok(())
