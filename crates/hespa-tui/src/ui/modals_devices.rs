@@ -107,7 +107,60 @@ fn notify_lines(state: &AppState) -> Vec<Line<'static>> {
         }
         None => quiet.push(on_off(false, t)),
     }
-    vec![Line::from(channels), Line::from(quiet)]
+    if n.quiet_hours.is_some() {
+        if let Some(tz) = &n.timezone {
+            quiet.push(muted(format!(" {tz}"), t));
+        }
+        quiet.push(muted(
+            format!(
+                " · {}{}",
+                n.quiet_hours_mode.as_str(),
+                if n.urgent_bypasses_quiet_hours {
+                    " · urgent gets through"
+                } else {
+                    ""
+                }
+            ),
+            t,
+        ));
+        if n.held > 0 {
+            quiet.push(Span::styled(
+                format!(" · {} held", n.held),
+                Style::default().fg(t.warning),
+            ));
+        }
+    }
+    let mut escalation = vec![muted("Escalation     ", t)];
+    if n.escalation.enabled && n.escalation.max_retries > 0 {
+        escalation.push(Span::styled(
+            format!(
+                "every {}m, up to {}×",
+                n.escalation.after_mins.max(1),
+                n.escalation.max_retries
+            ),
+            Style::default().fg(t.text),
+        ));
+        if n.escalating > 0 {
+            escalation.push(Span::styled(
+                format!(" · {} waiting", n.escalating),
+                Style::default().fg(t.warning),
+            ));
+        }
+    } else {
+        escalation.push(on_off(false, t));
+    }
+    escalation.push(muted(
+        format!(
+            " · test priority {} (u)",
+            state.test_notify_priority.as_str()
+        ),
+        t,
+    ));
+    vec![
+        Line::from(channels),
+        Line::from(quiet),
+        Line::from(escalation),
+    ]
 }
 
 pub(super) fn draw_devices_modal(
@@ -129,8 +182,8 @@ pub(super) fn draw_devices_modal(
         .map_or(0, |l| UnicodeWidthStr::width(l.as_str()) as u16);
     let qr_h = qr_lines.len() as u16;
     let device_rows = state.web_sessions.len().clamp(1, 6) as u16;
-    // Rows below the pairing block: header, devices, blank, notify (2), blank, actions, hint.
-    let rest_h = 1 + device_rows + 1 + 2 + 1 + 1 + 1 + 1;
+    // Rows below the pairing block: header, devices, blank, notify (3), blank, actions, hint.
+    let rest_h = 1 + device_rows + 1 + 3 + 1 + 1 + 1 + 1;
     let pairing_h = if state.active_pairing().is_some() {
         qr_h.max(12) + 1
     } else {
@@ -369,7 +422,7 @@ pub(super) fn draw_devices_modal(
     if y < bottom {
         frame.render_widget(
             Paragraph::new(modal_hint(
-                "↑↓ select · press a shortcut or click an action · Esc close",
+                "↑↓ select · u test priority · press a shortcut or click an action · Esc close",
                 t,
             )),
             Rect {

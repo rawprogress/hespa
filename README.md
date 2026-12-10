@@ -325,12 +325,18 @@ desktop = true
 # ntfy_token_env = "HESPA_NTFY_TOKEN"
 # ntfy_actions = true             # Click deep link + Allow/Deny/Open buttons (single-use action tokens)
 # web_push = true                 # push to Web PWA devices that enabled notifications
-# quiet_hours = "22:00-07:00"     # silent phone notifications, no desktop banners (may wrap midnight)
+# quiet_hours = "22:00-07:00"     # no phone sound / desktop banners (may wrap midnight)
 # timezone = "Europe/Berlin"      # IANA zone for quiet_hours (default: local time)
+# quiet_hours_mode = "hold"       # hold: one summary when quiet hours end | silent: deliver without sound
 # quiet_hours_bypass = ["permission"]
+# urgent_bypasses_quiet_hours = true
 # long_turn_secs = 120            # push "turn finished" for turns at least this long (0 = off)
-# [notifications.priority]        # min | low | default | high | urgent
+# [notifications.priority]        # min | low | normal | high | urgent (ntfy priority/tags, Web Push urgency, channel badges)
 # turn_finished = "low"
+# [notifications.escalation]      # re-send unanswered permission prompts, questions, plan reviews
+# enabled = true
+# after_mins = 15
+# max_retries = 2                 # the last reminder goes out as urgent; answering anywhere stops it
 
 # Phone access: base URL for pairing QR codes and notification links
 # [remote]
@@ -783,7 +789,8 @@ hespa host send mini coder "Pull main and run benchmarks"
 hespa pair                                  # QR code + one-time code for the Web PWA
 hespa auth sessions                         # signed-in devices
 hespa auth revoke <id>                      # or --all
-hespa notify test                           # test desktop, ntfy and Web Push
+hespa notify test [--priority urgent]       # test desktop, ntfy and Web Push (low|normal|high|urgent)
+hespa notify status                         # quiet hours, priorities, escalation, held notifications
 
 # Onboarding, Channel DM Pairing, Editor ACP, Backup/Restore, Config & Diagnostics
 hespa onboard

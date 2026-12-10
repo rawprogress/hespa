@@ -1474,6 +1474,7 @@ async fn idle_mail_reaches_a_tainted_thread_and_the_reply_is_threaded() {
     daemon.push(ServerFrame::PostfachAdded {
         item: route_fixtures::postfach_item(bot.id),
         push: true,
+        priority: hespa_proto::NotifyPriority::Default,
     });
     let mails = smtp_mock.wait_mails(3).await;
     tokio::time::sleep(Duration::from_millis(200)).await;

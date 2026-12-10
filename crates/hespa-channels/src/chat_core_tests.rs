@@ -838,6 +838,7 @@ async fn inbox_pushes_and_deliveries_follow_the_rules() {
         .handle_server_frame(ServerFrame::PostfachAdded {
             item: item.clone(),
             push: true,
+            priority: hespa_proto::NotifyPriority::Default,
         })
         .await;
     let texts = h.texts();
@@ -849,6 +850,7 @@ async fn inbox_pushes_and_deliveries_follow_the_rules() {
         .handle_server_frame(ServerFrame::PostfachAdded {
             item: item.clone(),
             push: false,
+            priority: hespa_proto::NotifyPriority::Default,
         })
         .await;
     assert!(h.texts().is_empty());
@@ -886,10 +888,30 @@ async fn inbox_pushes_and_deliveries_follow_the_rules() {
     });
     h.connect().await;
     h.state
-        .handle_server_frame(ServerFrame::PostfachAdded { item, push: true })
+        .handle_server_frame(ServerFrame::PostfachAdded {
+            item,
+            push: true,
+            priority: hespa_proto::NotifyPriority::Default,
+        })
         .await;
     let chats: Vec<String> = h.texts().into_iter().map(|t| t.0).collect();
     assert_eq!(chats, vec![GROUP.to_owned()]);
+}
+
+#[tokio::test]
+async fn urgent_inbox_pushes_carry_a_priority_badge() {
+    let mut h = harness();
+    h.connect().await;
+    h.state
+        .handle_server_frame(ServerFrame::PostfachAdded {
+            item: route_fixtures::postfach_item(h.bot.id),
+            push: true,
+            priority: hespa_proto::NotifyPriority::Urgent,
+        })
+        .await;
+    let texts = h.texts();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].2.contains("🚨 Urgent · Inbox"), "{}", texts[0].2);
 }
 
 #[tokio::test]

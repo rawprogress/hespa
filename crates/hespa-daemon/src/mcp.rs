@@ -3102,7 +3102,7 @@ mod tests {
 
         let mut saw_postfach_broadcast = false;
         while let Ok(ev) = bcast.try_recv() {
-            if let DaemonBroadcast::PostfachAdded(item) = ev
+            if let DaemonBroadcast::PostfachAdded(item, _) = ev
                 && item.id == postfach[0].id
             {
                 saw_postfach_broadcast = true;

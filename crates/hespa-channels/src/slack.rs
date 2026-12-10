@@ -531,13 +531,21 @@ pub fn parse_command(text: &str) -> Option<SlackCommand> {
 
 /// Formats a Postfach / Inbox item as a compact Slack digest.
 #[must_use]
-pub fn format_postfach_digest(item: &PostfachItem, bot_name: Option<&str>) -> String {
+pub fn format_postfach_digest(
+    item: &PostfachItem,
+    bot_name: Option<&str>,
+    priority: hespa_proto::NotifyPriority,
+) -> String {
     let source = bot_name.map(|n| format!(" [@{n}]")).unwrap_or_default();
+    let badge = match priority.channel_badge() {
+        "" => String::new(),
+        b => format!("{b} · "),
+    };
     let summary = item.summary.trim();
     if summary.is_empty() {
-        format!("*Inbox{source}:* {}", item.title)
+        format!("*{badge}Inbox{source}:* {}", item.title)
     } else {
-        format!("*Inbox{source}:* {}\n{summary}", item.title)
+        format!("*{badge}Inbox{source}:* {}\n{summary}", item.title)
     }
 }
 
@@ -2525,9 +2533,14 @@ impl SlackBridgeState {
                     }
                 }
             }
-            ServerFrame::PostfachAdded { item, push } => {
+            ServerFrame::PostfachAdded {
+                item,
+                push,
+                priority,
+            } => {
                 if push && self.config.push_postfach {
-                    let digest = format_postfach_digest(&item, self.bot_name_by_id(item.bot_id));
+                    let digest =
+                        format_postfach_digest(&item, self.bot_name_by_id(item.bot_id), priority);
                     for channel_id in self.inbox_push_targets() {
                         self.send_inbox_digest(channel_id, digest.clone()).await;
                     }
@@ -5518,6 +5531,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: true,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         state.config.push_postfach = true;
@@ -5525,6 +5539,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: false,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         assert!(sl_digests(&mut out_rx).is_empty());
@@ -5534,6 +5549,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: true,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         let sent = sl_digests(&mut out_rx);
@@ -5552,6 +5568,7 @@ mod tests {
             .handle_server_frame(ServerFrame::PostfachAdded {
                 item: postfach_item(bot_id),
                 push: true,
+                priority: hespa_proto::NotifyPriority::Default,
             })
             .await;
         let targets: Vec<String> = sl_digests(&mut out_rx)

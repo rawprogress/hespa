@@ -390,6 +390,9 @@ pub fn config_summary_json(
             "quiet_hours": cfg.notifications.quiet_hours,
             "timezone": cfg.notifications.timezone,
             "long_turn_secs": cfg.notifications.long_turn_secs,
+            "quiet_hours_mode": cfg.notifications.quiet_hours_mode,
+            "urgent_bypasses_quiet_hours": cfg.notifications.urgent_bypasses_quiet_hours,
+            "escalation": cfg.notifications.escalation,
         },
         "remote": {
             "public_url": cfg.remote.public_url,

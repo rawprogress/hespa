@@ -98,8 +98,13 @@ pub(super) async fn run_devices_action(
             }
         }
         DevicesAction::Test => {
-            state.status_banner = Some("Sending a test notification…".to_owned());
-            ClientFrame::SendTestNotification
+            state.status_banner = Some(format!(
+                "Sending a {} test notification…",
+                state.test_notify_priority.as_str()
+            ));
+            ClientFrame::SendTestNotification {
+                priority: Some(state.test_notify_priority),
+            }
         }
         DevicesAction::Refresh => ClientFrame::ListWebSessions,
     };
@@ -134,6 +139,7 @@ pub(super) async fn handle_devices_modal_key(
         }
         KeyCode::Char('A') => run_devices_action(DevicesAction::RevokeAll, state, client_tx).await,
         KeyCode::Char('t') => run_devices_action(DevicesAction::Test, state, client_tx).await,
+        KeyCode::Char('u') => state.cycle_test_notify_priority(),
         KeyCode::Char('r') => run_devices_action(DevicesAction::Refresh, state, client_tx).await,
         KeyCode::Char('q') => state.modal = Modal::None,
         _ => {}

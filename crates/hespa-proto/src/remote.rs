@@ -221,6 +221,29 @@ pub struct RemoteNotifyStatus {
     /// Base URL used for notification links and actions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Time zone the quiet hours are evaluated in (`None` = daemon local time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Hold or silently deliver during quiet hours.
+    #[serde(default)]
+    pub quiet_hours_mode: QuietHoursMode,
+    /// `urgent` notifications get through quiet hours.
+    #[serde(default)]
+    pub urgent_bypasses_quiet_hours: bool,
+    /// Kinds that get through quiet hours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quiet_hours_bypass: Vec<NotifyKind>,
+    /// Notifications held for the end-of-quiet-hours summary.
+    #[serde(default)]
+    pub held: u32,
+    /// Effective priority per kind.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub priorities: NotifyPriorityMap,
+    #[serde(default)]
+    pub escalation: EscalationConfig,
+    /// Needs-You items currently being escalated.
+    #[serde(default)]
+    pub escalating: u32,
 }
 
 /// Category of a notification; drives priority, quiet-hours bypass and actions.
@@ -297,18 +320,7 @@ impl NotifyKind {
 
 /// Notification priority (maps to ntfy priorities 1–5 and Web Push `Urgency`).
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-    Default,
-    schemars::JsonSchema,
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
 )]
 #[cfg_attr(
     feature = "ts",
@@ -319,13 +331,70 @@ impl NotifyKind {
 pub enum NotifyPriority {
     Min,
     Low,
+    // `normal` in configs and the CLI.
     #[default]
+    #[serde(alias = "normal")]
     Default,
     High,
     Urgent,
 }
 
+// Hand-written so the `normal` alias is accepted by editors and `hespa config validate`.
+impl schemars::JsonSchema for NotifyPriority {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "NotifyPriority".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Notification priority (ntfy 1–5, Web Push urgency); `normal` = `default`.",
+            "type": "string",
+            "enum": ["min", "low", "normal", "default", "high", "urgent"]
+        })
+    }
+}
+
 impl NotifyPriority {
+    pub const ALL: [Self; 5] = [
+        Self::Min,
+        Self::Low,
+        Self::Default,
+        Self::High,
+        Self::Urgent,
+    ];
+
+    /// Wire / config name (`default` is shown as `normal`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Min => "min",
+            Self::Low => "low",
+            Self::Default => "normal",
+            Self::High => "high",
+            Self::Urgent => "urgent",
+        }
+    }
+
+    /// Parses `min|low|normal|default|high|urgent` (case-insensitive).
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "min" => Some(Self::Min),
+            "low" => Some(Self::Low),
+            "normal" | "default" => Some(Self::Default),
+            "high" => Some(Self::High),
+            "urgent" => Some(Self::Urgent),
+            _ => None,
+        }
+    }
+
+    /// Short prefix for chat channels (empty for normal and below).
+    pub const fn channel_badge(self) -> &'static str {
+        match self {
+            Self::Urgent => "🚨 Urgent",
+            Self::High => "❗ High",
+            Self::Min | Self::Low | Self::Default => "",
+        }
+    }
+
     /// ntfy `Priority` header value (1 = min … 5 = urgent).
     pub const fn ntfy_level(self) -> u8 {
         match self {
@@ -351,6 +420,82 @@ impl NotifyPriority {
 /// Default quiet-hours bypass list: only permission prompts get through.
 pub fn default_quiet_hours_bypass() -> Vec<NotifyKind> {
     vec![NotifyKind::Permission]
+}
+
+/// What happens to notifications during quiet hours.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum QuietHoursMode {
+    /// Hold them and deliver one summary when quiet hours end (default).
+    #[default]
+    Hold,
+    /// Deliver them right away without sound (lowest priority, no desktop banner).
+    Silent,
+}
+
+impl QuietHoursMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hold => "hold",
+            Self::Silent => "silent",
+        }
+    }
+
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Hold)
+    }
+}
+
+/// Re-sending of unanswered high-urgency Needs-You items (`[notifications.escalation]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct EscalationConfig {
+    /// Re-send unanswered high-urgency items (default `true`).
+    #[serde(default = "escalation_enabled_default")]
+    pub enabled: bool,
+    /// Minutes between the first alert and each reminder (default 15, minimum 1).
+    #[serde(default = "escalation_after_default")]
+    pub after_mins: u32,
+    /// Reminders per item (default 2; the last one is sent as `urgent`).
+    #[serde(default = "escalation_retries_default")]
+    pub max_retries: u32,
+}
+
+const fn escalation_enabled_default() -> bool {
+    true
+}
+const fn escalation_after_default() -> u32 {
+    15
+}
+const fn escalation_retries_default() -> u32 {
+    2
+}
+
+impl Default for EscalationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: escalation_enabled_default(),
+            after_mins: escalation_after_default(),
+            max_retries: escalation_retries_default(),
+        }
+    }
+}
+
+impl EscalationConfig {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// Per-kind priority overrides (`[notifications.priority]`).

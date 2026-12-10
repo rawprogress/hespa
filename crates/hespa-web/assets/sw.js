@@ -77,7 +77,8 @@ self.addEventListener("fetch", (event) => {
 // ---------------------------------------------------------------------------
 // Web Push: the daemon sends an end-to-end encrypted JSON payload through the browser
 // vendor's push service (see `build_web_push_payload` in hespa-daemon/src/notify.rs):
-// { v, kind, title, body, tag, url, session_id, silent, urgent, actions: [{ action, title, token }], ts }
+// { v, kind, title, body, tag, url, session_id, silent, urgent, priority, require_interaction,
+//   actions: [{ action, title, token }], ts }   (priority: min|low|normal|high|urgent)
 // Allow / Deny buttons carry single-use, short-lived action tokens (never the daemon token).
 // ---------------------------------------------------------------------------
 

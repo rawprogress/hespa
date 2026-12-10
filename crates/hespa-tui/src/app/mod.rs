@@ -346,6 +346,8 @@ pub struct AppState {
     // Remote access: signed-in Web PWA devices, QR pairing, phone notification status
     pub web_sessions: Vec<hespa_proto::WebSessionInfo>,
     pub remote_notify: Option<hespa_proto::RemoteNotifyStatus>,
+    /// Priority of the Devices dialog's test notification (`u` cycles it).
+    pub test_notify_priority: hespa_proto::NotifyPriority,
     /// Pairing code shown in `Modal::Devices` until a new device signs in or it expires.
     pub pairing: Option<hespa_proto::PairingInfo>,
     /// Device ids known when `pairing` was created (a new id means "paired").
@@ -600,6 +602,7 @@ impl AppState {
             dismissed_version_notice: None,
             web_sessions: Vec::new(),
             remote_notify: None,
+            test_notify_priority: hespa_proto::NotifyPriority::Default,
             pairing: None,
             pairing_known_sessions: HashSet::new(),
             devices_revoke_armed: None,

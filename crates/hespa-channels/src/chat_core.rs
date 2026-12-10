@@ -1554,9 +1554,13 @@ impl<T: ChatTransport> CoreState<T> {
                     }
                 }
             }
-            ServerFrame::PostfachAdded { item, push } => {
+            ServerFrame::PostfachAdded {
+                item,
+                push,
+                priority,
+            } => {
                 if push && self.cfg.push_postfach {
-                    let text = self.format_postfach(&item);
+                    let text = self.format_postfach(&item, priority);
                     let title = Some(item.title.trim().to_owned()).filter(|t| !t.is_empty());
                     for chat in self.inbox_targets() {
                         self.send_text(
@@ -2896,15 +2900,23 @@ impl<T: ChatTransport> CoreState<T> {
         lines.join("\n")
     }
 
-    fn format_postfach(&self, item: &PostfachItem) -> String {
+    fn format_postfach(
+        &self,
+        item: &PostfachItem,
+        priority: hespa_proto::NotifyPriority,
+    ) -> String {
         let s = self.style();
         let source = self
             .bot_name_by_id(item.bot_id)
             .map(|n| format!(" [@{n}]"))
             .unwrap_or_default();
+        let badge = match priority.channel_badge() {
+            "" => String::new(),
+            b => format!("{b} · "),
+        };
         let head = format!(
             "{} {}",
-            s.bold(&format!("Inbox{source}:")),
+            s.bold(&format!("{badge}Inbox{source}:")),
             item.title.trim()
         );
         let summary = item.summary.trim();
