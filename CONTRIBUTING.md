@@ -65,6 +65,16 @@ scripts/gen-ts-types.sh --check   # verify (what CI runs)
 
 Every serializable `hespa-proto` type carries `#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts"))]`. 64-bit integers are exported as `number` (`.cargo/config.toml`). Types only sent by clients (`ClientFrame` and its specs) use `optional_fields = nullable`, and their non-`Option` fields with `#[serde(default)]` get `#[cfg_attr(feature = "ts", ts(as = "Option<T>", optional))]`, so the PWA may omit them. The client routes the daemon serves the app shell for live in `crates/hespa-web/frontend/src/lib/routes.json`, read by both the frontend router and `hespa-web`.
 
+For changes to schema migrations (`crates/hespa-daemon/src/db/migrations.rs`, `memory.db`) or to how stored data is read, also run the upgrade smoke test:
+
+```bash
+make upgrade-smoke                                   # latest release -> current build
+make upgrade-smoke UPGRADE_ARGS="--from v0.4.3"      # a specific release (or a hespa binary / .tar.gz)
+make upgrade-smoke UPGRADE_ARGS="--db /path/to/hespa.db"   # upgrade a COPY of an existing database
+```
+
+`scripts/upgrade-smoke.sh` downloads the previous release (SHA-256 and minisign signature verified against the release key; needs `minisign`), starts it on a fresh scratch data dir with a fake Claude CLI and seeds a bot, sessions, a thread, a Kanban card, a routine with an Inbox result and memory. It then starts the current build (`--to`, default `<CARGO_TARGET_DIR or target>/release|debug/hespa`, built if missing) on the same data dir and asserts that the migrations ran with pre-migration backups, the CLI reads everything back (`bot list`, `session list`, `kanban list`, `job list`, `inbox list`, `memory recall`, `search`), a new turn works and the Web PWA index is served. `--db` skips seeding and upgrades a copy of the given `hespa.db` (and `memory.db` next to it); the copy is defused first (routines and hooks disabled, workspaces pointed into the scratch dir), and the original is only read. Everything runs in one temp dir (own `HOME`, XDG dirs, `bots_dir`, config) on `127.0.0.1:17650` (`--port`), with auto-update and update checks off; `--keep` keeps the scratch dir. The release workflow runs it on every target before publishing.
+
 For TUI changes, also verify offline demo rendering interactively:
 
 ```bash
