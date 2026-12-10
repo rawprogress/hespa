@@ -184,6 +184,22 @@ pub fn choose(
     }
 }
 
+/// Fixed example URL for `--demo` / `--replay` daemons: they never run `tailscale` or look
+/// up the LAN address, so the pairing dialog cannot reveal the machine's tailnet name or IP.
+pub fn demo(listen: Option<SocketAddr>) -> Reachable {
+    let port = listen.map_or(7420, |a| a.port());
+    Reachable {
+        base_url: format!(
+            "http://{}.tail-example.ts.net:{port}",
+            hespa_proto::DEMO_HOST_NAME
+        ),
+        source: ReachableUrlSource::Tailscale,
+        warnings: vec![
+            "Demo mode: this is an example address. The network is not probed, and other devices cannot reach the demo daemon.".to_owned(),
+        ],
+    }
+}
+
 /// Detects the best reachable URL (runs `tailscale` only when the choice depends on it).
 pub async fn detect(public_url: Option<&str>, listen: Option<SocketAddr>) -> Reachable {
     if public_url.is_some_and(|u| !u.trim().is_empty()) {
@@ -204,6 +220,15 @@ mod tests {
             dns_name: Some("box.example-tailnet.ts.net".to_owned()),
             ips: vec!["100.101.102.103".parse().unwrap()],
         }
+    }
+
+    #[test]
+    fn demo_url_is_a_fixed_example_on_the_listen_port() {
+        let r = demo(Some("127.0.0.1:7430".parse().unwrap()));
+        assert_eq!(r.base_url, "http://macbook-pro.tail-example.ts.net:7430");
+        assert_eq!(r.source, ReachableUrlSource::Tailscale);
+        assert!(r.warnings[0].starts_with("Demo mode"));
+        assert!(demo(None).base_url.ends_with(":7420"));
     }
 
     #[test]
