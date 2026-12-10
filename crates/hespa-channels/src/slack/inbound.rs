@@ -1,0 +1,177 @@
+use super::*;
+
+impl SlackBridgeState {
+    pub(super) async fn handle_slack_message(&mut self, msg: SlackInboundMessage) {
+        if !self.check_authorized(&msg.channel_id) {
+            self.request_dm_pairing(&msg).await;
+            return;
+        }
+        let sender = Some(&msg.user_id).filter(|u| !u.trim().is_empty());
+        if !is_sender_authorized(&self.config.allowed_user_ids, msg.is_dm(), sender) {
+            warn!(channel_id = %msg.channel_id, "rejected Slack message from a user not in allowed_user_ids");
+            return;
+        }
+        self.router
+            .note_sender(msg.channel_id.trim(), Some(&msg.user_id));
+        self.platform_status.note_inbound();
+        if msg.is_dm() {
+            self.continuity
+                .note_dm_user(msg.channel_id.trim(), &msg.user_id);
+        }
+
+        let target = SlackTarget::new(msg.channel_id.clone(), msg.reply_thread_ts());
+        let cleaned = strip_slack_mentions(&msg.text);
+        if !msg.audio_files.is_empty() && self.inbound_media.is_some() {
+            if let Some((buffered, attachments)) = self.debouncer.flush_key(&target) {
+                self.dispatch_plain_text(&target, &buffered, attachments)
+                    .await;
+            }
+            self.spawn_audio_dispatch(target, cleaned.to_owned(), msg.audio_files.clone());
+            return;
+        }
+        if cleaned.is_empty() {
+            return;
+        }
+
+        if let Some(cmd) = parse_command(cleaned) {
+            if let Some((buffered, attachments)) = self.debouncer.flush_key(&target) {
+                self.dispatch_plain_text(&target, &buffered, attachments)
+                    .await;
+            }
+            self.handle_command(&target, cmd).await;
+            return;
+        }
+
+        if self.try_answer_prompt(&msg, cleaned).await {
+            return;
+        }
+
+        if self.debouncer.is_enabled() {
+            self.debouncer
+                .push(target, cleaned.to_owned(), Vec::new(), Instant::now());
+            return;
+        }
+
+        self.dispatch_plain_text(&target, cleaned, Vec::new()).await;
+    }
+
+    pub(super) async fn dispatch_plain_text(
+        &mut self,
+        target: &SlackTarget,
+        text: &str,
+        attachments: Vec<Attachment>,
+    ) {
+        let default_bot = self.default_bot_for(&target.channel_id);
+        let (target_bot, body) = parse_bot_routing(text, &default_bot);
+        if body.is_empty() && attachments.is_empty() {
+            self.reply(
+                target,
+                format!("Please include a message after @{target_bot}."),
+            )
+            .await;
+            return;
+        }
+        if let Some(hub) = crate::common::hub_target(target_bot) {
+            match crate::common::hub_ack(&hub, !attachments.is_empty()) {
+                Ok(ack) => {
+                    self.send_ws(crate::common::hub_send_frame(
+                        &hub,
+                        body,
+                        ChannelKind::Slack,
+                        &target.channel_id,
+                    ))
+                    .await;
+                    self.reply(target, ack).await;
+                }
+                Err(msg) => self.reply(target, msg).await,
+            }
+            return;
+        }
+        let bot_owned = target_bot.to_owned();
+        let body_owned = body.to_owned();
+        self.dispatch_to_bot(target, &bot_owned, body_owned, attachments)
+            .await;
+    }
+
+    pub(super) async fn dispatch_to_bot(
+        &mut self,
+        target: &SlackTarget,
+        bot_name: &str,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) {
+        if !self.connected {
+            self.reply(target, "Hespa daemon is currently disconnected.")
+                .await;
+            return;
+        }
+        let now = Instant::now();
+        if !self.bots_loaded {
+            self.pending_bot_dispatches.push((
+                now,
+                PendingDispatch {
+                    target: target.clone(),
+                    bot_name: bot_name.to_owned(),
+                    text,
+                    attachments,
+                },
+            ));
+            self.send_ws(ClientFrame::ListBots).await;
+            return;
+        }
+        let Some(bot) = self.find_bot_by_name(bot_name).cloned() else {
+            self.reply(target, self.unknown_bot_hint(bot_name)).await;
+            return;
+        };
+        let Some(sessions) = self.sessions_by_bot.get(&bot.id) else {
+            self.pending_session_dispatches
+                .entry(bot.id)
+                .or_default()
+                .push((
+                    now,
+                    PendingDispatch {
+                        target: target.clone(),
+                        bot_name: bot_name.to_owned(),
+                        text,
+                        attachments,
+                    },
+                ));
+            self.send_ws(ClientFrame::ListSessions { bot_id: bot.id })
+                .await;
+            return;
+        };
+        let pin = self.session_pin_for(&target.channel_id, &bot.name);
+        let Some(session) = pick_session(
+            sessions,
+            self.chat_thread(&target.channel_id, bot.id),
+            pin.as_deref(),
+        )
+        .cloned() else {
+            self.reply(target, format!("Bot @{} has no active session.", bot.name))
+                .await;
+            return;
+        };
+
+        self.note_request_target(target);
+        self.session_origin_target
+            .insert(session.id, target.clone());
+        self.continuity.note_sent(session.id, &target.channel_id);
+        if self.subscribed_sessions.insert(session.id) {
+            let after_seq = self.session_last_seq.get(&session.id).copied().unwrap_or(0);
+            self.send_ws(ClientFrame::Subscribe {
+                session_id: session.id,
+                after_seq,
+            })
+            .await;
+        }
+        self.send_ws(ClientFrame::SendMessage {
+            session_id: session.id,
+            delivery_id: Uuid::new_v4(),
+            text,
+            mode: InboxMode::Queue,
+            attachments,
+            untrusted: false,
+        })
+        .await;
+    }
+}
