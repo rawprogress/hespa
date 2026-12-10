@@ -71,8 +71,10 @@ function WorkspaceShell() {
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <Topbar />
 
-        {/* Toast Stack: persistent reload notice + transient toast */}
-        <div className="pointer-events-none fixed right-[max(1rem,env(safe-area-inset-right))] top-[calc(3.5rem+env(safe-area-inset-top))] z-50 flex w-max max-w-[min(420px,calc(100vw-32px))] flex-col items-end gap-2 [&>*]:pointer-events-auto">
+        {/* Toast Stack: persistent reload notice + transient toast. Mobile: top, below the
+            topbar (clear of the composer and keyboard); desktop: bottom-right, above the
+            composer (clear of every view's toolbar). */}
+        <div className="pointer-events-none fixed inset-x-[max(1rem,env(safe-area-inset-left))] top-[calc(3.5rem+env(safe-area-inset-top))] z-50 flex flex-col items-center gap-2 lg:inset-x-auto lg:right-[max(1.5rem,env(safe-area-inset-right))] lg:top-auto lg:bottom-[calc(8.5rem+env(safe-area-inset-bottom))] lg:w-max lg:max-w-[420px] lg:items-end [&>*]:pointer-events-auto">
           <UpdateReloadNotice />
           {toast && (
             <div

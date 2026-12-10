@@ -70,12 +70,8 @@ export async function onboardBot(page: Page, hespa: HespaDaemon, bot: string): P
   await expect(page).toHaveURL(new RegExp(`/b/${bot}$`));
   await expect(page.getByRole("heading", { name: `${bot} / Main` })).toBeVisible();
 
-  // Dismiss the confirmation toast: it floats over the top-right of every view
-  // (e.g. Kanban's "New Task" button) until it times out.
-  const toast = page.getByRole("status").filter({ hasText: `Created bot ${bot}` });
-  await expect(toast).toBeVisible();
-  await toast.getByRole("button", { name: "Dismiss" }).click();
-  await expect(toast).toBeHidden();
+  // The confirmation toast stays up, but it never covers toolbars or the composer.
+  await expect(page.getByRole("status").filter({ hasText: `Created bot ${bot}` })).toBeVisible();
 }
 
 export function composer(page: Page, bot: string): Locator {
