@@ -2105,7 +2105,7 @@ fn v11_migration_is_idempotent_and_supports_job_updates_and_run_pruning() {
         let raw = Connection::open(tmp.path().join("hespa.db")).unwrap();
         raw.execute_batch("PRAGMA user_version = 10;").unwrap();
     }
-    let reopened = Store::open(tmp.path()).unwrap();
+    let reopened = Store::reopen_after_drop(tmp.path()).unwrap();
     let version: i64 = reopened
         .lock_conn()
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -2212,7 +2212,7 @@ fn recover_interrupted_on_boot_fails_running_inbox_and_blocks_orphaned_kanban() 
 
     // Simulate restart by reopening the store and running boot recovery.
     drop(store);
-    let reopened = Store::open(tmp.path()).unwrap();
+    let reopened = Store::reopen_after_drop(tmp.path()).unwrap();
     let (interrupted, running_kanban) = reopened.recover_interrupted_on_boot().unwrap();
 
     assert_eq!(interrupted, vec![(main.id, bot.id)]);
@@ -2427,7 +2427,7 @@ fn inbox_attended_flag_is_durable_and_defaults_to_unattended() {
     drop(store);
 
     // Survives reopening (daemon restart).
-    let store = Store::open(tmp.path()).unwrap();
+    let store = Store::reopen_after_drop(tmp.path()).unwrap();
     let first = store.claim_next_inbox(main.id).unwrap().unwrap();
     assert_eq!(first.delivery_id, human);
     assert!(store.is_inbox_attended(first.id).unwrap());
@@ -2472,7 +2472,7 @@ fn acp_bot_config_persists_validates_and_updates() {
     // Round-trips through SQLite (fresh read, also after reopening the store).
     assert_eq!(store.get_bot(bot.id).unwrap().acp, Some(cfg));
     drop(store);
-    let store = Store::open(tmp.path()).unwrap();
+    let store = Store::reopen_after_drop(tmp.path()).unwrap();
     let custom = AcpAgentConfig::from_command("my-agent", vec!["--acp".to_owned()]);
     let updated = store
         .update_bot(
