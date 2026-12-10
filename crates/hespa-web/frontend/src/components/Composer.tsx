@@ -873,6 +873,7 @@ export function Composer({
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={placeholder}
+            aria-label={placeholder}
             enterKeyHint={touchInput ? "enter" : "send"}
             autoCapitalize="sentences"
             className="block max-h-[132px] min-h-[28px] w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-50"
@@ -880,7 +881,7 @@ export function Composer({
 
           {/* Single-row footer bar — never wraps Send onto a second row */}
           <div className="mt-2 flex items-center justify-between gap-2">
-            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pr-4 [mask-image:linear-gradient(to_right,black_calc(100%-1.5rem),transparent)] sm:pr-0 sm:[mask-image:none]">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -916,7 +917,7 @@ export function Composer({
                       const label = found ? formatModelOption(found) : nextId || "default";
                       updateActiveBot({ model: nextId }, `Model → ${label}`);
                     }}
-                    className="h-8 max-w-[200px] shrink-0 truncate appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none cursor-pointer sm:h-7"
+                    className="h-8 max-w-[150px] shrink-0 truncate appearance-none sm:max-w-[200px] rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
                   >
                     <option value="">model: default</option>
                     {activeBotModels.map((m) => (
@@ -939,7 +940,7 @@ export function Composer({
                         `Effort → ${e.target.value}`
                       )
                     }
-                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none cursor-pointer sm:h-7"
+                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
                   >
                     <option value="default">effort: default</option>
                     <option value="low">effort: low</option>
@@ -958,7 +959,7 @@ export function Composer({
                         `Mode → ${e.target.value}`
                       )
                     }
-                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none cursor-pointer sm:h-7"
+                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
                   >
                     <option value="bypassPermissions">mode: bypass</option>
                     <option value="acceptEdits">mode: acceptEdits</option>

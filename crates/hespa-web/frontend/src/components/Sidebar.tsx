@@ -87,9 +87,10 @@ function ExperimentalTag() {
   return (
     <span
       title="Experimental: behavior may change"
-      className="shrink-0 rounded border border-border px-1 text-[9px] font-medium uppercase leading-4 tracking-wide text-muted-foreground"
+      className="shrink-0 rounded border border-border px-[3px] text-[8px] font-medium uppercase leading-[14px] tracking-wide text-muted-foreground"
     >
-      exp
+      <span aria-hidden>exp</span>
+      <span className="sr-only">(experimental)</span>
     </span>
   );
 }
@@ -107,7 +108,7 @@ const WORKSPACE_NAV: { id: ActiveView; label: string; icon: typeof Kanban; exper
 ];
 
 const NAV_BUTTON =
-  "flex min-h-9 items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer sm:min-h-0";
+  "flex min-h-9 min-w-0 items-center justify-between gap-1 rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors cursor-pointer sm:min-h-0";
 
 /** "Needs you" + "Running" entries with live counts (own component: the cockpit context
  * updates often while Mission Control polls, the rest of the sidebar should not re-render). */
@@ -1033,7 +1034,7 @@ export function SidebarContent() {
               type="button"
               onClick={() => setActiveView(item.id)}
               className={cn(
-                "flex min-h-9 items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer sm:min-h-0",
+                "flex min-h-9 min-w-0 items-center justify-between gap-1 rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors cursor-pointer sm:min-h-0",
                 isActive
                   ? "bg-sidebar-accent text-sidebar-accent-foreground"
                   : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"
@@ -1061,7 +1062,7 @@ export function SidebarContent() {
               : "Hespa Evolution (Skills & Code Archive)"
           }
           className={cn(
-            "flex min-h-9 items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer sm:min-h-0",
+            "flex min-h-9 min-w-0 items-center justify-between gap-1 rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors cursor-pointer sm:min-h-0",
             evolutionOpen
               ? "bg-sidebar-accent text-sidebar-accent-foreground"
               : "text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground"

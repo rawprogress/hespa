@@ -221,7 +221,7 @@ export function Topbar() {
                       );
                     }
                   }}
-                  className="h-7 max-w-[160px] truncate rounded-md border border-border bg-secondary px-2 text-xs text-foreground focus:outline-none"
+                  className="h-7 max-w-[160px] truncate rounded-md border border-border bg-secondary px-2 text-xs text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {remoteThreads.map((s) => (
                     <option key={s.id} value={s.id}>

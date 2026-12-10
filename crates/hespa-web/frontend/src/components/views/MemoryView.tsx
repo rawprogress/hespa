@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  Brain,
   CheckCircle2,
   Download,
   History,
@@ -23,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { EmptyState, LoadingState } from "@/components/ui/states";
 import { formatDateTime } from "@/lib/format";
 import { useHespa } from "@/lib/store";
 import type { MemoryFact, MemoryExportFormat, MemoryReviewReason } from "@/lib/types";
@@ -43,6 +45,7 @@ export function MemoryView() {
     setAutoConfirm,
     sendFrame,
     showToast,
+    loadedLists,
   } = useHespa();
 
   const [query, setQuery] = useState("");
@@ -128,7 +131,7 @@ export function MemoryView() {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-wrap items-baseline gap-1.5 text-[13.5px]">
             <span className="font-semibold text-foreground">{fact.subject}</span>
-            <span className="font-mono text-xs text-sky-500 dark:text-sky-400">
+            <span className="font-mono text-xs text-muted-foreground">
               {fact.predicate}
             </span>
             <span className="text-foreground">{fact.object}</span>
@@ -139,7 +142,7 @@ export function MemoryView() {
                 {score.toFixed(2)} {hop === 1 ? "· 1-hop" : ""}
               </Badge>
             )}
-            <Badge variant={fact.epistemic === "confirmed" ? "success" : "warning"}>
+            <Badge variant={fact.epistemic === "confirmed" ? "outline" : "warning"}>
               {fact.epistemic}
             </Badge>
             {invalidated && <Badge variant="destructive">invalidated</Badge>}
@@ -155,7 +158,7 @@ export function MemoryView() {
           <div className="flex items-center gap-1.5">
             {fact.epistemic !== "confirmed" && !invalidated && (
               <Button
-                variant="success"
+                variant="outline"
                 size="xs"
                 onClick={() => sendFrame({ type: "confirm_memory", fact_id: fact.id })}
               >
@@ -213,8 +216,8 @@ export function MemoryView() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
             <Badge variant="outline">active {memoryStats.active_facts}</Badge>
-            <Badge variant="success">confirmed {memoryStats.confirmed_facts}</Badge>
-            <Badge variant="warning">inferred {memoryStats.inferred_facts}</Badge>
+            <Badge variant="outline">confirmed {memoryStats.confirmed_facts}</Badge>
+            <Badge variant="outline">inferred {memoryStats.inferred_facts}</Badge>
             <Badge variant="secondary">recalls {memoryStats.total_recalls}</Badge>
             {embeddings && (
               <Badge
@@ -233,7 +236,7 @@ export function MemoryView() {
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              variant={autoConfirmMemory ? "success" : "outline"}
+              variant="outline"
               size="sm"
               aria-pressed={autoConfirmMemory}
               onClick={() => setAutoConfirm(!autoConfirmMemory, autoConfirmEvolution)}
@@ -250,6 +253,7 @@ export function MemoryView() {
             <Button
               variant="outline"
               size="sm"
+              aria-label="Refresh"
               onClick={() => {
                 clearMemorySearch();
                 sendFrame({
@@ -261,17 +265,17 @@ export function MemoryView() {
               }}
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Refresh
+              <span className="hidden sm:inline">Refresh</span>
             </Button>
-            <Button variant="outline" size="sm" onClick={requestReview}>
+            <Button variant="outline" size="sm" onClick={requestReview} aria-label="Review">
               <ListChecks className="h-3.5 w-3.5" />
-              Review
+              <span className="hidden sm:inline">Review</span>
             </Button>
             <Popover open={exportOpen} onOpenChange={setExportOpen}>
               <PopoverTrigger asChild>
-                <Button variant="outline" size="sm">
+                <Button variant="outline" size="sm" aria-label="Export">
                   <Download className="h-3.5 w-3.5" />
-                  Export
+                  <span className="hidden sm:inline">Export</span>
                 </Button>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-56 p-1.5">
@@ -299,22 +303,26 @@ export function MemoryView() {
         </div>
 
         <form onSubmit={handleRecall} className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[200px] flex-1">
+          <div className="relative w-full sm:w-auto sm:min-w-[200px] sm:flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" />
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="ACT-R hybrid recall query…"
+              aria-label="Recall query"
               className="pl-8"
             />
           </div>
-          <Input
-            type="datetime-local"
-            value={asOf}
-            onChange={(e) => setAsOf(e.target.value)}
-            title="Optional bi-temporal point-in-time (as-of)"
-            className="w-auto font-mono text-xs"
-          />
+          <label className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-muted-foreground sm:flex-none">
+            <span className="shrink-0">As of</span>
+            <Input
+              type="datetime-local"
+              value={asOf}
+              onChange={(e) => setAsOf(e.target.value)}
+              title="Optional bi-temporal point-in-time (as-of)"
+              className="min-w-0 flex-1 font-mono text-xs sm:w-auto sm:flex-none"
+            />
+          </label>
           <Button type="submit" variant="secondary" size="sm">
             Recall
           </Button>
@@ -353,9 +361,7 @@ export function MemoryView() {
                 </span>
               </div>
               {memoryReview.items.length === 0 ? (
-                <div className="py-12 text-center text-xs text-muted-foreground">
-                  Nothing to review. Memory looks consistent.
-                </div>
+                <EmptyState compact icon={ListChecks} title="Nothing to review" hint="Memory looks consistent." />
               ) : (
                 memoryReview.items.map((item) => (
                   <div
@@ -365,7 +371,7 @@ export function MemoryView() {
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="flex flex-wrap items-baseline gap-1.5 text-[13.5px]">
                         <span className="font-semibold text-foreground">{item.fact.subject}</span>
-                        <span className="font-mono text-xs text-sky-500 dark:text-sky-400">
+                        <span className="font-mono text-xs text-muted-foreground">
                           {item.fact.predicate}
                         </span>
                         <span className="text-foreground">{item.fact.object}</span>
@@ -422,25 +428,31 @@ export function MemoryView() {
                 Timeline history for <span className="text-foreground">{memoryHistory.subject}</span>
               </div>
               {memoryHistory.facts.length === 0 ? (
-                <div className="py-12 text-center text-xs text-muted-foreground">
-                  No historical facts found.
-                </div>
+                <EmptyState compact icon={History} title="No historical facts found" />
               ) : (
                 memoryHistory.facts.map((f) => renderFactCard(f))
               )}
             </>
           ) : memoryRecalled ? (
             memoryRecalled.length === 0 ? (
-              <div className="py-12 text-center text-xs text-muted-foreground">
-                No matching facts recalled.
-              </div>
+              <EmptyState compact icon={Search} title="No matching facts recalled" hint="Try a broader query or clear the as-of time." />
             ) : (
               memoryRecalled.map((hit) => renderFactCard(hit.fact, hit.score, hit.hop_distance))
             )
+          ) : !loadedLists.has("memory") ? (
+            <LoadingState label="Loading memory…" />
           ) : memoryFacts.length === 0 ? (
-            <div className="py-16 text-center text-xs text-muted-foreground">
-              No cognitive memory facts recorded yet.
-            </div>
+            <EmptyState
+              icon={Brain}
+              title="No memory facts yet"
+              hint="Bots remember durable facts as they work. Add one by hand to seed what every bot should know."
+              action={
+                <Button variant="outline" size="sm" onClick={() => setCreateOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Remember Fact
+                </Button>
+              }
+            />
           ) : (
             memoryFacts.map((f) => renderFactCard(f))
           )}
@@ -460,7 +472,7 @@ export function MemoryView() {
           {forgetTarget && (
             <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-[13px]">
               <span className="font-semibold">{forgetTarget.subject}</span>{" "}
-              <span className="font-mono text-xs text-sky-500 dark:text-sky-400">
+              <span className="font-mono text-xs text-muted-foreground">
                 {forgetTarget.predicate}
               </span>{" "}
               {forgetTarget.object}

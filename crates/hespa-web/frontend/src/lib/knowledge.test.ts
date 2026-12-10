@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isVaultDoc, upsertKnowledgeDoc } from "./knowledge";
+import { isVaultDoc, knowledgeDocLabel, upsertKnowledgeDoc } from "./knowledge";
 import type { KnowledgeDoc } from "./types";
 
 const doc = (name: string, content: string, extra: Partial<KnowledgeDoc> = {}): KnowledgeDoc => ({
@@ -10,6 +10,11 @@ const doc = (name: string, content: string, extra: Partial<KnowledgeDoc> = {}): 
 });
 
 describe("knowledge helpers", () => {
+  it("labels vault notes without the prefix", () => {
+    expect(knowledgeDocLabel("vault:Projects/Plan.md")).toBe("Projects/Plan.md");
+    expect(knowledgeDocLabel("api-conventions")).toBe("api-conventions");
+  });
+
   it("detects vault notes by source or prefix", () => {
     expect(isVaultDoc(doc("runbook", ""))).toBe(false);
     expect(isVaultDoc(doc("vault:Plan.md", "", { source: "vault" }))).toBe(true);

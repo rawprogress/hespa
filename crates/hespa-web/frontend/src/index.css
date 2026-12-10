@@ -198,6 +198,13 @@
     @apply border-border outline-ring/50;
   }
 
+  /* One consistent keyboard focus ring for every interactive element that does not
+     style its own (zero specificity, so component focus-visible utilities still win). */
+  :where(button, a[href], select, summary, [role="button"], [role="tab"], [role="option"], [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 1px;
+  }
+
   html,
   body,
   #root {

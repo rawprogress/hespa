@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { EmptyState } from "@/components/ui/states";
 import {
   Dialog,
   DialogContent,
@@ -37,7 +38,13 @@ export function IdentityDialog() {
 
         <div className="space-y-3">
           {identityGroups.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No linked identities yet.</p>
+            <EmptyState
+              compact
+              icon={Link2}
+              title="No linked identities yet"
+              hint="Link the ids one person uses on different channels, separated by spaces."
+              className="rounded-lg border border-dashed border-border py-6"
+            />
           ) : (
             identityGroups.map((group, i) => (
               <section key={group.id} className="space-y-1.5">
@@ -82,7 +89,7 @@ export function IdentityDialog() {
             <Input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              placeholder="telegram:123456789 slack:U0123ABCD"
+              placeholder="telegram:123 slack:U0123"
               aria-label="Identities to link"
               className="font-mono text-xs"
             />

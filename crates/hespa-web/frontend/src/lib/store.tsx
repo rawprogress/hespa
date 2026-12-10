@@ -154,6 +154,9 @@ import { normalizeChannelStatuses } from "./channels";
 export const FEATURE_CHANNEL_STATUS = "channel_status";
 
 /** Inbox sheet tabs. */
+/** Lists the workspace views fetch on demand; see `loadedLists`. */
+export type LoadedList = "memory" | "jobs" | "hooks" | "library" | "knowledge" | "audit";
+
 export type InboxTab = "postfach" | "pairing" | "proposals";
 
 export interface BuiltinSlashCommand {
@@ -468,6 +471,8 @@ export interface HespaStore extends SelfUpdateState {
   openKanbanShipDialog: (kind: KanbanShipDialogRequest["kind"], board?: string | null) => void;
   clearKanbanShipDialog: () => void;
 
+  /** Lists whose first daemon response has arrived (views show a loading state until then). */
+  loadedLists: ReadonlySet<LoadedList>;
   memoryFacts: MemoryFact[];
   memoryStats: MemoryStats;
   memoryRecalled: RecalledFact[] | null;
@@ -827,6 +832,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     null
   );
 
+  const [loadedLists, setLoadedLists] = useState<ReadonlySet<LoadedList>>(() => new Set());
+  const markLoaded = useCallback((list: LoadedList) => {
+    setLoadedLists((prev) => (prev.has(list) ? prev : new Set(prev).add(list)));
+  }, []);
   const [memoryFacts, setMemoryFacts] = useState<MemoryFact[]>([]);
   const [memoryStats, setMemoryStats] = useState<MemoryStats>({
     active_facts: 0,
@@ -2910,7 +2919,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (mainSess) {
             setSessionsByBot((prev) => applyBotMainSession(prev, bot.id, mainSess));
             if (!activeSessionRef.current && !activeRoomRef.current && !activeRemoteRef.current) {
-              selectSession(bot.id, mainSess.id, { auto: true });
+              // Pick the new bot's thread as the chat target, but don't pull the user out
+              // of a workspace view they deep-linked to (e.g. /memory).
+              selectSession(bot.id, mainSess.id, {
+                auto: true,
+                keepView: activeViewRef.current !== "chat",
+              });
             }
           }
           showToast(`Created bot ${bot.name}`, true);
@@ -3238,6 +3252,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "memory_list":
           setMemoryFacts(msg.facts || []);
+          markLoaded("memory");
           if (msg.stats) setMemoryStats(msg.stats);
           break;
         case "memory_recalled":
@@ -3303,6 +3318,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         case "jobs":
           setJobs(msg.jobs || []);
+          markLoaded("jobs");
           break;
         case "job_updated": {
           const j = msg.job;
@@ -3370,6 +3386,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "hooks_list":
           setHooks(msg.hooks || []);
+          markLoaded("hooks");
           break;
         case "config_issues":
           setConfigIssues(Array.isArray(msg.issues) ? (msg.issues) : []);
@@ -3390,6 +3407,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "library":
           setLibraryItems(msg.items || []);
+          markLoaded("library");
           break;
         case "bot_library": {
           const bid = String(msg.bot_id);
@@ -3398,6 +3416,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "knowledge_list":
           setKnowledgeDocs(msg.docs || []);
+          markLoaded("knowledge");
           break;
         case "knowledge_document": {
           const doc = msg.doc as KnowledgeDoc | undefined;
@@ -3409,6 +3428,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         case "audit_log":
           setAuditEntries(msg.entries || []);
+          markLoaded("audit");
           break;
         case "quota_stats":
           setQuotaStats(msg.stats || null);
@@ -4220,6 +4240,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       kanbanShipDialog,
       openKanbanShipDialog,
       clearKanbanShipDialog,
+      loadedLists,
       memoryFacts,
       memoryStats,
       memoryRecalled,
@@ -4427,6 +4448,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       kanbanShipDialog,
       openKanbanShipDialog,
       clearKanbanShipDialog,
+      loadedLists,
       memoryFacts,
       memoryStats,
       memoryRecalled,

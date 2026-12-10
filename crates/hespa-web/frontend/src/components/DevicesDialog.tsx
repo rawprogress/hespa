@@ -223,9 +223,14 @@ function DeviceRow({
 
 function StatusRow({ label, value, ok }: { label: string; value: string; ok?: boolean }) {
   return (
-    <div className="flex items-center justify-between py-1.5 text-[13px]">
-      <span className="text-muted-foreground">{label}</span>
-      <span className={cn("flex items-center gap-1.5", ok === false && "text-muted-foreground")}>
+    <div className="flex items-start justify-between gap-4 py-1.5 text-[13px]">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span
+        className={cn(
+          "flex min-w-0 items-center justify-end gap-1.5 text-right",
+          ok === false && "text-muted-foreground"
+        )}
+      >
         {ok !== undefined && (
           <span
             className={cn("h-1.5 w-1.5 rounded-full", ok ? "bg-emerald-500" : "bg-muted-foreground/50")}
