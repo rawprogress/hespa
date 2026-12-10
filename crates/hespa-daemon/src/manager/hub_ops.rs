@@ -97,7 +97,32 @@ impl SessionManager {
     // -- hub side --------------------------------------------------------------
 
     /// Sends `text` to `target` (`bot@host`); the reply goes to `origin` (default: Inbox).
+    /// A message from a channel chat that cannot be sent gets the reason in that chat.
     pub async fn hub_send(
+        &self,
+        target: &str,
+        text: &str,
+        origin: Option<DeliveryTarget>,
+    ) -> Result<HubRequest, ManagerError> {
+        let result = self.hub_send_inner(target, text, origin.clone()).await;
+        if let (Err(err), Some(DeliveryTarget::Channel { channel, chat })) = (&result, &origin) {
+            let _ = self.tx.send(DaemonBroadcast::ChannelDelivery(Box::new(
+                hespa_proto::ChannelDelivery {
+                    id: Uuid::new_v4(),
+                    channel: *channel,
+                    chat: chat.clone(),
+                    bot_id: Uuid::nil(),
+                    session_id: None,
+                    title: format!("@{}", target.trim().trim_start_matches('@')),
+                    text: format!("Not sent: {err}"),
+                    created_at: Utc::now(),
+                },
+            )));
+        }
+        result
+    }
+
+    async fn hub_send_inner(
         &self,
         target: &str,
         text: &str,

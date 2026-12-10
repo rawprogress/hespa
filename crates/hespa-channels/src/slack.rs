@@ -3218,6 +3218,22 @@ impl SlackBridgeState {
             .await;
             return;
         }
+        if let Some(hub) = crate::common::hub_target(target_bot) {
+            match crate::common::hub_ack(&hub, !attachments.is_empty()) {
+                Ok(ack) => {
+                    self.send_ws(crate::common::hub_send_frame(
+                        &hub,
+                        body,
+                        ChannelKind::Slack,
+                        &target.channel_id,
+                    ))
+                    .await;
+                    self.reply(target, ack).await;
+                }
+                Err(msg) => self.reply(target, msg).await,
+            }
+            return;
+        }
         let bot_owned = target_bot.to_owned();
         let body_owned = body.to_owned();
         self.dispatch_to_bot(target, &bot_owned, body_owned, attachments)

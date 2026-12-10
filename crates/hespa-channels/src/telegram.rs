@@ -1717,6 +1717,22 @@ impl BridgeState {
             .await;
             return;
         }
+        if let Some(target) = crate::common::hub_target(target_bot) {
+            match crate::common::hub_ack(&target, !attachments.is_empty()) {
+                Ok(ack) => {
+                    self.send_ws(crate::common::hub_send_frame(
+                        &target,
+                        body,
+                        ChannelKind::Telegram,
+                        &chat_id.to_string(),
+                    ))
+                    .await;
+                    self.reply(chat_id, ack).await;
+                }
+                Err(msg) => self.reply(chat_id, msg).await,
+            }
+            return;
+        }
         let target_bot_owned = target_bot.to_owned();
         let body_owned = body.to_owned();
         self.dispatch_to_bot(chat_id, &target_bot_owned, body_owned, attachments)

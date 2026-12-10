@@ -208,6 +208,46 @@ pub(crate) fn parse_bot_routing<'a>(text: &'a str, default_bot: &'a str) -> (&'a
     (default_bot, trimmed)
 }
 
+/// `@bot@host` routing: when the bot name from [`parse_bot_routing`] carries a host, the
+/// message goes through the hub to that peer and the reply comes back to this chat.
+#[must_use]
+pub(crate) fn hub_target(bot: &str) -> Option<hespa_proto::HubTarget> {
+    if bot.contains('@') {
+        hespa_proto::HubTarget::parse(bot)
+    } else {
+        None
+    }
+}
+
+/// The `hub_send` frame for an `@bot@host` message from `chat` on `channel`.
+#[must_use]
+pub(crate) fn hub_send_frame(
+    target: &hespa_proto::HubTarget,
+    text: &str,
+    channel: ChannelKind,
+    chat: &str,
+) -> hespa_proto::ClientFrame {
+    hespa_proto::ClientFrame::HubSend {
+        target: target.to_string(),
+        text: text.trim().to_owned(),
+        origin: Some(hespa_proto::DeliveryTarget::channel(channel, chat)),
+    }
+}
+
+/// Acknowledgement for an `@bot@host` message (`Err`: it cannot go through the hub).
+pub(crate) fn hub_ack(
+    target: &hespa_proto::HubTarget,
+    has_attachments: bool,
+) -> Result<String, String> {
+    if has_attachments {
+        Err(format!(
+            "Attachments can't be sent to @{target} through the hub; send the text only."
+        ))
+    } else {
+        Ok(format!("Sent to @{target}. The reply will follow here."))
+    }
+}
+
 /// State of an active Markdown fenced code block while scanning text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenFence {
@@ -2636,6 +2676,37 @@ mod tests {
             pick(Some(Uuid::new_v4()), Some("weekly report")),
             Some(weekly.id)
         );
+    }
+
+    #[test]
+    fn hub_targets_need_a_host_part() {
+        assert_eq!(
+            hub_target("coder@mini").map(|t| t.to_string()),
+            Some("coder@mini".to_owned())
+        );
+        assert!(hub_target("coder").is_none());
+        let target = hub_target("coder@mini").unwrap_or_else(|| unreachable!());
+        assert!(
+            hub_ack(&target, false)
+                .unwrap_or_default()
+                .contains("@coder@mini")
+        );
+        assert!(hub_ack(&target, true).is_err());
+        match hub_send_frame(&target, " hi ", ChannelKind::Telegram, "42") {
+            hespa_proto::ClientFrame::HubSend {
+                target,
+                text,
+                origin,
+            } => {
+                assert_eq!(target, "coder@mini");
+                assert_eq!(text, "hi");
+                assert_eq!(
+                    origin.map(|o| o.to_string()).as_deref(),
+                    Some("telegram:42")
+                );
+            }
+            other => panic!("unexpected frame {other:?}"),
+        }
     }
 }
 
