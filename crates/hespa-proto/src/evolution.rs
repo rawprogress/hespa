@@ -20,6 +20,11 @@ pub const DEFAULT_EVOLUTION_MAX_GENERATIONS: u32 = 8;
 
 /// Kind of execution-trace friction mined deterministically from `hespa.db`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum FrictionKind {
     ToolErrorRecovery,
@@ -50,6 +55,11 @@ impl FrictionKind {
 
 /// Deterministic friction episode mined from real session execution traces (0 LLM tokens).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct FrictionEpisode {
     pub id: Uuid,
     pub bot_id: Uuid,
@@ -69,6 +79,11 @@ pub struct FrictionEpisode {
 
 /// Artifact produced by Layer-A reflective evolution (ACE + Memento-Skills).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EvolutionArtifactKind {
     /// Portable `agentskills.io` skill (`SKILL.md`).
@@ -99,6 +114,11 @@ impl EvolutionArtifactKind {
 
 /// Lifecycle state of a Layer-A evolved candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EvolutionCandidateStatus {
     #[default]
@@ -133,6 +153,11 @@ impl EvolutionCandidateStatus {
 
 /// GEPA Pareto dominance classification computed from real post-deployment outcomes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ParetoStatus {
     #[default]
@@ -164,6 +189,11 @@ impl ParetoStatus {
 
 /// Layer-A candidate skill, ACE context delta, or memory triple with full trace provenance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct EvolutionCandidate {
     pub id: Uuid,
     pub bot_id: Uuid,
@@ -190,6 +220,11 @@ pub struct EvolutionCandidate {
 
 /// Status of a Layer-B Darwin/Huxley-Gödel code evolution campaign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EvolutionCampaignStatus {
     #[default]
@@ -221,6 +256,11 @@ impl EvolutionCampaignStatus {
 
 /// Status of an archived Layer-B Git-worktree code variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EvolutionVariantStatus {
     #[default]
@@ -261,6 +301,11 @@ impl EvolutionVariantStatus {
 
 /// Layer-B DGM/HGM/SICA evolutionary campaign targeting any Git repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct EvolutionCampaign {
     pub id: Uuid,
     pub name: String,
@@ -282,6 +327,7 @@ pub struct EvolutionCampaign {
 
 /// Specification for creating a new Layer-B evolution campaign.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct CreateEvolutionCampaignSpec {
     pub name: String,
     pub bot_id: Uuid,
@@ -290,13 +336,20 @@ pub struct CreateEvolutionCampaignSpec {
     pub objective: String,
     pub eval_cmd: String,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
     pub protected_paths: Vec<String>,
     #[serde(default = "default_evolution_max_generations")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
     pub max_generations: u32,
 }
 
 /// Archived Layer-B code variant backed by an isolated Git worktree and branch.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct EvolutionVariant {
     pub id: Uuid,
     pub campaign_id: Uuid,
@@ -325,6 +378,11 @@ pub struct EvolutionVariant {
 
 /// Compact summary of both Layer-A and Layer-B evolution state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct EvolutionSummary {
     pub open_episodes: u32,
     pub pending_candidates: u32,

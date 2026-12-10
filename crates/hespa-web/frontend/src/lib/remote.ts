@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import type {
   AuthStatus,
   ClientFrame,
+  ServerFrame,
   PairingInfo,
   ReachableUrlSource,
   RemoteNotifyStatus,
@@ -220,7 +221,7 @@ export interface RemoteAccessState {
 
 export interface RemoteAccessInternals extends RemoteAccessState {
   /** Feeds `pairing_created`, `web_sessions` and `test_notification_sent` frames. */
-  handleRemoteFrame: (msg: Record<string, unknown>) => void;
+  handleRemoteFrame: (msg: ServerFrame) => void;
 }
 
 export function useRemoteAccess(sendFrame: SendFrame, showToast: ShowToast): RemoteAccessInternals {
@@ -280,19 +281,19 @@ export function useRemoteAccess(sendFrame: SendFrame, showToast: ShowToast): Rem
     if (sendRef.current({ type: "send_test_notification" })) setTestSending(true);
   }, []);
 
-  const handleRemoteFrame = useCallback((msg: Record<string, unknown>) => {
+  const handleRemoteFrame = useCallback((msg: ServerFrame) => {
     switch (msg.type) {
       case "pairing_created": {
-        const p = msg.pairing as PairingInfo | undefined;
+        const p = msg.pairing;
         if (p) setPairing(p);
         break;
       }
       case "web_sessions": {
-        const list = Array.isArray(msg.sessions) ? (msg.sessions as WebSessionInfo[]) : [];
+        const list = Array.isArray(msg.sessions) ? (msg.sessions) : [];
         sessionsRef.current = list;
         setWebSessions(list);
         if (msg.notify && typeof msg.notify === "object") {
-          setRemoteNotify(msg.notify as RemoteNotifyStatus);
+          setRemoteNotify(msg.notify);
         }
         const known = knownAtPairingRef.current;
         if (known === "pending") {
@@ -309,7 +310,7 @@ export function useRemoteAccess(sendFrame: SendFrame, showToast: ShowToast): Rem
       }
       case "test_notification_sent": {
         setTestSending(false);
-        const channels = Array.isArray(msg.channels) ? (msg.channels as string[]) : [];
+        const channels = Array.isArray(msg.channels) ? (msg.channels) : [];
         toastRef.current(
           channels.length > 0
             ? `Test notification sent via ${channels.map(channelLabel).join(", ")}`

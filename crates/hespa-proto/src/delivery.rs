@@ -26,6 +26,11 @@ pub const FEATURE_CHANNEL_DELIVERY: &str = "channel_delivery";
 /// inbox = true
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct ChannelRoute {
     pub channel: ChannelKind,
     /// Chat / channel id (Telegram chat id, Discord channel id, Slack channel id).
@@ -113,6 +118,11 @@ pub fn routes_for(routes: &[ChannelRoute], channel: ChannelKind) -> Vec<ChannelR
 /// `telegram`, `telegram:<chat_id>`, `slack:<channel>`, `discord:<channel>`, `matrix:<room>`,
 /// `signal:<number>`, `email:<address>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", as = "String")
+)]
 pub enum DeliveryTarget {
     /// The Hespa Inbox.
     Inbox,
@@ -229,6 +239,11 @@ impl<'de> Deserialize<'de> for DeliveryTarget {
 
 /// Targeted job output for one messaging channel (`ServerFrame::ChannelDelivery`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct ChannelDelivery {
     pub id: Uuid,
     pub channel: ChannelKind,
@@ -245,6 +260,11 @@ pub struct ChannelDelivery {
 
 /// `[jobs]` section of `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct JobsConfig {
     /// Archive the fresh thread of a job run that ended with `nothing_to_do` (default
     /// `true`), so a 30-minute heartbeat does not leave dozens of empty threads a day.

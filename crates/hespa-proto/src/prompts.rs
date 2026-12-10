@@ -43,6 +43,11 @@ impl PromptKind {
 
 /// One selectable option of a [`QuestionSpec`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct QuestionOption {
     pub label: String,
     #[serde(default)]
@@ -51,6 +56,11 @@ pub struct QuestionOption {
 
 /// One question of an `AskUserQuestion` call.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct QuestionSpec {
     /// Full question text; also the key of its answer.
     pub question: String,

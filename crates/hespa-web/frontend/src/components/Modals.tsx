@@ -48,6 +48,7 @@ import type {
   PermissionMode,
   ReasoningEffort,
   SandboxMode,
+  UpdateBotSpec,
 } from "@/lib/types";
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
@@ -423,7 +424,7 @@ export function WorkspaceModals() {
   const handleEditBot = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBot) return;
-    const spec: Record<string, unknown> = {
+    const spec: UpdateBotSpec = {
       engine: editEngine,
       effort: editEffort,
       permissions: editPerms,

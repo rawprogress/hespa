@@ -1,0 +1,16 @@
+{
+  "views": {
+    "kanban": "kanban",
+    "playbooks": "playbooks",
+    "memory": "memory",
+    "jobs": "jobs",
+    "hooks": "hooks",
+    "library": "library",
+    "knowledge": "knowledge",
+    "audit": "audit",
+    "quota": "quota",
+    "needs_you": "needs",
+    "mission_control": "running"
+  },
+  "overlays": ["inbox", "settings", "channels"]
+}

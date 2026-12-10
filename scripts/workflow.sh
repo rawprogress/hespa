@@ -52,6 +52,9 @@ resolve_os_data_dir() {
 }
 
 cmd_check() {
+  log "0/4 Checking generated Web PWA wire types (hespa-proto → TypeScript)..."
+  ./scripts/gen-ts-types.sh --check
+
   log "1/4 Frontend typecheck & Web PWA build..."
   if command -v pnpm >/dev/null 2>&1; then
     (cd crates/hespa-web/frontend && pnpm run typecheck && pnpm run test && pnpm run build)
@@ -64,6 +67,7 @@ cmd_check() {
 
   log "3/4 Running Clippy (-D warnings)..."
   cargo clippy --workspace --all-targets -- -D warnings
+  cargo clippy -p hespa-proto --features ts --all-targets -- -D warnings
 
   log "4/4 Running full workspace test suite..."
   cargo test --workspace

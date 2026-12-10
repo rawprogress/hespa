@@ -93,31 +93,39 @@ where
         // the app shell, which then renders the view for the URL.
         .route("/b/{*rest}", get(index_handler))
         .route("/room/{id}", get(index_handler));
-    for path in CLIENT_VIEW_ROUTES {
-        router = router.route(path, get(index_handler));
+    for path in client_view_routes() {
+        router = router.route(&path, get(index_handler));
     }
     router
 }
 
-/// Single-segment client routes of the Web PWA (workspace views and overlays). Kept in sync
-/// with `VIEW_PATHS` / overlays in `frontend/src/lib/router.ts`; none of them may collide
-/// with a daemon route.
-pub const CLIENT_VIEW_ROUTES: &[&str] = &[
-    "/kanban",
-    "/playbooks",
-    "/memory",
-    "/jobs",
-    "/hooks",
-    "/library",
-    "/knowledge",
-    "/audit",
-    "/quota",
-    "/needs",
-    "/running",
-    "/inbox",
-    "/settings",
-    "/channels",
-];
+/// Client route table shared with the Web PWA (`frontend/src/lib/routes.json`): workspace
+/// views (`views`: view id → path segment) and overlays.
+const CLIENT_ROUTES_JSON: &str = include_str!("../frontend/src/lib/routes.json");
+
+#[derive(serde::Deserialize)]
+struct ClientRoutes {
+    views: std::collections::BTreeMap<String, String>,
+    overlays: Vec<String>,
+}
+
+/// Single-segment client routes of the Web PWA (workspace views and overlays), e.g.
+/// `/kanban`. Read from `routes.json`, the same file the frontend router uses; none of them
+/// may collide with a daemon route.
+pub fn client_view_routes() -> Vec<String> {
+    match serde_json::from_str::<ClientRoutes>(CLIENT_ROUTES_JSON) {
+        Ok(routes) => routes
+            .views
+            .into_values()
+            .chain(routes.overlays)
+            .map(|segment| format!("/{}", segment.trim_matches('/')))
+            .collect(),
+        Err(err) => {
+            tracing::warn!(error = %err, "invalid embedded Web PWA route table");
+            Vec::new()
+        }
+    }
+}
 
 /// Validates a Web PWA session cookie (`hespa_session`) for a request; supplied by the
 /// daemon, which owns the session store.
@@ -945,7 +953,9 @@ mod tests {
 
     #[tokio::test]
     async fn client_routes_serve_the_app_shell() -> Result<(), Box<dyn Error>> {
-        let mut paths: Vec<String> = CLIENT_VIEW_ROUTES.iter().map(|p| (*p).to_owned()).collect();
+        let mut paths = client_view_routes();
+        assert_eq!(paths.len(), 14, "routes.json must parse: {paths:?}");
+        assert!(paths.contains(&"/needs".to_owned()) && paths.contains(&"/settings".to_owned()));
         paths.extend(
             [
                 "/b/coder",

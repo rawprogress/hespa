@@ -5,6 +5,11 @@ use serde::{Deserialize, Serialize};
 
 /// Output format for exporting a session transcript (`/save`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
     #[default]
@@ -44,6 +49,11 @@ impl ExportFormat {
 
 /// External messaging bridge target for `/handoff`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum HandoffTarget {
     Telegram,
@@ -71,6 +81,11 @@ impl HandoffTarget {
 
 /// Autocomplete suggestion for `@`-prefixed context references in the composer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct ContextRefSuggestion {
     /// The full insertable token (e.g. `@file:src/lib.rs`, `@git:diff`, `@memory:rust`).
     pub token: String,
@@ -82,6 +97,11 @@ pub struct ContextRefSuggestion {
 
 /// High-level media category for a chat [`DeliverableFile`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliverableKind {
     Image,
@@ -121,6 +141,11 @@ impl DeliverableKind {
 
 /// Metadata describing an artifact emitted into chat via Deliverable Mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct DeliverableFile {
     pub id: String,
     pub path: String,

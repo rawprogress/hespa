@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 
 /// What kind of configuration problem was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigIssueKind {
     /// A key Hespa does not know (typo or removed option); it is ignored.
@@ -41,6 +46,11 @@ impl ConfigIssueKind {
 
 /// One configuration problem, located as precisely as possible.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct ConfigIssue {
     #[serde(default)]
     pub kind: ConfigIssueKind,

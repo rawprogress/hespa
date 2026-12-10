@@ -44,6 +44,12 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Clippy with TypeScript export derives
+        run: cargo clippy -p hespa-proto --features ts --all-targets -- -D warnings
+
+      - name: Verify generated Web PWA wire types are fresh
+        run: ./scripts/gen-ts-types.sh --check
+
       - name: Run tests
         run: cargo test --workspace
 

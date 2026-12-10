@@ -14,6 +14,11 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[features]
+# Generates the Web PWA's TypeScript types (`scripts/gen-ts-types.sh`).
+ts = ["dep:ts-rs"]
 
 [dev-dependencies]
 toml.workspace = true

@@ -18,6 +18,11 @@ pub const DEFAULT_PLAYBOOK_FRAME_WIDTH: u32 = 1280;
 /// Optional generic OpenAI-compatible HTTP endpoint for Playbook observation, synthesis, and consult.
 /// Compatible with Ollama, oMLX, LM Studio, vLLM, llama.cpp, OpenRouter, or cloud APIs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PlaybookLlmConfig {
     /// Base URL ending in `/v1` (e.g. `"http://127.0.0.1:11434/v1"`).
     pub base_url: String,
@@ -39,6 +44,11 @@ pub struct PlaybookLlmConfig {
 
 /// Optional `[playbooks]` configuration block in `~/.config/hespa/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PlaybookConfig {
     /// Optional custom Playbooks root directory (defaults to `<data_dir>/playbooks`).
     #[serde(default)]
@@ -79,6 +89,11 @@ const fn default_playbook_frame_width() -> u32 {
 
 /// High-level media/content category of an ingested Playbook source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PlaybookSourceKind {
     Video,
@@ -125,6 +140,11 @@ impl PlaybookSourceKind {
 
 /// Auto-detected runtime media and LLM capabilities for Playbooks (zero hard dependencies).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PlaybookCapabilities {
     pub playbooks_dir: String,
     pub yt_dlp: bool,
@@ -144,6 +164,11 @@ pub struct PlaybookCapabilities {
 
 /// Summary card for a single Playbook directory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PlaybookSummary {
     pub slug: String,
     pub observation_count: usize,
@@ -156,6 +181,11 @@ pub struct PlaybookSummary {
 
 /// Metadata summary of a single Playbook observation file (`observations/*.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PlaybookObservationSummary {
     pub slug: String,
     pub rel_path: String,
@@ -179,6 +209,11 @@ pub struct PlaybookObservationSummary {
 
 /// Metadata summary of an emergent Playbook topic guide (`guides/*.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PlaybookGuideSummary {
     pub slug: String,
     pub rel_path: String,
@@ -188,6 +223,11 @@ pub struct PlaybookGuideSummary {
 
 /// Chapter-level or document-level FTS5 BM25 search hit inside a Playbook.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PlaybookSearchHit {
     pub kind: String,
     pub slug: String,
@@ -209,6 +249,11 @@ pub struct PlaybookSearchHit {
 
 /// Real-time progress update broadcast while ingesting, queueing, or synthesizing a Playbook.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PlaybookIngestProgress {
     pub job_id: Uuid,
     pub playbook: String,
