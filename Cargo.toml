@@ -94,10 +94,14 @@ unicode-width = "0.2"
 uuid = { version = "1", features = ["v4", "serde"] }
 webpki-roots = "1"
 
-# Smaller, faster release binary (`cargo build --release`, release archives, container image).
-# Thin LTO with one codegen unit keeps cross-crate inlining at a moderate build-time cost;
-# `strip` drops the symbol tables (panic messages and locations are kept).
+# Local and container release builds: only drop the symbol tables (panic messages and
+# locations are kept), so `cargo build --release` stays as fast as before.
 [profile.release]
+strip = true
+
+# Published release archives (release.yml / scripts/package-release.sh, `--profile dist`):
+# thin LTO with one codegen unit for a smaller, faster binary at about twice the build time.
+[profile.dist]
+inherits = "release"
 lto = "thin"
 codegen-units = 1
-strip = true

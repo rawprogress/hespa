@@ -26,7 +26,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **Windows via WSL2** is documented as the supported Windows path (install guide, README).
 
 ### Changed
-- **Smaller release binary**: `[profile.release]` uses thin LTO, one codegen unit and stripped symbols. The macOS arm64 binary shrinks from 62.5 MB to 41.0 MB (archive 22.0 MB to 17.8 MB); a clean release build takes about twice as long on a 6-job local build.
+- **Smaller binaries**: `[profile.release]` strips symbol tables (panic messages and locations are kept), and the published release archives are built with the new `dist` profile (`cargo build --profile dist`: release + thin LTO + one codegen unit). On macOS arm64 the binary shrinks from 62.5 MB to 50.7 MB for `--release` (same build time) and to 41.4 MB for `--profile dist` (archive 22.0 MB to 17.8 MB; about twice the build time, release workflow only).
 - Release archives are built by `scripts/package-release.sh` (same `hespa-<tag>-<target>.tar.gz` names; the binary stays at the top level, so self-update and `install.sh` work with old and new archives).
 
 ### Fixed

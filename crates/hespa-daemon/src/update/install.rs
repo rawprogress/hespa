@@ -97,7 +97,7 @@ fn same_dir(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// `…/target/(<triple>/)?(debug|release)/hespa` inside a source checkout.
+/// `…/target/(<triple>/)?(debug|release|dist)/hespa` inside a source checkout.
 fn is_cargo_target_build(exe: &Path) -> bool {
     let names: Vec<&OsStr> = exe
         .parent()
@@ -113,7 +113,7 @@ fn is_cargo_target_build(exe: &Path) -> bool {
     let Some(last) = names.last() else {
         return false;
     };
-    let profile_dir = *last == "debug" || *last == "release" || *last == "deps";
+    let profile_dir = *last == "debug" || *last == "release" || *last == "dist" || *last == "deps";
     if !profile_dir {
         return false;
     }
@@ -122,7 +122,7 @@ fn is_cargo_target_build(exe: &Path) -> bool {
     let grandparent_is_target = n >= 3 && names[n - 3] == "target";
     let in_deps = *last == "deps"
         && n >= 3
-        && (names[n - 2] == "debug" || names[n - 2] == "release")
+        && (names[n - 2] == "debug" || names[n - 2] == "release" || names[n - 2] == "dist")
         && names[..n - 2].contains(&OsStr::new("target"));
     parent_is_target || grandparent_is_target || in_deps
 }

@@ -10,6 +10,7 @@
 #
 # Usage: scripts/package-release.sh <binary> <tag> <target> [out-dir (default: dist)]
 # The binary must run on the build machine (completions and man pages come from it).
+# Published archives use `cargo build --profile dist` (target/<triple>/dist/hespa).
 set -euo pipefail
 
 if [ "$#" -lt 3 ]; then
