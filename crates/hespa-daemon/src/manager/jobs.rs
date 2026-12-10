@@ -227,6 +227,7 @@ impl SessionManager {
                     title: title.clone(),
                     text: body.clone(),
                     created_at: Utc::now(),
+                    files: Vec::new(),
                 },
             )));
         }

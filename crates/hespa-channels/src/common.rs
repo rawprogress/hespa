@@ -1183,6 +1183,29 @@ pub async fn read_registered_deliverable(path: &str) -> std::io::Result<Vec<u8>>
     .map_err(std::io::Error::other)?
 }
 
+/// Error reported when a delivery without a chat finds no Inbox chat.
+pub(crate) const NO_INBOX_TARGET: &str =
+    "no Inbox chat: no direct-message chat in the allowlist and no route with inbox = true";
+
+/// The `channel_delivery_result` frame for a handled delivery.
+pub(crate) fn channel_delivery_result(
+    id: Uuid,
+    result: Result<Vec<String>, String>,
+) -> ClientFrame {
+    match result {
+        Ok(chats) => ClientFrame::ChannelDeliveryResult {
+            id,
+            chats,
+            error: None,
+        },
+        Err(error) => ClientFrame::ChannelDeliveryResult {
+            id,
+            chats: Vec::new(),
+            error: Some(error),
+        },
+    }
+}
+
 /// Formats a graceful text fallback message when a deliverable cannot be uploaded.
 #[must_use]
 pub fn format_deliverable_fallback(file: &DeliverableFile, reason: &str) -> String {
@@ -2004,6 +2027,7 @@ pub(crate) mod route_fixtures {
             title: "Morning briefing".to_owned(),
             text: "3 PRs need review.".to_owned(),
             created_at: chrono::Utc::now(),
+            files: Vec::new(),
         }
     }
 

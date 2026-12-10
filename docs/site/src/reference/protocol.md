@@ -171,6 +171,19 @@ queued behind it:
   "origin": { "kind": "channel", "channel": "telegram", "chat": "42" } }
 ```
 
+### Channel sends
+
+`send_to_channel` sends text (and optionally a file, an absolute path on the daemon host)
+to a chat channel now and answers with `channel_sent`. The bridge confirms the delivery
+with `channel_delivery_result`; the report says where it went or why it did not:
+
+```json
+{ "type": "send_to_channel", "target": "telegram:42", "text": "Build is green",
+  "file": null, "bot_id": null }
+{ "type": "channel_sent", "report": { "target": "telegram:42",
+  "delivered_to": ["telegram:42"], "files": 0, "error": null } }
+```
+
 ### Usage limits
 
 `get_quota_stats` answers with `quota_stats`; its `engines` list holds each engine's

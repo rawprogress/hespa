@@ -543,6 +543,46 @@ async fn v5_power_commands_kanban_hooks_and_at_ref_popup_emit_protocol_v5_frames
         })
     ));
 
+    // /send telegram:42 <text> emits SendToChannel; the answer becomes the banner
+    state.composer_set("/send telegram:42 build is green");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SendToChannel { ref target, ref text, file: None, .. })
+            if target == "telegram:42" && text == "build is green"
+    ));
+    state.apply_server_frame(ServerFrame::ChannelSent {
+        report: hespa_proto::ChannelSendReport {
+            target: "telegram:42".to_owned(),
+            delivered_to: vec!["telegram:42".to_owned()],
+            files: 0,
+            error: None,
+        },
+    });
+    assert_eq!(state.status_banner.as_deref(), Some("Sent to telegram:42."));
+    // An unknown target is refused locally.
+    state.composer_set("/send pigeon hello");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(rx.try_recv().is_err());
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("unknown delivery target"))
+    );
+
     // /save json <tmp> emits ExportSession { redact_secrets: true } and writes SessionExported
     let out_path = std::env::temp_dir().join(format!("hespa-export-{}.json", Uuid::new_v4()));
     let out_str = out_path.to_string_lossy().into_owned();
@@ -1169,4 +1209,32 @@ async fn v04_parity_inputs_emit_exact_protocol_frames_and_update_state() {
             auth_token_env: Some(ref env_var),
         }) if hid == host_id && env_var == "HESPA_STUDIO_TOKEN_NEW"
     ));
+}
+
+#[tokio::test]
+async fn send_to_channel_in_demo_mode_and_from_the_command_menu() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    assert!(state.demo_mode);
+    // Without text the active session's last reply is sent.
+    assert!(state.latest_assistant_text().is_some());
+    state.composer_set("/send telegram");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Sent to telegram (demo)")
+    );
+    // The command menu entry prefills the composer.
+    super::super::actions::execute_command_action(
+        crate::app::CommandAction::SendToChannel,
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(state.composer, "/send ");
 }

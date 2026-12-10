@@ -1414,8 +1414,33 @@ fn parses_v04_interop_and_parity_subcommands() -> Result<()> {
 
     let channels = Cli::try_parse_from(["hespa", "channels", "--json"])?;
     assert!(channels.json);
-    assert!(matches!(channels.command, Some(Commands::Channels)));
+    assert!(matches!(
+        channels.command,
+        Some(Commands::Channels { action: None })
+    ));
     assert!(!is_readonly_command(&channels));
+
+    let send = Cli::try_parse_from([
+        "hespa",
+        "channels",
+        "send",
+        "telegram:42",
+        "build",
+        "is",
+        "green",
+        "--file",
+        "r.pdf",
+    ])?;
+    let Some(Commands::Channels {
+        action: Some(channels_cmd::ChannelsAction::Send { target, text, file }),
+    }) = send.command
+    else {
+        panic!("expected channels send");
+    };
+    assert_eq!(target, "telegram:42");
+    assert_eq!(text.join(" "), "build is green");
+    assert_eq!(file.as_deref(), Some(std::path::Path::new("r.pdf")));
+    assert!(Cli::try_parse_from(["hespa", "channels", "send", "telegram"]).is_err());
 
     let pair_list = Cli::try_parse_from(["hespa", "pairing", "list"])?;
     assert!(matches!(

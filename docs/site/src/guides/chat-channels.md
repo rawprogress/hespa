@@ -215,6 +215,23 @@ A route with only `channel`, `chat` and `mirror = true` changes nothing but the 
 Routines can also send to a specific chat with `--to telegram:<chat_id>` (see
 [Reminders and routines](reminders-and-routines.md#delivery)).
 
+## Sending to a chat on request
+
+Ask a bot "send me the report on Telegram" and it uses the `channel_send` tool: the text,
+and optionally one file from its workspace, go out right away, and the bot is told where
+they were delivered. You can do the same yourself:
+
+```bash
+hespa channels send telegram "Build is green"            # the bridge's Inbox chats
+hespa channels send slack:C0123456789 "Release notes" --file dist/notes.pdf
+```
+
+In the TUI `/send <target> [text]` sends the text, or the last reply when you leave it out;
+in the Web PWA every reply has a **send** action. Targets follow the routine rules: an
+explicit chat must be in the bridge allowlist, a channel without a chat goes to its Inbox
+chats (direct messages, or the chats of routes with `inbox = true`). Files must be inside
+the bot's workspace and have a document, image, data, archive, audio or video type.
+
 ## How it works
 
 - **Allowlists are fail-closed.** Messages from chats that are not listed are ignored; direct messages get a pairing code and nothing else.

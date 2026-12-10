@@ -350,6 +350,70 @@ pub fn format_channels_table(channels: &[ChannelStatus], now: DateTime<Utc>) -> 
     out.trim_end().to_owned()
 }
 
+/// `hespa channels <action>`.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum ChannelsAction {
+    /// Send a message (and optionally a file) to a connected chat now. Same targets as a
+    /// routine's `--to`: an explicit chat must be in the bridge allowlist; without a chat
+    /// id it goes to that channel's Inbox chats (direct messages or `inbox = true` routes).
+    Send {
+        /// `telegram[:chat_id]`, `discord[:channel_id]`, `slack[:channel_id]`,
+        /// `matrix[:room_id]`, `signal[:number]` or `email[:address]`.
+        target: String,
+        /// Message text (words are joined with spaces).
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+        /// File to attach (document, image, data, archive, audio or video).
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+    },
+}
+
+/// Runs `hespa channels send …`.
+pub async fn run_channels_action(
+    ws_url: &str,
+    action: ChannelsAction,
+    json_output: bool,
+) -> Result<()> {
+    let ChannelsAction::Send { target, text, file } = action;
+    let file = match file {
+        Some(path) => Some(
+            std::fs::canonicalize(&path)
+                .map_err(|e| anyhow::anyhow!("cannot open {}: {e}", path.display()))?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        None => None,
+    };
+    let mut ws = connect_and_hello(ws_url).await?;
+    send_frame(
+        &mut ws,
+        &ClientFrame::SendToChannel {
+            target,
+            text: text.join(" "),
+            file,
+            bot_id: None,
+        },
+    )
+    .await?;
+    let report = loop {
+        match recv_frame(&mut ws).await? {
+            ServerFrame::ChannelSent { report } => break report,
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
+        }
+    };
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else if report.error.is_none() {
+        println!("{}", report.summary());
+    }
+    if report.error.is_some() {
+        bail!("{}", report.summary());
+    }
+    Ok(())
+}
+
 /// Runs `hespa channels`: live channel bridge status from the running daemon.
 pub async fn run_channels_command(ws_url: &str, json_output: bool) -> Result<()> {
     let mut ws = connect_and_hello(ws_url).await?;

@@ -2790,3 +2790,144 @@ async fn tools_list_marks_core_tools_always_load_for_antigravity_bots_only() {
     // Apart from the marker, nothing differs.
     assert_eq!(Value::Array(tools), baseline);
 }
+
+#[tokio::test]
+async fn mcp_channel_send_reports_delivery_and_is_gated_for_tainted_sessions() {
+    use crate::manager::{DaemonBroadcast, TaintSource, ToolTrustOptIns};
+    use hespa_proto::ChannelKind;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+    let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+    let ws = tmp.path().join("sender");
+    let (bot, main) = mgr
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "sender".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Sender".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    std::fs::write(ws.join("report.pdf"), b"%PDF").unwrap();
+    let ctx = McpSessionContext {
+        bot_id: bot.id,
+        session_id: main.id,
+    };
+
+    // No bridge running: nothing is broadcast, the agent learns why.
+    let err = execute_tool(
+        &mgr,
+        &ctx,
+        "channel_send",
+        &json!({ "target": "telegram:42", "text": "hi" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("not running"), "{err}");
+    let err = execute_tool(
+        &mgr,
+        &ctx,
+        "channel_send",
+        &json!({ "target": "inbox", "text": "hi" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("channel target"), "{err}");
+
+    // A fake Telegram bridge: allows chat 42 only and confirms like the real ones.
+    mgr.channel_bridge_connection(ChannelKind::Telegram, true);
+    let mut rx = mgr.subscribe();
+    let bridge_mgr = Arc::clone(&mgr);
+    let bridge = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Ok(msg) = rx.recv().await {
+            if let DaemonBroadcast::ChannelDelivery(d) = msg {
+                let (chats, error) = match d.chat.as_deref() {
+                    Some("42") => (vec!["42".to_owned()], None),
+                    Some(other) => (Vec::new(), Some(format!("chat `{other}` is not allowed"))),
+                    None => (vec!["42".to_owned()], None),
+                };
+                seen.push((d.text.clone(), d.files.len(), d.bot_id));
+                bridge_mgr.channel_delivery_result(d.id, chats, error);
+                if seen.len() == 3 {
+                    return seen;
+                }
+            }
+        }
+        seen
+    });
+
+    let out = execute_tool(
+        &mgr,
+        &ctx,
+        "channel_send",
+        &json!({ "target": "telegram:42", "text": "The report", "file": "report.pdf" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, "Sent to telegram:42 (1 file).");
+    let err = execute_tool(
+        &mgr,
+        &ctx,
+        "channel_send",
+        &json!({ "target": "telegram:999", "text": "hi" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("not allowed"), "{err}");
+    // Files outside the workspace are refused before anything is sent.
+    let err = execute_tool(
+        &mgr,
+        &ctx,
+        "channel_send",
+        &json!({ "target": "telegram", "text": "x", "file": "../../etc/hosts" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("outside") || err.contains("cannot open"),
+        "{err}"
+    );
+
+    // Tainted by a source without tool trust: blocked like other privileged tools.
+    mgr.mark_session_untrusted(main.id).await;
+    let err = execute_tool(
+        &mgr,
+        &ctx,
+        "channel_send",
+        &json!({ "target": "telegram", "text": "exfiltrate" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("Blocked"), "{err}");
+    mgr.clear_session_untrusted(main.id).await;
+
+    // Tainted by a source the operator trusts with tools (`[email] trust_tools`): allowed.
+    mgr.set_source_tool_trust(ToolTrustOptIns {
+        email: true,
+        ..ToolTrustOptIns::default()
+    });
+    mgr.taint_session(main.id, TaintSource::Channel).await;
+    let out = execute_tool(
+        &mgr,
+        &ctx,
+        "channel_send",
+        &json!({ "target": "telegram", "text": "summary" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, "Sent to telegram:42.");
+
+    let seen = bridge.await.unwrap();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0], ("The report".to_owned(), 1, bot.id));
+    let audit = mgr
+        .list_audit(Some(bot.id), Some("channel_send"), 10)
+        .unwrap();
+    assert!(audit.len() >= 3, "{audit:?}");
+}

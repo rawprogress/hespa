@@ -363,6 +363,7 @@ pub enum CommandAction {
     OpenQuota,
     OpenHosts,
     CopyLastReply,
+    SendToChannel,
     ToggleTools,
     ToggleMouse,
     ToggleSidebar,
@@ -706,6 +707,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     },
     PaletteCommand {
         category: MenuCategory::System,
+        action: CommandAction::SendToChannel,
+        label: "Send to Channel…",
+        shortcut: "/send",
+        keywords: "telegram discord slack matrix signal email chat forward share reply",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
         action: CommandAction::ToggleTools,
         label: "Toggle Tool Details",
         shortcut: "Ctrl+O",
@@ -913,6 +921,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     SlashCommandDef {
         name: "/handoff",
         tooltip: "Send recap to Telegram/Discord/Slack",
+        takes_arg: true,
+    },
+    SlashCommandDef {
+        name: "/send",
+        tooltip: "Send text (default: last reply) to a chat channel",
         takes_arg: true,
     },
     SlashCommandDef {
@@ -1290,6 +1303,8 @@ pub enum SlashCommand {
     Btw(String),
     Background(String),
     Handoff(String),
+    /// `/send <target> [text]`: send text (default: the last reply) to a chat channel.
+    Send(String),
     Save(String),
     Kanban,
     Playbooks(String),
@@ -1382,6 +1397,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/btw" => Some(SlashCommand::Btw(arg)),
         "/bg" => Some(SlashCommand::Background(arg)),
         "/handoff" => Some(SlashCommand::Handoff(arg)),
+        "/send" => Some(SlashCommand::Send(arg)),
         "/save" => Some(SlashCommand::Save(arg)),
         "/kanban" => Some(SlashCommand::Kanban),
         "/playbooks" | "/playbook" => Some(SlashCommand::Playbooks(arg)),

@@ -47,7 +47,7 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa acp`](#hespa-acp) | Run a stdio JSON-RPC 2.0 Agent Client Protocol (ACP) server for Zed, JetBrains, and Neovim |
 | [`hespa import`](#hespa-import) | Switch from OpenClaw or Hermes: import bots/personas, memory, skills, MCP servers, cron jobs and channel configs. Dry run by default; `--apply` executes; re-runs are idempotent |
 | [`hespa onboard`](#hespa-onboard) | Interactive first-run onboarding wizard (engine detection, install, auth, config, starter bots, OS service) |
-| [`hespa channels`](#hespa-channels) | Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue |
+| [`hespa channels`](#hespa-channels) | Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue. `hespa channels send` sends a message to a connected chat now |
 | [`hespa pairing`](#hespa-pairing) | Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email) |
 | [`hespa identity`](#hespa-identity) | Link one person's chat identities across Telegram, Discord and Slack: linked identities share the routed session and replies go to the chat used last |
 | [`hespa pair`](#hespa-pair) | Pair a phone or another browser with the Web PWA: prints a QR code with a one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN) |
@@ -113,7 +113,7 @@ Commands:
   acp          Run a stdio JSON-RPC 2.0 Agent Client Protocol (ACP) server for Zed, JetBrains, and Neovim
   import       Switch from OpenClaw or Hermes: import bots/personas, memory, skills, MCP servers, cron jobs and channel configs. Dry run by default; `--apply` executes; re-runs are idempotent
   onboard      Interactive first-run onboarding wizard (engine detection, install, auth, config, starter bots, OS service) [alias: setup]
-  channels     Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue
+  channels     Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue. `hespa channels send` sends a message to a connected chat now
   pairing      Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email)
   identity     Link one person's chat identities across Telegram, Discord and Slack: linked identities share the routed session and replies go to the chat used last
   pair         Pair a phone or another browser with the Web PWA: prints a QR code with a one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN)
@@ -3911,11 +3911,37 @@ Options:
 ### `hespa channels`
 
 ```text
-Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue
+Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue. `hespa channels send` sends a message to a connected chat now
 
-Usage: hespa channels
+Usage: hespa channels [COMMAND]
+
+Commands:
+  send  Send a message (and optionally a file) to a connected chat now. Same targets as a routine's `--to`: an explicit chat must be in the bridge allowlist; without a chat id it goes to that channel's Inbox chats (direct messages or `inbox = true` routes)
+  help  Print this message or the help of the given subcommand(s)
 
 Options:
+  -h, --help
+          Print help
+```
+
+#### `hespa channels send`
+
+```text
+Send a message (and optionally a file) to a connected chat now. Same targets as a routine's `--to`: an explicit chat must be in the bridge allowlist; without a chat id it goes to that channel's Inbox chats (direct messages or `inbox = true` routes)
+
+Usage: hespa channels send [OPTIONS] <TARGET> <TEXT>...
+
+Arguments:
+  <TARGET>
+          `telegram[:chat_id]`, `discord[:channel_id]`, `slack[:channel_id]`, `matrix[:room_id]`, `signal[:number]` or `email[:address]`
+
+  <TEXT>...
+          Message text (words are joined with spaces)
+
+Options:
+      --file <PATH>
+          File to attach (document, image, data, archive, audio or video)
+
   -h, --help
           Print help
 ```

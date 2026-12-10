@@ -23,6 +23,7 @@ import type {
   BotSandboxConfig,
   BtwState,
   ChannelPairingCode,
+  ChannelSendReport,
   ChannelStatus,
   IdentityGroup,
   IdentityRef,
@@ -149,7 +150,7 @@ import { type Route, buildPath, parseRoute, sameTarget } from "./router";
 import { isEditableTarget, matchShortcut } from "./shortcuts";
 import { identityKey, parseIdentities, parseIdentity } from "./identity";
 import { CockpitProvider, FEATURE_NEEDS_YOU, useCockpitController } from "./cockpit";
-import { normalizeChannelStatuses } from "./channels";
+import { channelSendSummary, normalizeChannelStatuses, parseSendCommand } from "./channels";
 import {
   FEATURE_PAGED_HISTORY,
   HISTORY_TAIL,
@@ -206,6 +207,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/image", hint: "", desc: "Open the latest tool result image" },
   { name: "/search", hint: "[query]", desc: "Full-text search across session transcripts" },
   { name: "/handoff", hint: "telegram | discord | slack", desc: "Push summary to messaging bridge" },
+  { name: "/send", hint: "<channel>[:chat] [text]", desc: "Send text (default: last reply) to a chat channel" },
   { name: "/save", hint: "[md | json | html]", desc: "Export transcript with secret redaction" },
   { name: "/kanban", hint: "", desc: "Open multi-agent Kanban board" },
   { name: "/epic", hint: "[spec] | report | settings [board]", desc: "Plan an epic, show the epic report, or edit board ship settings" },
@@ -636,6 +638,12 @@ export interface HespaStore extends SelfUpdateState {
   remindDraft: RemindDraft | null;
   openRemind: (draft?: Partial<RemindDraft>) => void;
   closeRemind: () => void;
+  /** "Send to channel" dialog text; `null` = closed. */
+  sendToChannelDraft: string | null;
+  openSendToChannel: (text: string) => void;
+  closeSendToChannel: () => void;
+  /** Sends `send_to_channel`; the daemon answers with `channel_sent` (shown as a toast). */
+  sendToChannel: (target: string, text: string) => boolean;
   setKanbanContract: (taskId: string, completionContract: string | null) => boolean;
   openRewindModal: () => void;
   refreshView: (view: ActiveView) => void;
@@ -795,6 +803,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [loopModalOpen, setLoopModalOpen] = useState(false);
   const [remindDraft, setRemindDraft] = useState<RemindDraft | null>(null);
+  const [sendToChannelDraft, setSendToChannelDraft] = useState<string | null>(null);
   const pendingJobSubmitsRef = useRef<PendingJobSubmit[]>([]);
   const [worktreeResult, setWorktreeResult] = useState<WorktreeModalState | null>(null);
   const [diffReview, setDiffReview] = useState<DiffReviewState | null>(null);
@@ -2096,6 +2105,20 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
 
   const closeRemind = useCallback(() => setRemindDraft(null), []);
 
+  const openSendToChannel = useCallback((text: string) => setSendToChannelDraft(text), []);
+  const closeSendToChannel = useCallback(() => setSendToChannelDraft(null), []);
+  const sendToChannel = useCallback(
+    (target: string, text: string): boolean =>
+      sendFrame({
+        type: "send_to_channel",
+        target,
+        text,
+        file: null,
+        bot_id: activeBotRef.current ?? null,
+      }),
+    [sendFrame]
+  );
+
   const setKanbanContract = useCallback(
     (taskId: string, completionContract: string | null): boolean => {
       const clean = completionContract?.trim() || null;
@@ -2767,6 +2790,33 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           sendFrame({ type: "handoff_session", session_id: sid, target, chat_id: chatId ?? null });
           return true;
         }
+        if (cmd === "/send") {
+          let reply: string | null = null;
+          const items = timelineItemsRef.current;
+          for (let i = items.length - 1; i >= 0; i--) {
+            const it = items[i];
+            if (it.kind === "assistant" && it.text.trim()) {
+              reply = it.text;
+              break;
+            }
+          }
+          if (!arg) {
+            openSendToChannel(reply ?? "");
+            return true;
+          }
+          const parsed = parseSendCommand(arg);
+          if (!parsed) {
+            showToast("Usage: /send telegram|discord|slack|matrix|signal|email[:chat] [text]", false);
+            return true;
+          }
+          const text = parsed.text || reply;
+          if (!text) {
+            showToast("Nothing to send: no reply yet", false);
+            return true;
+          }
+          if (sendToChannel(parsed.target, text)) showToast(`Sending to ${parsed.target}…`, true);
+          return true;
+        }
         if (cmd === "/save" && sid) {
           const fmt: ExportFormat =
             arg.toLowerCase() === "json"
@@ -2818,6 +2868,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       openKanbanShipDialog,
       openRemind,
       openRewindModal,
+      openSendToChannel,
       openThreadModal,
       pinSession,
       refreshEvolution,
@@ -2830,6 +2881,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       selfUpdate.checkForUpdate,
       selfUpdate.setUpdatesOpen,
       sendFrame,
+      sendToChannel,
       setActiveView,
       setBotSandbox,
       setIdentityOpen,
@@ -3727,6 +3779,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           });
           break;
         }
+        case "channel_sent": {
+          const report = msg.report as ChannelSendReport;
+          showToast(channelSendSummary(report), !report.error);
+          break;
+        }
         case "handoff_result":
           showToast(
             `${String(msg.target || "bridge")}: ${String(msg.detail || (msg.ok ? "sent" : "failed"))}`,
@@ -4553,6 +4610,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       remindDraft,
       openRemind,
       closeRemind,
+      sendToChannelDraft,
+      openSendToChannel,
+      closeSendToChannel,
+      sendToChannel,
       setKanbanContract,
       openRewindModal,
       refreshView,
@@ -4767,6 +4828,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       remindDraft,
       openRemind,
       closeRemind,
+      sendToChannelDraft,
+      openSendToChannel,
+      closeSendToChannel,
+      sendToChannel,
       setKanbanContract,
       openRewindModal,
       refreshView,

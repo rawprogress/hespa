@@ -38,6 +38,8 @@ use crate::notify::{Notification, Notifier};
 use crate::remote::RemoteAccess;
 
 mod bots_sessions;
+mod channel_send;
+pub(crate) use channel_send::ChannelSendWaiter;
 mod engine_events;
 mod goals_loops;
 mod hooks;
@@ -470,6 +472,8 @@ pub struct SessionManager {
     /// answer the turn's questions. Every other origin (jobs, Kanban, goals, loops,
     /// War-Rooms, MCP delegation, `/v1`, webhooks) runs unattended.
     pub(crate) attended_deliveries: Arc<Mutex<HashSet<Uuid>>>,
+    /// Direct channel sends waiting for their bridge's `channel_delivery_result`.
+    pub(crate) channel_send_waiters: Arc<std::sync::Mutex<HashMap<Uuid, ChannelSendWaiter>>>,
     /// Sessions whose running turn started from an unattended delivery.
     unattended_turns: Arc<Mutex<HashSet<Uuid>>>,
     /// Origin of each queued message (by delivery id) until its turn starts; carried into

@@ -1537,6 +1537,33 @@ pub(super) async fn dispatch_frame(
             manager.report_channel_status(report);
             Ok(None)
         }
+        ClientFrame::SendToChannel {
+            target,
+            text,
+            file,
+            bot_id,
+        } => {
+            let file = file.as_deref().map(str::trim).filter(|f| !f.is_empty());
+            let report = match file.map(|path| manager.register_channel_file(None, path, None)) {
+                Some(Err(err)) => hespa_proto::ChannelSendReport {
+                    target: target.trim().to_owned(),
+                    delivered_to: Vec::new(),
+                    files: 0,
+                    error: Some(err),
+                },
+                registered => {
+                    let files = registered.and_then(Result::ok).into_iter().collect();
+                    manager
+                        .send_to_channel(&target, &text, files, bot_id, None)
+                        .await
+                }
+            };
+            Ok(Some(ServerFrame::ChannelSent { report }))
+        }
+        ClientFrame::ChannelDeliveryResult { id, chats, error } => {
+            manager.channel_delivery_result(id, chats, error);
+            Ok(None)
+        }
         ClientFrame::ListPairingCodes => manager
             .list_pairing_codes()
             .map(|codes| Some(ServerFrame::PairingCodes { codes }))

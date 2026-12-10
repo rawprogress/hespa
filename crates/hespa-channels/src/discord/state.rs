@@ -148,15 +148,16 @@ impl DiscordBridgeState {
             .await;
     }
 
-    /// Targeted job output: an explicit channel must be allowlisted (fail closed); no
-    /// channel means the Inbox push targets.
+    /// Targeted job output and direct sends (`channel_send`): an explicit channel must be
+    /// allowlisted (fail closed); no channel means the Inbox push targets. The result goes
+    /// back to the daemon (`channel_delivery_result`).
     pub(super) async fn handle_channel_delivery(&mut self, delivery: ChannelDelivery) {
         if delivery.channel != ChannelKind::Discord {
             return;
         }
         let targets = match delivery.chat.as_deref().map(str::trim) {
             Some(raw) if is_channel_authorized(&self.config.allowed_channel_ids, raw) => {
-                vec![raw.to_owned()]
+                Ok(vec![raw.to_owned()])
             }
             Some(raw) => {
                 warn!(
@@ -164,21 +165,38 @@ impl DiscordBridgeState {
                     channel_id = %raw,
                     "dropping Discord delivery to a channel that is not in allowed_channel_ids"
                 );
-                return;
+                Err(format!(
+                    "Discord channel `{raw}` is not in allowed_channel_ids"
+                ))
             }
-            None => self.inbox_push_targets().await,
+            None => match self.inbox_push_targets().await {
+                targets if targets.is_empty() => {
+                    warn!(
+                        delivery_id = %delivery.id,
+                        "Discord delivery has no target: no DM channel in allowed_channel_ids and no route with inbox = true"
+                    );
+                    Err(NO_INBOX_TARGET.to_owned())
+                }
+                targets => Ok(targets),
+            },
         };
-        if targets.is_empty() {
-            warn!(
-                delivery_id = %delivery.id,
-                "Discord delivery has no target: no DM channel in allowed_channel_ids and no route with inbox = true"
-            );
-            return;
-        }
-        let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
-        for channel_id in targets {
-            self.send_inbox_digest(channel_id, text.clone()).await;
-        }
+        let result = match targets {
+            Ok(targets) => {
+                let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
+                for channel_id in &targets {
+                    self.send_inbox_digest(channel_id.clone(), text.clone())
+                        .await;
+                    if !delivery.files.is_empty() {
+                        self.send_deliverables(channel_id, delivery.files.clone())
+                            .await;
+                    }
+                }
+                Ok(targets)
+            }
+            Err(err) => Err(err),
+        };
+        self.send_ws(channel_delivery_result(delivery.id, result))
+            .await;
     }
 
     pub(super) async fn flush_debounced(&mut self, now: Instant) {

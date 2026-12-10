@@ -1,7 +1,13 @@
 // Channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email): labels and the live
 // status view shared by the Channels dialog, the Inbox pairing list and the routine forms.
 
-import { CHANNEL_KINDS, type ChannelKind, type ChannelState, type ChannelStatus } from "./types";
+import {
+  CHANNEL_KINDS,
+  type ChannelKind,
+  type ChannelSendReport,
+  type ChannelState,
+  type ChannelStatus,
+} from "./types";
 
 const CHANNEL_LABELS: Record<ChannelKind, string> = {
   telegram: "Telegram",
@@ -105,3 +111,24 @@ export function relativeTime(iso: string | null | undefined, now = Date.now()): 
 /** Help text for routine `deliver_to` targets. */
 export const DELIVER_TO_HELP =
   "inbox, ntfy, telegram[:chat], discord[:channel], slack[:channel], matrix[:room], signal[:number], email[:address]";
+
+/** One line for a `channel_sent` report (mirrors `ChannelSendReport::summary`). */
+export function channelSendSummary(report: ChannelSendReport): string {
+  if (report.error) return `Not sent to ${report.target}: ${report.error}`;
+  const files = report.files === 0 ? "" : report.files === 1 ? " (1 file)" : ` (${report.files} files)`;
+  return `Sent to ${report.delivered_to.join(", ")}${files}.`;
+}
+
+/**
+ * Splits `/send <target> [text]`. The target is `channel[:chat]`; returns `null` when the
+ * channel is unknown.
+ */
+export function parseSendCommand(arg: string): { target: string; text: string } | null {
+  const trimmed = arg.trim();
+  const idx = trimmed.search(/\s/);
+  const target = idx === -1 ? trimmed : trimmed.slice(0, idx);
+  const text = idx === -1 ? "" : trimmed.slice(idx).trim();
+  const channel = target.split(":", 1)[0]?.toLowerCase() ?? "";
+  if (!(CHANNEL_KINDS as string[]).includes(channel)) return null;
+  return { target, text };
+}

@@ -153,6 +153,11 @@ impl ChannelRegistry {
         });
     }
 
+    /// Whether a bridge of `channel` holds a daemon connection right now.
+    pub fn has_bridge_connection(&self, channel: ChannelKind) -> bool {
+        self.with_entries(|entries| entries.get(&channel).is_some_and(|e| e.connections > 0))
+    }
+
     /// A bridge closed its daemon connection (it reconnects on its own, or it stopped).
     pub fn bridge_disconnected(&self, channel: ChannelKind) {
         self.with_entries(|entries| {

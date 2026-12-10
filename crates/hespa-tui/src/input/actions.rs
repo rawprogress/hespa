@@ -1134,6 +1134,13 @@ pub(super) async fn execute_command_action(
         }
         CommandAction::OpenHosts => open_hosts(state, client_tx).await,
         CommandAction::CopyLastReply => copy_last_reply(state),
+        CommandAction::SendToChannel => {
+            state.composer_set("/send ");
+            state.status_banner = Some(
+                "/send <telegram|discord|slack|matrix|signal|email>[:chat] [text] — without text the last reply"
+                    .to_owned(),
+            );
+        }
         CommandAction::ToggleTools => state.toggle_all_tools(),
         CommandAction::ToggleMouse => toggle_mouse_capture(state),
         CommandAction::ToggleSidebar => toggle_sidebar(state),
@@ -1844,6 +1851,7 @@ pub(super) async fn execute_slash_command(
                 state.status_banner = Some(msg.to_owned());
             }
         },
+        SlashCommand::Send(arg) => send_to_channel(&arg, state, client_tx).await,
         SlashCommand::Save(arg) => {
             let parsed = parse_save_command(&arg);
             let Some(session_id) = state.active_session_id() else {
@@ -2736,4 +2744,57 @@ pub(super) async fn add_library_item_now(
         let _ = tx.send(ClientFrame::CreateLibraryItem { spec }).await;
         state.status_banner = Some(format!("Adding {label}…"));
     }
+}
+
+/// `/send <target> [text]`: sends `text`, or the active session's last reply, to a chat
+/// channel now. The daemon answers with `channel_sent`.
+async fn send_to_channel(
+    arg: &str,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let arg = arg.trim();
+    let (target, text) = match arg.split_once(char::is_whitespace) {
+        Some((target, text)) => (target.trim(), text.trim().to_owned()),
+        None => (arg, String::new()),
+    };
+    if target.is_empty() {
+        state.status_banner = Some(
+            "Usage: /send <telegram|discord|slack|matrix|signal|email>[:chat] [text]".to_owned(),
+        );
+        return;
+    }
+    if let Err(err) = target.parse::<hespa_proto::DeliveryTarget>() {
+        state.status_banner = Some(err);
+        return;
+    }
+    let text = if text.is_empty() {
+        match state.latest_assistant_text() {
+            Some(reply) => reply.to_owned(),
+            None => {
+                state.status_banner = Some("Nothing to send: no reply yet".to_owned());
+                return;
+            }
+        }
+    } else {
+        text
+    };
+    if state.demo_mode {
+        state.status_banner = Some(format!("Sent to {target} (demo)"));
+        return;
+    }
+    let Some(tx) = client_tx else {
+        state.status_banner = Some("Not connected to the daemon".to_owned());
+        return;
+    };
+    let bot_id = state.active_bot().map(|b| b.id);
+    let _ = tx
+        .send(ClientFrame::SendToChannel {
+            target: target.to_owned(),
+            text,
+            file: None,
+            bot_id,
+        })
+        .await;
+    state.status_banner = Some(format!("Sending to {target}…"));
 }

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { X } from "lucide-react";
 import { BackgroundTasksDialog } from "@/components/BackgroundTasks";
 import { ChannelsDialog } from "@/components/ChannelsDialog";
+import { SendToChannelDialog } from "@/components/SendToChannelDialog";
 import { AuthGate } from "@/components/AuthGate";
 import { CommandPalette } from "@/components/CommandPalette";
 import { Composer } from "@/components/Composer";
@@ -146,6 +147,7 @@ function WorkspaceShell() {
       <GlobalRecipeGallery />
       <DevicesDialog />
       <ChannelsDialog />
+      <SendToChannelDialog />
       <IdentityDialog />
       <HubDialog />
       <ShortcutsDialog />

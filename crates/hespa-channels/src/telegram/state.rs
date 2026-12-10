@@ -108,8 +108,9 @@ impl BridgeState {
             .await;
     }
 
-    /// Targeted job output: an explicit chat must be allowlisted (fail closed); no chat
-    /// means the Inbox push targets.
+    /// Targeted job output and direct sends (`channel_send`): an explicit chat must be
+    /// allowlisted (fail closed); no chat means the Inbox push targets. The result goes back
+    /// to the daemon (`channel_delivery_result`).
     pub(super) async fn handle_channel_delivery(&self, delivery: ChannelDelivery) {
         if delivery.channel != ChannelKind::Telegram {
             return;
@@ -117,7 +118,7 @@ impl BridgeState {
         let targets = match delivery.chat.as_deref().map(str::trim) {
             Some(raw) => match raw.parse::<i64>() {
                 Ok(chat_id) if is_chat_authorized(&self.config.allowed_chat_ids, chat_id) => {
-                    vec![chat_id]
+                    Ok(vec![chat_id])
                 }
                 _ => {
                     warn!(
@@ -125,22 +126,36 @@ impl BridgeState {
                         chat = %raw,
                         "dropping Telegram delivery to a chat that is not in allowed_chat_ids"
                     );
-                    return;
+                    Err(format!("Telegram chat `{raw}` is not in allowed_chat_ids"))
                 }
             },
-            None => self.inbox_push_targets(),
+            None => match self.inbox_push_targets() {
+                targets if targets.is_empty() => {
+                    warn!(
+                        delivery_id = %delivery.id,
+                        "Telegram delivery has no target: no private chat in allowed_chat_ids and no route with inbox = true"
+                    );
+                    Err(NO_INBOX_TARGET.to_owned())
+                }
+                targets => Ok(targets),
+            },
         };
-        if targets.is_empty() {
-            warn!(
-                delivery_id = %delivery.id,
-                "Telegram delivery has no target: no private chat in allowed_chat_ids and no route with inbox = true"
-            );
-            return;
-        }
-        let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
-        for chat_id in targets {
-            self.send_inbox_digest(chat_id, text.clone()).await;
-        }
+        let result = match targets {
+            Ok(targets) => {
+                let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
+                for &chat_id in &targets {
+                    self.send_inbox_digest(chat_id, text.clone()).await;
+                    if !delivery.files.is_empty() {
+                        self.send_deliverables(chat_id, delivery.files.clone())
+                            .await;
+                    }
+                }
+                Ok(targets.iter().map(ToString::to_string).collect())
+            }
+            Err(err) => Err(err),
+        };
+        self.send_ws(channel_delivery_result(delivery.id, result))
+            .await;
     }
 
     pub(super) async fn flush_debounced(&mut self, now: Instant) {

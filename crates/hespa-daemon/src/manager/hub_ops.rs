@@ -116,6 +116,7 @@ impl SessionManager {
                     title: format!("@{}", target.trim().trim_start_matches('@')),
                     text: format!("Not sent: {err}"),
                     created_at: Utc::now(),
+                    files: Vec::new(),
                 },
             )));
         }
@@ -292,6 +293,7 @@ impl SessionManager {
                         title,
                         text,
                         created_at: Utc::now(),
+                        files: Vec::new(),
                     },
                 )));
             }
