@@ -20,13 +20,6 @@ max_concurrency = 3
 playbooks = ["rust", "postgres"]
 github_label = "hespa"        # issues with this label become Kanban tasks (webhook)
 
-# Gates with their own timeout and stage: "turn" (default) runs after every goal turn,
-# "final" only when the agent declares the goal complete.
-[[gates]]
-cmd = "cargo test --workspace"
-timeout_secs = 900
-stage = "final"
-
 # Shipping (per-board settings from `hespa epic settings` win)
 ship = "pr"                   # "none" (default) completes locally
 ship_draft = false
@@ -36,6 +29,14 @@ auto_merge = false            # merge queue: merge green PRs in dependency order
 merge_method = "squash"       # "squash" | "merge" | "rebase"
 max_review_rounds = 3
 max_ci_fix_rounds = 3
+
+# Gates with their own timeout and stage: "turn" (default) runs after every goal turn,
+# "final" only when the agent declares the goal complete. Tables come last: every key
+# after a [[gates]] header belongs to that gate.
+[[gates]]
+cmd = "cargo test --workspace"
+timeout_secs = 900
+stage = "final"
 ```
 
 Repository gates (`default_gates` as turn gates plus `[[gates]]`) are combined with a

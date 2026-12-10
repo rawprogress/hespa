@@ -35,7 +35,9 @@ Two cross-cutting views help when several things run at once:
 
 - **Needs you** lists everything waiting for a person across all bots (and remote hosts):
   permission prompts, questions, plan reviews, blocked tasks, failed gates, paused goals,
-  failed jobs, proposals and Inbox items. It is answered in place. TUI `Ctrl+R` /
-  `/needs`, Web *Needs you*, `hespa needs`, `/needs` in chat channels.
-- **Mission Control** lists everything running right now, with interrupt, stop and pause.
-  TUI `Ctrl+X` / `/ps`, Web *Running*, `hespa ps`.
+  failed jobs, proposals, Inbox items, and unattended runs the autopilot stopped
+  (*Stalled*, *Restart loop*). It is answered in place. TUI `Ctrl+R` / `/needs`, Web
+  *Needs you*, `hespa needs`, `/needs` in chat channels.
+- **Mission Control** lists everything running right now, including runs waiting for a
+  rate-limit reset and Kanban cards awaiting CI, with interrupt, stop, pause, and
+  resume now / cancel for waiting runs. TUI `Ctrl+X` / `/ps`, Web *Running*, `hespa ps`.

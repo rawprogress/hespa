@@ -87,9 +87,7 @@ pub enum BotAction {
         acp: AcpArgs,
     },
     /// Delete a bot from Hespa (its workspace directory stays on disk).
-    Delete {
-        name: String,
-    },
+    Delete { name: String },
     /// Configure fail-closed Docker/Podman container sandboxing for a bot.
     Sandbox {
         /// Bot name or UUID.
