@@ -183,6 +183,16 @@ pub enum JobAction {
         #[arg(long)]
         bot: Option<String>,
     },
+    /// Ready-made routine recipes (morning briefing, CI triage, dependency audit, PR
+    /// review via webhook, home-server checks).
+    Recipes,
+    /// Create a routine from a recipe (see `hespa job recipes`) on a bot.
+    FromRecipe {
+        /// Recipe id, e.g. `morning-briefing`.
+        recipe: String,
+        #[arg(long)]
+        bot: String,
+    },
     Create {
         #[arg(long)]
         bot: String,
@@ -385,15 +395,23 @@ pub enum RoomAction {
 #[derive(Debug, Subcommand)]
 pub enum LibraryAction {
     List,
+    /// Curated catalog of well-known MCP servers and skills with availability on the
+    /// daemon host (`requires` binaries / environment variables, install hints).
+    Catalog,
+    /// Add a curated catalog recipe (`hespa library add github`) or a custom item
+    /// (`--kind mcp --name <name> --file <path>`).
     Add {
-        #[arg(long, value_enum)]
-        kind: CliLibraryKind,
+        /// Catalog recipe id (see `hespa library catalog`). Omit to add a custom item.
+        #[arg(value_name = "RECIPE", conflicts_with_all = ["kind", "name", "file"])]
+        recipe: Option<String>,
+        #[arg(long, value_enum, requires_all = ["name", "file"])]
+        kind: Option<CliLibraryKind>,
         #[arg(long)]
-        name: String,
+        name: Option<String>,
         #[arg(long, default_value = "")]
         description: String,
         #[arg(long)]
-        file: PathBuf,
+        file: Option<PathBuf>,
     },
     Delete {
         id: Uuid,
@@ -1759,8 +1777,18 @@ fn format_job_run_row(run: &JobRun) -> String {
 }
 
 pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) -> Result<()> {
+    match &action {
+        JobAction::Recipes => {
+            return crate::catalog_cmd::run_job_recipes(url, json_output).await;
+        }
+        JobAction::FromRecipe { recipe, bot } => {
+            return crate::catalog_cmd::run_job_from_recipe(url, recipe, bot, json_output).await;
+        }
+        _ => {}
+    }
     let mut ws = connect_and_hello(url).await?;
     match action {
+        JobAction::Recipes | JobAction::FromRecipe { .. } => {}
         JobAction::List { bot } => {
             let bot_id = if let Some(name) = bot {
                 Some(find_bot_by_name(&mut ws, &name).await?.id)
@@ -2605,9 +2633,26 @@ pub async fn run_quota_command(url: &str, json_output: bool) -> Result<()> {
     Ok(())
 }
 
-pub async fn run_library_command(url: &str, action: LibraryAction) -> Result<()> {
+pub async fn run_library_command(
+    url: &str,
+    action: LibraryAction,
+    json_output: bool,
+) -> Result<()> {
+    match &action {
+        LibraryAction::Catalog => {
+            return crate::catalog_cmd::run_library_catalog(url, json_output).await;
+        }
+        LibraryAction::Add {
+            recipe: Some(recipe),
+            ..
+        } => {
+            return crate::catalog_cmd::run_library_add_recipe(url, recipe, json_output).await;
+        }
+        _ => {}
+    }
     let mut ws = connect_and_hello(url).await?;
     match action {
+        LibraryAction::Catalog => {}
         LibraryAction::List => {
             send_frame(&mut ws, &ClientFrame::ListLibrary).await?;
             match recv_frame(&mut ws).await? {
@@ -2635,7 +2680,14 @@ pub async fn run_library_command(url: &str, action: LibraryAction) -> Result<()>
             name,
             description,
             file,
+            ..
         } => {
+            let (Some(kind), Some(name), Some(file)) = (kind, name, file) else {
+                bail!(
+                    "give a catalog recipe (`hespa library add github`, see `hespa library catalog`) \
+                     or a custom item with --kind, --name and --file"
+                );
+            };
             let content = fs::read_to_string(&file)
                 .with_context(|| format!("failed reading {}", file.display()))?;
             send_frame(

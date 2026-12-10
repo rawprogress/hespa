@@ -196,7 +196,7 @@ pub fn persist_approved_pairing_to_config(
 // ============================================================================
 
 /// Options controlling `hespa onboard` / `hespa setup` execution.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct OnboardOptions {
     /// Non-interactive mode: accept safe recommended defaults without prompting.
     pub yes: bool,
@@ -204,6 +204,8 @@ pub struct OnboardOptions {
     pub skip_install: bool,
     /// Skip offering to launch the TUI at the end of the wizard.
     pub no_launch: bool,
+    /// Routine recipes to create on the first bot (`--recipe`, repeatable).
+    pub recipes: Vec<String>,
 }
 
 /// Result returned by `run_onboard_wizard` so callers can seamlessly launch TUI.
@@ -844,6 +846,7 @@ pub async fn run_onboard_wizard(
     }
 
     let mut created_bots: Vec<String> = Vec::new();
+    let mut created_routines: Vec<String> = Vec::new();
     if let Some(mut ws) = ws_conn {
         send_frame(&mut ws, &ClientFrame::ListBots).await?;
         let existing_bots = loop {
@@ -899,6 +902,10 @@ pub async fn run_onboard_wizard(
                 created_bots.push(label);
             }
         }
+
+        // Ready-made routines (recipe gallery) for the first bot.
+        created_routines =
+            onboard_recipe_gallery(&mut ws, &existing_bots, &opts.recipes, interactive).await?;
     }
 
     // ── Step 5/5: Ready Summary & Optional TUI Launch ────────────────────────
@@ -917,6 +924,9 @@ pub async fn run_onboard_wizard(
     if !created_bots.is_empty() {
         println!("  Starter bots: {}", created_bots.join(", "));
     }
+    if !created_routines.is_empty() {
+        println!("  Routines    : {}", created_routines.join(", "));
+    }
     println!(
         "  Shortcuts   : `/` commands · `Ctrl+K` palette · `Ctrl+P` inbox · `/theme` · `/kanban` · `/routines`"
     );
@@ -932,6 +942,122 @@ pub async fn run_onboard_wizard(
         launch_tui,
         theme: cfg.theme,
     })
+}
+
+/// Parses a gallery pick: comma/space separated numbers (1-based) or recipe ids,
+/// `all`, or empty (= none).
+pub fn parse_recipe_selection(
+    input: &str,
+    gallery: &[hespa_proto::GalleryRecipe],
+) -> Result<Vec<String>> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    if trimmed.eq_ignore_ascii_case("all") {
+        return Ok(gallery.iter().map(|r| r.id.clone()).collect());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for token in trimmed.split(|c: char| c == ',' || c.is_whitespace()) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let id = if let Ok(n) = token.parse::<usize>() {
+            gallery
+                .get(n.wrapping_sub(1))
+                .map(|r| r.id.clone())
+                .with_context(|| format!("no recipe number {n} (1-{})", gallery.len()))?
+        } else {
+            gallery
+                .iter()
+                .find(|r| r.id.eq_ignore_ascii_case(token))
+                .map(|r| r.id.clone())
+                .with_context(|| format!("unknown recipe `{token}`"))?
+        };
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// Onboarding step: offer the recipe gallery and create the picked routines on the
+/// first bot. `--recipe` picks win over the interactive prompt.
+async fn onboard_recipe_gallery(
+    ws: &mut crate::client::WsStream,
+    existing_bots: &[hespa_proto::Bot],
+    flagged: &[String],
+    interactive: bool,
+) -> Result<Vec<String>> {
+    let gallery = hespa_proto::builtin_gallery();
+    let picks = if !flagged.is_empty() {
+        parse_recipe_selection(&flagged.join(","), &gallery)?
+    } else if interactive {
+        println!("\n  Ready-made routines (optional; edit or remove later with `hespa job`):");
+        for (i, r) in gallery.iter().enumerate() {
+            println!(
+                "    {}. {:<24} {:<38} {}",
+                i + 1,
+                r.name,
+                r.schedule_label,
+                r.description
+            );
+        }
+        loop {
+            let answer = prompt_line(
+                "  Pick routines (numbers or ids, comma-separated; Enter skips)",
+                "",
+                false,
+            )?;
+            match parse_recipe_selection(&answer, &gallery) {
+                Ok(p) => break p,
+                Err(err) => println!("  ⚠ {err}"),
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    if picks.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Target: the first existing bot, otherwise the first bot created in this run.
+    let target = if let Some(bot) = existing_bots.first() {
+        Some(bot.clone())
+    } else {
+        send_frame(ws, &ClientFrame::ListBots).await?;
+        loop {
+            match recv_frame(ws).await? {
+                ServerFrame::Bots { bots } => break bots.into_iter().next(),
+                ServerFrame::Error { .. } => break None,
+                _ => {}
+            }
+        }
+    };
+    let Some(bot) = target else {
+        println!(
+            "  ⚠ No bot to attach routines to; create one, then run `hespa job from-recipe <id> --bot <bot>`."
+        );
+        return Ok(Vec::new());
+    };
+    let mut created = Vec::new();
+    for id in picks {
+        let Some(recipe) = gallery.iter().find(|r| r.id == id) else {
+            continue;
+        };
+        match crate::catalog_cmd::apply_gallery_recipe(ws, recipe, bot.id).await {
+            Ok(job) => {
+                print!(
+                    "  ✓ {}",
+                    crate::catalog_cmd::format_created_job(&job, &bot.name)
+                );
+                created.push(job.name);
+            }
+            Err(err) => println!("  ⚠ Could not create routine `{id}`: {err}"),
+        }
+    }
+    Ok(created)
 }
 
 async fn create_starter_bot(
@@ -990,6 +1116,25 @@ mod tests {
     use super::*;
     use crate::config::{last_good_path, load_config_readonly};
     use hespa_proto::HespaConfig;
+
+    #[test]
+    fn parse_recipe_selection_accepts_numbers_ids_all_and_empty() -> Result<()> {
+        let gallery = hespa_proto::builtin_gallery();
+        assert!(parse_recipe_selection("", &gallery)?.is_empty());
+        assert!(parse_recipe_selection(" none ", &gallery)?.is_empty());
+        assert_eq!(
+            parse_recipe_selection("all", &gallery)?.len(),
+            gallery.len()
+        );
+        assert_eq!(
+            parse_recipe_selection("1, ci-triage 1", &gallery)?,
+            vec!["morning-briefing".to_owned(), "ci-triage".to_owned()]
+        );
+        assert!(parse_recipe_selection("0", &gallery).is_err());
+        assert!(parse_recipe_selection("99", &gallery).is_err());
+        assert!(parse_recipe_selection("nope", &gallery).is_err());
+        Ok(())
+    }
 
     #[test]
     fn persist_approved_pairing_updates_all_three_channels_and_creates_last_good() -> Result<()> {
