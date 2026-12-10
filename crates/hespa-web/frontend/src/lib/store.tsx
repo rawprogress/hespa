@@ -24,6 +24,8 @@ import type {
   BtwState,
   ChannelPairingCode,
   ChannelStatus,
+  IdentityGroup,
+  IdentityRef,
   Checkpoint,
   ClientFrame,
   ConfirmActionState,
@@ -142,6 +144,7 @@ import { type RemoteAccessState, fetchAuthStatus, useRemoteAccess } from "./remo
 import { type SelfUpdateState, useSelfUpdate } from "./update";
 import { type Route, buildPath, parseRoute, sameTarget } from "./router";
 import { isEditableTarget, matchShortcut } from "./shortcuts";
+import { identityKey, parseIdentities, parseIdentity } from "./identity";
 import { CockpitProvider, FEATURE_NEEDS_YOU, useCockpitController } from "./cockpit";
 import { normalizeChannelStatuses } from "./channels";
 
@@ -208,6 +211,11 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/inbox", hint: "", desc: "Open Inbox digests, pairing & proposals" },
   { name: "/pairing", hint: "", desc: "Review channel DM pairing requests (Telegram, Discord, Slack, Matrix, Signal, Email)" },
   { name: "/channels", hint: "", desc: "Show channel bridge status (connected, failed, queued replies)" },
+  {
+    name: "/identity",
+    hint: "[link tg:1 slack:U2 | unlink tg:1]",
+    desc: "Link one person's chat identities across channels",
+  },
   { name: "/sandbox", hint: "[off | docker | podman]", desc: "Configure active bot container sandbox" },
   { name: "/worktree", hint: "[title]", desc: "Create isolated Git worktree thread" },
   { name: "/diff", hint: "", desc: "Review the active worktree thread's diff" },
@@ -511,6 +519,10 @@ export interface HespaStore extends SelfUpdateState {
   botSandboxes: Record<string, BotSandboxConfig>;
   hostAuthByHost: Record<string, string | null>;
   pairingCodes: ChannelPairingCode[];
+  /** Cross-channel identity links (`/identity`). */
+  identityGroups: IdentityGroup[];
+  identityOpen: boolean;
+  setIdentityOpen: (v: boolean) => void;
   libraryMeta: Record<string, LibraryItemMeta>;
   jobScratches: Record<string, string>;
   jobScratchLoading: Record<string, boolean>;
@@ -566,6 +578,9 @@ export interface HespaStore extends SelfUpdateState {
     authTokenEnv: string | null;
   }) => boolean;
   approvePairingCode: (code: string) => boolean;
+  /** Links identities of one person; returns an error message or null when sent. */
+  linkIdentities: (raw: string) => string | null;
+  unlinkIdentity: (identity: IdentityRef) => boolean;
   rejectPairingCode: (code: string) => boolean;
   installLibrarySkill: (sourceUrl: string, pinnedSha?: string | null) => boolean;
   curateLibraryItem: (
@@ -859,6 +874,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [botSandboxes, setBotSandboxes] = useState<Record<string, BotSandboxConfig>>({});
   const [hostAuthByHost, setHostAuthByHost] = useState<Record<string, string | null>>({});
   const [pairingCodes, setPairingCodes] = useState<ChannelPairingCode[]>([]);
+  const [identityGroups, setIdentityGroups] = useState<IdentityGroup[]>([]);
+  const [identityOpen, setIdentityOpenState] = useState(false);
   const [libraryMeta, setLibraryMeta] = useState<Record<string, LibraryItemMeta>>({});
   const [jobScratches, setJobScratches] = useState<Record<string, string>>({});
   const [jobScratchLoading, setJobScratchLoading] = useState<Record<string, boolean>>({});
@@ -1764,6 +1781,30 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     [sendFrame]
   );
 
+  const setIdentityOpen = useCallback(
+    (v: boolean) => {
+      setIdentityOpenState(v);
+      if (v) sendFrame({ type: "list_identity_links" }, { silent: true });
+    },
+    [sendFrame]
+  );
+
+  const linkIdentities = useCallback(
+    (raw: string): string | null => {
+      const parsed = parseIdentities(raw);
+      if (typeof parsed === "string") return parsed;
+      const unique = new Set(parsed.map(identityKey));
+      if (unique.size < 2) return "Link at least two different identities (e.g. telegram:123 slack:U0123)";
+      return sendFrame({ type: "link_identities", identities: parsed }) ? null : "Not connected";
+    },
+    [sendFrame]
+  );
+
+  const unlinkIdentity = useCallback(
+    (identity: IdentityRef): boolean => sendFrame({ type: "unlink_identity", identity }),
+    [sendFrame]
+  );
+
   const rejectPairingCode = useCallback(
     (code: string): boolean => {
       const frame: ClientFrame = { type: "reject_pairing_code", code };
@@ -2221,6 +2262,27 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setChannelsOpen(true);
           return true;
         }
+        if (cmd === "/identity" || cmd === "/identities") {
+          const [sub, ...rest] = arg.split(/\s+/).filter(Boolean);
+          const action = (sub ?? "").toLowerCase();
+          if (action === "link") {
+            const err = linkIdentities(rest.join(" "));
+            showToast(err ?? "Linking identities…", err === null);
+            if (err === null) setIdentityOpen(true);
+          } else if (action === "unlink") {
+            const parsed = rest.length === 1 ? parseIdentity(rest[0]) : "Usage: /identity unlink telegram:123";
+            if (typeof parsed === "string") showToast(parsed, false);
+            else {
+              unlinkIdentity(parsed);
+              setIdentityOpen(true);
+            }
+          } else if (!action || action === "list") {
+            setIdentityOpen(true);
+          } else {
+            showToast("Usage: /identity [link telegram:123 slack:U0123 …|unlink telegram:123]", false);
+          }
+          return true;
+        }
         if (cmd === "/inbox" || cmd === "/pairing") {
           setInboxTab(cmd === "/pairing" ? "pairing" : "postfach");
           setInboxOpen(true);
@@ -2605,6 +2667,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       confirmAction,
       deleteSession,
       inboxMode,
+      linkIdentities,
       noteRunningSend,
       openDiffReview,
       openKanbanShipDialog,
@@ -2624,9 +2687,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       sendFrame,
       setActiveView,
       setBotSandbox,
+      setIdentityOpen,
       setTheme,
       showToast,
       toggleTheme,
+      unlinkIdentity,
       updateActiveBot,
     ]
   );
@@ -3467,6 +3532,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "channel_statuses": {
           const frame = msg;
           setChannelStatuses(normalizeChannelStatuses(frame.channels));
+        case "identity_links": {
+          const frame = msg as unknown as Extract<ServerFrame, { type: "identity_links" }>;
+          setIdentityGroups(Array.isArray(frame.groups) ? frame.groups : []);
           break;
         }
         case "pairing_codes": {
@@ -4109,6 +4177,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       botSandboxes,
       hostAuthByHost,
       pairingCodes,
+      identityGroups,
+      identityOpen,
+      setIdentityOpen,
       libraryMeta,
       jobScratches,
       jobScratchLoading,
@@ -4137,6 +4208,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setHostAuth,
       addHostWithAuth,
       approvePairingCode,
+      linkIdentities,
+      unlinkIdentity,
       rejectPairingCode,
       installLibrarySkill,
       curateLibraryItem,
@@ -4309,6 +4382,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       botSandboxes,
       hostAuthByHost,
       pairingCodes,
+      identityGroups,
+      identityOpen,
+      setIdentityOpen,
       libraryMeta,
       jobScratches,
       jobScratchLoading,
@@ -4337,6 +4413,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setHostAuth,
       addHostWithAuth,
       approvePairingCode,
+      linkIdentities,
+      unlinkIdentity,
       rejectPairingCode,
       installLibrarySkill,
       curateLibraryItem,

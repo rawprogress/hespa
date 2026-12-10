@@ -74,6 +74,9 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
   - **TUI**: Linear/Vercel Neutral Dark (default) + Light toggle + custom TOML themes, collapsible Sidebar Workspace Dock, procedural jellyfish logo intro that adapts to terminal size, color depth and light/dark theme (`--no-intro` / `HESPA_NO_INTRO` / `REDUCED_MOTION`), full-canvas views (Kanban, DiffView, Playbooks, Memory, Rooms, Knowledge, Inbox, Jobs, Hooks, Audit, Library, Hosts), mouse wheel/click navigation, and one-click code-block copy.
   - **Web PWA**: Built with React + TypeScript + Vite + Tailwind CSS v4 + shadcn/ui in `crates/hespa-web/frontend/` and embedded statically into the single `hespa` binary (`/`).
 - **Inline `@`-Context References & Power Commands**: `@file:path[:start-end]`, `@folder:path`, `@diff`, `@staged`, `@git:N` with live autocomplete, plus `/btw`, `/bg`, `/handoff telegram|discord`, and `/save [md|json|html]` with automatic secret redaction.
+- **Spoken replies (`/voice on|off`)**: Per chat, Telegram, Discord and Slack also receive the answer as audio (Telegram as a voice note). Speech comes from an OpenAI-compatible `/v1/audio/speech` endpoint, `piper`, macOS `say` or `espeak-ng`, whichever is available; `ffmpeg` converts it to Opus. Long replies are spoken as an excerpt, a model-written summary or not at all (`[voice.speak] long_reply`). Try it locally with `hespa speak "hello"`.
+- **One person, many chats (`hespa identity link telegram:123 slack:U0123`)**: Linked identities share the routed session, replies go to the chat that was used last, and `/handoff telegram|discord` moves a session to a chat that then continues it. Also in the TUI (`/identity`) and the Web PWA (command palette, `/identity`).
+- **Telegram formatting**: Agent Markdown renders as Telegram HTML (code blocks, bold, links, lists) with a plain-text fallback; replies carry the quoted message and shared locations arrive as text.
 - **Voice transcription (`[voice]`)**: One shared module transcribes Telegram voice notes and audio (Opus/OGG included), Discord voice messages and audio attachments, Slack audio files, audio attached in the TUI (`/attach`), Web PWA and CLI composers, Playbook audio/video ingest, and `hespa transcribe <file>`. Backends are auto-detected: local whisper.cpp (`whisper-cli`, with `ffmpeg` converting to 16 kHz mono WAV and `-l auto` language detection; the ggml model comes from `[voice] model`, `$HESPA_WHISPER_MODEL` or `<data_dir>/models/ggml-*.bin`), any OpenAI-compatible `/v1/audio/transcriptions` endpoint (`base_url`, `model`, optional `api_key_env`; OpenAI, Groq, LocalAI, speaches, whisper.cpp `whisper-server`), a custom command, or the Python `whisper` CLI. If one fails the next is tried; with none installed, chats get a short setup hint and the file is forwarded as is. Chats see `Heard: …` before the bot answers (`echo_transcript`). `hespa doctor` shows which backend is ready. Slack needs the `files:read` scope.
 - **Deliverable Mode**: Auto-detects generated local artifacts inside the bot's workspace jail, serves them via authenticated `GET /deliverables/{id}`, renders clickable chips in the TUI/Web PWA, and uploads them natively to Telegram, Discord, and Slack.
 - **Faithful engine rendering**: Claude Code and Codex sessions show subagents nested under their `Agent` cards, the engine checklist (Claude Code `TodoWrite` / `TaskCreate` / `TaskUpdate`, Codex `todo_list`) as one task list that updates in place, and images returned by tools (MCP screenshots, `Read` of a PNG) as inline thumbnails (Web PWA), `[image: name WxH] open` rows plus `/image` (TUI), links in `hespa send` and exports, and photo/file uploads in Telegram, Discord and Slack replies. Tool images are stored under `<data_dir>/tool-images/<session_id>/` (PNG, JPEG, GIF or WebP, at most 10 MiB each), included in `hespa backup` / `hespa restore`, and removed with their session. Claude Code sessions are labeled with the thread title (`--name`), so they are recognizable in `claude --resume`; a notice is shown once when the running Claude Code version is outside the pinned or tested set.
@@ -438,6 +441,23 @@ desktop = true
 # base_url = "http://127.0.0.1:8000/v1"
 # model = "whisper-1"
 # api_key_env = "OPENAI_API_KEY"  # or "secret:op://vault/openai/key"
+# Spoken replies for `/voice on` chats (auto-detects the endpoint, piper, macOS say, espeak-ng;
+# ffmpeg converts to OGG/Opus for Telegram voice notes).
+# [voice.speak]
+# backend = "auto"                # auto | endpoint | piper | say | espeak | off
+# voice = "Samantha"              # say/espeak voice (endpoint voice: see below)
+# piper_model = "~/models/en_US-amy-medium.onnx"  # or $HESPA_PIPER_MODEL / <data_dir>/models/*.onnx
+# max_chars = 600                 # longer replies: see long_reply
+# long_reply = "excerpt"          # excerpt | summary | text_only
+# default_on = false              # speak in every chat unless it sent /voice off
+# [voice.speak.endpoint]          # any OpenAI-compatible /v1/audio/speech server
+# base_url = "http://127.0.0.1:8880/v1"
+# model = "tts-1"
+# voice = "alloy"
+# api_key_env = "OPENAI_API_KEY"
+# [voice.speak.summary]           # long_reply = "summary" (falls back to [playbooks.llm])
+# base_url = "http://127.0.0.1:11434/v1"
+# model = "llama3.2"
 
 # Optional: route library/Playbook URL fetches through the system HTTPS proxy (disables DNS pinning)
 # [network]
