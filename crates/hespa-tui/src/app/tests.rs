@@ -412,7 +412,14 @@ fn v5_goal_loop_handoff_save_and_at_ref_parsers_cover_all_forms() {
             chat_id: Some("12345".to_owned()),
         })
     );
-    assert!(parse_handoff_command("slack").is_err());
+    assert_eq!(
+        parse_handoff_command("slack C0123"),
+        Ok(ParsedHandoffCommand {
+            target: hespa_proto::HandoffTarget::Slack,
+            chat_id: Some("C0123".to_owned()),
+        })
+    );
+    assert!(parse_handoff_command("matrix").is_err());
 
     // /save
     assert_eq!(
