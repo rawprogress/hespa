@@ -401,6 +401,13 @@ impl ToolHookRegistration {
     }
 }
 
+/// Bridge configs `/handoff` delivers through (Telegram, Discord, Slack).
+pub(crate) type ChannelConfigs = (
+    Option<TelegramConfig>,
+    Option<DiscordConfig>,
+    Option<hespa_proto::SlackConfig>,
+);
+
 /// Coordinates bots, sessions, durable inboxes, and warm engine processes.
 pub struct SessionManager {
     pub(crate) store: Arc<Store>,
@@ -452,13 +459,7 @@ pub struct SessionManager {
     /// Web PWA device sessions, pairing codes, Web Push and notification actions.
     remote: Arc<RemoteAccess>,
     pub(crate) http_client: reqwest::Client,
-    pub(crate) channel_configs: Arc<
-        RwLock<(
-            Option<TelegramConfig>,
-            Option<DiscordConfig>,
-            Option<hespa_proto::SlackConfig>,
-        )>,
-    >,
+    pub(crate) channel_configs: Arc<RwLock<ChannelConfigs>>,
     pub(crate) playbooks_config: Arc<RwLock<hespa_proto::PlaybookConfig>>,
     pub(crate) default_sandbox_image: Arc<RwLock<Option<String>>>,
     openai_idempotency: Arc<crate::openai_api::IdempotencyStore>,
