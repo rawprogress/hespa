@@ -78,11 +78,20 @@ export function composer(page: Page, bot: string): Locator {
   return page.getByRole("textbox", { name: `Message ${bot} or type / for commands…` });
 }
 
-/** Sends a prompt from the composer and waits for it to appear in the timeline. */
-export async function sendPrompt(page: Page, bot: string, text: string): Promise<void> {
+/**
+ * Sends a prompt from the composer and waits for it to appear in the timeline. With
+ * `echo: false` it only waits for the composer to clear: a long scripted turn can stream
+ * past the prompt (and a virtualized timeline unmounts it) before the check runs.
+ */
+export async function sendPrompt(
+  page: Page,
+  bot: string,
+  text: string,
+  { echo = true }: { echo?: boolean } = {}
+): Promise<void> {
   const box = composer(page, bot);
   await box.fill(text);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect(box).toHaveValue("");
-  await expect(page.getByRole("main").getByText(text, { exact: true })).toBeVisible();
+  if (echo) await expect(page.getByRole("main").getByText(text, { exact: true })).toBeVisible();
 }

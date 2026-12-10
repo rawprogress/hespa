@@ -1043,6 +1043,10 @@ const ESTIMATED_ROW_PX = 96;
 const LOAD_OLDER_AT_PX = 400;
 /** Distance from the bottom that still counts as following new messages. */
 const FOLLOW_BOTTOM_PX = 140;
+/** How long after a wheel / touch / key event scroll events count as the user's. */
+const USER_SCROLL_MS = 600;
+/** Keys that scroll the timeline when it has focus. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
 export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillComposer: (text: string) => void }) {
   const {
@@ -1078,8 +1082,14 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-  /** The view follows new content at the bottom. */
+  /** The view follows new content at the bottom. Only user scrolls (see
+   * [`noteUserScroll`]) unpin it: programmatic and layout-driven scroll events (rows
+   * measured by the virtualizer, content swapped in) must not, or a long live turn stops
+   * being followed on a slow machine. */
   const pinnedRef = useRef(true);
+  /** Scroll events until this time (`performance.now()`) count as the user's. */
+  const userScrollUntilRef = useRef(0);
+  const pointerDownRef = useRef(false);
   const prevScrollHeightRef = useRef(0);
   const prevFirstIdRef = useRef<string | null>(null);
   /** The view (session / room) the timeline was virtualized for. */
@@ -1136,12 +1146,33 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     updateJumpVisibility();
   }, [updateJumpVisibility]);
 
+  /** Marks the next scroll events as the user's own (wheel, touch, keys, scrollbar). */
+  const noteUserScroll = useCallback(() => {
+    userScrollUntilRef.current = performance.now() + USER_SCROLL_MS;
+  }, []);
+  const noteUserScrollKey = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (SCROLL_KEYS.has(e.key)) noteUserScroll();
+    },
+    [noteUserScroll]
+  );
+
   const handleScroll = useCallback(() => {
     const el = scrollerRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    // A detached window never follows the bottom: newer pages append below the view.
-    pinnedRef.current = dist < FOLLOW_BOTTOM_PX && !pagedWindow?.hasNewer;
+    const byUser = pointerDownRef.current || performance.now() < userScrollUntilRef.current;
+    if (dist < FOLLOW_BOTTOM_PX && !pagedWindow?.hasNewer) {
+      pinnedRef.current = true;
+    } else if (byUser || pagedWindow?.hasNewer) {
+      // Only the user leaves the bottom; a detached window never follows it (newer pages
+      // append below the view).
+      pinnedRef.current = false;
+    } else if (pinnedRef.current) {
+      // Rows measured above the view or the switch to virtual rendering moved the
+      // position while following: stay at the bottom.
+      window.requestAnimationFrame(followBottom);
+    }
     prevScrollHeightRef.current = el.scrollHeight;
     setShowJump(dist > FOLLOW_BOTTOM_PX);
     if (el.scrollTop < LOAD_OLDER_AT_PX && pagedWindow?.hasOlder && !pagedWindow.loading) {
@@ -1150,7 +1181,19 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     if (dist < LOAD_OLDER_AT_PX && pagedWindow?.hasNewer && !pagedWindow.loadingNewer) {
       loadNewerHistory();
     }
-  }, [pagedWindow, loadOlderHistory, loadNewerHistory]);
+  }, [pagedWindow, loadOlderHistory, loadNewerHistory, followBottom]);
+
+  useEffect(() => {
+    const release = () => {
+      pointerDownRef.current = false;
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+    };
+  }, []);
 
   const jumpToLatest = useCallback(() => {
     pinnedRef.current = true;
@@ -1300,6 +1343,13 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
         ref={scrollerRef}
         data-testid="timeline-scroll"
         onScroll={handleScroll}
+        onWheel={noteUserScroll}
+        onTouchMove={noteUserScroll}
+        onKeyDown={noteUserScrollKey}
+        onPointerDown={() => {
+          // Dragging the scrollbar: every scroll while the pointer is down is the user's.
+          pointerDownRef.current = true;
+        }}
         onClick={handleMarkdownCopyClick}
         className="relative min-h-0 flex-1 overflow-y-auto px-3 py-6 sm:px-6"
       >
