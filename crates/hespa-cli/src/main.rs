@@ -24,6 +24,7 @@ mod service;
 #[cfg(test)]
 mod session_cmd_tests;
 mod update_cmd;
+mod voice_cmd;
 
 use std::io::IsTerminal;
 use std::net::SocketAddr;
@@ -551,6 +552,16 @@ enum Commands {
     /// Check all engine CLIs (Claude Code, Codex, Gemini, Antigravity), auth status, Tailscale, and daemon health.
     Doctor,
 
+    /// Transcribe an audio file (voice note, mp3, m4a, wav, …) with the `[voice]` backends.
+    ///
+    /// Runs locally: whisper.cpp (`whisper-cli` + `ffmpeg`), an OpenAI-compatible
+    /// `/v1/audio/transcriptions` endpoint, or a custom command. `hespa doctor` shows which
+    /// backend is ready.
+    Transcribe {
+        /// Audio file to transcribe.
+        file: PathBuf,
+    },
+
     /// Check for, install, or roll back a Hespa release (signed GitHub Releases).
     ///
     /// With a running daemon the update is applied once no turn is running and the
@@ -588,7 +599,11 @@ enum ServiceAction {
 fn is_readonly_command(cli: &Cli) -> bool {
     match &cli.command {
         Some(
-            Commands::Doctor | Commands::Config | Commands::Backup { .. } | Commands::Update { .. },
+            Commands::Doctor
+            | Commands::Config
+            | Commands::Backup { .. }
+            | Commands::Update { .. }
+            | Commands::Transcribe { .. },
         ) => true,
         Some(Commands::Tui { demo, .. }) => *demo,
         None => cli.demo,
@@ -1012,6 +1027,9 @@ async fn main() -> Result<()> {
         }
         Some(Commands::Config) => {
             config::print_config(&config_path, &data_dir, &bots_dir, &cfg, json_output)
+        }
+        Some(Commands::Transcribe { file }) => {
+            voice_cmd::run_transcribe(&cfg, &data_dir, &file, json_output).await
         }
         Some(Commands::Doctor) => {
             daemon_ctl::run_doctor(&data_dir, &config_path, &cfg, &claude_bin, json_output).await

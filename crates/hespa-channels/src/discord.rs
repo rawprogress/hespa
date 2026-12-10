@@ -39,7 +39,7 @@ use crate::common::{
     format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
     now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
     parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
-    prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename,
+    prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename, transcribe_inbound_audio,
 };
 use crate::interactive::{
     ButtonStyle, PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
@@ -3355,6 +3355,11 @@ impl DiscordBridgeState {
                 }
             }
 
+            // Voice messages and audio attachments are transcribed (shared voice module).
+            let voice = hespa_voice::shared();
+            let heard = transcribe_inbound_audio(&voice, &text_owned, downloaded).await;
+            warnings.extend(heard.notices);
+
             if !warnings.is_empty() {
                 let _ = internal_tx
                     .send(DiscordInternal::ReplyNotice {
@@ -3364,13 +3369,13 @@ impl DiscordBridgeState {
                     .await;
             }
 
-            if !downloaded.is_empty() || !text_owned.is_empty() {
+            if !heard.attachments.is_empty() || !heard.text.is_empty() {
                 let _ = internal_tx
                     .send(DiscordInternal::DispatchMessage {
                         channel_id: channel_owned,
                         target_bot: target_bot_owned,
-                        text: text_owned,
-                        attachments: downloaded,
+                        text: heard.text,
+                        attachments: heard.attachments,
                     })
                     .await;
             }

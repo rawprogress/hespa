@@ -687,7 +687,7 @@ pub async fn run_onboard_wizard(
     let pb_root = hespa_daemon::playbooks::resolve_playbooks_root(data_dir, &cfg.playbooks);
     let pb_caps = hespa_daemon::playbooks::detect_capabilities(&pb_root, &cfg.playbooks);
     println!(
-        "  Media tools : yt-dlp={} | ffmpeg={} | whisper={} | pdftotext={} | pdftoppm={} | unzip={}",
+        "  Media tools : yt-dlp={} | ffmpeg={} | voice={} | pdftotext={} | pdftoppm={} | unzip={}",
         if pb_caps.yt_dlp { "ready" } else { "missing" },
         if pb_caps.ffmpeg { "ready" } else { "missing" },
         if pb_caps.whisper_cli {

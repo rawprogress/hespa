@@ -1,0 +1,21 @@
+[package]
+name = "hespa-voice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Shared voice transcription for Hespa: whisper.cpp, OpenAI-compatible endpoints, custom commands"
+
+[lints]
+workspace = true
+
+[dependencies]
+hespa-proto.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

@@ -47,9 +47,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **Quiet heartbeat hygiene**: the fresh thread of a job run that ends with `nothing_to_do` is archived automatically (`[jobs] archive_nothing_to_do`, default `true`), so a 30-minute heartbeat no longer leaves dozens of threads a day.
 - `hespa import openclaw` keeps a cron job's IANA time zone as the routine `timezone` instead of only noting it.
 - Schema version 22: `jobs.timezone`, `jobs.deliver_to` and `parked_job_runs.job_id`.
+- **Voice transcription (`[voice]`, new `hespa-voice` crate)**: one shared module for every surface.
+  - Telegram voice notes and audio, Discord voice messages and audio attachments, and Slack audio files (new: Slack downloads `url_private` audio with the bot token; needs the `files:read` scope) are transcribed before the bot sees them; chats get `Heard: …` first (`echo_transcript = true`).
+  - Audio attached in the TUI (`/attach`), Web PWA and CLI composers is transcribed by the daemon and appended to the message; failures and a missing backend show up as session notices and the file is forwarded unchanged.
+  - Backends, auto-detected in this order (a failing one falls through to the next): custom `command`, whisper.cpp (`whisper-cli` + `ffmpeg` to 16 kHz mono WAV, `-l auto`, model from `[voice] model`, `$HESPA_WHISPER_MODEL` or `<data_dir>/models/ggml-*.bin`), an OpenAI-compatible `/v1/audio/transcriptions` endpoint (`[voice.endpoint] base_url`, `model`, `api_key_env` incl. `secret:` refs), Python `whisper`. `backend = "local" | "http" | "off"` narrows the choice.
+  - `hespa transcribe <file> [--json]` runs locally; `hespa doctor` (text and `--json`) lists each backend's readiness, ffmpeg and the echo setting.
+  - Playbook audio and video ingest use the same transcriber (endpoint and custom command included); the Playbooks capability badge is now labeled `voice` in the TUI, Web PWA and doctor.
 
 ### Changed
 - An active goal without a Kanban card that already used `max_restart_resumes` restart resumes is paused (and shows as Restart loop in Needs-You) instead of staying active without a turn.
+- `[telegram] whisper_cmd` is deprecated in favor of `[voice]`; it is still honored when `[voice] command` is unset. A whisper.cpp command (`whisper-cli -m <model>`) now runs as the whisper.cpp backend (ffmpeg conversion, no timestamps); other commands run as the custom `command`. The fixed 60 s limit became `[voice] timeout_secs` (default 300).
 - GitHub CI webhooks (`check_run`, `check_suite`, `workflow_run`) are deduplicated per head commit: tasks in the ship pipeline re-poll and aggregate every check of the commit (one CI-fix turn per commit, with the failed job logs), other worktree tasks get one wakeup per failing commit with the failed logs attached, and tasks that already reached Review or Done are re-opened when their pull request fails again.
 - A goal achieved on a task that is already shipped returns it to CI instead of review; with `ship = "pr"` a goal achieved without a reviewer ships the task (untrusted tasks wait in review for the operator).
 - Library MCP items may reference `${VAR}` in any string value. The daemon expands variables that are set before handing the servers to Codex and ACP agents (values reach them over stdin or the environment, never argv); Claude Code and Gemini CLI expand them themselves.
@@ -62,6 +69,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - `channel_push` now delivers straight to the channels (`deliver_to`, or each bridge's Inbox chats, regardless of `push_postfach`) and records the output quietly in the Inbox, instead of relying on the generic Inbox push with a `[ChannelPush]` prefix. Output delivered to explicit targets is recorded quietly too, so it is never sent twice.
 
 ### Fixed
+- Telegram voice notes failed with the documented `whisper_cmd = "whisper-cli -m …"` example: whisper.cpp cannot decode Telegram's Opus/OGG (`error: 1 input file(s) failed`) and printed timestamps into the transcript. Voice notes are now converted with ffmpeg and transcribed with `-nt`; the README example was replaced by the `[voice]` section.
 - The Web PWA onboarding dialog sent `auth_mode` as a plain string, so creating the first bot always failed (`invalid type: string "subscription"`). It now sends `{ kind: "subscription" }`; step 3 offers Back when the bot was not created.
 
 ## [0.4.4] - 2026-12-10

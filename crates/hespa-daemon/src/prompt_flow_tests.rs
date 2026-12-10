@@ -10,8 +10,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use hespa_engine::claude::ClaudeEngineFactory;
 use hespa_proto::{
-    AuthMode, ClientFrame, CreateBotSpec, EngineKind, EventPayload, FEATURE_INTERACTIVE_PROMPTS,
-    InboxMode, PROTOCOL_VERSION, PermissionBehavior, PermissionMode, ReasoningEffort, ServerFrame,
+    Attachment, AuthMode, ClientFrame, CreateBotSpec, EngineKind, EventPayload,
+    FEATURE_INTERACTIVE_PROMPTS, InboxMode, PROTOCOL_VERSION, PermissionBehavior, PermissionMode,
+    ReasoningEffort, ServerFrame,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -523,5 +524,83 @@ async fn notification_action_token_answers_the_pending_permission_once() {
         .unwrap();
     assert_eq!(late.status(), reqwest::StatusCode::NOT_FOUND);
     assert_eq!(read_responses(&h.dir).len(), 1);
+    h.server.abort();
+}
+
+/// Composer audio attachments (TUI `/attach`, Web upload) are transcribed by the shared
+/// voice module; channel downloads under `<data_dir>/media/` are left to the bridges.
+#[tokio::test]
+async fn composer_audio_attachments_are_transcribed_into_the_message() {
+    let h = harness(&[]).await;
+    let stt = h.dir.join("stt.sh");
+    std::fs::write(
+        &stt,
+        "#!/bin/sh\ncase \"$1\" in *broken*) echo 'decoder exploded' >&2; exit 2;; esac\necho 'ship the release notes'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stt, std::fs::Permissions::from_mode(0o755)).unwrap();
+    hespa_voice::install(hespa_voice::Transcriber::new(hespa_proto::VoiceConfig {
+        command: Some(stt.display().to_string()),
+        ..hespa_proto::VoiceConfig::default()
+    }));
+
+    let file = |path: &Path, media_type: &str| Attachment::File {
+        path: path.display().to_string(),
+        filename: path.file_name().unwrap().to_string_lossy().into_owned(),
+        media_type: media_type.to_owned(),
+        size_bytes: 4,
+    };
+    let memo = h.dir.join("memo.m4a");
+    let broken = h.dir.join("broken.ogg");
+    let channel_dir = h.dir.join("data").join("media").join("tg-1");
+    std::fs::create_dir_all(&channel_dir).unwrap();
+    let from_channel = channel_dir.join("voice.ogg");
+    let image = h.dir.join("shot.png");
+    for p in [&memo, &broken, &from_channel, &image] {
+        std::fs::write(p, b"data").unwrap();
+    }
+
+    let (text, kept) = h
+        .mgr
+        .transcribe_composer_audio(
+            h.session_id,
+            "summary please".to_owned(),
+            vec![
+                file(&memo, "audio/mp4"),
+                Attachment::Image {
+                    path: image.display().to_string(),
+                    media_type: "image/png".to_owned(),
+                },
+                file(&from_channel, "audio/ogg"),
+                file(&broken, "audio/ogg"),
+            ],
+        )
+        .await;
+    hespa_voice::install(hespa_voice::Transcriber::default());
+
+    assert_eq!(text, "summary please\n\nship the release notes");
+    let kept_paths: Vec<&str> = kept.iter().map(Attachment::path).collect();
+    assert_eq!(kept_paths.len(), 3, "{kept_paths:?}");
+    assert!(!kept_paths.contains(&memo.to_str().unwrap()));
+    assert!(kept_paths.contains(&from_channel.to_str().unwrap()));
+    assert!(kept_paths.contains(&broken.to_str().unwrap()));
+
+    let notices: Vec<String> = h
+        .mgr
+        .store
+        .replay_events(h.session_id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            EventPayload::SystemNotice { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notices
+            .iter()
+            .any(|m| m.contains("broken.ogg") && m.contains("decoder exploded")),
+        "{notices:?}"
+    );
     h.server.abort();
 }

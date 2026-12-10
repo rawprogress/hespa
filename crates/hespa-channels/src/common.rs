@@ -928,6 +928,91 @@ pub(crate) fn inbound_attachment_dest(
         .join(safe_name)
 }
 
+/// Outcome of transcribing the audio attachments of an inbound chat message.
+#[derive(Debug, Default)]
+pub(crate) struct InboundVoice {
+    /// Message text with the transcripts appended (caption first).
+    pub text: String,
+    /// Attachments that remain (transcribed audio is dropped, failed audio is kept).
+    pub attachments: Vec<Attachment>,
+    /// Chat notices to send before dispatching ("Heard: …", failures, setup hints).
+    pub notices: Vec<String>,
+    /// Number of audio attachments that were transcribed.
+    pub transcribed: usize,
+    /// Number of audio attachments found.
+    pub audio: usize,
+}
+
+/// Transcribes the audio attachments of an inbound message with `voice`. Non-audio
+/// attachments pass through unchanged. When transcription is off, audio is forwarded as a
+/// plain file; when no backend is installed, the user gets a setup hint once.
+pub(crate) async fn transcribe_inbound_audio(
+    voice: &hespa_voice::Transcriber,
+    text: &str,
+    attachments: Vec<Attachment>,
+) -> InboundVoice {
+    let mut out = InboundVoice {
+        text: text.trim().to_owned(),
+        ..InboundVoice::default()
+    };
+    let is_audio_attachment = |a: &Attachment| match a {
+        Attachment::File {
+            path, media_type, ..
+        } => hespa_voice::is_audio(path, Some(media_type)),
+        Attachment::Image { .. } => false,
+    };
+    out.audio = attachments
+        .iter()
+        .filter(|a| is_audio_attachment(a))
+        .count();
+    if out.audio == 0 || !voice.status().enabled {
+        out.attachments = attachments;
+        return out;
+    }
+    if !voice.available() {
+        out.notices.push(voice.unavailable_message());
+        out.attachments = attachments;
+        return out;
+    }
+    let mut transcripts = Vec::new();
+    for attachment in attachments {
+        if !is_audio_attachment(&attachment) {
+            out.attachments.push(attachment);
+            continue;
+        }
+        let path = PathBuf::from(attachment.path());
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("audio")
+            .to_owned();
+        match voice.transcribe(&path).await {
+            Ok(t) => {
+                if voice.echo_transcript() {
+                    out.notices.push(hespa_voice::heard_line(&t.text));
+                }
+                transcripts.push(t.text);
+                out.transcribed += 1;
+            }
+            Err(err) => {
+                tracing::warn!(file = %name, error = %err, "voice transcription failed");
+                out.notices
+                    .push(format!("Could not transcribe `{name}`: {err}"));
+                out.attachments.push(attachment);
+            }
+        }
+    }
+    if !transcripts.is_empty() {
+        let joined = transcripts.join("\n");
+        out.text = if out.text.is_empty() {
+            joined
+        } else {
+            format!("{}\n{joined}", out.text)
+        };
+    }
+    out
+}
+
 /// Constructs an [`Attachment`] from a downloaded local file, refining unknown MIME
 /// types with the platform-reported `declared_mime` when available.
 #[must_use]
@@ -2550,5 +2635,94 @@ mod tests {
             pick(Some(Uuid::new_v4()), Some("weekly report")),
             Some(weekly.id)
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod voice_tests {
+    use super::*;
+    use hespa_proto::{VoiceBackend, VoiceConfig};
+
+    fn file(path: &Path, media_type: &str) -> Attachment {
+        Attachment::File {
+            path: path.display().to_string(),
+            filename: path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("f")
+                .to_owned(),
+            media_type: media_type.to_owned(),
+            size_bytes: 4,
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn inbound_audio_is_transcribed_echoed_and_dropped() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let stt = tmp.path().join("stt");
+        std::fs::write(&stt, "#!/bin/sh\necho 'deploy the staging branch'\n").unwrap();
+        std::fs::set_permissions(&stt, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let audio = tmp.path().join("voice.ogg");
+        let doc = tmp.path().join("notes.pdf");
+        std::fs::write(&audio, b"OggS").unwrap();
+        std::fs::write(&doc, b"%PDF").unwrap();
+        let voice = hespa_voice::Transcriber::new(VoiceConfig {
+            command: Some(stt.display().to_string()),
+            ..VoiceConfig::default()
+        })
+        .with_search_path("");
+
+        let out = transcribe_inbound_audio(
+            &voice,
+            "@ops",
+            vec![file(&audio, "audio/ogg"), file(&doc, "application/pdf")],
+        )
+        .await;
+        assert_eq!(out.text, "@ops\ndeploy the staging branch");
+        assert_eq!(out.notices, vec!["Heard: deploy the staging branch"]);
+        assert_eq!((out.audio, out.transcribed), (1, 1));
+        assert_eq!(
+            out.attachments.len(),
+            1,
+            "the PDF stays, the audio is replaced"
+        );
+
+        // Echo off: no notice.
+        let quiet = hespa_voice::Transcriber::new(VoiceConfig {
+            command: Some(stt.display().to_string()),
+            echo_transcript: false,
+            ..VoiceConfig::default()
+        });
+        let out = transcribe_inbound_audio(&quiet, "", vec![file(&audio, "audio/ogg")]).await;
+        assert!(out.notices.is_empty());
+        assert_eq!(out.text, "deploy the staging branch");
+    }
+
+    #[tokio::test]
+    async fn inbound_audio_without_backend_is_forwarded_with_a_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let audio = tmp.path().join("memo.m4a");
+        std::fs::write(&audio, b"m4a").unwrap();
+        let none = hespa_voice::Transcriber::default().with_search_path("");
+        let out = transcribe_inbound_audio(&none, "hi", vec![file(&audio, "audio/mp4")]).await;
+        assert_eq!(out.attachments.len(), 1);
+        assert_eq!(out.text, "hi");
+        assert_eq!(out.notices.len(), 1);
+        assert!(
+            out.notices[0].contains("not available"),
+            "{:?}",
+            out.notices
+        );
+
+        let off = hespa_voice::Transcriber::new(VoiceConfig {
+            backend: VoiceBackend::Off,
+            ..VoiceConfig::default()
+        });
+        let out = transcribe_inbound_audio(&off, "hi", vec![file(&audio, "audio/mp4")]).await;
+        assert!(out.notices.is_empty());
+        assert_eq!(out.attachments.len(), 1);
     }
 }

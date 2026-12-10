@@ -4,6 +4,7 @@ members = [
     "crates/hespa-proto",
     "crates/hespa-memory",
     "crates/hespa-engine",
+    "crates/hespa-voice",
     "crates/hespa-channels",
     "crates/hespa-web",
     "crates/hespa-daemon",
@@ -35,6 +36,7 @@ unimplemented = "deny"
 hespa-proto = { path = "crates/hespa-proto" }
 hespa-memory = { path = "crates/hespa-memory" }
 hespa-engine = { path = "crates/hespa-engine" }
+hespa-voice = { path = "crates/hespa-voice" }
 hespa-channels = { path = "crates/hespa-channels" }
 hespa-web = { path = "crates/hespa-web" }
 hespa-daemon = { path = "crates/hespa-daemon" }

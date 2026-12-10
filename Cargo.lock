@@ -937,6 +937,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hespa-proto",
+ "hespa-voice",
  "libc",
  "reqwest",
  "serde",
@@ -964,6 +965,7 @@ dependencies = [
  "hespa-engine",
  "hespa-proto",
  "hespa-tui",
+ "hespa-voice",
  "hespa-web",
  "json5",
  "rusqlite",
@@ -994,6 +996,7 @@ dependencies = [
  "hespa-engine",
  "hespa-memory",
  "hespa-proto",
+ "hespa-voice",
  "jiff",
  "libc",
  "minisign-verify",
@@ -1080,6 +1083,21 @@ dependencies = [
  "toml",
  "tracing",
  "unicode-width",
+ "uuid",
+]
+
+[[package]]
+name = "hespa-voice"
+version = "0.4.4"
+dependencies = [
+ "hespa-proto",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 

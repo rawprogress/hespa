@@ -414,7 +414,7 @@ export function PlaybooksView() {
             )}
             {playbookCapabilities.whisper_cli && (
               <Badge variant="outline" className="font-mono text-[11px]">
-                whisper
+                voice
               </Badge>
             )}
             {playbookCapabilities.pdftotext && (

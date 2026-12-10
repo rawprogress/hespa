@@ -129,6 +129,8 @@ pub struct PlaybookCapabilities {
     pub playbooks_dir: String,
     pub yt_dlp: bool,
     pub ffmpeg: bool,
+    /// A `[voice]` transcription backend is ready (whisper.cpp, endpoint or command); the
+    /// field name is kept for protocol compatibility.
     pub whisper_cli: bool,
     pub pdftotext: bool,
     pub pdftoppm: bool,
