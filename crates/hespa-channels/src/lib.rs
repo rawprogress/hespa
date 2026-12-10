@@ -94,6 +94,14 @@ pub enum ChannelError {
     #[error("WebSocket bridge error: {0}")]
     WebSocket(String),
 
+    /// The platform permanently refused the message (e.g. SMTP `5xx`): retrying cannot help,
+    /// so the durable outbound queue dead-letters it right away.
+    #[error("{service} permanently rejected the message: {description}")]
+    Rejected {
+        service: &'static str,
+        description: String,
+    },
+
     /// HTTP 429 that persisted through the in-call retries; `retry_after_secs` is the last
     /// server hint (unclamped) so the durable outbound queue can honor it.
     #[error("{service} rate limit persisted: {description}")]
@@ -105,6 +113,12 @@ pub enum ChannelError {
 }
 
 impl ChannelError {
+    /// Whether retrying the same message can never succeed ([`Self::Rejected`]).
+    #[must_use]
+    pub const fn is_permanent(&self) -> bool {
+        matches!(self, Self::Rejected { .. })
+    }
+
     /// Server-provided `retry_after` hint carried by a rate-limit error, if any.
     #[must_use]
     pub fn retry_after(&self) -> Option<std::time::Duration> {

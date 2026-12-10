@@ -690,6 +690,15 @@ fn conversation_keys_and_reply_chains_follow_the_thread_root() {
         "parent@x"
     );
     assert_eq!(conversation_root(&[], None, "<own@x>"), "own@x");
+    // Same mail thread, different senders: separate Hespa threads.
+    assert_eq!(
+        conversation_key("root@x", "Alice@Example.org"),
+        "alice@example.org root@x"
+    );
+    assert_ne!(
+        conversation_key("root@x", "alice@example.org"),
+        conversation_key("root@x", "bob@example.org")
+    );
 
     assert_eq!(
         reply_chain(&refs, Some("mid@x"), "own@x"),
@@ -723,7 +732,7 @@ fn conversation_keys_and_reply_chains_follow_the_thread_root() {
     assert!(inbound.untrusted && inbound.is_dm);
     assert_eq!(inbound.message_ref.as_deref(), Some("m3@mail.example"));
     let conv = inbound.conversation.unwrap();
-    assert_eq!(conv.key, "m1@mail.example");
+    assert_eq!(conv.key, "alice@example.org m1@mail.example");
     assert_eq!(conv.title, "Email: Quarterly report");
     let thread = ThreadRef::decode(conv.reply_ref.as_deref().unwrap()).unwrap();
     assert_eq!(thread.message_id, "m3@mail.example");
@@ -1126,7 +1135,8 @@ async fn smtp_client_authenticates_and_maps_errors() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, ChannelError::Email(ref m) if m.contains("550")),
+        matches!(err, ChannelError::Rejected { ref description, .. } if description.contains("550"))
+            && err.is_permanent(),
         "{err}"
     );
     assert!(lock(&rejected.model).mails.is_empty());

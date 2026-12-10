@@ -1102,6 +1102,71 @@ async fn status_is_reported_on_connect_and_on_change() {
 }
 
 #[tokio::test]
+async fn permanent_rejections_are_dead_lettered_without_retries() {
+    let (transport, mut outbox) = FakeTransport::new(ChannelKind::Email, caps());
+    let tmp = TempDir::new().unwrap();
+    let mut queue = OutboundQueue::with_path(tmp.path().join("q.jsonl"), 86_400, queue_chunker);
+    let (internal_tx, mut internal_rx) = mpsc::channel(8);
+    let target = ChatTarget::chat("bob@example.org");
+
+    // First attempt rejected (e.g. SMTP 550): dead letter at once, nothing left queued.
+    transport
+        .reject_next
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    send_or_enqueue(
+        transport.as_ref(),
+        &mut queue,
+        &internal_tx,
+        target.clone(),
+        "hello".to_owned(),
+        MessageKind::Reply,
+        None,
+        None,
+    )
+    .await;
+    assert!(queue.is_empty());
+    let Ok(Internal::DeadLetter(dead)) = internal_rx.try_recv() else {
+        panic!("expected an immediate dead letter");
+    };
+    assert_eq!(dead.entry.attempts, 1);
+    assert!(dead.reason.contains("550"), "{}", dead.reason);
+    assert!(outbox.drain().is_empty());
+
+    // A temporary failure is retried; a rejection on the retry ends it there.
+    transport
+        .fail_next
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    send_or_enqueue(
+        transport.as_ref(),
+        &mut queue,
+        &internal_tx,
+        target,
+        "again".to_owned(),
+        MessageKind::Reply,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(queue.len(), 1);
+    assert!(internal_rx.try_recv().is_err());
+    transport
+        .reject_next
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    retry_due(
+        transport.as_ref(),
+        &mut queue,
+        &internal_tx,
+        now_epoch_secs() + 3_600,
+    )
+    .await;
+    assert!(queue.is_empty());
+    assert!(matches!(
+        internal_rx.try_recv(),
+        Ok(Internal::DeadLetter(dead)) if dead.entry.attempts == 2
+    ));
+}
+
+#[tokio::test]
 async fn sender_chunks_queues_failures_and_reports_dead_letters() {
     let (transport, mut outbox) = FakeTransport::new(
         ChannelKind::Matrix,

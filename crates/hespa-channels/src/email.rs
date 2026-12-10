@@ -246,6 +246,13 @@ pub(crate) fn conversation_root(
         .unwrap_or_else(|| smtp::clean_msg_id(message_id))
 }
 
+/// Hespa thread key of a mail: the thread root plus the (lowercase) sender, so a second
+/// allowlisted sender replying in the same mail thread gets a thread of its own and replies
+/// never go to someone else.
+pub(crate) fn conversation_key(root: &str, sender: &str) -> String {
+    format!("{} {root}", sender.trim().to_ascii_lowercase())
+}
+
 /// `References` of a reply to a mail (RFC 5322 §3.6.4): its `References` (or its
 /// `In-Reply-To`) plus its own id, bounded to the root and the newest ids.
 pub(crate) fn reply_chain(
@@ -716,7 +723,7 @@ pub(crate) fn to_inbound(
         message_ref: Some(message_id),
         reply_to_ref: mail.in_reply_to.clone(),
         conversation: Some(ConversationKey {
-            key: root,
+            key: conversation_key(&root, &mail.from),
             title: thread_title(&mail.subject),
             reply_ref: Some(reply_ref.encode()),
         }),

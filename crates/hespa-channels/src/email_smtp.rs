@@ -57,7 +57,8 @@ impl Reply {
 }
 
 /// Maps a failed reply: `421` / `450` / `451` / `452` are rate-limit-like (retry later),
-/// other `4xx` are temporary [`ChannelError::Email`], `5xx` permanent.
+/// other `4xx` are temporary [`ChannelError::Email`], `5xx` are permanent
+/// [`ChannelError::Rejected`] (dead-lettered without retries).
 pub(crate) fn reply_error(stage: &str, reply: &Reply) -> ChannelError {
     let text = reply.text();
     match reply.code {
@@ -70,7 +71,10 @@ pub(crate) fn reply_error(stage: &str, reply: &Reply) -> ChannelError {
             "SMTP {stage} temporarily failed: {} {text}",
             reply.code
         )),
-        _ => ChannelError::Email(format!("SMTP {stage} rejected: {} {text}", reply.code)),
+        _ => ChannelError::Rejected {
+            service: "SMTP",
+            description: format!("{stage}: {} {text}", reply.code),
+        },
     }
 }
 

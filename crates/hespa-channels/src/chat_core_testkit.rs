@@ -262,6 +262,8 @@ pub(crate) struct FakeTransport {
     pub(crate) media: Mutex<HashMap<String, Vec<u8>>>,
     /// The next N sends fail with a rate limit.
     pub(crate) fail_next: AtomicUsize,
+    /// The next N sends are permanently rejected ([`ChannelError::Rejected`]).
+    pub(crate) reject_next: AtomicUsize,
     sent_tx: mpsc::UnboundedSender<OutboundMessage>,
     files_tx: mpsc::UnboundedSender<(String, OutboundFile)>,
     counter: AtomicUsize,
@@ -313,6 +315,7 @@ impl FakeTransport {
                 direct: Mutex::new(HashSet::new()),
                 media: Mutex::new(HashMap::new()),
                 fail_next: AtomicUsize::new(0),
+                reject_next: AtomicUsize::new(0),
                 sent_tx,
                 files_tx,
                 counter: AtomicUsize::new(0),
@@ -340,6 +343,16 @@ impl ChatTransport for FakeTransport {
     }
 
     async fn send(&self, message: OutboundMessage) -> Result<Option<String>, ChannelError> {
+        if self
+            .reject_next
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ChannelError::Rejected {
+                service: "fake",
+                description: "550 no such user".to_owned(),
+            });
+        }
         let mut fail = false;
         let mut current = self.fail_next.load(Ordering::SeqCst);
         while current > 0 {

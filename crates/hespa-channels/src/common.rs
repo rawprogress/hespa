@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hespa_proto::{
-    Attachment, Bot, ChannelKind, ChannelRoute, DEFAULT_GOAL_MAX_TURNS, DEFAULT_LOOP_MAX_TICKS,
-    DeliverableFile, EventPayload, ExportFormat, GoalActionKind, GoalContract, GoalStatus,
-    HandoffTarget, KanbanStatus, KanbanTask, LoopActionKind, PermissionMode, ReasoningEffort,
-    RecalledFact, Session, SessionGoal, SessionKind, SessionLoop, inbox_route_chats, resolve_route,
+    Attachment, Bot, ChannelKind, ChannelRoute, ClientFrame, DEFAULT_GOAL_MAX_TURNS,
+    DEFAULT_LOOP_MAX_TICKS, DeliverableFile, EventPayload, ExportFormat, GoalActionKind,
+    GoalContract, GoalStatus, HandoffTarget, KanbanStatus, KanbanTask, LoopActionKind,
+    PermissionMode, ReasoningEffort, RecalledFact, Session, SessionGoal, SessionKind, SessionLoop,
+    inbox_route_chats, resolve_route,
 };
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -2724,5 +2725,208 @@ mod voice_tests {
         let out = transcribe_inbound_audio(&off, "hi", vec![file(&audio, "audio/mp4")]).await;
         assert!(out.notices.is_empty());
         assert_eq!(out.attachments.len(), 1);
+    }
+}
+
+// ── Platform status for the channel status view (Telegram / Discord / Slack) ─────────────
+
+/// How often [`spawn_status_reporter`] checks for a changed platform status.
+pub(crate) const STATUS_REPORT_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Debug)]
+struct PlatformStatusInner {
+    channel: hespa_proto::ChannelKind,
+    state: hespa_proto::ChannelState,
+    account: Option<String>,
+    detail: Option<String>,
+    outbound_pending: usize,
+    last_inbound_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Daemon WebSocket up (reports are only sent then).
+    ws_connected: bool,
+    last_sent: Option<hespa_proto::ChannelStatusReport>,
+}
+
+/// Shared, cheaply clonable platform status of a bridge: the platform connection (polling,
+/// Gateway, Socket Mode), the last platform error, the last inbound message and the outbound
+/// queue size. Bridge tasks update it; [`spawn_status_reporter`] sends changes to the daemon
+/// (`report_channel_status`), so `hespa channels` shows every channel the same way.
+#[derive(Debug, Clone)]
+pub(crate) struct PlatformStatus {
+    inner: std::sync::Arc<std::sync::Mutex<PlatformStatusInner>>,
+}
+
+impl PlatformStatus {
+    pub(crate) fn new(channel: hespa_proto::ChannelKind) -> Self {
+        Self {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(PlatformStatusInner {
+                channel,
+                state: hespa_proto::ChannelState::Starting,
+                account: None,
+                detail: None,
+                outbound_pending: 0,
+                last_inbound_at: None,
+                ws_connected: false,
+                last_sent: None,
+            })),
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut PlatformStatusInner) -> R) -> R {
+        let mut guard = match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        f(&mut guard)
+    }
+
+    /// The platform connection is up.
+    pub(crate) fn connected(&self) {
+        self.with(|s| {
+            s.state = hespa_proto::ChannelState::Connected;
+            s.detail = None;
+        });
+    }
+
+    /// The platform connection failed and is being retried (`detail` = last error).
+    pub(crate) fn degraded(&self, detail: impl Into<String>) {
+        let detail = truncate_chars(&detail.into(), 300);
+        self.with(|s| {
+            s.state = hespa_proto::ChannelState::Degraded;
+            s.detail = Some(detail);
+        });
+    }
+
+    /// The bridge gave up (e.g. a fatal Gateway close code).
+    pub(crate) fn failed(&self, detail: impl Into<String>) {
+        let detail = truncate_chars(&detail.into(), 300);
+        self.with(|s| {
+            s.state = hespa_proto::ChannelState::Failed;
+            s.detail = Some(detail);
+        });
+    }
+
+    /// The platform account the bridge runs as (bot name / id).
+    pub(crate) fn set_account(&self, account: impl Into<String>) {
+        let account = account.into();
+        self.with(|s| s.account = Some(account).filter(|a| !a.trim().is_empty()));
+    }
+
+    /// An authorized inbound message arrived now.
+    pub(crate) fn note_inbound(&self) {
+        self.with(|s| s.last_inbound_at = Some(chrono::Utc::now()));
+    }
+
+    /// Messages waiting in the durable outbound queue.
+    pub(crate) fn set_outbound_pending(&self, pending: usize) {
+        self.with(|s| s.outbound_pending = pending);
+    }
+
+    /// The daemon WebSocket connected or dropped. A new connection re-sends the full status.
+    pub(crate) fn set_ws_connected(&self, connected: bool) {
+        self.with(|s| {
+            s.ws_connected = connected;
+            s.last_sent = None;
+        });
+    }
+
+    /// The `report_channel_status` frame to send, if the daemon is connected and the status
+    /// changed since the last report.
+    pub(crate) fn take_report(&self) -> Option<ClientFrame> {
+        self.with(|s| {
+            if !s.ws_connected {
+                return None;
+            }
+            let report = hespa_proto::ChannelStatusReport {
+                channel: s.channel,
+                state: s.state,
+                account: s.account.clone(),
+                detail: s.detail.clone(),
+                outbound_pending: s.outbound_pending,
+                last_inbound_at: s.last_inbound_at,
+            };
+            if s.last_sent.as_ref() == Some(&report) {
+                return None;
+            }
+            s.last_sent = Some(report.clone());
+            Some(ClientFrame::ReportChannelStatus { report })
+        })
+    }
+}
+
+/// Sends [`PlatformStatus`] changes to the daemon every [`STATUS_REPORT_INTERVAL`].
+pub(crate) fn spawn_status_reporter(
+    status: PlatformStatus,
+    ws_out_tx: tokio::sync::mpsc::Sender<ClientFrame>,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(STATUS_REPORT_INTERVAL);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = tick.tick() => {
+                    if let Some(frame) = status.take_report()
+                        && ws_out_tx.send(frame).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod platform_status_tests {
+    use super::*;
+    use hespa_proto::{ChannelKind, ChannelState};
+
+    fn report(frame: Option<ClientFrame>) -> hespa_proto::ChannelStatusReport {
+        match frame {
+            Some(ClientFrame::ReportChannelStatus { report }) => report,
+            other => panic!("expected a status report, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn reports_only_changes_and_only_while_the_daemon_is_connected() {
+        let status = PlatformStatus::new(ChannelKind::Telegram);
+        status.connected();
+        assert!(status.take_report().is_none(), "daemon not connected yet");
+
+        status.set_ws_connected(true);
+        let first = report(status.take_report());
+        assert_eq!(first.channel, ChannelKind::Telegram);
+        assert_eq!(first.state, ChannelState::Connected);
+        assert!(status.take_report().is_none(), "unchanged");
+
+        status.set_account("@hespa_bot");
+        status.degraded("getUpdates: 502 Bad Gateway");
+        status.set_outbound_pending(3);
+        status.note_inbound();
+        let changed = report(status.take_report());
+        assert_eq!(changed.state, ChannelState::Degraded);
+        assert_eq!(changed.account.as_deref(), Some("@hespa_bot"));
+        assert_eq!(
+            changed.detail.as_deref(),
+            Some("getUpdates: 502 Bad Gateway")
+        );
+        assert_eq!(changed.outbound_pending, 3);
+        assert!(changed.last_inbound_at.is_some());
+
+        // A daemon reconnect re-sends the full status once.
+        status.set_ws_connected(false);
+        assert!(status.take_report().is_none());
+        status.set_ws_connected(true);
+        assert_eq!(report(status.take_report()).state, ChannelState::Degraded);
+        status.connected();
+        let ok = report(status.take_report());
+        assert_eq!((ok.state, ok.detail), (ChannelState::Connected, None));
     }
 }

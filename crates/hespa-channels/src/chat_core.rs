@@ -3091,7 +3091,8 @@ async fn send_or_enqueue<T: ChatTransport>(
                 channel = transport.kind().as_str(),
                 chat = %target.chat,
                 error = %err,
-                "send failed; queued for retry"
+                permanent = err.error.is_permanent(),
+                "send failed"
             );
             let remaining = chunks.get(err.delivered..).unwrap_or_default().to_vec();
             let markup = title.as_ref().map(|t| json!({ "title": t }));
@@ -3104,12 +3105,15 @@ async fn send_or_enqueue<T: ChatTransport>(
                 request_id: request_id.filter(|_| kind == MessageKind::Prompt),
                 markup,
             };
-            queue.enqueue(
-                item,
-                now_epoch_secs(),
-                err.retry_after(),
-                &err.error.to_string(),
-            );
+            let now = now_epoch_secs();
+            let error = err.error.to_string();
+            if err.error.is_permanent() {
+                if let Some(dead) = queue.reject_new(item, now, &error) {
+                    let _ = internal_tx.send(Internal::DeadLetter(Box::new(dead))).await;
+                }
+            } else {
+                queue.enqueue(item, now, err.retry_after(), &error);
+            }
         }
     }
 }
@@ -3152,13 +3156,17 @@ async fn retry_due<T: ChatTransport>(
                 }
             }
             Err(err) => {
-                let outcome = queue.mark_failed(
-                    entry.id,
-                    now,
-                    err.delivered,
-                    err.retry_after(),
-                    &err.error.to_string(),
-                );
+                let outcome = if err.error.is_permanent() {
+                    queue.mark_rejected(entry.id, now, err.delivered, &err.error.to_string())
+                } else {
+                    queue.mark_failed(
+                        entry.id,
+                        now,
+                        err.delivered,
+                        err.retry_after(),
+                        &err.error.to_string(),
+                    )
+                };
                 warn!(
                     channel = transport.kind().as_str(),
                     chat = %entry.target,
