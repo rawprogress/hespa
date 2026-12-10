@@ -12,6 +12,7 @@
 //! password_env = "HESPA_EMAIL_PASSWORD"   # or "secret:<ref>"
 //! allowed_senders = ["alice@example.org", "@team.example.org"]
 //! default_bot = "assistant"
+//! trusted_authserv_id = "mx.example.org"  # see `Authentication-Results` in a received mail
 //! ```
 //!
 //! - Use a dedicated mailbox for Hespa. Providers with two-factor authentication (Gmail,
@@ -38,19 +39,24 @@
 //! # Security model
 //!
 //! - **Mail content is untrusted.** Every mail thread gets its own daemon thread, created
-//!   tainted (`untrusted: true`) and never a bot's Main session; the daemon restricts tainted
-//!   sessions to read-only tools. The mapping is kept in
-//!   `<data_dir>/channels/email-threads.json`.
+//!   tainted (`untrusted: true`) and never a bot's Main session. In a tainted session the
+//!   daemon allows only read-only and task-scoped Hespa MCP tools, and the engine never runs
+//!   with `bypassPermissions` or `acceptEdits`: the bot asks before it runs commands or edits
+//!   files (Needs-You), unless the operator sets `[email] trust_tools = true`. The mapping is
+//!   kept in `<data_dir>/channels/email-threads.json`.
 //! - **The allowlist is a filter, not authentication.** The `From` header is trivially
 //!   spoofable, so `allowed_senders` only decides which mail is worth handing to a bot. Mail
 //!   from anyone else is left unread and only logged at debug level.
 //! - **No remote control by mail.** Permission prompts, questions and plan reviews are
 //!   announced as "answer in the Hespa app"; only `/help` and `/status` work by mail.
 //! - **No pairing.** Unknown senders never get a reply (no backscatter).
-//! - **Authentication-Results.** When the topmost `Authentication-Results` header (the one
-//!   the receiving server adds) reports `dmarc=fail`, or both `spf=fail` and `dkim=fail`, the
-//!   mail is dropped with a warning. Mail without that header is accepted (not every server
-//!   adds one), so this is a best-effort spoofing filter, not authentication.
+//! - **Sender authentication.** Mail is accepted only when it has exactly one `From`
+//!   address and an `Authentication-Results` header written by `trusted_authserv_id` (the
+//!   receiving server) reports `dmarc=pass` or a `dkim=pass` whose signing domain is aligned
+//!   with the `From` domain; any `dmarc=fail` from that server drops it. Headers with other
+//!   ids are ignored, since a sender can add those. Without a matching header the mail is
+//!   dropped (fail closed). `require_authentication = false` turns this off for servers that
+//!   do not authenticate mail; the allowlist is then only a `From` filter.
 //! - **Loop protection.** Own mail, `Auto-Submitted` other than `no`, `Precedence:
 //!   bulk|list|junk`, mailing lists (`List-Id`, `List-Unsubscribe`) and bounces
 //!   (`MAILER-DAEMON`, `postmaster`, empty `Return-Path`) are ignored.
@@ -352,7 +358,8 @@ pub(crate) enum Verdict {
     Ignore(&'static str),
     /// Sender outside `allowed_senders`.
     NotAllowed(String),
-    /// `Authentication-Results` reports a forged sender (sender, reason).
+    /// The sender is not verified (more than one `From`, or `Authentication-Results`
+    /// from the trusted server do not authenticate it) (sender, reason).
     Spoofed(String, String),
     Unparseable,
 }
@@ -400,10 +407,35 @@ pub(crate) fn automated_reason(msg: &Message<'_>, from: &str) -> Option<&'static
     None
 }
 
-/// Checks an `Authentication-Results` value: `Some(reason)` for `dmarc=fail`, or for both
-/// `spf=fail` and `dkim=fail` (without any `dkim=pass`).
-pub(crate) fn authentication_failure(value: &str) -> Option<String> {
-    // Drop RFC 5322 comments: `dkim=fail (bad signature)`.
+/// All raw values of header `name` in document order (unfolded, trimmed).
+fn raw_headers(msg: &Message<'_>, name: &str) -> Vec<String> {
+    msg.headers_raw()
+        .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// One `method=result` entry of an `Authentication-Results` header with its properties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AuthResult {
+    pub(crate) method: String,
+    pub(crate) result: String,
+    /// `ptype.property=value` pairs, lower-cased (`header.from`, `header.d`, ...).
+    pub(crate) props: Vec<(String, String)>,
+}
+
+impl AuthResult {
+    fn prop(&self, name: &str) -> Option<&str> {
+        self.props
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Parses an `Authentication-Results` value (RFC 8601) into its `authserv-id` and result
+/// entries. Comments are dropped and everything is lower-cased.
+pub(crate) fn parse_authentication_results(value: &str) -> (String, Vec<AuthResult>) {
     let mut cleaned = String::with_capacity(value.len());
     let mut depth = 0_u32;
     for c in value.chars() {
@@ -414,30 +446,91 @@ pub(crate) fn authentication_failure(value: &str) -> Option<String> {
             _ => {}
         }
     }
-    let (mut dmarc_fail, mut spf_fail, mut dkim_fail, mut dkim_pass) = (false, false, false, false);
-    // The first element is the authserv-id.
-    for part in cleaned.split(';').skip(1) {
-        let Some((method, result)) = part
-            .split_whitespace()
-            .next()
-            .and_then(|t| t.split_once('='))
-        else {
+    let mut parts = cleaned.split(';');
+    // `authserv-id [version]`.
+    let authserv_id = parts
+        .next()
+        .and_then(|p| p.split_whitespace().next())
+        .unwrap_or_default()
+        .to_owned();
+    let results = parts
+        .filter_map(|part| {
+            let mut tokens = part.split_whitespace();
+            let (method, result) = tokens.next()?.split_once('=')?;
+            let method = method.split('/').next().unwrap_or(method);
+            let props = tokens
+                .filter_map(|t| t.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.trim_matches('"').to_owned()))
+                .collect();
+            Some(AuthResult {
+                method: method.to_owned(),
+                result: result.to_owned(),
+                props,
+            })
+        })
+        .collect();
+    (authserv_id, results)
+}
+
+/// `true` when a DKIM signing domain `d` is aligned with the `From` domain: the same
+/// domain, or a parent of it (relaxed alignment without a public-suffix list; a signer
+/// must control `d` to sign for it).
+fn dkim_aligned(d: &str, from_domain: &str) -> bool {
+    let d = d.trim_start_matches('@').trim_end_matches('.');
+    !d.is_empty()
+        && d.contains('.')
+        && (d == from_domain
+            || from_domain
+                .strip_suffix(d)
+                .is_some_and(|rest| rest.ends_with('.')))
+}
+
+/// Checks that the receiving server (`authserv_id`) verified the `From` domain: an
+/// `Authentication-Results` header from that server must report `dmarc=pass` or a
+/// `dkim=pass` aligned with `from_domain`, and none of its headers may report
+/// `dmarc=fail`. Headers from any other `authserv-id` are ignored (a sender can add
+/// those). Returns the reason when the mail is not authenticated.
+pub(crate) fn authentication_failure(
+    headers: &[String],
+    authserv_id: &str,
+    from_domain: &str,
+) -> Option<String> {
+    let authserv_id = authserv_id.trim().to_ascii_lowercase();
+    let from_domain = from_domain.trim().to_ascii_lowercase();
+    let mut trusted = 0usize;
+    let mut verified = false;
+    for value in headers {
+        let (id, results) = parse_authentication_results(value);
+        if id != authserv_id {
             continue;
-        };
-        match (method, result) {
-            ("dmarc", "fail") => dmarc_fail = true,
-            ("spf", "fail") => spf_fail = true,
-            ("dkim", "fail") => dkim_fail = true,
-            ("dkim", "pass") => dkim_pass = true,
-            _ => {}
+        }
+        trusted += 1;
+        for r in &results {
+            let header_from = r.prop("header.from");
+            match (r.method.as_str(), r.result.as_str()) {
+                ("dmarc", "fail") => return Some("dmarc=fail".to_owned()),
+                ("dmarc", "pass") if header_from.is_none_or(|d| d == from_domain) => {
+                    verified = true;
+                }
+                ("dkim", "pass") => {
+                    let d = r.prop("header.d").or_else(|| {
+                        r.prop("header.i")
+                            .and_then(|i| i.rsplit_once('@').map(|(_, d)| d))
+                    });
+                    if d.is_some_and(|d| dkim_aligned(d, &from_domain)) {
+                        verified = true;
+                    }
+                }
+                _ => {}
+            }
         }
     }
-    if dmarc_fail {
-        Some("dmarc=fail".to_owned())
-    } else if spf_fail && dkim_fail && !dkim_pass {
-        Some("spf=fail and dkim=fail".to_owned())
-    } else {
+    if verified {
         None
+    } else if trusted == 0 {
+        Some(format!("no Authentication-Results from `{authserv_id}`"))
+    } else {
+        Some("neither dmarc=pass nor an aligned dkim=pass".to_owned())
     }
 }
 
@@ -542,6 +635,15 @@ pub(crate) fn evaluate(raw: &[u8], config: &EmailConfig) -> Verdict {
     if !smtp::valid_address(&from) {
         return Verdict::Ignore("invalid From address");
     }
+    // One sender only: verifiers and this bridge could otherwise judge different ones.
+    let from_headers = raw_headers(&msg, "From").len();
+    let from_addresses = msg.from().map_or(0, |a| a.iter().count());
+    if from_headers != 1 || from_addresses != 1 {
+        return Verdict::Spoofed(
+            from,
+            format!("{from_headers} From header(s) with {from_addresses} address(es)"),
+        );
+    }
     let own = config.from_address().trim().to_ascii_lowercase();
     let user = config.username.trim().to_ascii_lowercase();
     if from == own || from == user {
@@ -553,10 +655,15 @@ pub(crate) fn evaluate(raw: &[u8], config: &EmailConfig) -> Verdict {
     if !config.sender_allowed(&from) {
         return Verdict::NotAllowed(from);
     }
-    if let Some(reason) =
-        raw_header(&msg, "Authentication-Results").and_then(|v| authentication_failure(&v))
-    {
-        return Verdict::Spoofed(from, reason);
+    if config.require_authentication {
+        let Some(authserv_id) = config.authserv_id() else {
+            return Verdict::Spoofed(from, "`trusted_authserv_id` is not set".to_owned());
+        };
+        let domain = from.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
+        let headers = raw_headers(&msg, "Authentication-Results");
+        if let Some(reason) = authentication_failure(&headers, authserv_id, domain) {
+            return Verdict::Spoofed(from, reason);
+        }
     }
 
     let from_name = sender
@@ -970,6 +1077,14 @@ fn validate(config: &EmailConfig, password: &str) -> Result<(), ChannelError> {
             "email default_bot is empty".to_owned(),
         ));
     }
+    if config.require_authentication && config.authserv_id().is_none() {
+        return Err(ChannelError::Config(
+            "email trusted_authserv_id is not set: copy the id your mail server writes at the \
+             start of `Authentication-Results` (e.g. `mx.example.org`), or set \
+             require_authentication = false"
+                .to_owned(),
+        ));
+    }
     Ok(())
 }
 
@@ -1191,7 +1306,7 @@ impl Receiver {
                 None
             }
             Verdict::Spoofed(from, reason) => {
-                warn!(uid, %from, %reason, "dropping email: Authentication-Results report a forged sender");
+                warn!(uid, %from, %reason, "dropping email: the sender is not authenticated");
                 None
             }
             Verdict::Unparseable => {

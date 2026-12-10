@@ -193,6 +193,21 @@ pub(crate) async fn run_with(
             "signal allowed_user_ids is empty: every member of an allowlisted group can prompt bots"
         );
     }
+    let number_ids: HashSet<String> = core
+        .allowed_chats
+        .iter()
+        .chain(core.allowed_user_ids.iter())
+        .filter(|c| !is_group_chat(c) && looks_like_number(c))
+        .cloned()
+        .collect();
+    if !number_ids.is_empty() {
+        warn!(
+            count = number_ids.len(),
+            "signal allowlist names phone numbers: whoever holds such a number passes, even after \
+             it is reassigned. Pair the contact instead (`hespa pairing approve signal <code>`) to \
+             pin their Signal account (ACI)"
+        );
+    }
     let ctx = ParseCtx {
         account: normalize_number(&account),
         uuid_chats: core
@@ -202,6 +217,7 @@ pub(crate) async fn run_with(
             .filter(|c| !is_group_chat(c) && !looks_like_number(c))
             .cloned()
             .collect(),
+        number_ids,
     };
 
     let (handle, events) = chat_core::channel();
@@ -739,6 +755,9 @@ struct ParseCtx {
     account: String,
     /// UUIDs named in the allowlists: a sender with such a UUID is identified by it.
     uuid_chats: HashSet<String>,
+    /// Phone numbers the operator put in the allowlists by hand: a sender with such a
+    /// number (and no allowlisted UUID) keeps being identified by the number.
+    number_ids: HashSet<String>,
 }
 
 fn non_empty_str<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -815,10 +834,15 @@ fn parse_receive(params: &Value, ctx: &ParseCtx) -> Option<InboundMessage> {
     if number.as_deref() == Some(ctx.account.as_str()) {
         return None;
     }
+    // The account (ACI) is the identity, so a pairing pins the account rather than a
+    // phone number that can be reassigned. Numbers the operator allowlisted by hand still
+    // identify their sender.
     let sender = match (&number, &uuid) {
-        (Some(_), Some(u)) if ctx.uuid_chats.contains(u) => u.clone(),
-        (Some(n), _) => n.clone(),
-        (None, Some(u)) => u.clone(),
+        (Some(n), Some(u)) if ctx.number_ids.contains(n) && !ctx.uuid_chats.contains(u) => {
+            n.clone()
+        }
+        (_, Some(u)) => u.clone(),
+        (Some(n), None) => n.clone(),
         (None, None) => return None,
     };
 
@@ -906,7 +930,10 @@ fn parse_receive(params: &Value, ctx: &ParseCtx) -> Option<InboundMessage> {
     Some(InboundMessage {
         chat,
         sender: Some(sender),
-        sender_name: non_empty_str(env, "sourceName").map(str::to_owned),
+        // Shown in pairing requests: the profile name, else the number (never the bare ACI).
+        sender_name: non_empty_str(env, "sourceName")
+            .map(str::to_owned)
+            .or_else(|| number.clone()),
         is_dm,
         text,
         media,

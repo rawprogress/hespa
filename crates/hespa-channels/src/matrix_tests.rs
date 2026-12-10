@@ -45,6 +45,9 @@ struct Hs {
     v1_media: bool,
     uploads: Vec<(String, String, usize)>,
     next_token: usize,
+    /// `/joined_members` answers per room (room id -> members).
+    joined_members: HashMap<String, Vec<String>>,
+    joined_member_queries: Vec<String>,
 }
 
 type Shared = Arc<Mutex<Hs>>;
@@ -147,6 +150,22 @@ async fn send(
     axum::Json(json!({ "event_id": id })).into_response()
 }
 
+async fn joined_members(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    AxPath(room): AxPath<String>,
+) -> Response {
+    require_auth!(state, headers);
+    let mut s = hs(&state);
+    s.joined_member_queries.push(room.clone());
+    let members = s.joined_members.get(&room).cloned().unwrap_or_default();
+    let joined: serde_json::Map<String, Value> = members
+        .into_iter()
+        .map(|m| (m, json!({ "display_name": null })))
+        .collect();
+    axum::Json(json!({ "joined": joined })).into_response()
+}
+
 async fn typing(State(state): State<Shared>, headers: HeaderMap) -> Response {
     require_auth!(state, headers);
     hs(&state).typing += 1;
@@ -240,6 +259,10 @@ impl MockHs {
                 put(send),
             )
             .route("/_matrix/client/v3/rooms/{room}/typing/{user}", put(typing))
+            .route(
+                "/_matrix/client/v3/rooms/{room}/joined_members",
+                get(joined_members),
+            )
             .route("/_matrix/client/v3/join/{room}", post(join))
             .route(
                 "/_matrix/client/v1/media/download/{server}/{id}",
@@ -488,7 +511,8 @@ fn invites_are_joined_only_for_allowlisted_rooms_or_allowed_inviters() {
     let mut joins = out.joins.clone();
     joins.sort();
     assert_eq!(joins, vec![ROOM.to_owned(), DM_ROOM.to_owned()]);
-    assert!(rooms.is_direct(DM_ROOM), "is_direct invite marks a DM");
+    // The inviter's `is_direct` flag decides nothing.
+    assert_eq!(rooms.is_one_to_one(DM_ROOM), None);
 
     cfg.auto_join = false;
     let out = process_sync(&resp, &policy(&cfg), &mut Rooms::default(), false, now_ms());
@@ -517,9 +541,11 @@ fn sync_skips_history_own_and_old_events_and_detects_dms() {
         first.messages.is_empty(),
         "initial sync never answers history"
     );
-    assert!(rooms.is_direct(DM_ROOM), "m.direct");
-    assert!(rooms.is_direct(OTHER), "two members");
-    assert!(!rooms.is_direct(ROOM));
+    // Only the server's count makes a room one-to-one: not `m.direct`, and not membership
+    // events the bridge happened to see (they only make a count stale).
+    assert_eq!(rooms.is_one_to_one(DM_ROOM), None, "m.direct");
+    assert_eq!(rooms.is_one_to_one(OTHER), None, "two member events");
+    assert_eq!(rooms.is_one_to_one(ROOM), Some(false));
 
     let later = process_sync(&resp, &policy(&cfg), &mut rooms, false, now_ms());
     let texts: Vec<&str> = later.messages.iter().map(|m| m.text.as_str()).collect();
@@ -869,6 +895,133 @@ async fn strangers_are_ignored_and_unknown_dms_get_a_pairing_code() {
             .any(|f| matches!(f, ClientFrame::SendMessage { .. })),
         "{frames:?}"
     );
+}
+
+const MALLORY: &str = "@mallory:example.org";
+
+/// Messages the fake daemon received, as (session text) pairs.
+fn sent_texts(frames: &[ClientFrame]) -> Vec<String> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            ClientFrame::SendMessage { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn allowlisted_rooms_always_check_allowed_user_ids() {
+    let hs_mock = MockHs::start().await;
+    let (mut daemon, _bot, _main) = FakeDaemon::start("coder").await;
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = config(&hs_mock.url);
+    cfg.allowed_user_ids = vec![ALICE.to_owned()];
+    hs_mock.push_sync(json!({ "next_batch": "s1" }));
+    // A two-member allowlisted room (also listed in `m.direct`) is still a shared room.
+    hs_mock.push_sync(json!({
+        "next_batch": "s2",
+        "account_data": { "events": [ { "type": "m.direct", "content": { MALLORY: [ROOM] } } ] },
+        "rooms": { "join": {
+            ROOM: room_with(vec![text_event("$m", MALLORY, "from mallory")], 2)
+        }}
+    }));
+    hs_mock.push_sync(joined(
+        "s3",
+        json!({ ROOM: room_with(vec![text_event("$a", ALICE, "from alice")], 2) }),
+    ));
+    let _bridge = start_bridge(&daemon, &tmp, cfg, token(), Vec::new(), None);
+    daemon
+        .expect(
+            "alice's message",
+            |f| matches!(f, ClientFrame::SendMessage { text, .. } if text.contains("from alice")),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let texts = sent_texts(&daemon.drain());
+    assert!(
+        !texts.iter().any(|t| t.contains("from mallory")),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn paired_dm_rooms_admit_only_the_pinned_user_across_restarts() {
+    let hs_mock = MockHs::start().await;
+    let (mut daemon, _bot, _main) = FakeDaemon::start("coder").await;
+    let tmp = TempDir::new().unwrap();
+    // After a restart the sync has no member summary: the bridge asks the server.
+    hs(&hs_mock.state)
+        .joined_members
+        .insert(DM_ROOM.to_owned(), vec![ME.to_owned(), ALICE.to_owned()]);
+    hs_mock.push_sync(json!({ "next_batch": "s1" }));
+    hs_mock.push_sync(json!({ "next_batch": "s2", "rooms": { "join": { DM_ROOM: {
+        "timeline": { "events": [ text_event("$y", ALICE, "hi bot") ] }
+    }}}}));
+    let bridge = start_bridge(
+        &daemon,
+        &tmp,
+        config(&hs_mock.url),
+        token(),
+        Vec::new(),
+        None,
+    );
+    daemon
+        .expect("pairing request", |f| {
+            matches!(f, ClientFrame::CreatePairingCode { external_id, .. } if external_id == DM_ROOM)
+        })
+        .await;
+    assert_eq!(
+        hs(&hs_mock.state).joined_member_queries,
+        vec![DM_ROOM.to_owned()]
+    );
+    daemon.push(ServerFrame::PairingResolved {
+        code: "PAIR42".to_owned(),
+        approved: true,
+        channel: ChannelKind::Matrix,
+        external_id: DM_ROOM.to_owned(),
+        persisted: true,
+        persist_error: None,
+    });
+    hs_mock
+        .wait_for("approval notice", |s| {
+            s.sent.iter().any(|(r, b)| {
+                r == DM_ROOM && b["body"].as_str().is_some_and(|t| t.contains("approved"))
+            })
+        })
+        .await;
+    drop(bridge);
+    daemon.drain();
+
+    // Restart with the room in the config allowlist (as the approval saved it). Mallory
+    // joins with a second account, so the room even shows two members again.
+    let mut cfg = config(&hs_mock.url);
+    cfg.allowed_room_ids.push(DM_ROOM.to_owned());
+    hs_mock.push_sync(json!({ "next_batch": "s3", "rooms": { "join": { DM_ROOM: {
+        "state": { "events": [
+            { "type": "m.room.member", "state_key": MALLORY, "content": { "membership": "join" } }
+        ]},
+        "timeline": { "events": [ text_event("$m", MALLORY, "from mallory") ] }
+    }}}}));
+    hs_mock.push_sync(joined(
+        "s4",
+        json!({ DM_ROOM: room_with(vec![text_event("$a", ALICE, "from alice")], 3) }),
+    ));
+    let _bridge = start_bridge(&daemon, &tmp, cfg, token(), Vec::new(), None);
+    daemon
+        .expect(
+            "alice's message",
+            |f| matches!(f, ClientFrame::SendMessage { text, .. } if text.contains("from alice")),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let texts = sent_texts(&daemon.drain());
+    assert!(
+        !texts.iter().any(|t| t.contains("from mallory")),
+        "{texts:?}"
+    );
+    let pins: DmPins = read_json(&Paths::new(tmp.path()).pins).unwrap();
+    assert_eq!(pins.get(DM_ROOM), Some(ALICE));
 }
 
 #[tokio::test]

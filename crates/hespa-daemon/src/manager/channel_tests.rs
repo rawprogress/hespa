@@ -206,4 +206,21 @@ fn untrusted_text_never_starts_with_a_slash_command() {
         neutralize_untrusted_text("From: a@b.c\n/clear".to_owned()),
         "From: a@b.c\n/clear"
     );
+    // Invisible format characters and slash look-alikes in front do not hide a command.
+    for text in [
+        "\u{FEFF}/clear",
+        "\u{200B}\u{200D} /clear",
+        "\u{2060}\u{202E}/compact",
+        "\u{E0041}\n\t/clear",
+        "\u{00AD}/clear",
+        "\u{FF0F}clear",
+        "\u{2215}clear",
+    ] {
+        assert!(
+            neutralize_untrusted_text(text.to_owned()).starts_with("External message:\n"),
+            "{text:?}"
+        );
+    }
+    assert_eq!(neutralize_untrusted_text("a/b".to_owned()), "a/b");
+    assert_eq!(neutralize_untrusted_text("\u{200B}".to_owned()), "\u{200B}");
 }
