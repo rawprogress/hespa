@@ -1,6 +1,6 @@
-# Chat channels: Telegram, Discord, Slack
+# Chat channels
 
-Talk to your bots from Telegram, Discord or Slack: send prompts and voice memos, answer permission prompts with buttons, and receive Inbox items. The bridges run inside the daemon and connect outward to each platform, so no public inbound port is needed.
+Talk to your bots from Telegram, Discord, Slack, Matrix, Signal or email: send prompts and voice memos, answer permission prompts with buttons, and receive Inbox items. The bridges run inside the daemon and connect outward to each platform, so no public inbound port is needed.
 
 ## Prerequisites
 
@@ -8,7 +8,8 @@ Talk to your bots from Telegram, Discord or Slack: send prompts and voice memos,
 - A bot account on the platform:
   - **Telegram**: a bot token from [@BotFather](https://t.me/BotFather).
   - **Discord**: an application with a bot user and the **Message Content** privileged intent enabled, invited to your server.
-  - **Slack**: an app with **Socket Mode** enabled, a bot token (`xoxb-…`) and an app-level token (`xapp-…`) with the `connections:write` scope.
+  - **Slack**: an app with **Socket Mode** enabled, a bot token (`xoxb-…`) and an app-level token (`xapp-…`) with the `connections:write` scope (plus `files:read` for voice messages).
+  - **Matrix**, **Signal**, **Email**: see [Matrix, Signal and Email](#matrix-signal-and-email) below.
 
 ## Steps
 
@@ -31,7 +32,6 @@ Talk to your bots from Telegram, Discord or Slack: send prompts and voice memos,
    allowed_chat_ids = []
    default_bot = "coder"
    push_postfach = true                 # push Inbox items to direct-message chats (see Routes)
-   # whisper_cmd = "whisper-cli -m /path/to/ggml-base.bin"   # transcribe voice memos locally
 
    [discord]
    bot_token_env = "HESPA_DISCORD_TOKEN"
@@ -66,6 +66,48 @@ Talk to your bots from Telegram, Discord or Slack: send prompts and voice memos,
 
    The same key exists under `[discord]` and `[slack]`. The bridges log a warning at startup when a shared chat is allowed without `allowed_user_ids`.
 
+5. **Check the bridges.** `hespa channels` (TUI `/channels`, Web "Channels" dialog at `/channels`) shows each channel's state (not configured, starting, connected, degraded, failed), the account it runs as, allowlist size, routes, pending outbound messages and the last inbound message. `hespa doctor` lists them too.
+
+Voice notes and audio files are transcribed with the shared [voice](voice.md) module before the bot sees them; the chat gets a `Heard: …` echo first.
+
+## Matrix, Signal and Email
+
+These bridges share the same core as the others: allowlists, DM pairing (Matrix and Signal), [routes](#routes), Inbox pushes, `deliver_to` targets, the durable retry queue and voice transcription.
+
+```toml
+# Matrix: plain Client-Server API (/sync long-poll). End-to-end encrypted rooms are not supported.
+[matrix]
+homeserver_url = "https://matrix.example.org"
+access_token_env = "HESPA_MATRIX_TOKEN"   # or user_id + password_env for a password login
+allowed_room_ids = ["!abc123:example.org"]
+allowed_user_ids = ["@you:example.org"]
+default_bot = "coder"
+auto_join = true                          # join invites to allowlisted rooms / from allowed users
+
+# Signal: needs signal-cli on PATH with a registered or linked account
+[signal]
+account = "+15551234567"
+# http_url = "http://127.0.0.1:8080"      # use a running `signal-cli daemon --http` instead
+allowed_chat_ids = ["+15557654321", "group.BASE64GROUPID="]
+allowed_user_ids = ["+15557654321"]
+default_bot = "coder"
+
+# Email: IMAP IDLE in, SMTP out
+[email]
+imap_host = "imap.example.org"
+smtp_host = "smtp.example.org"
+username = "hespa@example.org"
+password_env = "HESPA_EMAIL_PASSWORD"     # an app password, or "secret:<ref>"
+allowed_senders = ["you@example.org", "@your-company.example"]
+default_bot = "research"
+```
+
+- **Matrix** also reaches WhatsApp, Signal or Telegram contacts through mautrix bridges: allow the portal room and the puppet users. Replies are rendered Markdown; media is uploaded and downloaded.
+- **Signal** drives an auto-detected [`signal-cli`](https://github.com/AsamK/signal-cli) in JSON-RPC mode (spawned over stdio and restarted when it exits, or an existing `signal-cli daemon --http`). Groups are addressed as `group.<id>`.
+- **Email** is always untrusted: every mail conversation gets its own tainted thread (never Main), there is no pairing and no remote control. Replies keep `In-Reply-To` / `References`, so the conversation stays one thread; old mail is never answered.
+
+Delivery targets for routines are `matrix[:room]`, `signal[:number|group.id]` and `email:<address>`. Pair Matrix and Signal accounts with `hespa pairing approve matrix|signal <CODE>`. All keys are in the [config reference](../reference/config.md).
+
 ## Using a bot from chat
 
 Plain messages go to the `default_bot`, or to the bot a [route](#routes) assigns to the chat.
@@ -93,7 +135,7 @@ chat, and which chats receive Inbox pushes:
 
 ```toml
 [[routes]]
-channel = "telegram"        # telegram | discord | slack
+channel = "telegram"        # telegram | discord | slack | matrix | signal | email
 chat = "-1001234567890"     # chat / channel id; must be in the bridge allowlist
 bot = "research"
 session = "main"            # optional: main, a thread title or a session id

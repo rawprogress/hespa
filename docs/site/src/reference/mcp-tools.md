@@ -9,6 +9,7 @@ it offers:
 | `thread_open` / `thread_done` | Open an isolated sub-thread (optionally in a Git worktree) and report a concise summary back to Main |
 | `goal_status` / `goal_complete` | Inspect active goal progress or request completion (refused if any shell quality gate fails) |
 | `kanban_list` / `kanban_show` / `kanban_create` / `kanban_comment` / `kanban_complete` / `kanban_block` / `kanban_request_review` | Coordinate multi-agent Kanban tasks, comments, cross-engine reviews, and completion |
+| `kanban_create_batch` | Create a whole task DAG atomically (`key` + `depends_on`, cycles rejected); the tasks wait as an epic plan for approval unless the board auto-approves |
 | `kanban_review_verdict` | Reviewer only: `approve` (ship or complete) or `changes` with `findings[]` (sent back to the coder's worktree session for a fix round and re-review) |
 | `playbook_list` / `playbook_search` / `playbook_read` / `playbook_contribute` / `playbook_queue_add` | Query curated domain Playbooks and contribute craft lessons during coding turns |
 | `bot_message` / `remote_bot_message` | Send an async message to another local bot or a bot on a remote Tailscale host (rate-limited) |

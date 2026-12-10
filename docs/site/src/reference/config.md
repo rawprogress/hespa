@@ -22,6 +22,24 @@ The daemon reads the file when it starts, so restart it after editing:
 `launchctl kickstart -k gui/$(id -u)/dev.hespa.daemon` (macOS) or
 `systemctl --user restart hespa.service` (Linux).
 
+## Validation
+
+A typo in a key would silently keep the default, so Hespa reports unknown keys:
+
+- At daemon start, each unknown key is logged with `file:line:col` and the closest known
+  key ("did you mean …"). The TUI (header badge, `/config-issues`), the Web PWA (top-bar
+  chip, command palette) and `hespa doctor` show the same list. This also covers
+  repository `.hespa.toml` files the daemon reads, and stored bot, job and hook settings
+  that no longer parse.
+- `hespa config validate [--repo <dir>]` checks `config.toml` and the repository's
+  `.hespa.toml` strictly and exits with code 1 on any problem (unknown key, wrong type,
+  invalid TOML, a `config_version` newer than the build); `--json` for scripts.
+- Renamed keys keep working through aliases (for example `[engines]` for `[engine]`).
+  `config_version` (currently `1`) marks the file format.
+- For completion in your editor, add
+  `#:schema https://raw.githubusercontent.com/rawprogress/hespa/main/docs/config.schema.json`
+  as the first line (Taplo / Even Better TOML); `hespa config schema` prints the schema.
+
 ## Secrets
 
 Never put tokens into `config.toml`. Keys ending in `_env` name an environment variable
@@ -33,6 +51,7 @@ resolved by `secret_cmd` (for example `op read {ref}`, `bws secret get {ref}`,
 ## Annotated example
 
 ```toml
+config_version = 1
 theme = "neutral"                 # neutral (dark), light, …, or a path to a TOML theme
 daemon_bind = "127.0.0.1:7420"    # keep it on loopback; use Tailscale for other devices
 claude_bin = "claude"             # engine binaries (looked up on PATH)
@@ -80,6 +99,12 @@ desktop = true
 
 # [jobs]
 # archive_nothing_to_do = true    # archive job threads that ended with nothing_to_do
+
+# [voice]                         # voice notes, composer audio, Playbooks (see the Voice guide)
+# backend = "auto"
+# model = "/path/to/ggml-base.bin"
+
+# [matrix] / [signal] / [email]    # more chat bridges, see the Chat channels guide
 
 [playbooks]
 default_lang = "en"

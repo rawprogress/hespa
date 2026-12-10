@@ -25,7 +25,7 @@
 | [Worktrees](worktrees.md) | A thread can work in its own Git worktree and branch, reviewed and merged like a pull request. |
 | [Permissions](permissions.md) | How tool calls are approved: per-bot modes, prompts in every client, guard hooks. |
 | [Memory](memory.md) | Long-term facts, the user profile, shared knowledge notes and full-text history. |
-| [Channels](channels.md) | Telegram, Discord and Slack bridges, plus push notifications. |
+| [Channels](channels.md) | Telegram, Discord, Slack, Matrix, Signal and email bridges, plus push notifications. |
 | [Jobs and routines](jobs.md) | Scheduled, webhook-triggered or file-triggered prompts and system actions. |
 | [Kanban](kanban.md) | Boards of tasks that bots pick up, review and complete. |
 | [Goals and loops](goals-and-loops.md) | Keep a thread working until a checked condition holds, or re-run a prompt on a schedule. |

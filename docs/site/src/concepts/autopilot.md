@@ -8,18 +8,23 @@ needs one.
 
 1. **Plan.** `hespa epic --bot architect --coder coder --reviewer reviewer "…"` asks an
    architect bot to break the description into a [Kanban](kanban.md) board of dependent
-   tasks.
-2. **Code.** Each task runs in its own worktree with a [goal](goals-and-loops.md) and the
-   repository's quality gates.
-3. **Review.** A reviewer bot, ideally on another engine, approves or sends findings back.
+   tasks, created atomically in the **Planned** column.
+2. **Approve.** You approve or reject the plan (`hespa epic approve|reject <board>`,
+   Needs you, TUI `A` / `X`, Web plan banner); feedback on a rejection makes the
+   architect re-plan. `--auto-approve` skips this step for unattended runs.
+3. **Code.** Each task runs in its own worktree with a [goal](goals-and-loops.md) and the
+   repository's quality gates. Tasks whose parents are not merged yet stack on the
+   parent's branch.
+4. **Review.** A reviewer bot, ideally on another engine, approves or sends findings back.
    After `max_review_rounds` (default 3) the task is escalated to you.
-4. **Ship** (`ship = "pr"`). After approval the daemon commits leftovers, pushes the branch
+5. **Ship** (`ship = "pr"`). After approval the daemon commits leftovers, pushes the branch
    and opens a pull request with `gh`. The task moves to *Awaiting CI*.
-5. **CI.** The daemon polls the checks. A red run starts a fix turn with the failing job
+6. **CI.** The daemon polls the checks. A red run starts a fix turn with the failing job
    logs; green marks the task done. After `max_ci_fix_rounds` (default 3) it escalates.
-6. **Merge** (opt-in `auto_merge = true`). Green pull requests are merged one at a time
-   in dependency order, rebasing and re-running gates when the base moved.
-7. **Report.** `hespa epic report <board>` summarizes pull requests, CI state, blockers
+7. **Merge** (opt-in `auto_merge = true`). Green pull requests are merged one at a time
+   in dependency order, rebasing and re-running gates when the base moved. Rebase
+   conflicts get a resolver turn in the coder's session before anything is escalated.
+8. **Report.** `hespa epic report <board>` summarizes pull requests, CI state, blockers
    and the decisions waiting for you; schedule it as a morning digest.
 
 The full walkthrough is in [Overnight autopilot](../guides/overnight-autopilot.md).

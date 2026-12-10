@@ -7,8 +7,8 @@ daemon dispatches ready tasks to their bots, each in its own
 
 ## Columns
 
-`todo` → `ready` → `running` → `review` → (`awaiting_ci`) → `done`, plus `blocked` and
-`archived`. A task becomes ready when all its parent tasks are done, so a board can be a
+(`planned`) → `todo` → `ready` → `running` → `review` → (`awaiting_ci`) → `done`, plus
+`blocked` and `archived`. `planned` holds the tasks of an epic plan until it is approved. A task becomes ready when all its parent tasks are done, so a board can be a
 dependency graph (DAG).
 
 ```bash
@@ -32,6 +32,7 @@ TUI: `/kanban` (full-screen board); Web PWA: `/kanban`.
   parallel.
 
 Agents work the board with MCP tools: `kanban_list`, `kanban_show`, `kanban_create`,
+`kanban_create_batch` (a whole dependency graph at once),
 `kanban_comment`, `kanban_complete`, `kanban_block`, `kanban_request_review`.
 
 ## Review

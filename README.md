@@ -23,8 +23,8 @@ everything that happens *between* their sessions.
   persona, optionally in a fail-closed Docker/Podman sandbox.
 - **Threads and Git worktrees**: isolated sub-threads with file-by-file diff review,
   merge, pull requests and `/rewind` checkpoints.
-- **Autopilot**: `hespa epic` plans a Kanban DAG, coders work in worktrees with quality
-  gates, a reviewer on another engine approves or sends findings back, and the daemon
+- **Autopilot**: `hespa epic` plans a Kanban DAG for your approval, coders work in
+  (stacked) worktrees with quality gates, a reviewer on another engine approves or sends findings back, and the daemon
   opens pull requests, fixes red CI and merges green ones, overnight.
 - **"What needs me?" and Mission Control**: one queue of everything waiting for you,
   answerable in place, and one view of everything running.
@@ -33,8 +33,9 @@ everything that happens *between* their sessions.
 - **Routines**: cron, interval, one-shot, heartbeat, webhook and file-watch jobs with
   zero-token pre-checks, scratchpads and ready-made recipes; goals and loops.
 - **Everywhere you are**: a terminal UI, an embedded Web PWA with phone pairing and push
-  notifications, Telegram, Discord and Slack bridges with approval buttons, `ntfy`, an
-  OpenAI-compatible API, an editor ACP server, and remote hosts over Tailscale.
+  notifications, Telegram, Discord, Slack, Matrix, Signal and email bridges with approval
+  buttons and voice-note transcription, `ntfy`, an OpenAI-compatible API, an editor ACP
+  server, and remote hosts over Tailscale.
 - **One static binary**, one daemon that owns all state, no telemetry, signed
   self-updates you can turn off.
 
@@ -67,7 +68,7 @@ building from source) are in [Install](docs/site/src/getting-started/install.md)
 |---|---|
 | [Getting started](docs/site/src/getting-started/install.md) | Install, onboarding, your first bot, the offline demo |
 | [Concepts](docs/site/src/concepts/overview.md) | Daemon, engines, bots, threads, worktrees, permissions, memory, channels, jobs, Kanban, goals, autopilot |
-| [Guides](docs/site/src/guides/switching-from-openclaw-hermes.md) | Switching from OpenClaw or Hermes, phone pairing, notifications, overnight autopilot, routines, chat channels, remote hosts, sandbox, ACP, OpenAI API, hooks, Playbooks, backups and updates |
+| [Guides](docs/site/src/guides/switching-from-openclaw-hermes.md) | Switching from OpenClaw or Hermes, phone pairing, notifications, overnight autopilot, routines, chat channels, voice, remote hosts, sandbox, ACP, OpenAI API, hooks, Playbooks, backups and updates |
 | [Recipes](docs/site/src/recipes/index.md) | End-to-end setups to copy |
 | [Reference](docs/site/src/reference/cli.md) | CLI, `config.toml`, `.hespa.toml`, TUI keys, Web links, MCP tools, wire protocol |
 | [Project](docs/site/src/project/architecture.md) | Architecture, decision records, comparison, security |
