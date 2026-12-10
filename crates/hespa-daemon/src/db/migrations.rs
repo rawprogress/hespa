@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 26;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 27;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -860,6 +860,19 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
     if user_version < 26 {
         // Hub: `@bot@host` requests sent from here and messages peers submitted here.
         apply_step(conn, 26, super::hub::HUB_SCHEMA)?;
+    }
+
+    if user_version < 27 {
+        // Latest observed usage limits per engine (Quota view, scheduler guardrail).
+        apply_step(
+            conn,
+            27,
+            "CREATE TABLE IF NOT EXISTS engine_quotas (
+                engine TEXT PRIMARY KEY,
+                quota_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );",
+        )?;
     }
 
     Ok(())

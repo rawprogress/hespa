@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hespa_proto::{
     AcpPresetInfo, AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig, ChannelKind,
     ChannelPairingCode, Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD, DeliverableFile,
-    DeliverableKind, DeliveryTarget, EngineAvailability, EngineKind, EngineModelInfo,
+    DeliverableKind, DeliveryTarget, EngineAvailability, EngineKind, EngineModelInfo, EngineQuota,
     EpistemicState, EventPayload, EvolutionArtifactKind, EvolutionCampaign,
     EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus, EvolutionVariant,
     EvolutionVariantStatus, FrictionEpisode, FrictionKind, GateStage, GoalContract, GoalStatus,
@@ -14,10 +14,10 @@ use hespa_proto::{
     KanbanPrFeedbackKind, KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask,
     KanbanWorkspaceMode, KnowledgeDoc, KnowledgeSource, LibraryItem, LibraryItemKind,
     LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission,
-    PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaStats,
-    RateLimitStatus, ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session,
-    SessionEvent, SessionGoal, SessionKind, SessionPark, SessionStatus, TaskListItem,
-    TaskListStatus, TaskUsage, TurnUsage, UserCoreProposal,
+    PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaSource,
+    QuotaStats, QuotaStatus, QuotaWindow, RateLimitStatus, ReasoningEffort, RemoteHostState, Room,
+    RoomMessage, SandboxMode, Session, SessionEvent, SessionGoal, SessionKind, SessionPark,
+    SessionStatus, TaskListItem, TaskListStatus, TaskUsage, TurnUsage, UserCoreProposal,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -146,6 +146,7 @@ impl AppState {
             rate_limit_type: Some("seven_day".to_owned()),
             utilization: Some(0.24),
             resets_at: None,
+            ..Default::default()
         });
 
         let now = Utc::now();
@@ -1069,6 +1070,7 @@ impl AppState {
                     cache_read_tokens: 112_400,
                 },
             ],
+            engines: demo_engine_quotas(now.timestamp()),
         });
 
         let fact_v4_id = Uuid::new_v4();
@@ -2516,4 +2518,93 @@ fn demo_cargo_test_output() -> String {
     }
     out.push_str("\ntest result: ok. 24 passed; 0 failed; 0 ignored; finished in 0.42s");
     out
+}
+
+/// Sample usage limits for every demo engine (Quota modal and header gauge).
+fn demo_engine_quotas(now: i64) -> Vec<EngineQuota> {
+    let window =
+        |key: &str, label: &str, used: f64, resets_in: i64, source: QuotaSource| QuotaWindow {
+            key: key.to_owned(),
+            label: label.to_owned(),
+            used_pct: Some(used),
+            resets_at: Some(now + resets_in),
+            limited: false,
+            source,
+            observed_at: now - 120,
+            stale: false,
+        };
+    vec![
+        EngineQuota {
+            engine: EngineKind::ClaudeCode,
+            windows: vec![
+                window("five_hour", "5-hour", 38.0, 2 * 3_600, QuotaSource::Stream),
+                window("seven_day", "weekly", 24.0, 3 * 86_400, QuotaSource::Stream),
+                window(
+                    "seven_day_opus",
+                    "Opus weekly",
+                    61.0,
+                    3 * 86_400,
+                    QuotaSource::Stream,
+                ),
+            ],
+            status: QuotaStatus::Ok,
+            reported: true,
+            observed_at: Some(now - 120),
+            ..EngineQuota::default()
+        },
+        EngineQuota {
+            engine: EngineKind::Codex,
+            account: Some("plus".to_owned()),
+            windows: vec![
+                window("codex:primary", "5-hour", 84.0, 3_000, QuotaSource::Read),
+                window(
+                    "codex:secondary",
+                    "weekly",
+                    47.0,
+                    4 * 86_400,
+                    QuotaSource::Read,
+                ),
+            ],
+            status: QuotaStatus::Near,
+            reported: true,
+            can_refresh: true,
+            observed_at: Some(now - 120),
+            ..EngineQuota::default()
+        },
+        EngineQuota {
+            engine: EngineKind::Antigravity,
+            windows: vec![
+                window(
+                    "gemini-5h",
+                    "Gemini Models 5-hour",
+                    12.0,
+                    4 * 3_600,
+                    QuotaSource::Read,
+                ),
+                window(
+                    "gemini-weekly",
+                    "Gemini Models weekly",
+                    57.0,
+                    2 * 86_400,
+                    QuotaSource::Read,
+                ),
+                window(
+                    "3p-weekly",
+                    "Claude and GPT models weekly",
+                    50.0,
+                    2 * 86_400,
+                    QuotaSource::Read,
+                ),
+            ],
+            status: QuotaStatus::Ok,
+            reported: true,
+            can_refresh: true,
+            observed_at: Some(now - 120),
+            ..EngineQuota::default()
+        },
+        EngineQuota {
+            engine: EngineKind::Acp,
+            ..EngineQuota::default()
+        },
+    ]
 }

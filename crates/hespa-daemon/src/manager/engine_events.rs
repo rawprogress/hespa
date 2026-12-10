@@ -119,6 +119,13 @@ impl SessionManager {
             let pct = crate::scheduler::utilization_to_pct(raw_util);
             *self.last_rate_limit_pct.write().await = Some(pct);
         }
+        // Per-engine usage-limit windows (Quota view, scheduler guardrail).
+        if let EventPayload::RateLimit { ref info } = payload {
+            self.observe_rate_limit(bot_id, info).await;
+        }
+        if matches!(payload, EventPayload::TurnComplete { .. }) {
+            self.maybe_refresh_quota_after_turn(bot_id);
+        }
 
         // Record audit entry on tool calls (including tool calls made inside subagents).
         if let EventPayload::ToolCall { tool_name, .. } = step {

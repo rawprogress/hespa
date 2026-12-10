@@ -451,9 +451,10 @@ pub struct HespaConfig {
     pub pin_claude_version: Option<String>,
     #[serde(default)]
     pub bots_dir: Option<String>,
-    /// Pause/skip low-priority proactive jobs once rate-limit utilization crosses this percentage (0–100).
-    #[serde(default = "default_quota_throttle")]
-    pub quota_throttle_pct: f64,
+    /// Deprecated and ignored: jobs are never skipped because of engine usage. Still
+    /// accepted so existing files validate; `hespa config validate` warns about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_throttle_pct: Option<f64>,
     #[serde(default)]
     pub notifications: NotificationConfig,
     #[serde(default)]
@@ -927,10 +928,6 @@ pub(super) fn default_agy_bin() -> String {
     "agy".to_owned()
 }
 
-pub(super) const fn default_quota_throttle() -> f64 {
-    80.0
-}
-
 /// Outbound fetch settings (`[network]` in `config.toml`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(
@@ -960,7 +957,7 @@ impl Default for HespaConfig {
             agy_bin: default_agy_bin(),
             pin_claude_version: None,
             bots_dir: None,
-            quota_throttle_pct: default_quota_throttle(),
+            quota_throttle_pct: None,
             notifications: NotificationConfig::default(),
             telegram: None,
             discord: None,

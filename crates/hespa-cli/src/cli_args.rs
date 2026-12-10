@@ -443,8 +443,14 @@ pub(super) enum Commands {
         limit: u32,
     },
 
-    /// View live quota utilization, cache-hit ratio, and per-bot cost stats.
-    Quota,
+    /// View the usage limits of every engine (windows, reset times), cache-hit ratio and
+    /// per-bot cost stats.
+    Quota {
+        /// Fetch fresh limits first from engines that offer an official read call
+        /// (Codex CLI, Antigravity CLI). Other engines report during turns.
+        #[arg(long)]
+        refresh: bool,
+    },
 
     /// Manage the central Skill and MCP server library.
     Library {

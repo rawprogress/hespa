@@ -296,7 +296,7 @@ impl SessionManager {
     /// Runs Layer-A reflective evolution for `bot_id`:
     /// 1. Mines deterministic friction episodes (0 LLM tokens).
     /// 2. Loads up to 10 unconsumed episodes; returns cleanly with 0 LLM calls if none exist.
-    /// 3. Runs one bounded read-only (`PermissionMode::Plan`) reflection turn respecting quota throttle.
+    /// 3. Runs one bounded read-only (`PermissionMode::Plan`) reflection turn.
     /// 4. Persists up to 3 atomic `EvolutionCandidate`s, marks episodes consumed, posts Inbox notice.
     pub async fn evolve_bot(&self, bot_id: Uuid) -> Result<Vec<EvolutionCandidate>, ManagerError> {
         let bot = self.store.get_bot(bot_id)?;
@@ -310,13 +310,6 @@ impl SessionManager {
         if episodes.is_empty() {
             // Verify-First invariant: never spawn an LLM or invent ungrounded skills.
             return Ok(Vec::new());
-        }
-
-        if self.is_quota_throttled().await {
-            return Err(ManagerError::Evolution(
-                "quota utilization exceeds configured throttle threshold; deferring evolution reflection"
-                    .to_owned(),
-            ));
         }
 
         let existing_titles: Vec<String> = self

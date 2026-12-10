@@ -8,9 +8,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use hespa_proto::{
-    AuthMode, CreateBotSpec, CreateJobSpec, EngineKind, EpistemicState, InboxMode, JobAction,
-    JobDelivery, JobKind, JobTarget, KanbanStatus, KanbanWorkspaceMode, PermissionMode,
-    QuotaPolicy, ReasoningEffort, RememberFactSpec,
+    AuthMode, CreateBotSpec, CreateJobSpec, EngineKind, EngineQuota, EpistemicState, InboxMode,
+    JobAction, JobDelivery, JobKind, JobTarget, KanbanStatus, KanbanWorkspaceMode, PermissionMode,
+    QuotaPolicy, QuotaSource, QuotaWindow, ReasoningEffort, RememberFactSpec,
 };
 use tracing::info;
 use uuid::Uuid;
@@ -80,6 +80,7 @@ pub async fn seed_demo(mgr: &Arc<SessionManager>, root: &Path) -> Result<(), Man
         })?;
         bots.push((bot, main));
     }
+    seed_demo_quotas(mgr).await;
     let Some((claude, claude_main)) = bots.first().cloned() else {
         return Ok(());
     };
@@ -262,6 +263,78 @@ fn seed_workspace_data(
         "2 minor updates available; no known vulnerabilities.",
     )?;
     Ok(())
+}
+
+/// Usage-limit snapshots for the Quota view: Claude (stream), Codex (read, near its
+/// limit) and Antigravity (read). Gemini stays "not reported by this engine".
+pub async fn seed_demo_quotas(mgr: &Arc<SessionManager>) {
+    let now = chrono::Utc::now().timestamp();
+    let window =
+        |key: &str, label: &str, used: f64, resets_in: i64, source: QuotaSource| QuotaWindow {
+            key: key.to_owned(),
+            label: label.to_owned(),
+            used_pct: Some(used),
+            resets_at: Some(now + resets_in),
+            limited: used >= 100.0,
+            source,
+            observed_at: now - 120,
+            stale: false,
+        };
+    let snapshots = [
+        EngineQuota {
+            engine: EngineKind::ClaudeCode,
+            windows: vec![
+                window("five_hour", "5-hour", 38.0, 2 * 3_600, QuotaSource::Stream),
+                window("seven_day", "weekly", 24.0, 3 * 86_400, QuotaSource::Stream),
+                window(
+                    "seven_day_opus",
+                    "Opus weekly",
+                    61.0,
+                    3 * 86_400,
+                    QuotaSource::Stream,
+                ),
+            ],
+            ..EngineQuota::default()
+        },
+        EngineQuota {
+            engine: EngineKind::Codex,
+            account: Some("plus".to_owned()),
+            windows: vec![
+                window("codex:primary", "5-hour", 84.0, 3_000, QuotaSource::Read),
+                window(
+                    "codex:secondary",
+                    "weekly",
+                    47.0,
+                    4 * 86_400,
+                    QuotaSource::Read,
+                ),
+            ],
+            ..EngineQuota::default()
+        },
+        EngineQuota {
+            engine: EngineKind::Antigravity,
+            windows: vec![
+                window(
+                    "gemini-5h",
+                    "Gemini Models 5-hour",
+                    12.0,
+                    4 * 3_600,
+                    QuotaSource::Read,
+                ),
+                window(
+                    "gemini-weekly",
+                    "Gemini Models weekly",
+                    57.0,
+                    2 * 86_400,
+                    QuotaSource::Read,
+                ),
+            ],
+            ..EngineQuota::default()
+        },
+    ];
+    for quota in snapshots {
+        mgr.set_engine_quota(quota).await;
+    }
 }
 
 #[cfg(test)]

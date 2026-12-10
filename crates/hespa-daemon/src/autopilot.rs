@@ -1437,6 +1437,7 @@ mod tests {
             rate_limit_type: Some("five_hour".to_owned()),
             utilization: Some(1.0),
             resets_at,
+            ..Default::default()
         }
     }
 

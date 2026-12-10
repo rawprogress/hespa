@@ -1090,9 +1090,12 @@ pub(super) async fn handle_v03_modal_key(
         Modal::Quota => match key.code {
             KeyCode::Char('r') => {
                 if let Some(tx) = client_tx {
-                    let _ = tx.send(ClientFrame::GetQuotaStats).await;
+                    let _ = tx.send(ClientFrame::RefreshEngineQuotas).await;
+                    state.status_banner = Some("Fetching engine limits…".to_owned());
+                } else {
+                    state.status_banner =
+                        Some("Demo mode: engine limits are sample data".to_owned());
                 }
-                state.status_banner = Some("Refreshed quota".to_owned());
             }
             KeyCode::Enter | KeyCode::Char('q') => {
                 state.modal = Modal::None;

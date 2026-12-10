@@ -97,7 +97,8 @@ pub enum JobAction {
         #[arg(long)]
         pre_check: Option<String>,
 
-        #[arg(long, value_enum, default_value_t = CliQuotaPolicy::SkipWhenHigh)]
+        /// Deprecated and ignored: jobs are never skipped because of engine usage.
+        #[arg(long, value_enum, default_value_t = CliQuotaPolicy::SkipWhenHigh, hide = true)]
         quota_policy: CliQuotaPolicy,
     },
     /// Update an existing scheduled job / routine in place.

@@ -712,6 +712,9 @@ impl AppState {
             }
             ServerFrame::QuotaStats { stats } => {
                 self.quota_stats = Some(stats);
+                if self.status_banner.as_deref() == Some("Fetching engine limits…") {
+                    self.status_banner = Some("Engine limits updated".to_owned());
+                }
             }
             ServerFrame::GoalUpdated { session_id, goal } => {
                 if let Some(g) = goal {

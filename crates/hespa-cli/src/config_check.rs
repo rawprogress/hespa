@@ -70,7 +70,8 @@ pub fn run_config_action(action: &ConfigAction, config_path: &Path, json: bool) 
 pub struct ValidateReport {
     pub checked: Vec<String>,
     pub issues: Vec<ConfigIssue>,
-    /// Valid settings that loosen the handling of external content (never an error).
+    /// Valid settings that loosen the handling of external content, and deprecated keys
+    /// (never an error).
     pub warnings: Vec<String>,
 }
 
@@ -115,6 +116,11 @@ pub fn validate(config_path: &Path, repo_dir: Option<&Path>) -> ValidateReport {
     match check_config_file(config_path) {
         Ok(checked) => {
             report.warnings = hespa_daemon::config_validate::trust_warnings(&checked.value);
+            report
+                .warnings
+                .extend(hespa_daemon::config_validate::deprecation_warnings(
+                    &checked.value,
+                ));
             report.issues.extend(checked.issues);
         }
         Err(issue) => report.issues.push(issue),
@@ -148,6 +154,22 @@ fn find_repo_root(start: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deprecated_quota_throttle_still_validates_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, "theme = \"neutral\"\nquota_throttle_pct = 85.0\n").unwrap();
+        let report = validate(&cfg, None);
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(report.warnings[0].contains("quota_throttle_pct is deprecated and ignored"));
+        assert!(
+            report.render().contains("warning: quota_throttle_pct"),
+            "{}",
+            report.render()
+        );
+    }
 
     #[test]
     fn validate_warns_about_trust_opt_ins_without_failing() {

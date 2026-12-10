@@ -293,7 +293,6 @@ async fn run_daemon_with(
     // Demo / replay daemons never probe Tailscale or the LAN for the pairing URL.
     manager.remote().set_demo(replay);
     manager.set_engines(engines).await;
-    manager.set_quota_throttle_pct(cfg.quota_throttle_pct).await;
     manager.set_notifications(cfg.notifications.clone()).await;
     manager.set_remote_config(cfg.remote.clone());
     manager
@@ -1045,6 +1044,7 @@ pub async fn run_doctor(
         Err(issue) => vec![issue],
     };
     let trust_warnings = hespa_daemon::config_validate::trust_warnings(cfg);
+    let deprecation_warnings = hespa_daemon::config_validate::deprecation_warnings(cfg);
 
     if json_output {
         let engines_json: Vec<serde_json::Value> = visible_engines
@@ -1070,6 +1070,7 @@ pub async fn run_doctor(
             "config_path": config_path.display().to_string(),
             "config_issues": config_issues,
             "trust_warnings": trust_warnings,
+            "deprecation_warnings": deprecation_warnings,
             "data_dir": data_dir.display().to_string(),
             "web_ui": format!("http://{connect_addr}/"),
             "engines": engines_json,
@@ -1135,7 +1136,7 @@ pub async fn run_doctor(
             println!("  {}", issue.display_line());
         }
     }
-    for warning in &trust_warnings {
+    for warning in trust_warnings.iter().chain(&deprecation_warnings) {
         println!("  warning: {warning}");
     }
     println!("Data directory : {}", data_dir.display());

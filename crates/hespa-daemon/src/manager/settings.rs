@@ -261,28 +261,12 @@ impl SessionManager {
         *self.mcp_url.write().await = Some(url);
     }
 
-    pub async fn set_quota_throttle_pct(&self, pct: f64) {
-        *self.quota_throttle_pct.write().await = pct.clamp(0.0, 100.0);
-    }
-
-    pub async fn quota_throttle_pct(&self) -> f64 {
-        *self.quota_throttle_pct.read().await
-    }
-
     pub async fn set_rate_limit_utilization(&self, raw: Option<f64>) {
         *self.last_rate_limit_pct.write().await = raw.map(crate::scheduler::utilization_to_pct);
     }
 
     pub async fn latest_rate_limit_pct(&self) -> Option<f64> {
         *self.last_rate_limit_pct.read().await
-    }
-
-    pub async fn is_quota_throttled(&self) -> bool {
-        let Some(util_pct) = *self.last_rate_limit_pct.read().await else {
-            return false;
-        };
-        let threshold = *self.quota_throttle_pct.read().await;
-        util_pct >= threshold
     }
 
     pub async fn set_engines(&self, engines: Vec<EngineAvailability>) {
@@ -482,12 +466,16 @@ impl SessionManager {
     }
 
     pub async fn quota_stats(&self) -> Result<QuotaStats, ManagerError> {
-        let throttle = *self.quota_throttle_pct.read().await;
+        let throttle = hespa_proto::QUOTA_NEAR_LIMIT_PCT;
         let util = *self.last_rate_limit_pct.read().await;
+        let engines = self.engine_quotas().await;
         let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || store.compute_quota_stats(throttle, util))
-            .await
-            .map_err(|err| ManagerError::Io(std::io::Error::other(err)))?
-            .map_err(ManagerError::Db)
+        let mut stats =
+            tokio::task::spawn_blocking(move || store.compute_quota_stats(throttle, util))
+                .await
+                .map_err(|err| ManagerError::Io(std::io::Error::other(err)))?
+                .map_err(ManagerError::Db)?;
+        stats.engines = engines;
+        Ok(stats)
     }
 }

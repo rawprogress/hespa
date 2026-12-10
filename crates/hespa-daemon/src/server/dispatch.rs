@@ -766,6 +766,24 @@ pub(super) async fn dispatch_frame(
             .await
             .map(|stats| Some(ServerFrame::QuotaStats { stats }))
             .map_err(|e| e.to_string()),
+        ClientFrame::RefreshEngineQuotas => {
+            // Engine reads take seconds: answer in the background so later frames on this
+            // connection are not held up.
+            let manager = Arc::clone(manager);
+            let out_tx = out_tx.clone();
+            tokio::spawn(async move {
+                manager.refresh_engine_quotas().await;
+                let frame = match manager.quota_stats().await {
+                    Ok(stats) => ServerFrame::QuotaStats { stats },
+                    Err(err) => ServerFrame::Error {
+                        code: "quota_refresh_failed".to_owned(),
+                        message: err.to_string(),
+                    },
+                };
+                let _ = out_tx.send(frame).await;
+            });
+            Ok(None)
+        }
         // Goals (`/goal`) & Session Loops (`/loop`)
         ClientFrame::SetGoal {
             session_id,

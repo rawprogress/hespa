@@ -36,7 +36,7 @@ const VIEWS: { name: string; path: string; ready: (page: Page) => Promise<void> 
   { name: "library", path: "/library", ready: (page) => expect(page.getByLabel("Assign to bot:")).toBeVisible() },
   { name: "knowledge", path: "/knowledge", ready: (page) => expect(page.getByLabel("Search knowledge docs")).toBeVisible() },
   { name: "audit", path: "/audit", ready: (page) => expect(page.getByLabel("Filter audit entries")).toBeVisible() },
-  { name: "quota", path: "/quota", ready: (page) => expect(page.getByText("Total Spend")).toBeVisible() },
+  { name: "quota", path: "/quota", ready: (page) => expect(page.getByText("Engine limits")).toBeVisible() },
 ];
 
 async function useTheme(page: Page, theme: Theme): Promise<void> {

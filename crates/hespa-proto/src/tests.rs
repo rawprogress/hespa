@@ -1757,3 +1757,51 @@ fn context_usage_percent_label_and_compaction_marker() {
             .is_none()
     );
 }
+
+#[test]
+fn quota_stats_and_rate_limits_stay_compatible_with_older_payloads() {
+    // Older daemons send no `engines`; older engines/clients no `windows` / `plan`.
+    let stats: QuotaStats = serde_json::from_str(
+        r#"{"utilization_pct":12.0,"throttle_pct":80.0,"total_cost_usd":0.5,"cache_hit_ratio":0.1,"bot_costs":[]}"#,
+    )
+    .unwrap();
+    assert!(stats.engines.is_empty());
+    let info: RateLimitStatus = serde_json::from_str(
+        r#"{"status":"allowed","rate_limit_type":"five_hour","utilization":0.5,"resets_at":1}"#,
+    )
+    .unwrap();
+    assert!(info.windows.is_empty() && info.plan.is_none());
+    // Empty additions are not serialized, so older clients see the same shape.
+    let json = serde_json::to_value(&info).unwrap();
+    assert!(json.get("windows").is_none() && json.get("plan").is_none());
+
+    let quota = EngineQuota {
+        engine: EngineKind::Codex,
+        windows: vec![
+            QuotaWindow {
+                key: "a".to_owned(),
+                used_pct: Some(40.0),
+                ..QuotaWindow::default()
+            },
+            QuotaWindow {
+                key: "b".to_owned(),
+                limited: true,
+                ..QuotaWindow::default()
+            },
+            QuotaWindow {
+                key: "c".to_owned(),
+                used_pct: Some(99.0),
+                stale: true,
+                ..QuotaWindow::default()
+            },
+        ],
+        ..EngineQuota::default()
+    };
+    assert_eq!(quota.max_used_pct(), Some(100.0));
+    let back: EngineQuota = serde_json::from_value(serde_json::to_value(&quota).unwrap()).unwrap();
+    assert_eq!(back, quota);
+    assert_eq!(
+        serde_json::from_str::<ClientFrame>(r#"{"type":"refresh_engine_quotas"}"#).unwrap(),
+        ClientFrame::RefreshEngineQuotas
+    );
+}

@@ -206,11 +206,150 @@ pub struct BotCostSummary {
     ts(export, export_to = "proto.gen.ts")
 )]
 pub struct QuotaStats {
+    /// Legacy: the last utilization any engine reported during a turn (percent). New
+    /// clients read the per-engine windows in `engines`.
     pub utilization_pct: Option<f64>,
+    /// Legacy: the near-limit threshold (percent) of `QuotaStatus::Near`. It no longer
+    /// throttles anything; kept for older clients.
     pub throttle_pct: f64,
     pub total_cost_usd: f64,
     pub cache_hit_ratio: f64,
     pub bot_costs: Vec<BotCostSummary>,
+    /// Usage limits per engine, in a fixed engine order. Engines without an official way
+    /// to report limits are listed with `reported = false`.
+    #[serde(default)]
+    pub engines: Vec<EngineQuota>,
+}
+
+/// Share of a window (percent) from which an engine's status is `near`. Display only:
+/// Hespa never holds back work because of engine usage.
+pub const QUOTA_NEAR_LIMIT_PCT: f64 = 80.0;
+
+/// How full an engine's usage limits are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaStatus {
+    /// Every current window is below the near-limit threshold.
+    Ok,
+    /// A current window is at or above [`QUOTA_NEAR_LIMIT_PCT`].
+    Near,
+    /// The engine rejected requests or a window is used up.
+    Limited,
+    /// Nothing observed (yet), or every observed window has reset since.
+    #[default]
+    Unknown,
+}
+
+impl QuotaStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Near => "near",
+            Self::Limited => "limited",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Where a quota window value came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaSource {
+    /// Reported by the engine during a turn (Claude `rate_limit_event`, Codex
+    /// `account/rateLimits/updated`).
+    #[default]
+    Stream,
+    /// Fetched on demand through the engine CLI (`codex app-server`
+    /// `account/rateLimits/read`, `agy usage --json`).
+    Read,
+}
+
+/// One usage-limit window of an engine account (e.g. "5-hour", "weekly", "Opus weekly").
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct QuotaWindow {
+    /// Stable engine-specific id (`five_hour`, `seven_day_opus`, `codex:primary`,
+    /// `gemini-weekly`); updates replace the window with the same key.
+    pub key: String,
+    /// Human label shown in the clients.
+    pub label: String,
+    /// Share of the window used, `0..=100`, when the engine reports it.
+    #[serde(default)]
+    pub used_pct: Option<f64>,
+    /// Unix seconds when the window resets, when reported.
+    #[serde(default)]
+    pub resets_at: Option<i64>,
+    /// The engine reported this window as exhausted (requests rejected).
+    #[serde(default)]
+    pub limited: bool,
+    #[serde(default)]
+    pub source: QuotaSource,
+    /// Unix seconds when this value was observed (set by the daemon).
+    #[serde(default)]
+    pub observed_at: i64,
+    /// `resets_at` has passed since the value was observed: the window has reset and its
+    /// current use is unknown (set by the daemon when serving).
+    #[serde(default)]
+    pub stale: bool,
+}
+
+/// The latest observed usage limits of one engine.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct EngineQuota {
+    pub engine: EngineKind,
+    /// Plan or account label when the engine reports one (e.g. Codex `plus`).
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub windows: Vec<QuotaWindow>,
+    #[serde(default)]
+    pub status: QuotaStatus,
+    /// The engine has an official surface reporting its limits. `false`: "not reported
+    /// by this engine".
+    #[serde(default)]
+    pub reported: bool,
+    /// The daemon can fetch fresh values on demand (`refresh_engine_quotas`).
+    #[serde(default)]
+    pub can_refresh: bool,
+    /// Unix seconds of the newest observed value.
+    #[serde(default)]
+    pub observed_at: Option<i64>,
+    /// The newest value is older than an hour.
+    #[serde(default)]
+    pub stale: bool,
+    /// Why the last on-demand refresh failed, if it did.
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl EngineQuota {
+    /// Highest use among the windows that have not reset since they were observed.
+    pub fn max_used_pct(&self) -> Option<f64> {
+        self.windows
+            .iter()
+            .filter(|w| !w.stale)
+            .filter_map(|w| w.used_pct.or(w.limited.then_some(100.0)))
+            .reduce(f64::max)
+    }
 }
 
 /// Model descriptor discovered natively from an installed CLI engine.

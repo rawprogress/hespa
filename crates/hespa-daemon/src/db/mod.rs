@@ -6,6 +6,7 @@ mod audit;
 mod autopilot;
 mod bots;
 mod cockpit;
+mod engine_quota;
 mod evolution;
 mod goals;
 mod hooks;

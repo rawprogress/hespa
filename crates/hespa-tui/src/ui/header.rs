@@ -305,10 +305,25 @@ pub(super) fn draw_header(
         right_spans.push(Span::raw(" "));
     }
 
-    let util_pct = state
-        .last_rate_limit
-        .as_ref()
-        .and_then(|rl| rl.utilization.map(|u| (u * 100.0).round()))
+    // The active bot's engine limits first (highest current window), then the last
+    // limit any engine reported.
+    let active_engine_pct = state.active_bot().and_then(|bot| {
+        state
+            .quota_stats
+            .as_ref()?
+            .engines
+            .iter()
+            .find(|e| e.engine == bot.engine)?
+            .max_used_pct()
+            .map(f64::round)
+    });
+    let util_pct = active_engine_pct
+        .or_else(|| {
+            state
+                .last_rate_limit
+                .as_ref()
+                .and_then(|rl| rl.utilization.map(|u| (u * 100.0).round()))
+        })
         .or_else(|| {
             state
                 .quota_stats

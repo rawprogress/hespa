@@ -22,7 +22,7 @@ Editors with TOML schema support (Taplo, Even Better TOML) complete and check th
 | `daemon_bind` | string | `"127.0.0.1:7420"` |  |
 | `gemini_bin` | string | `"gemini"` |  |
 | `pin_claude_version` | string |  |  |
-| `quota_throttle_pct` | number | `80.0` | Pause/skip low-priority proactive jobs once rate-limit utilization crosses this percentage (0–100). |
+| `quota_throttle_pct` | number |  | Deprecated and ignored: jobs are never skipped because of engine usage. Still accepted so existing files validate; `hespa config validate` warns about it. |
 | `sandbox_image` | string |  | Optional default container image used when a bot enables `SandboxMode::Docker` or `Podman`. |
 | `secret_cmd` | string |  | Optional external secret-manager resolver command (e.g. `"op read {ref}"` or `"bws secret get {ref}"`). When set, `*_env` fields starting with `secret:` are resolved via this command at startup. |
 | `theme` | string | `"neutral"` |  |

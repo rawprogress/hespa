@@ -74,6 +74,8 @@ impl JobTarget {
     }
 }
 
+/// Deprecated and ignored: jobs are never skipped because of engine usage. Kept so
+/// stored jobs, older clients and MCP calls that send it keep working.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[cfg_attr(
     feature = "ts",
@@ -241,6 +243,7 @@ pub enum JobRunOutcome {
     Succeeded,
     NothingToDo,
     SkippedPreCheck,
+    /// Legacy: skipped by the removed quota guardrail (runs recorded by older versions).
     SkippedQuota,
     SkippedActiveHours,
     SkippedIdleGuard,

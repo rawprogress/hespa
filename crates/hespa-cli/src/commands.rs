@@ -318,6 +318,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn quota_text_lists_every_engine_and_window() {
+        use hespa_proto::{EngineQuota, QuotaStats, QuotaStatus, QuotaWindow};
+        let now = 1_800_000_000;
+        let stats = QuotaStats {
+            throttle_pct: 80.0,
+            engines: vec![
+                EngineQuota {
+                    engine: EngineKind::ClaudeCode,
+                    windows: vec![
+                        QuotaWindow {
+                            key: "five_hour".to_owned(),
+                            label: "5-hour".to_owned(),
+                            used_pct: Some(50.0),
+                            resets_at: Some(now + 3_600),
+                            observed_at: now - 300,
+                            ..QuotaWindow::default()
+                        },
+                        QuotaWindow {
+                            key: "seven_day_opus".to_owned(),
+                            label: "Opus weekly".to_owned(),
+                            used_pct: Some(100.0),
+                            limited: true,
+                            stale: true,
+                            resets_at: Some(now - 10),
+                            observed_at: now - 300,
+                            ..QuotaWindow::default()
+                        },
+                    ],
+                    status: QuotaStatus::Ok,
+                    reported: true,
+                    observed_at: Some(now - 300),
+                    ..EngineQuota::default()
+                },
+                EngineQuota {
+                    engine: EngineKind::Codex,
+                    account: Some("plus".to_owned()),
+                    reported: true,
+                    can_refresh: true,
+                    error: Some("timed out".to_owned()),
+                    ..EngineQuota::default()
+                },
+                EngineQuota {
+                    engine: EngineKind::Antigravity,
+                    reported: true,
+                    can_refresh: true,
+                    ..EngineQuota::default()
+                },
+                EngineQuota {
+                    engine: EngineKind::Gemini,
+                    ..EngineQuota::default()
+                },
+            ],
+            ..QuotaStats::default()
+        };
+        let text = render_quota_text(&stats, now);
+        assert!(text.contains("Claude Code"), "{text}");
+        assert!(text.contains("observed 5m ago"), "{text}");
+        assert!(
+            text.contains("[##########----------]   50%  resets "),
+            "{text}"
+        );
+        assert!(
+            text.contains("limit reached, reset since observed"),
+            "{text}"
+        );
+        assert!(text.contains("Codex CLI (plus)"), "{text}");
+        assert!(text.contains("refresh failed: timed out"), "{text}");
+        assert!(text.contains("run `hespa quota --refresh`"), "{text}");
+        assert!(
+            text.contains("Gemini CLI                   not reported by this engine"),
+            "{text}"
+        );
+        assert_eq!(quota_age(7_200), "2h ago");
+    }
+
+    #[test]
     fn steer_outcome_line_follows_the_daemon_decision() {
         assert_eq!(steer_outcome_line(true), "[steered into the running turn]");
         assert_eq!(steer_outcome_line(false), "[queued for next turn]");

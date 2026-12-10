@@ -1493,10 +1493,12 @@
       }
     },
     "quota_throttle_pct": {
-      "default": 80.0,
-      "description": "Pause/skip low-priority proactive jobs once rate-limit utilization crosses this percentage (0–100).",
+      "description": "Deprecated and ignored: jobs are never skipped because of engine usage. Still\naccepted so existing files validate; `hespa config validate` warns about it.",
       "format": "double",
-      "type": "number"
+      "type": [
+        "number",
+        "null"
+      ]
     },
     "remote": {
       "$ref": "#/$defs/RemoteConfig",

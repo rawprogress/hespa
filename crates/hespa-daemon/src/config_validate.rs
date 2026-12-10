@@ -195,12 +195,28 @@ pub fn trust_warnings(cfg: &HespaConfig) -> Vec<String> {
     out
 }
 
+/// Keys that are still accepted but no longer do anything (`hespa config validate`,
+/// `hespa doctor` and the daemon log warn about them; they never fail validation).
+pub fn deprecation_warnings(cfg: &HespaConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    if cfg.quota_throttle_pct.is_some() {
+        out.push(
+            "quota_throttle_pct is deprecated and ignored: jobs are no longer skipped because              of engine usage; remove the key"
+                .to_owned(),
+        );
+    }
+    out
+}
+
 /// Checks `config.toml` at daemon start: logs every issue (with `file:line` and a
 /// suggestion) and records them for clients. Returns the issues.
 pub fn check_and_record_config(path: &Path) -> Vec<ConfigIssue> {
     let issues = match check_config_file(path) {
         Ok(checked) => {
-            for warning in trust_warnings(&checked.value) {
+            for warning in trust_warnings(&checked.value)
+                .into_iter()
+                .chain(deprecation_warnings(&checked.value))
+            {
                 tracing::warn!("config: {warning}");
             }
             checked.issues

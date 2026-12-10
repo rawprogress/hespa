@@ -124,11 +124,6 @@ pub(super) fn core_tool_definitions() -> Value {
                     "active_hours": { "type": "string", "description": "Optional active window HH:MM-HH:MM (e.g. 08:00-22:00; evaluated in local timezone by default)" },
                     "idle_only": { "type": "boolean", "description": "Skip firing if the bot is currently running a turn" },
                     "pre_check_cmd": { "type": "string", "description": "Optional local shell command run before waking the LLM (exit 0 + empty stdout skips cleanly with 0 tokens)" },
-                    "quota_policy": {
-                        "type": "string",
-                        "enum": ["skip_when_high", "run"],
-                        "description": "Quota guardrail behavior when utilization exceeds threshold (default skip_when_high)"
-                    },
                     "action": {
                         "description": "Optional routine action: 'bot_prompt' (default), 'reminder' (sends `prompt` as a fixed text, no LLM call), 'digest' (one LLM-free summary of new Inbox items), 'memory_review' (flags contradicting, low-confidence and stale memory facts), 'evolve_layer_a', or tagged JSON object (e.g. {\"kind\":\"digest\",\"summarize\":true}, {\"kind\":\"evolve_layer_b\",\"campaign_id\":\"...\"}, {\"kind\":\"playbook_queue\",\"playbook\":\"...\"})"
                     },

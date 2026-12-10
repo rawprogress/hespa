@@ -156,6 +156,27 @@ not delivered twice:
   "mode": "queue", "attachments": [] }
 ```
 
+### Usage limits
+
+`get_quota_stats` answers with `quota_stats`; its `engines` list holds each engine's
+usage-limit windows (see [Engines](../concepts/engines.md#usage-limits)).
+`refresh_engine_quotas` first runs the on-demand reads of the engines that offer one and
+then answers with `quota_stats` (older daemons do not know the frame and answer with an
+error):
+
+```json
+{ "type": "refresh_engine_quotas" }
+{ "type": "quota_stats", "stats": { "throttle_pct": 80.0, "engines": [
+  { "engine": "codex", "account": "plus", "status": "near", "reported": true,
+    "can_refresh": true, "observed_at": 1796928000, "stale": false, "error": null,
+    "windows": [ { "key": "codex:primary", "label": "5-hour", "used_pct": 84.0,
+      "resets_at": 1796931000, "limited": false, "source": "read",
+      "observed_at": 1796928000, "stale": false } ] } ], "…": "…" } }
+```
+
+`rate_limit` session events carry the reported windows in `info.windows` (and Codex's
+plan in `info.plan`) next to the older single-window fields.
+
 ## Compatibility rules
 
 - New fields are added with defaults, so older clients and daemons ignore them.

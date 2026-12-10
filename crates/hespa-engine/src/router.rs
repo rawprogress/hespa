@@ -245,6 +245,32 @@ impl EngineFactory for MultiEngineFactory {
         engine == EngineKind::ClaudeCode
     }
 
+    fn can_read_quota(&self, engine: EngineKind) -> bool {
+        match engine {
+            EngineKind::Codex => binary_exists_on_path(&self.codex.binary),
+            EngineKind::Antigravity => binary_exists_on_path(&self.antigravity.binary),
+            _ => false,
+        }
+    }
+
+    async fn read_quota(
+        &self,
+        engine: EngineKind,
+    ) -> Result<Option<hespa_proto::EngineQuota>, EngineError> {
+        if !self.can_read_quota(engine) {
+            return Ok(None);
+        }
+        match engine {
+            EngineKind::Codex => crate::quota::read_codex_quota(&self.codex.binary)
+                .await
+                .map(Some),
+            EngineKind::Antigravity => crate::quota::read_agy_quota(&self.antigravity.binary)
+                .await
+                .map(Some),
+            _ => Ok(None),
+        }
+    }
+
     async fn check_health(&self) -> Result<EngineHealth, EngineError> {
         match self.claude.check_health().await {
             Ok(health) => Ok(health),

@@ -318,9 +318,18 @@ async fn event_loop(
                         let is_sessions_list = matches!(frame, ServerFrame::Sessions { .. });
                         let is_session_updated = matches!(frame, ServerFrame::SessionUpdated { .. });
                         let is_hosts_list = matches!(frame, ServerFrame::Hosts { .. });
+                        // Engine limits and costs change with every turn.
+                        let is_turn_complete = matches!(
+                            &frame,
+                            ServerFrame::Event { event }
+                                if matches!(event.payload, hespa_proto::EventPayload::TurnComplete { .. })
+                        );
                         state.apply_server_frame(frame);
 
                         if let Some(tx) = client_tx {
+                            if is_turn_complete {
+                                let _ = tx.send(ClientFrame::GetQuotaStats).await;
+                            }
                             if is_hosts_list
                                 && let Some((pending_name, auth_env)) =
                                     state.pending_host_auth.clone()

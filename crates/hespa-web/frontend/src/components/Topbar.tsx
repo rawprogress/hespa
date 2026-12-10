@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { UpdateIndicator } from "@/components/UpdateUI";
 import { channelSummary } from "@/lib/channels";
 import { compactTokenCount, contextPercent } from "@/lib/format";
+import { engineUtilization } from "@/lib/quota";
 import { useHespa } from "@/lib/store";
 import type { ActiveView } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -102,10 +103,11 @@ export function Topbar() {
     proposals.filter((p) => p.status === "pending").length +
     pairingCodes.length;
 
-  let utilPct: number | null = null;
-  if (typeof rateLimit?.utilization === "number") {
+  // The active bot's engine limits first, then the last limit any engine reported.
+  let utilPct: number | null = engineUtilization(quotaStats, activeBot?.engine);
+  if (utilPct == null && typeof rateLimit?.utilization === "number") {
     utilPct = rateLimit.utilization <= 1 ? rateLimit.utilization * 100 : rateLimit.utilization;
-  } else if (typeof quotaStats?.utilization_pct === "number") {
+  } else if (utilPct == null && typeof quotaStats?.utilization_pct === "number") {
     utilPct = quotaStats.utilization_pct;
   }
   const ctxPct = contextPercent(activeSession?.context);

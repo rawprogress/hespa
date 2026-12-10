@@ -216,7 +216,7 @@ pub fn compact_token_count(n: u64) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "ts",
     derive(ts_rs::TS),
@@ -227,6 +227,13 @@ pub struct RateLimitStatus {
     pub rate_limit_type: Option<String>,
     pub utilization: Option<f64>,
     pub resets_at: Option<i64>,
+    /// Every window the engine reported in this update (Claude `unifiedWindows`, Codex
+    /// primary/secondary). The daemon merges them into the engine's quota snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<QuotaWindow>,
+    /// Plan label, when the engine reports one (Codex `planType`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -378,7 +378,6 @@ pub fn config_summary_json(
             "gemini_bin": cfg.gemini_bin,
             "agy_bin": cfg.agy_bin,
         },
-        "quota_throttle_pct": cfg.quota_throttle_pct,
         "notifications": {
             "desktop": cfg.notifications.desktop,
             "ntfy_url": cfg
@@ -455,7 +454,6 @@ pub fn print_config(
         "Engines        : claude={}, codex={}, gemini={}, agy={}",
         cfg.claude_bin, cfg.codex_bin, cfg.gemini_bin, cfg.agy_bin
     );
-    println!("Quota throttle : {:.0}%", cfg.quota_throttle_pct);
     println!(
         "Notifications  : desktop={}, ntfy={}",
         cfg.notifications.desktop,
@@ -544,12 +542,14 @@ mod tests {
 
         let mut updated = created;
         updated.theme = "light".to_owned();
-        updated.quota_throttle_pct = 85.0;
         save_config(&cfg_path, &updated)?;
 
         let reloaded = load_or_create_config(&cfg_path)?;
         assert_eq!(reloaded.theme, "light");
-        assert!((reloaded.quota_throttle_pct - 85.0).abs() < f64::EPSILON);
+        assert_eq!(
+            reloaded.quota_throttle_pct, None,
+            "new files omit the deprecated key"
+        );
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
