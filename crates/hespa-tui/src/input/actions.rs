@@ -1001,6 +1001,9 @@ pub(super) async fn execute_command_action(
         CommandAction::EpicReport => open_epic_report_view(None, state, client_tx).await,
         CommandAction::BoardSettings => open_board_settings_view(None, state, client_tx).await,
         CommandAction::OpenHooks => open_hooks(state, client_tx).await,
+        CommandAction::OpenConfigIssues => {
+            super::modals_config::open_config_issues(state, client_tx).await;
+        }
         CommandAction::OpenQuota => open_quota(state, client_tx).await,
         CommandAction::OpenTasks => state.open_tasks_modal(),
         CommandAction::OpenToolOutput => {
@@ -1732,6 +1735,9 @@ pub(super) async fn execute_slash_command(
             open_board_settings_view(board, state, client_tx).await;
         }
         SlashCommand::Hooks => open_hooks(state, client_tx).await,
+        SlashCommand::ConfigIssues => {
+            super::modals_config::open_config_issues(state, client_tx).await;
+        }
         SlashCommand::Bots => {
             state.open_bot_switcher();
             state.trigger_modal_scrim();

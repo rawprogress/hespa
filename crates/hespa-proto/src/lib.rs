@@ -12,6 +12,7 @@ pub mod acp;
 pub mod autopilot;
 pub mod catalog;
 pub mod cockpit;
+pub mod config_issues;
 pub mod delivery;
 pub mod evolution;
 pub mod goals;
@@ -42,6 +43,7 @@ pub use delivery::{
     ChannelDelivery, ChannelRoute, DeliveryTarget, FEATURE_CHANNEL_DELIVERY, JobsConfig,
     inbox_route_chats, resolve_route, routes_for,
 };
+pub use config_issues::{ConfigIssue, ConfigIssueKind};
 pub use evolution::{
     CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,
     EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus,
@@ -94,7 +96,7 @@ pub const FEATURE_INTERACTIVE_PROMPTS: &str = "interactive_prompts";
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
 
 /// Optional Telegram channel configuration in `~/.config/hespa/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TelegramConfig {
     /// Environment variable holding the Telegram bot token (never store raw tokens in TOML).
     pub bot_token_env: String,
@@ -118,7 +120,7 @@ pub struct TelegramConfig {
 }
 
 /// Optional Discord channel configuration in `~/.config/hespa/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct DiscordConfig {
     /// Environment variable holding the Discord bot token.
     pub bot_token_env: String,
@@ -138,7 +140,7 @@ pub struct DiscordConfig {
 }
 
 /// Optional Slack channel configuration (Socket Mode) in `~/.config/hespa/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SlackConfig {
     /// Environment variable holding the Slack Bot User OAuth token (`xoxb-...`).
     pub bot_token_env: String,
@@ -272,7 +274,7 @@ pub struct LibraryItemMeta {
 }
 
 /// Native desktop & phone push notification settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NotificationConfig {
     /// Emit native OS notifications (macOS Notification Center / notify-send on Linux).
     #[serde(default = "default_true")]
@@ -373,7 +375,7 @@ pub(crate) const fn default_true() -> bool {
 }
 
 /// User preferences for the Ratatui TUI (`[tui]` in `config.toml`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TuiUserConfig {
     /// Play the 4-phase `HESPA` startup intro animation on launch.
     #[serde(default = "default_true_tui")]
@@ -396,9 +398,22 @@ impl Default for TuiUserConfig {
     }
 }
 
+/// Current `config.toml` format version (`config_version`). Bump it when a key is renamed
+/// or its meaning changes; keep a serde alias for the old name.
+pub const CONFIG_VERSION: u32 = 1;
+
+const fn default_config_version() -> u32 {
+    CONFIG_VERSION
+}
+
 /// Persisted user configuration stored at `~/.config/hespa/config.toml`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct HespaConfig {
+    /// Format version of this file (see [`CONFIG_VERSION`]). Files without it are read
+    /// as version 1; a newer version than this build understands is reported by
+    /// `hespa config validate` and at daemon start.
+    #[serde(default = "default_config_version")]
+    pub config_version: u32,
     #[serde(default = "default_theme_name")]
     pub theme: String,
     #[serde(default = "default_bind_addr")]
@@ -577,7 +592,7 @@ impl VoiceConfig {
 }
 
 /// `[engine]` section of `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EngineSettings {
     /// Extra daemon environment variable names passed to engine CLIs, their sandbox
     /// container runtime and host shell commands (quality gates, job pre-checks,
@@ -606,7 +621,9 @@ impl Default for EngineSettings {
 }
 
 /// `[engine.codex]` section of `config.toml`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 pub struct CodexEngineSettings {
     /// How Hespa talks to Codex CLI (`"app-server"` by default, `"exec"` to force the
     /// per-turn `codex exec --json` transport).
@@ -621,7 +638,9 @@ impl CodexEngineSettings {
 }
 
 /// Transport used for Codex CLI sessions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum CodexTransport {
     /// One warm `codex app-server` process per session (JSON-RPC over stdio) with
@@ -671,7 +690,7 @@ const fn default_quota_throttle() -> f64 {
 }
 
 /// Outbound fetch settings (`[network]` in `config.toml`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NetworkConfig {
     /// Route `hespa library install` and Playbook URL fetches through the system
     /// HTTP(S) proxy (`HTTPS_PROXY` / `ALL_PROXY`). Default `false`: fetches connect
@@ -685,6 +704,7 @@ pub struct NetworkConfig {
 impl Default for HespaConfig {
     fn default() -> Self {
         Self {
+            config_version: CONFIG_VERSION,
             theme: default_theme_name(),
             daemon_bind: default_bind_addr(),
             claude_bin: default_claude_bin(),
@@ -2824,6 +2844,9 @@ pub enum ClientFrame {
         session_id: Uuid,
         prefix: String,
     },
+    /// Re-checks `config.toml` and returns every known configuration problem
+    /// (answered with `ConfigIssues`).
+    ListConfigIssues,
     // Event-Hooks & Outbound Webhooks
     ListHooks,
     UpsertHook {
@@ -3158,6 +3181,10 @@ pub enum ServerFrame {
         kanban_open_count: usize,
         #[serde(default)]
         hooks_count: usize,
+        /// Problems in `config.toml`, `.hespa.toml` files and stored bot settings
+        /// (unknown keys, newer `config_version`, unreadable values).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        config_issues: Vec<ConfigIssue>,
     },
     Pong,
     Bots {
@@ -3386,6 +3413,10 @@ pub enum ServerFrame {
     // Event-Hooks & Outbound Webhooks
     HooksList {
         hooks: Vec<HookConfig>,
+    },
+    /// Configuration problems (`config.toml`, `.hespa.toml`, stored bot / job / hook settings).
+    ConfigIssues {
+        issues: Vec<ConfigIssue>,
     },
     HookTested {
         id: String,

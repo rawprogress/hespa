@@ -1,5 +1,6 @@
 import { Command } from "cmdk";
 import {
+  AlertTriangle,
   Keyboard,
   Activity,
   BarChart3,
@@ -79,6 +80,8 @@ export function CommandPalette() {
     updateActiveBot,
     setUpdatesOpen,
     setShortcutsOpen,
+    setConfigIssuesOpen,
+    recheckConfig,
     remote,
     openKanbanShipDialog,
     setRecipesOpen,
@@ -335,6 +338,19 @@ export function CommandPalette() {
               >
                 <Keyboard className="h-4 w-4 text-muted-foreground" />
                 Keyboard Shortcuts
+              </Command.Item>
+              <Command.Item
+                onSelect={() =>
+                  run(() => {
+                    setConfigIssuesOpen(true);
+                    recheckConfig();
+                  })
+                }
+                keywords={["config", "toml", "validate", "unknown key", "typo", "settings", "doctor", "schema"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <AlertTriangle className="h-4 w-4 text-muted-foreground" />
+                Config Problems
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setUpdatesOpen(true))}

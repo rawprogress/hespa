@@ -160,7 +160,9 @@ pub struct KanbanComment {
 }
 
 /// How an approved Kanban task leaves the board (`.hespa.toml` `ship`, per-board override).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum KanbanShipMode {
     /// Approval marks the task `Done` (the worktree stays local).

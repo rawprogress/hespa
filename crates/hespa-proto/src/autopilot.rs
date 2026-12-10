@@ -12,7 +12,7 @@ pub const DEFAULT_GATE_TIMEOUT_SECS: u64 = 60;
 /// `[autopilot]` section of `config.toml`: how unattended runs (Kanban tasks, goals,
 /// jobs, loops) survive restarts, rate limits and stalled turns. None of these settings
 /// limit how much work runs; they only decide how interruptions are recovered.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AutopilotConfig {
     /// After a daemon restart, send running Kanban tasks and active goals a continuation
     /// prompt instead of blocking them (default `true`).
@@ -93,7 +93,7 @@ impl AutopilotConfig {
 }
 
 /// `[autopilot.bots.<name>]`: per-bot autopilot overrides.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AutopilotBotOverride {
     /// Stall timeout for this bot's turns (`0` disables the watchdog for it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -201,7 +201,9 @@ pub struct AutopilotStop {
 }
 
 /// When a shell quality gate runs.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum GateStage {
     /// After every autonomous turn (fast checks: build, lint, unit tests).
@@ -230,7 +232,7 @@ impl GateStage {
 }
 
 /// One shell quality gate with its stage and timeout (`.hespa.toml` `[[gates]]`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct QualityGate {
     pub cmd: String,
     /// Seconds before the gate is killed and reported as timed out (default 60).

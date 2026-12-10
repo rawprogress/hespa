@@ -36,6 +36,7 @@ import type {
   ExportFormat,
   FrictionEpisode,
   HandoffTarget,
+  ConfigIssue,
   HookConfig,
   HostNode,
   InboxMode,
@@ -145,6 +146,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/epic", hint: "[spec] | report | settings [board]", desc: "Plan an epic, show the epic report, or edit board ship settings" },
   { name: "/playbooks", hint: "", desc: "Open multi-media AI Playbooks" },
   { name: "/hooks", hint: "", desc: "Open event hooks & outbound webhooks" },
+  { name: "/config-issues", hint: "", desc: "Config problems (unknown keys, newer version)" },
   { name: "/memory", hint: "", desc: "Open bi-temporal ACT-R memory" },
   {
     name: "/remember",
@@ -354,6 +356,12 @@ export interface HespaStore extends SelfUpdateState {
   consumeJump: () => void;
   shortcutsOpen: boolean;
   setShortcutsOpen: (v: boolean) => void;
+  /** Configuration problems the daemon reported (`hello_ack` / `config_issues`). */
+  configIssues: ConfigIssue[];
+  configIssuesOpen: boolean;
+  setConfigIssuesOpen: (v: boolean) => void;
+  /** Asks the daemon to re-check `config.toml` (answered with `config_issues`). */
+  recheckConfig: () => void;
   selectRoom: (roomId: string) => void;
   selectRemoteBot: (
     hostName: string,
@@ -903,6 +911,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     initialRoute.kind === "overlay" && initialRoute.overlay === "inbox"
   );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [configIssues, setConfigIssues] = useState<ConfigIssue[]>([]);
+  const [configIssuesOpen, setConfigIssuesOpen] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(
     initialRoute.kind === "session" && initialRoute.seq
       ? { sessionId: initialRoute.session, seq: initialRoute.seq, nonce: 0 }
@@ -1722,6 +1732,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   );
   const consumeJump = useCallback(() => setJumpTarget(null), []);
 
+  const recheckConfig = useCallback(() => {
+    sendFrame({ type: "list_config_issues" }, { silent: true });
+  }, [sendFrame]);
+
   const openThreadModal = useCallback((mode: "thread" | "fork", worktree = false) => {
     setCreateThreadModal({ open: true, mode, worktree });
   }, []);
@@ -2310,6 +2324,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         if (cmd === "/playbooks" || cmd === "/playbook") { setActiveView("playbooks"); return true; }
         if (cmd === "/hooks" || cmd === "/hook") { setActiveView("hooks"); return true; }
+        if (cmd === "/config-issues" || cmd === "/config-check") {
+          setConfigIssuesOpen(true);
+          sendFrame({ type: "list_config_issues" }, { silent: true });
+          return true;
+        }
         if (cmd === "/memory") { setActiveView("memory"); return true; }
         if (cmd === "/remember") {
           if (!arg) {
@@ -2888,6 +2907,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (typeof msg.kanban_open_count === "number") {
             setKanbanOpenCount(msg.kanban_open_count);
           }
+          setConfigIssues(Array.isArray(msg.config_issues) ? (msg.config_issues as ConfigIssue[]) : []);
           sendFrame({ type: "list_bots" }, { silent: true });
           sendFrame({ type: "list_rooms" }, { silent: true });
           sendFrame({ type: "list_hosts" }, { silent: true });
@@ -3489,6 +3509,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "hooks_list":
           setHooks((msg.hooks as HookConfig[]) || []);
+          break;
+        case "config_issues":
+          setConfigIssues(Array.isArray(msg.issues) ? (msg.issues as ConfigIssue[]) : []);
           break;
         case "hook_tested": {
           const id = String(msg.id);
@@ -4290,6 +4313,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       consumeJump,
       shortcutsOpen,
       setShortcutsOpen,
+      configIssues,
+      configIssuesOpen,
+      setConfigIssuesOpen,
+      recheckConfig,
       selectRoom,
       selectRemoteBot,
       deleteBot,
@@ -4484,6 +4511,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       consumeJump,
       shortcutsOpen,
       setShortcutsOpen,
+      configIssues,
+      configIssuesOpen,
+      setConfigIssuesOpen,
+      recheckConfig,
       selectRoom,
       selectRemoteBot,
       deleteBot,

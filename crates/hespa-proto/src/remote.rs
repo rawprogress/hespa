@@ -20,7 +20,7 @@ pub const MAX_PAIRING_TTL_SECS: u64 = 900;
 pub const DEFAULT_LONG_TURN_SECS: u64 = 120;
 
 /// `[remote]` section of `config.toml`: how phones and other browsers reach the daemon.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RemoteConfig {
     /// Base URL other devices use to reach the daemon, e.g.
     /// `https://workstation.tailnet-name.ts.net` behind `tailscale serve`. Used for pairing
@@ -195,7 +195,18 @@ pub struct RemoteNotifyStatus {
 
 /// Category of a notification; drives priority, quiet-hours bypass and actions.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    Default,
+    schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyKind {
@@ -251,7 +262,18 @@ impl NotifyKind {
 
 /// Notification priority (maps to ntfy priorities 1–5 and Web Push `Urgency`).
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, Default,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    Default,
+    schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyPriority {

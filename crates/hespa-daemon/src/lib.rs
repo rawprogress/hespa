@@ -4,6 +4,7 @@
 pub mod autopilot;
 pub mod backup;
 pub mod config_file;
+pub mod config_validate;
 pub mod context_refs;
 pub mod db;
 pub mod deliverables;

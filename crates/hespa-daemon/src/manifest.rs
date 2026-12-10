@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use hespa_proto::QualityGate;
+use hespa_proto::{ConfigIssue, QualityGate};
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -30,7 +30,7 @@ pub const DEFAULT_WORKTREE_CONCURRENCY: usize = 3;
 const SETUP_CMD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Repository-local Hespa automation manifest (`.hespa.toml`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RepoManifest {
     /// Relative paths inside the main repository to symlink into each new worktree
     /// (e.g. `[".env", "node_modules"]`). Missing source paths are skipped gracefully.
@@ -94,13 +94,30 @@ impl RepoManifest {
     /// Loads `.hespa.toml` from `repo_dir` if present, otherwise returns `Default::default()`.
     pub fn load(repo_dir: &Path) -> Self {
         let path = repo_dir.join(".hespa.toml");
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        match toml::from_str::<Self>(&raw) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                warn!(path = %path.display(), error = %err, "failed parsing .hespa.toml; using defaults");
+        let file = path.display().to_string();
+        match crate::config_validate::check_repo_manifest_file(repo_dir) {
+            Ok(None) => {
+                crate::config_validate::record_issues(&file, Vec::new());
+                Self::default()
+            }
+            Ok(Some(checked)) => {
+                let lines: Vec<String> = checked
+                    .issues
+                    .iter()
+                    .map(ConfigIssue::display_line)
+                    .collect();
+                if crate::config_validate::record_issues(&file, checked.issues) {
+                    for line in lines {
+                        warn!(".hespa.toml: {line}");
+                    }
+                }
+                checked.value
+            }
+            Err(issue) => {
+                let line = issue.display_line();
+                if crate::config_validate::record_issues(&file, vec![issue]) {
+                    warn!("{line}; using defaults");
+                }
                 Self::default()
             }
         }

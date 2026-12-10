@@ -7,6 +7,7 @@ pub mod clipboard;
 pub mod cockpit;
 pub mod commands;
 pub mod composer;
+pub mod config_issues;
 mod demo;
 pub mod devices;
 mod events;
@@ -27,9 +28,9 @@ use std::path::PathBuf;
 
 use hespa_proto::{
     AcpAgentConfig, AcpPresetInfo, Attachment, AuditEntry, AuthMode, Bot, BotSandboxConfig,
-    ChannelPairingCode, Checkpoint, ContextRefSuggestion, CreateBotSpec, CreateJobSpec,
-    CreateLibraryItemSpec, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind, EpicReport,
-    EventPayload, EvolutionCampaign, EvolutionCandidate, EvolutionCandidateStatus,
+    ChannelPairingCode, Checkpoint, ConfigIssue, ContextRefSuggestion, CreateBotSpec,
+    CreateJobSpec, CreateLibraryItemSpec, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind,
+    EpicReport, EventPayload, EvolutionCampaign, EvolutionCandidate, EvolutionCandidateStatus,
     EvolutionSummary, EvolutionVariant, EvolutionVariantStatus, FrictionEpisode, HookConfig,
     HostNode, InboxMode, Job, JobAction, JobDelivery, JobKind, JobRun, JobTarget,
     KanbanBoardSettings, KanbanComment, KanbanStatus, KanbanTask, KnowledgeDoc, KnowledgeHit,
@@ -274,6 +275,8 @@ pub struct AppState {
     pub kanban_epic_report: Option<EpicReport>,
     pub hooks: Vec<HookConfig>,
     pub hooks_count: usize,
+    /// Configuration problems the daemon reported (`HelloAck` / `ConfigIssues`).
+    pub config_issues: Vec<ConfigIssue>,
     pub last_hook_test: Option<(String, bool, String)>,
     pub btw_overlay: Option<BtwOverlay>,
     pub pending_export_filename: Option<String>,
@@ -533,6 +536,7 @@ impl AppState {
             kanban_epic_report: None,
             hooks: Vec::new(),
             hooks_count: 0,
+            config_issues: Vec::new(),
             last_hook_test: None,
             btw_overlay: None,
             pending_export_filename: None,

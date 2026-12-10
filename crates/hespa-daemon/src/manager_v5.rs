@@ -1506,7 +1506,11 @@ impl SessionManager {
         let (tg, dc) = if explicit_tg.is_some() || explicit_dc.is_some() {
             (explicit_tg, explicit_dc)
         } else {
-            let cfg = crate::session_ops::load_default_hespa_config();
+            let cfg = match self.config_path() {
+                Some(path) => crate::session_ops::load_hespa_config(path)
+                    .map_err(|e| ManagerError::Handoff(format!("cannot read config: {e}")))?,
+                None => hespa_proto::HespaConfig::default(),
+            };
             (cfg.telegram, cfg.discord)
         };
 

@@ -297,6 +297,7 @@ fn empty_bots_triggers_two_step_onboarding_with_detected_engines() {
         active_loops: Vec::new(),
         kanban_open_count: 0,
         hooks_count: 0,
+        config_issues: Vec::new(),
     });
     app.apply_server_frame(ServerFrame::Bots { bots: Vec::new() });
     assert!(matches!(

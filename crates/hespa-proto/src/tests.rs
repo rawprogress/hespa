@@ -806,6 +806,7 @@ fn hello_ack_v4_compat_and_v5_roundtrip() {
             active_loops: vec![],
             kanban_open_count: 0,
             hooks_count: 0,
+            config_issues: Vec::new(),
         }
     );
 
@@ -832,6 +833,15 @@ fn hello_ack_v4_compat_and_v5_roundtrip() {
         active_loops: vec![sample_loop(sid)],
         kanban_open_count: 4,
         hooks_count: 2,
+        config_issues: vec![ConfigIssue {
+            kind: ConfigIssueKind::UnknownKey,
+            file: "/tmp/hespa/config.toml".to_owned(),
+            line: Some(12),
+            column: Some(1),
+            key: "telegram.bot_tokn".to_owned(),
+            message: "unknown key `telegram.bot_tokn`".to_owned(),
+            suggestion: Some("bot_token_env".to_owned()),
+        }],
     };
     assert_server_frame(&v5_ack, "hello_ack");
 }
