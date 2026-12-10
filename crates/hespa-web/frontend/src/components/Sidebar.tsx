@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { HespaMark } from "@/components/HespaMark";
 import {
   Activity,
   Archive,
@@ -546,9 +547,7 @@ export function SidebarContent() {
           onClick={() => setActiveView("chat")}
           className="flex min-w-0 items-center gap-2 rounded-md py-1 text-left transition-opacity hover:opacity-85 cursor-pointer"
         >
-          <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md border border-border bg-primary text-[11px] font-bold font-mono text-primary-foreground">
-            H
-          </span>
+          <HespaMark className="h-6 w-6 text-foreground" />
           <span className="text-[13.5px] font-semibold tracking-tight text-foreground">
             hespa
           </span>

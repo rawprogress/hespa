@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { HespaMark } from "@/components/HespaMark";
 import {
   Bell,
   BellOff,
@@ -296,7 +297,10 @@ export function DevicesDialog() {
     <Dialog open={devicesOpen} onOpenChange={setDevicesOpen}>
       <DialogContent className="max-w-md grid-cols-[minmax(0,1fr)]">
         <DialogHeader>
-          <DialogTitle>Devices &amp; notifications</DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            <HespaMark className="h-5 w-5" />
+            Devices &amp; notifications
+          </DialogTitle>
           <DialogDescription>
             Use Hespa from your phone: pair it once, then get notified when an agent needs you.
           </DialogDescription>
