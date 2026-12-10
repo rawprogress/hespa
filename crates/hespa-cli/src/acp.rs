@@ -655,6 +655,8 @@ async fn open_acp_session(
             bot_id: bot.id,
             title: title.to_owned(),
             worktree: false,
+            id: None,
+            untrusted: false,
         },
     )
     .await?;
@@ -703,6 +705,7 @@ async fn run_acp_prompt_turn(
             text,
             mode: InboxMode::Queue,
             attachments: Vec::new(),
+            untrusted: false,
         },
     )
     .await?;

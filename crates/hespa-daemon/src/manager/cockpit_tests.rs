@@ -474,6 +474,7 @@ async fn permission_prompt_is_pushed_listed_running_and_answered_from_needs_you(
             text: "make dirs".to_owned(),
             mode: InboxMode::Queue,
             attachments: Vec::new(),
+            untrusted: false,
         },
     )
     .await;

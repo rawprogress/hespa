@@ -5856,6 +5856,146 @@ async fn chained_prompts_auto_focus_one_after_another_but_composer_typing_blocks
 }
 
 #[tokio::test]
+async fn channels_view_opens_from_slash_and_palette_refreshes_and_live_updates() {
+    use hespa_proto::{ChannelKind, ChannelState, ChannelStatus};
+
+    let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    assert_eq!(
+        crate::app::fuzzy_filter_commands("channels")
+            .first()
+            .map(|c| c.action),
+        Some(crate::app::CommandAction::OpenChannels)
+    );
+
+    state.composer_set("/channels");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::Channels { selected: 0 });
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListChannels)));
+
+    // Reply, then a live push replaces the list.
+    state.apply_server_frame(ServerFrame::ChannelStatuses {
+        channels: vec![
+            ChannelStatus::new(ChannelKind::Telegram, ChannelState::Connected),
+            ChannelStatus::new(ChannelKind::Matrix, ChannelState::Starting),
+        ],
+    });
+    assert_eq!(state.channel_statuses.len(), 2);
+    let mut failed = ChannelStatus::new(ChannelKind::Matrix, ChannelState::Failed);
+    failed.detail = Some("M_UNKNOWN_TOKEN".to_owned());
+    state.apply_server_frame(ServerFrame::ChannelStatuses {
+        channels: vec![
+            ChannelStatus::new(ChannelKind::Telegram, ChannelState::Connected),
+            failed,
+        ],
+    });
+
+    // Down selects Matrix, and stays on the last row.
+    for _ in 0..3 {
+        handle_key(
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
+    assert_eq!(state.modal, Modal::Channels { selected: 1 });
+    assert_eq!(
+        state
+            .selected_channel_status()
+            .and_then(|s| s.detail.as_deref()),
+        Some("M_UNKNOWN_TOKEN")
+    );
+    handle_key(
+        KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::Channels { selected: 0 });
+
+    // `r` re-lists.
+    handle_key(
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListChannels)));
+
+    // `p` jumps to the pairing requests (Inbox).
+    handle_key(
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Postfach { .. }));
+    let mut sent = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        sent.push(frame);
+    }
+    assert!(
+        sent.iter()
+            .any(|f| matches!(f, ClientFrame::ListPairingCodes))
+    );
+
+    // Palette entry opens it too; Esc closes.
+    state.modal = Modal::None;
+    super::actions::execute_command_action(
+        crate::app::CommandAction::OpenChannels,
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Channels { .. }));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListChannels)));
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::None);
+}
+
+#[tokio::test]
+async fn channels_view_in_demo_mode_sends_nothing() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.focus = Focus::Composer;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+    state.composer_set("/channels");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert_eq!(state.modal, Modal::Channels { selected: 0 });
+    assert_eq!(state.channel_statuses.len(), 6);
+    handle_key(
+        KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(rx.try_recv().is_err());
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Demo: channel status refreshed")
+    );
+}
+
+#[tokio::test]
 #[allow(clippy::unwrap_used)]
 async fn pair_and_devices_commands_open_the_modal_and_send_frames() {
     use hespa_proto::{RemoteNotifyStatus, WebSessionInfo, WebSessionOrigin};

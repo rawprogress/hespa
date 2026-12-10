@@ -27,6 +27,7 @@ import {
   Plus,
   QrCode,
   Radar,
+  RadioTower,
   Repeat,
   RotateCcw,
   Search,
@@ -82,6 +83,7 @@ export function CommandPalette() {
     setShortcutsOpen,
     setConfigIssuesOpen,
     recheckConfig,
+    setChannelsOpen,
     remote,
     openKanbanShipDialog,
     setRecipesOpen,
@@ -330,6 +332,14 @@ export function CommandPalette() {
               >
                 <Smartphone className="h-4 w-4 text-muted-foreground" />
                 Devices &amp; Notifications
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => setChannelsOpen(true))}
+                keywords={["channels", "bridges", "telegram", "discord", "slack", "matrix", "signal", "email", "status"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <RadioTower className="h-4 w-4 text-muted-foreground" />
+                Channels
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setShortcutsOpen(true))}

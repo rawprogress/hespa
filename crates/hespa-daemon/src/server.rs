@@ -20,8 +20,8 @@ use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::{
     ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_CHANNEL_DELIVERY,
-    FEATURE_INTERACTIVE_PROMPTS, FEATURE_NEEDS_YOU, FEATURE_UPDATE_STATUS, GoalActionKind,
-    InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
+    FEATURE_CHANNEL_STATUS, FEATURE_INTERACTIVE_PROMPTS, FEATURE_NEEDS_YOU, FEATURE_UPDATE_STATUS,
+    GoalActionKind, InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -643,6 +643,7 @@ async fn handle_socket(
 
     let mut forwarder: Option<JoinHandle<()>> = None;
     let mut greeted = false;
+    let mut bridge_channel: Option<hespa_proto::ChannelKind> = None;
 
     loop {
         let next = tokio::select! {
@@ -736,6 +737,13 @@ async fn handle_socket(
                             let wants_needs_you = features.iter().any(|f| f == FEATURE_NEEDS_YOU);
                             let wants_channel_delivery =
                                 features.iter().any(|f| f == FEATURE_CHANNEL_DELIVERY);
+                            let wants_channel_status =
+                                features.iter().any(|f| f == FEATURE_CHANNEL_STATUS);
+                            bridge_channel =
+                                crate::channel_status::channel_for_client(&client_name);
+                            if let Some(channel) = bridge_channel {
+                                manager.channel_bridge_connection(channel, true);
+                            }
 
                             // Start broadcast forwarding only after HelloAck is queued so
                             // no live notification can ever race ahead of the handshake.
@@ -748,6 +756,7 @@ async fn handle_socket(
                                     update_status: wants_update_status,
                                     needs_you: wants_needs_you,
                                     channel_delivery: wants_channel_delivery,
+                                    channel_status: wants_channel_status,
                                 },
                             ));
                         }
@@ -779,6 +788,9 @@ async fn handle_socket(
     }
     if let Some(handle) = forwarder {
         handle.abort();
+    }
+    if let Some(channel) = bridge_channel {
+        manager.channel_bridge_connection(channel, false);
     }
     drop(out_tx);
     let _ = writer.await;
@@ -946,6 +958,8 @@ struct ClientPushes {
     needs_you: bool,
     /// Channel bridges: targeted job output (`channel_delivery`).
     channel_delivery: bool,
+    /// Channel status view (`channel_statuses`).
+    channel_status: bool,
 }
 
 fn spawn_broadcast_forwarder(
@@ -1064,6 +1078,16 @@ fn spawn_broadcast_forwarder(
                         .send(ServerFrame::PostfachAdded { item, push: false })
                         .await
                         .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(DaemonBroadcast::ChannelStatuses(channels)) => {
+                    if pushes.channel_status
+                        && out_bcast
+                            .send(ServerFrame::ChannelStatuses { channels })
+                            .await
+                            .is_err()
                     {
                         break;
                     }
@@ -1376,8 +1400,27 @@ async fn dispatch_frame(
             bot_id,
             title,
             worktree,
+            id: Some(id),
+            untrusted,
+        } => {
+            if worktree {
+                Err("`id` is not supported together with `worktree`".to_owned())
+            } else {
+                manager
+                    .create_thread_with_client_id(id, bot_id, &title, untrusted)
+                    .await
+                    .map(|_| None)
+                    .map_err(|e| e.to_string())
+            }
+        }
+        ClientFrame::CreateThread {
+            bot_id,
+            title,
+            worktree,
+            id: None,
+            untrusted,
         } => manager
-            .create_thread_with_worktree(bot_id, &title, worktree, false)
+            .create_thread_with_worktree(bot_id, &title, worktree, untrusted)
             .await
             .map(|_| None)
             .map_err(|e| e.to_string()),
@@ -1465,11 +1508,18 @@ async fn dispatch_frame(
             text,
             mode,
             attachments,
-        } => manager
-            .send_user_message_v5(session_id, delivery_id, text, mode, attachments)
-            .await
-            .map(|()| None)
-            .map_err(|e| e.to_string()),
+            untrusted,
+        } => if untrusted {
+            manager
+                .send_untrusted_message(session_id, delivery_id, text, mode, attachments)
+                .await
+        } else {
+            manager
+                .send_user_message_v5(session_id, delivery_id, text, mode, attachments)
+                .await
+        }
+        .map(|()| None)
+        .map_err(|e| e.to_string()),
         ClientFrame::Interrupt { session_id } => manager
             .interrupt(session_id)
             .await
@@ -1850,6 +1900,7 @@ async fn dispatch_frame(
                 text,
                 mode: InboxMode::Queue,
                 attachments: Vec::new(),
+                untrusted: false,
             };
             forward_or_send_remote(
                 manager,
@@ -2656,6 +2707,13 @@ async fn dispatch_frame(
             .set_host_auth(host_id, auth_token_env.as_deref())
             .map(|_| None)
             .map_err(|e| e.to_string()),
+        ClientFrame::ListChannels => Ok(Some(ServerFrame::ChannelStatuses {
+            channels: manager.channel_statuses(),
+        })),
+        ClientFrame::ReportChannelStatus { report } => {
+            manager.report_channel_status(report);
+            Ok(None)
+        }
         ClientFrame::ListPairingCodes => manager
             .list_pairing_codes()
             .map(|codes| Some(ServerFrame::PairingCodes { codes }))
@@ -3260,6 +3318,174 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ws_list_channels_tracks_bridge_connections_and_gates_status_pushes() {
+        use hespa_proto::{ChannelKind, ChannelState, ChannelStatus, ChannelStatusReport};
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        type Ws = tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >;
+
+        async fn hello(ws: &mut Ws, client_name: &str, features: &[&str]) {
+            let frame = serde_json::to_string(&ClientFrame::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client_name: client_name.to_owned(),
+                client_version: "test".to_owned(),
+                features: features.iter().map(|f| (*f).to_owned()).collect(),
+            })
+            .unwrap();
+            ws.send(WsMsg::Text(frame.into())).await.unwrap();
+            assert!(matches!(next_frame(ws).await, ServerFrame::HelloAck { .. }));
+        }
+
+        async fn next_frame(ws: &mut Ws) -> ServerFrame {
+            let deadline = tokio::time::sleep(std::time::Duration::from_secs(3));
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    () = &mut deadline => panic!("timed out waiting for ServerFrame"),
+                    msg = ws.next() => {
+                        if let Some(Ok(WsMsg::Text(txt))) = msg {
+                            let frame = serde_json::from_str::<ServerFrame>(txt.as_str()).unwrap();
+                            if !matches!(frame, ServerFrame::UpdateStatus { .. }) {
+                                return frame;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Next `channel_statuses` frame whose `channel` entry satisfies `pred`.
+        async fn statuses_until(
+            ws: &mut Ws,
+            channel: ChannelKind,
+            pred: impl Fn(&ChannelStatus) -> bool,
+        ) -> Vec<ChannelStatus> {
+            loop {
+                if let ServerFrame::ChannelStatuses { channels } = next_frame(ws).await
+                    && channels.iter().any(|c| c.channel == channel && pred(c))
+                {
+                    return channels;
+                }
+            }
+        }
+
+        async fn send(ws: &mut Ws, frame: &ClientFrame) {
+            let text = serde_json::to_string(frame).unwrap();
+            ws.send(WsMsg::Text(text.into())).await.unwrap();
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        mgr.configure_channels(&[crate::channel_status::ConfiguredChannel {
+            channel: ChannelKind::Matrix,
+            allowed_chats: 2,
+            routes: 1,
+        }]);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_mgr = Arc::clone(&mgr);
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, build_router(server_mgr)).await;
+        });
+        let url = format!("ws://{addr}/ws");
+
+        // A status view client (announces `channel_status`) and a plain client (does not).
+        let (mut ui, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        hello(&mut ui, "hespa-web", &[FEATURE_CHANNEL_STATUS]).await;
+        let (mut plain, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        hello(&mut plain, "hespa-cli", &[]).await;
+
+        send(&mut ui, &ClientFrame::ListChannels).await;
+        let ServerFrame::ChannelStatuses { channels } = next_frame(&mut ui).await else {
+            panic!("expected channel_statuses reply");
+        };
+        assert_eq!(channels.len(), ChannelKind::ALL.len());
+        let matrix = channels
+            .iter()
+            .find(|c| c.channel == ChannelKind::Matrix)
+            .unwrap();
+        assert_eq!(matrix.state, ChannelState::Starting);
+        assert_eq!((matrix.allowed_chats, matrix.routes), (2, 1));
+        assert!(
+            channels
+                .iter()
+                .filter(|c| c.channel != ChannelKind::Matrix)
+                .all(|c| c.state == ChannelState::NotConfigured)
+        );
+
+        // The Matrix bridge connects: its hello `client_name` marks the channel connected
+        // and the change is pushed to the status view client.
+        let (mut bridge, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        hello(&mut bridge, "hespa-matrix", &[]).await;
+        statuses_until(&mut ui, ChannelKind::Matrix, |c| {
+            c.state == ChannelState::Connected
+        })
+        .await;
+
+        // Self-reported platform state wins over the bare connection.
+        send(
+            &mut bridge,
+            &ClientFrame::ReportChannelStatus {
+                report: ChannelStatusReport {
+                    channel: ChannelKind::Matrix,
+                    state: ChannelState::Degraded,
+                    account: Some("@hespa:example.org".to_owned()),
+                    detail: Some("sync failed, retrying".to_owned()),
+                    outbound_pending: 2,
+                    last_inbound_at: None,
+                },
+            },
+        )
+        .await;
+        let channels = statuses_until(&mut ui, ChannelKind::Matrix, |c| {
+            c.state == ChannelState::Degraded
+        })
+        .await;
+        let matrix = channels
+            .iter()
+            .find(|c| c.channel == ChannelKind::Matrix)
+            .unwrap();
+        assert_eq!(matrix.account.as_deref(), Some("@hespa:example.org"));
+        assert_eq!(matrix.outbound_pending, 2);
+
+        // The bridge disconnects: the channel drops back to starting (reconnecting).
+        let _ = bridge.close(None).await;
+        drop(bridge);
+        statuses_until(&mut ui, ChannelKind::Matrix, |c| {
+            c.state == ChannelState::Starting
+        })
+        .await;
+
+        // The plain client never got a push: its first frame is the reply to its own
+        // request, already showing the latest state.
+        send(&mut plain, &ClientFrame::ListChannels).await;
+        let ServerFrame::ChannelStatuses { channels } = next_frame(&mut plain).await else {
+            panic!("expected channel_statuses reply");
+        };
+        let matrix = channels
+            .iter()
+            .find(|c| c.channel == ChannelKind::Matrix)
+            .unwrap();
+        assert_eq!(matrix.state, ChannelState::Starting);
+        assert_eq!(matrix.detail.as_deref(), Some("reconnecting to the daemon"));
+        let key = |list: &[ChannelStatus]| {
+            list.iter()
+                .map(|c| (c.channel, c.state, c.detail.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(key(&mgr.channel_statuses()), key(&channels));
+
+        let _ = ui.close(None).await;
+        let _ = plain.close(None).await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
     async fn ws_clear_session_rotates_context_and_broadcasts_notice() {
         use tokio_tungstenite::tungstenite::Message as WsMsg;
 
@@ -3553,6 +3779,7 @@ mod tests {
                     size_bytes: 4096,
                 },
             ],
+            untrusted: false,
         })
         .unwrap();
         ws.send(WsMsg::Text(send_file.into())).await.unwrap();

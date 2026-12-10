@@ -31,6 +31,7 @@ describe("router", () => {
       { kind: "view", view: "mission_control" },
       { kind: "overlay", overlay: "inbox" },
       { kind: "overlay", overlay: "settings" },
+      { kind: "overlay", overlay: "channels" },
     ];
     for (const r of routes) expect(roundTrip(r)).toEqual(r);
   });

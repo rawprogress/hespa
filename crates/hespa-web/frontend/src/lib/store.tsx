@@ -24,6 +24,7 @@ import type {
   BtwState,
   ChannelKind,
   ChannelPairingCode,
+  ChannelStatus,
   Checkpoint,
   ClientFrame,
   ConfirmActionState,
@@ -109,6 +110,13 @@ import { type SelfUpdateState, useSelfUpdate } from "./update";
 import { type Route, buildPath, parseRoute, sameTarget } from "./router";
 import { isEditableTarget, matchShortcut } from "./shortcuts";
 import { CockpitProvider, FEATURE_NEEDS_YOU, useCockpitController } from "./cockpit";
+import { normalizeChannelStatuses } from "./channels";
+
+/** Client capability: live `channel_statuses` pushes (channel status view). */
+export const FEATURE_CHANNEL_STATUS = "channel_status";
+
+/** Inbox sheet tabs. */
+export type InboxTab = "postfach" | "pairing" | "proposals";
 
 export interface BuiltinSlashCommand {
   name: string;
@@ -165,7 +173,8 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/audit", hint: "", desc: "Open live audit trail" },
   { name: "/quota", hint: "", desc: "Open quota & spend analytics" },
   { name: "/inbox", hint: "", desc: "Open Inbox digests, pairing & proposals" },
-  { name: "/pairing", hint: "", desc: "Review Telegram/Discord/Slack DM pairing requests" },
+  { name: "/pairing", hint: "", desc: "Review channel DM pairing requests (Telegram, Discord, Slack, Matrix, Signal, Email)" },
+  { name: "/channels", hint: "", desc: "Show channel bridge status (connected, failed, queued replies)" },
   { name: "/sandbox", hint: "[off | docker | podman]", desc: "Configure active bot container sandbox" },
   { name: "/worktree", hint: "[title]", desc: "Create isolated Git worktree thread" },
   { name: "/diff", hint: "", desc: "Review the active worktree thread's diff" },
@@ -291,6 +300,14 @@ export interface HespaStore extends SelfUpdateState {
   setActiveView: (v: ActiveView) => void;
   inboxOpen: boolean;
   setInboxOpen: (v: boolean) => void;
+  /** Active Inbox sheet tab. */
+  inboxTab: InboxTab;
+  setInboxTab: (tab: InboxTab) => void;
+  /** Channels dialog (channel bridge status). */
+  channelsOpen: boolean;
+  setChannelsOpen: (v: boolean) => void;
+  /** Live status of every channel bridge, in display order. */
+  channelStatuses: ChannelStatus[];
   mobileSidebarOpen: boolean;
   setMobileSidebarOpen: (v: boolean) => void;
   paletteOpen: boolean;
@@ -916,6 +933,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   );
   const [inboxOpen, setInboxOpen] = useState(
     initialRoute.kind === "overlay" && initialRoute.overlay === "inbox"
+  );
+  const [inboxTab, setInboxTab] = useState<InboxTab>("postfach");
+  const [channelsOpen, setChannelsOpen] = useState(
+    initialRoute.kind === "overlay" && initialRoute.overlay === "channels"
+  );
+  const [channelStatuses, setChannelStatuses] = useState<ChannelStatus[]>(() =>
+    normalizeChannelStatuses([])
   );
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [configIssues, setConfigIssues] = useState<ConfigIssue[]>([]);
@@ -1662,11 +1686,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       const remoteApi = remoteRef.current;
       if (route.kind === "overlay") {
         if (route.overlay === "inbox") setInboxOpen(true);
+        else if (route.overlay === "channels") setChannelsOpen(true);
         else remoteApi?.setDevicesOpen(true);
         return;
       }
       overlayBaseRef.current = null;
       setInboxOpen(false);
+      setChannelsOpen(false);
       if (remoteApi?.devicesOpen) remoteApi.setDevicesOpen(false);
       switch (route.kind) {
         case "home":
@@ -2427,7 +2453,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           return true;
         }
+        if (cmd === "/channels") {
+          setChannelsOpen(true);
+          return true;
+        }
         if (cmd === "/inbox" || cmd === "/pairing") {
+          setInboxTab(cmd === "/pairing" ? "pairing" : "postfach");
           setInboxOpen(true);
           sendFrame({ type: "list_pairing_codes" }, { silent: true });
           return true;
@@ -2937,6 +2968,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           sendFrame({ type: "get_quota_stats" }, { silent: true });
           sendFrame({ type: "list_bot_sandboxes" }, { silent: true });
           sendFrame({ type: "list_pairing_codes" }, { silent: true });
+          sendFrame({ type: "list_channels" }, { silent: true });
           sendFrame({ type: "list_library_meta" }, { silent: true });
           sendFrame({ type: "list_kanban", board: null }, { silent: true });
           sendFrame({ type: "list_kanban_contracts" }, { silent: true });
@@ -3784,6 +3816,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           );
           break;
         }
+        case "channel_statuses": {
+          const frame = msg as unknown as Extract<ServerFrame, { type: "channel_statuses" }>;
+          setChannelStatuses(normalizeChannelStatuses(frame.channels));
+          break;
+        }
         case "pairing_codes": {
           const frame = msg as unknown as Extract<ServerFrame, { type: "pairing_codes" }>;
           setPairingCodes(Array.isArray(frame.codes) ? frame.codes : []);
@@ -4041,7 +4078,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             protocol_version: 5,
             client_name: "hespa-web",
             client_version: "0.4.0",
-            features: ["update_status", "interactive_prompts", FEATURE_NEEDS_YOU],
+            features: [
+              "update_status",
+              "interactive_prompts",
+              FEATURE_NEEDS_YOU,
+              FEATURE_CHANNEL_STATUS,
+            ],
           })
         );
         if (pingTimer) window.clearInterval(pingTimer);
@@ -4130,6 +4172,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     if (pendingRouteRef.current) return;
     let route: Route | null = null;
     if (remote.devicesOpen) route = { kind: "overlay", overlay: "settings" };
+    else if (channelsOpen) route = { kind: "overlay", overlay: "channels" };
     else if (inboxOpen) route = { kind: "overlay", overlay: "inbox" };
     else if (activeView !== "chat") route = { kind: "view", view: activeView };
     else if (activeRemote) route = null;
@@ -4179,6 +4222,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     }
   }, [
     remote.devicesOpen,
+    channelsOpen,
     inboxOpen,
     activeView,
     activeRemote,
@@ -4285,6 +4329,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setActiveView,
       inboxOpen,
       setInboxOpen,
+      inboxTab,
+      setInboxTab,
+      channelsOpen,
+      setChannelsOpen,
+      channelStatuses,
       mobileSidebarOpen,
       setMobileSidebarOpen,
       paletteOpen,
@@ -4502,6 +4551,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       activeView,
       setActiveView,
       inboxOpen,
+      inboxTab,
+      channelsOpen,
+      channelStatuses,
       mobileSidebarOpen,
       paletteOpen,
       onboardingOpen,

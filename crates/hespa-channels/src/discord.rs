@@ -3520,6 +3520,8 @@ impl DiscordBridgeState {
                     bot_id: bot.id,
                     title: title_owned,
                     worktree: false,
+                    id: None,
+                    untrusted: false,
                 })
                 .await;
             }
@@ -4065,6 +4067,7 @@ impl DiscordBridgeState {
             text,
             mode: InboxMode::Queue,
             attachments,
+            untrusted: false,
         })
         .await;
     }
@@ -5606,7 +5609,7 @@ mod tests {
             .await;
         assert!(matches!(
             ws_out_rx.try_recv().ok(),
-            Some(ClientFrame::CreateThread { bot_id: bid, title, worktree: false })
+            Some(ClientFrame::CreateThread { bot_id: bid, title, worktree: false, .. })
                 if bid == bot_id && title == "Sprint review"
         ));
 

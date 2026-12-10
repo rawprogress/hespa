@@ -56,6 +56,8 @@ flate2 = "1"
 futures-util = "0.3"
 json5 = "1.3"
 libc = "0.2"
+# MIME parsing for the email bridge (no default features: no extra dependencies).
+mail-parser = { version = "0.11", default-features = false }
 minisign-verify = "0.2"
 notify = "8"
 pulldown-cmark = "0.13"
@@ -78,9 +80,12 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = "0.29"
+# TLS for the hand-rolled IMAP/SMTP clients; `ring` is the rustls provider reqwest already uses.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 toml = "0.8"
 toml_edit = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4", "serde"] }
+webpki-roots = "1"

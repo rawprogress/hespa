@@ -3,6 +3,7 @@
 
 pub mod autopilot;
 pub mod backup;
+pub mod channel_status;
 pub mod config_file;
 pub mod config_validate;
 pub mod context_refs;
@@ -150,6 +151,7 @@ mod tests {
                     path: "/tmp/screenshot.png".to_owned(),
                     media_type: "image/png".to_owned(),
                 }],
+                untrusted: false,
             },
         )
         .await;
@@ -919,6 +921,8 @@ mod tests {
                 bot_id: alpha_bot.id,
                 title: "WT Feature".to_owned(),
                 worktree: true,
+                id: None,
+                untrusted: false,
             },
         )
         .await;

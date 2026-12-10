@@ -2,6 +2,7 @@
 //! unit-tested deterministically with `ratatui::backend::TestBackend`).
 
 pub mod catalog;
+pub mod channels;
 pub mod chat_jump;
 pub mod clipboard;
 pub mod cockpit;
@@ -346,6 +347,11 @@ pub struct AppState {
     /// Last device-list refresh while the Devices dialog shows a pairing code.
     pub devices_last_poll: Option<std::time::Instant>,
 
+    // Channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email): live status view
+    pub channel_statuses: Vec<hespa_proto::ChannelStatus>,
+    /// The daemon answered `list_channels` at least once (empty list ≠ still loading).
+    pub channel_statuses_loaded: bool,
+
     pub composer: String,
     pub composer_cursor: usize,
     pub composer_scroll: usize,
@@ -586,6 +592,8 @@ impl AppState {
             pairing_known_sessions: HashSet::new(),
             devices_revoke_armed: None,
             devices_last_poll: None,
+            channel_statuses: Vec::new(),
+            channel_statuses_loaded: false,
             composer: String::new(),
             composer_cursor: 0,
             composer_scroll: 0,

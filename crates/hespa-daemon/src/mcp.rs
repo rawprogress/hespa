@@ -347,7 +347,7 @@ fn core_tool_definitions() -> Value {
                     "deliver_to": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional delivery targets: inbox, ntfy, telegram[:chat_id], discord[:channel_id], slack[:channel_id]. Channel targets must be in the bridge allowlist. Default: Inbox"
+                        "description": "Optional delivery targets: inbox, ntfy, telegram[:chat_id], discord[:channel_id], slack[:channel_id], matrix[:room_id], signal[:number], email[:address]. Channel targets must be in the bridge allowlist. Default: Inbox"
                     },
                     "timezone": {
                         "type": "string",
@@ -4348,7 +4348,7 @@ mod tests {
                 DeliveryTarget::channel(ChannelKind::Slack, "C1")
             ]
         );
-        assert!(parse_mcp_deliver_to(Some(&json!(["email:x"]))).is_err());
+        assert!(parse_mcp_deliver_to(Some(&json!(["pager:x"]))).is_err());
         assert!(parse_mcp_deliver_to(Some(&json!(7))).is_err());
         assert_eq!(
             parse_mcp_job_action(Some(&json!("reminder"))).unwrap(),

@@ -247,7 +247,8 @@ pub enum JobAction {
         delivery: CliJobDelivery,
 
         /// Delivery targets (repeatable or comma-separated): `inbox`, `ntfy`,
-        /// `telegram[:chat_id]`, `discord[:channel_id]`, `slack[:channel_id]`. Default: Inbox.
+        /// `telegram[:chat_id]`, `discord[:channel_id]`, `slack[:channel_id]`, `matrix[:room_id]`,
+        /// `signal[:number]`, `email[:address]`. Default: Inbox.
         #[arg(long = "to", value_name = "TARGET")]
         deliver_to: Vec<String>,
 
@@ -1108,6 +1109,8 @@ pub async fn run_session_command(
                     bot_id: bot_obj.id,
                     title,
                     worktree,
+                    id: None,
+                    untrusted: false,
                 },
             )
             .await?;
@@ -1458,6 +1461,7 @@ pub async fn run_send(
             text: message.to_owned(),
             mode,
             attachments,
+            untrusted: false,
         },
     )
     .await?;

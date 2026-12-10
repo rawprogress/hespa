@@ -566,6 +566,22 @@ fn renders_v03_memory_audit_rooms_rewind_diff_create_job_and_library_modals_clea
     assert!(create_job_out.contains("telegram:42"));
     assert!(create_job_out.contains("Europe/Berlin"));
 
+    // Focusing Deliver To lists every delivery target, the new channels included.
+    if let Modal::CreateJob { field, .. } = &mut state.modal {
+        *field = 9;
+    }
+    let deliver_help = render_to_string(120, 34, &state);
+    for needle in [
+        "telegram[:chat]",
+        "matrix[:room]",
+        "signal[:number]",
+        "email[:address]",
+        "Europe/Berlin",
+        "Esc back",
+    ] {
+        assert!(deliver_help.contains(needle), "missing `{needle}`");
+    }
+
     state.modal = Modal::Library {
         selected: 0,
         mode: LibraryModalMode::Browse,
@@ -3159,6 +3175,65 @@ fn renders_permission_always_label_question_modal_and_plan_review_card() {
     let fb_out = render_to_string(140, 40, &state);
     assert!(fb_out.contains("Keep planning: tell the engine what to change"));
     assert!(fb_out.contains("drop step 3"));
+}
+
+#[test]
+fn renders_channels_modal_with_every_channel_and_state() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.open_channels_modal();
+    let rendered = render_to_string(140, 40, &state);
+    for needle in [
+        " Channels ",
+        "5 of 6 configured · 2 connected",
+        "2 need attention",
+        "CHANNEL",
+        "STATE",
+        "ACCOUNT",
+        "CHATS",
+        "ROUTES",
+        "OUTBOX",
+        "LAST IN",
+        "DETAIL",
+        "Telegram",
+        "Discord",
+        "Slack",
+        "Matrix",
+        "Signal",
+        "Email",
+        "connected",
+        "starting",
+        "degraded",
+        "failed",
+        "not configured",
+        "@hespa_demo_bot",
+        "6m ago",
+        "r refresh",
+        "p pairing requests",
+        "Esc close",
+    ] {
+        assert!(rendered.contains(needle), "missing `{needle}`");
+    }
+    assert_clean_macos_ui(&rendered);
+
+    // The selected channel's full detail shows under the table.
+    state.modal = Modal::Channels { selected: 4 };
+    let signal = render_to_string(140, 40, &state);
+    assert!(signal.contains("signal-cli not found on PATH; install it or set [signal] http_url"));
+    state.modal = Modal::Channels { selected: 5 };
+    let email = render_to_string(140, 40, &state);
+    assert!(email.contains("Add a [email] section to config.toml"));
+
+    // Narrow terminals drop the detail column but keep the table and the detail block.
+    state.modal = Modal::Channels { selected: 4 };
+    let narrow = render_to_string(84, 30, &state);
+    assert!(!narrow.contains("DETAIL"));
+    assert!(narrow.contains("Signal"));
+    assert!(narrow.contains("signal-cli not found"));
+
+    // Before the daemon answers, the dialog says it is loading.
+    let mut live = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/hespa/bots"));
+    live.open_channels_modal();
+    assert!(render_to_string(120, 30, &live).contains("Loading channel status"));
 }
 
 #[test]

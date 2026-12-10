@@ -6,17 +6,24 @@
 //! exact same `ClientFrame` / `ServerFrame` wire protocol as the TUI — zero
 //! duplicated agent or session logic.
 
+pub mod chat_core;
 pub(crate) mod common;
 pub mod discord;
+pub mod email;
 pub(crate) mod interactive;
+pub mod matrix;
 pub(crate) mod needs;
 pub mod outbound;
+pub mod signal;
 pub mod slack;
 pub mod telegram;
 
 use std::path::PathBuf;
 
-use hespa_proto::{DiscordConfig, SlackConfig, TelegramConfig};
+use hespa_proto::{
+    ChannelRoute, DiscordConfig, EmailConfig, MatrixConfig, SignalConfig, SlackConfig,
+    TelegramConfig,
+};
 use thiserror::Error;
 
 pub use common::CollectDebouncer;
@@ -61,6 +68,22 @@ pub enum ChannelError {
 
     #[error("Slack API returned error: {description}")]
     SlackApi { description: String },
+
+    #[error("Matrix API returned error: {errcode}: {description}")]
+    MatrixApi {
+        errcode: String,
+        description: String,
+    },
+
+    #[error("signal-cli error: {0}")]
+    Signal(String),
+
+    #[error("email error: {0}")]
+    Email(String),
+
+    /// Invalid or incomplete channel configuration (fatal: the bridge does not retry).
+    #[error("channel configuration error: {0}")]
+    Config(String),
 
     #[error("channel I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -169,6 +192,53 @@ pub async fn run_slack_bridge_with_debounce(
 ) -> Result<(), ChannelError> {
     let bridge = SlackBridge::new(ws_url, config, data_dir)?.with_debounce(collect_debounce_ms);
     bridge.run().await
+}
+
+/// Credentials of the Matrix bridge, resolved by the daemon (env var or `secret:` ref).
+#[derive(Debug, Clone, Default)]
+pub struct MatrixSecrets {
+    pub access_token: Option<String>,
+    pub password: Option<String>,
+}
+
+/// Shared startup options of the Matrix, Signal and Email bridges.
+#[derive(Debug, Clone)]
+pub struct BridgeOptions {
+    /// Local daemon WebSocket URL (`ws://127.0.0.1:<port>/ws`).
+    pub ws_url: String,
+    /// Hespa data dir: outbound queues (`outbound-<channel>.jsonl`), media (`media/`).
+    pub data_dir: PathBuf,
+    /// `[[routes]]` for this channel.
+    pub routes: Vec<ChannelRoute>,
+    /// `collect_debounce_ms` burst coalescing window (0 = off).
+    pub collect_debounce_ms: u64,
+}
+
+/// Starts the Matrix bridge (Client-Server API, `/sync` long-poll) against the local daemon.
+pub async fn run_matrix_bridge(
+    options: BridgeOptions,
+    config: MatrixConfig,
+    secrets: MatrixSecrets,
+) -> Result<(), ChannelError> {
+    matrix::run(options, config, secrets).await
+}
+
+/// Starts the Signal bridge (`signal-cli` JSON-RPC) against the local daemon.
+pub async fn run_signal_bridge(
+    options: BridgeOptions,
+    config: SignalConfig,
+) -> Result<(), ChannelError> {
+    signal::run(options, config).await
+}
+
+/// Starts the Email bridge (IMAP IDLE + SMTP) against the local daemon. `password` is the
+/// resolved IMAP/SMTP password.
+pub async fn run_email_bridge(
+    options: BridgeOptions,
+    config: EmailConfig,
+    password: String,
+) -> Result<(), ChannelError> {
+    email::run(options, config, password).await
 }
 
 #[cfg(test)]

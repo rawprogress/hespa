@@ -11,6 +11,7 @@ mod cockpit_tests;
 mod composer;
 mod header;
 mod modals_catalog;
+mod modals_channels;
 mod modals_cockpit;
 mod modals_config;
 mod modals_core;

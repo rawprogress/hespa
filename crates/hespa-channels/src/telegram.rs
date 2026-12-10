@@ -3295,6 +3295,8 @@ impl BridgeState {
                     bot_id: bot.id,
                     title: title_owned,
                     worktree: false,
+                    id: None,
+                    untrusted: false,
                 })
                 .await;
             }
@@ -3829,6 +3831,7 @@ impl BridgeState {
             text,
             mode: InboxMode::Queue,
             attachments,
+            untrusted: false,
         })
         .await;
     }

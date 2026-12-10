@@ -8,12 +8,13 @@
 // | `/room/:id`               | A War-Room                                |
 // | `/kanban`, `/needs`, …    | Workspace views (see `VIEW_PATHS`)        |
 // | `/inbox`, `/settings`     | Inbox sheet / Devices & notifications     |
+// | `/channels`               | Channel bridge status                     |
 //
 // Legacy `/?session=<id>` links (push / ntfy notifications) are still understood.
 
 import type { ActiveView } from "./types";
 
-export type Overlay = "inbox" | "settings";
+export type Overlay = "inbox" | "settings" | "channels";
 
 export type Route =
   | { kind: "home" }
@@ -42,7 +43,7 @@ const PATH_VIEWS: Record<string, Exclude<ActiveView, "chat">> = Object.fromEntri
   Object.entries(VIEW_PATHS).map(([view, path]) => [path, view as Exclude<ActiveView, "chat">])
 );
 
-const OVERLAYS: Overlay[] = ["inbox", "settings"];
+const OVERLAYS: Overlay[] = ["inbox", "settings", "channels"];
 
 function decode(segment: string): string | null {
   try {

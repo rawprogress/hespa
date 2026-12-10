@@ -3135,6 +3135,7 @@ impl SlackBridgeState {
             text,
             mode: InboxMode::Queue,
             attachments,
+            untrusted: false,
         })
         .await;
     }
@@ -3221,6 +3222,8 @@ impl SlackBridgeState {
                     bot_id: bot.id,
                     title: clean_title,
                     worktree: false,
+                    id: None,
+                    untrusted: false,
                 })
                 .await;
             }

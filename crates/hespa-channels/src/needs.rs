@@ -204,6 +204,15 @@ const fn urgency_marker(urgency: NeedsYouUrgency) -> &'static str {
 /// numbers match the button labels), with a count of the rest. `markdown` wraps ids and
 /// commands in backticks (Discord, Slack).
 pub(crate) fn format_needs_list(snapshot: &NeedsYouSnapshot, markdown: bool) -> String {
+    format_needs_list_with(snapshot, markdown, true)
+}
+
+/// [`format_needs_list`] for platforms with (`buttons`) or without one-tap buttons.
+pub(crate) fn format_needs_list_with(
+    snapshot: &NeedsYouSnapshot,
+    markdown: bool,
+    buttons: bool,
+) -> String {
     if snapshot.items.is_empty() {
         return "Nothing needs you right now.".to_owned();
     }
@@ -260,7 +269,12 @@ pub(crate) fn format_needs_list(snapshot: &NeedsYouSnapshot, markdown: bool) -> 
     }
     lines.push(String::new());
     lines.push(format!(
-        "Tap a button, or reply {} / {}.",
+        "{} {} / {}.",
+        if buttons {
+            "Tap a button, or reply"
+        } else {
+            "Reply"
+        },
         code("/needs <action> <id> [reason]"),
         code("/needs reply <id> <message>")
     ));

@@ -958,6 +958,7 @@ fn attachment_variants_helpers_and_serde_roundtrip() {
             text: "Review these attachments".to_owned(),
             mode: InboxMode::Queue,
             attachments: attachments.clone(),
+            untrusted: false,
         },
         "send_message",
     );

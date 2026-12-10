@@ -16,7 +16,7 @@ use hespa_daemon::server;
 use hespa_daemon::update::{self, StartupAction, UpdateCommand, UpdaterOptions};
 use hespa_engine::pin::verify_claude_compatibility;
 use hespa_engine::router::MultiEngineFactory;
-use hespa_proto::{EngineKind, HespaConfig};
+use hespa_proto::{ChannelKind, EngineKind, HespaConfig};
 use hespa_tui::TuiConfig;
 use hespa_tui::theme::Theme;
 use serde_json::json;
@@ -227,163 +227,176 @@ pub async fn run_daemon(
         });
     }
 
-    // Optional Telegram, Discord & Slack bridges running against the local WebSocket API.
+    // Optional channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) running
+    // against the local WebSocket API. Every bridge task reports its end (and the error that
+    // stopped it) to the channel status view (`hespa channels`, TUI/Web "Channels").
     let mut channel_tasks = Vec::new();
     let bridge_ws = local_ws_url(bind);
     let media_dir = data_dir.join("media");
     let debounce_ms = cfg.collect_debounce_ms;
     let secret_cmd = cfg.secret_cmd.clone();
+    manager.configure_channels(&crate::channels_cmd::configured_channels(cfg));
+    let bridge_options = |channel: ChannelKind| hespa_channels::BridgeOptions {
+        ws_url: bridge_ws.clone(),
+        data_dir: data_dir.to_path_buf(),
+        routes: hespa_proto::routes_for(&cfg.routes, channel),
+        collect_debounce_ms: debounce_ms,
+    };
 
     if let Some(tg_cfg) = cfg.telegram.clone() {
         let local_ws = bridge_ws.clone();
         let tg_media_dir = media_dir.clone();
         let sec_cmd = secret_cmd.clone();
-        let routes = hespa_proto::routes_for(&cfg.routes, hespa_proto::ChannelKind::Telegram);
-        channel_tasks.push(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            info!("starting Telegram channel bridge");
-            let res = match resolve_secret_value(&tg_cfg.bot_token_env, sec_cmd.as_deref()) {
-                Ok(Some(token)) => {
-                    match hespa_channels::TelegramBridge::with_token(
-                        local_ws,
-                        tg_cfg,
-                        tg_media_dir,
-                        token,
-                    ) {
-                        Ok(bridge) => {
-                            bridge
-                                .with_debounce(debounce_ms)
-                                .with_routes(routes)
-                                .run()
-                                .await
+        let routes = hespa_proto::routes_for(&cfg.routes, ChannelKind::Telegram);
+        channel_tasks.push(spawn_channel_bridge(
+            &manager,
+            ChannelKind::Telegram,
+            async move {
+                let bridge =
+                    match resolve_secret_value(&tg_cfg.bot_token_env, sec_cmd.as_deref()) {
+                        Ok(Some(token)) => hespa_channels::TelegramBridge::with_token(
+                            local_ws,
+                            tg_cfg,
+                            tg_media_dir,
+                            token,
+                        ),
+                        Ok(None) => {
+                            hespa_channels::TelegramBridge::new(local_ws, tg_cfg, tg_media_dir)
                         }
-                        Err(e) => Err(e),
-                    }
-                }
-                Ok(None) => {
-                    match hespa_channels::TelegramBridge::new(local_ws, tg_cfg, tg_media_dir) {
-                        Ok(bridge) => {
-                            bridge
-                                .with_debounce(debounce_ms)
-                                .with_routes(routes)
-                                .run()
-                                .await
+                        Err(err) => {
+                            return Err(format!("failed resolving the bot token: {err:#}"));
                         }
-                        Err(e) => Err(e),
                     }
-                }
-                Err(err) => {
-                    error!(error = %err, "failed resolving Telegram bot token via secret_cmd");
-                    return;
-                }
-            };
-            if let Err(err) = res {
-                error!(error = %err, "Telegram bridge stopped with error");
-            }
-        }));
+                    .map_err(|e| e.to_string())?;
+                bridge
+                    .with_debounce(debounce_ms)
+                    .with_routes(routes)
+                    .run()
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+        ));
     }
     if let Some(dc_cfg) = cfg.discord.clone() {
         let local_ws = bridge_ws.clone();
         let dc_media_dir = media_dir;
         let sec_cmd = secret_cmd.clone();
-        let routes = hespa_proto::routes_for(&cfg.routes, hespa_proto::ChannelKind::Discord);
-        channel_tasks.push(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            info!("starting Discord channel bridge");
-            let res = match resolve_secret_value(&dc_cfg.bot_token_env, sec_cmd.as_deref()) {
-                Ok(Some(token)) => {
-                    match hespa_channels::DiscordBridge::with_token(
-                        local_ws,
-                        dc_cfg,
-                        dc_media_dir,
-                        token,
-                    ) {
-                        Ok(bridge) => {
-                            bridge
-                                .with_debounce(debounce_ms)
-                                .with_routes(routes)
-                                .run()
-                                .await
+        let routes = hespa_proto::routes_for(&cfg.routes, ChannelKind::Discord);
+        channel_tasks.push(spawn_channel_bridge(
+            &manager,
+            ChannelKind::Discord,
+            async move {
+                let bridge =
+                    match resolve_secret_value(&dc_cfg.bot_token_env, sec_cmd.as_deref()) {
+                        Ok(Some(token)) => hespa_channels::DiscordBridge::with_token(
+                            local_ws,
+                            dc_cfg,
+                            dc_media_dir,
+                            token,
+                        ),
+                        Ok(None) => hespa_channels::DiscordBridge::with_media_dir(
+                            local_ws,
+                            dc_cfg,
+                            dc_media_dir,
+                        ),
+                        Err(err) => {
+                            return Err(format!("failed resolving the bot token: {err:#}"));
                         }
-                        Err(e) => Err(e),
                     }
-                }
-                Ok(None) => {
-                    match hespa_channels::DiscordBridge::with_media_dir(
-                        local_ws,
-                        dc_cfg,
-                        dc_media_dir,
-                    ) {
-                        Ok(bridge) => {
-                            bridge
-                                .with_debounce(debounce_ms)
-                                .with_routes(routes)
-                                .run()
-                                .await
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(err) => {
-                    error!(error = %err, "failed resolving Discord bot token via secret_cmd");
-                    return;
-                }
-            };
-            if let Err(err) = res {
-                error!(error = %err, "Discord bridge stopped with error");
-            }
-        }));
+                    .map_err(|e| e.to_string())?;
+                bridge
+                    .with_debounce(debounce_ms)
+                    .with_routes(routes)
+                    .run()
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+        ));
     }
     if let Some(slack_cfg) = cfg.slack.clone() {
-        let local_ws = bridge_ws;
+        let local_ws = bridge_ws.clone();
         let slack_data_dir = data_dir.to_path_buf();
-        let sec_cmd = secret_cmd;
-        let routes = hespa_proto::routes_for(&cfg.routes, hespa_proto::ChannelKind::Slack);
-        channel_tasks.push(tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            info!("starting Slack Socket Mode channel bridge");
-            let bot_tok = resolve_secret_value(&slack_cfg.bot_token_env, sec_cmd.as_deref());
-            let app_tok = resolve_secret_value(&slack_cfg.app_token_env, sec_cmd.as_deref());
-            let res = match (bot_tok, app_tok) {
-                (Ok(Some(bt)), Ok(Some(at))) => {
-                    match hespa_channels::SlackBridge::with_tokens(
+        let sec_cmd = secret_cmd.clone();
+        let routes = hespa_proto::routes_for(&cfg.routes, ChannelKind::Slack);
+        channel_tasks.push(spawn_channel_bridge(
+            &manager,
+            ChannelKind::Slack,
+            async move {
+                let bot_tok = resolve_secret_value(&slack_cfg.bot_token_env, sec_cmd.as_deref());
+                let app_tok = resolve_secret_value(&slack_cfg.app_token_env, sec_cmd.as_deref());
+                let bridge = match (bot_tok, app_tok) {
+                    (Ok(Some(bt)), Ok(Some(at))) => hespa_channels::SlackBridge::with_tokens(
                         local_ws,
                         slack_cfg,
                         slack_data_dir,
                         bt,
                         at,
-                    ) {
-                        Ok(bridge) => {
-                            bridge
-                                .with_debounce(debounce_ms)
-                                .with_routes(routes)
-                                .run()
-                                .await
-                        }
-                        Err(e) => Err(e),
+                    ),
+                    (Ok(_), Ok(_)) => {
+                        hespa_channels::SlackBridge::new(local_ws, slack_cfg, slack_data_dir)
+                    }
+                    (Err(err), _) | (_, Err(err)) => {
+                        return Err(format!("failed resolving the Slack tokens: {err:#}"));
                     }
                 }
-                (Ok(_), Ok(_)) => {
-                    match hespa_channels::SlackBridge::new(local_ws, slack_cfg, slack_data_dir) {
-                        Ok(bridge) => {
-                            bridge
-                                .with_debounce(debounce_ms)
-                                .with_routes(routes)
-                                .run()
-                                .await
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-                (Err(err), _) | (_, Err(err)) => {
-                    error!(error = %err, "failed resolving Slack tokens via secret_cmd");
-                    return;
-                }
-            };
-            if let Err(err) = res {
-                error!(error = %err, "Slack bridge stopped with error");
+                .map_err(|e| e.to_string())?;
+                bridge
+                    .with_debounce(debounce_ms)
+                    .with_routes(routes)
+                    .run()
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+        ));
+    }
+    if let Some(mx_cfg) = cfg.matrix.clone() {
+        let options = bridge_options(ChannelKind::Matrix);
+        let sec_cmd = secret_cmd.clone();
+        channel_tasks.push(spawn_channel_bridge(
+            &manager,
+            ChannelKind::Matrix,
+            async move {
+                let secrets = resolve_matrix_secrets(&mx_cfg, sec_cmd.as_deref())?;
+                hespa_channels::run_matrix_bridge(options, mx_cfg, secrets)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+        ));
+    }
+    if let Some(sig_cfg) = cfg.signal.clone() {
+        match crate::channels_cmd::SignalBackend::detect(&sig_cfg) {
+            crate::channels_cmd::SignalBackend::Missing(reason) => {
+                warn!(reason = %reason, "Signal channel bridge not started");
+                manager.channel_bridge_stopped(ChannelKind::Signal, Some(reason));
             }
-        }));
+            backend => {
+                info!(backend = %backend.describe(), "Signal channel bridge backend");
+                let options = bridge_options(ChannelKind::Signal);
+                channel_tasks.push(spawn_channel_bridge(
+                    &manager,
+                    ChannelKind::Signal,
+                    async move {
+                        hespa_channels::run_signal_bridge(options, sig_cfg)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                ));
+            }
+        }
+    }
+    if let Some(mail_cfg) = cfg.email.clone() {
+        let options = bridge_options(ChannelKind::Email);
+        let sec_cmd = secret_cmd;
+        channel_tasks.push(spawn_channel_bridge(
+            &manager,
+            ChannelKind::Email,
+            async move {
+                let password = resolve_email_password(&mail_cfg, sec_cmd.as_deref())?;
+                hespa_channels::run_email_bridge(options, mail_cfg, password)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+        ));
     }
 
     let shutdown_mgr = Arc::clone(&manager);
@@ -424,6 +437,99 @@ pub async fn run_daemon(
         }
     }
     Ok(())
+}
+
+/// Delay before channel bridges connect, so the daemon listener is up.
+const BRIDGE_START_DELAY: Duration = Duration::from_millis(500);
+
+/// Spawns one channel bridge task; when it ends (error or not) the daemon's channel status
+/// view marks the channel failed with the reason.
+fn spawn_channel_bridge<F>(
+    manager: &Arc<SessionManager>,
+    channel: ChannelKind,
+    bridge: F,
+) -> tokio::task::JoinHandle<()>
+where
+    F: std::future::Future<Output = std::result::Result<(), String>> + Send + 'static,
+{
+    let manager = Arc::clone(manager);
+    tokio::spawn(async move {
+        tokio::time::sleep(BRIDGE_START_DELAY).await;
+        info!(
+            channel = channel.as_str(),
+            "starting {} channel bridge",
+            channel.label()
+        );
+        let result = bridge.await;
+        match &result {
+            Ok(()) => warn!(
+                channel = channel.as_str(),
+                "{} bridge stopped",
+                channel.label()
+            ),
+            Err(err) => error!(
+                channel = channel.as_str(),
+                error = %err,
+                "{} bridge stopped with error",
+                channel.label()
+            ),
+        }
+        manager.channel_bridge_stopped(channel, result.err());
+    })
+}
+
+/// Resolves the Matrix access token / password (env var or `secret:` ref). At least one is
+/// required.
+fn resolve_matrix_secrets(
+    cfg: &hespa_proto::MatrixConfig,
+    secret_cmd: Option<&str>,
+) -> std::result::Result<hespa_channels::MatrixSecrets, String> {
+    let resolve = |env: Option<&str>, what: &str| match env {
+        Some(env) => resolve_secret_value(env, secret_cmd)
+            .map_err(|err| format!("failed resolving the Matrix {what}: {err:#}")),
+        None => Ok(None),
+    };
+    let access_token = resolve(cfg.access_token_env.as_deref(), "access token")?;
+    let password = resolve(cfg.password_env.as_deref(), "password")?;
+    if access_token.is_none() && password.is_none() {
+        let names: Vec<&str> = [cfg.access_token_env.as_deref(), cfg.password_env.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+        return Err(if names.is_empty() {
+            "Matrix needs an access token or a password: set [matrix] access_token_env (or password_env)"
+                .to_owned()
+        } else {
+            format!(
+                "Matrix needs an access token or a password: {} is empty or unset",
+                names.join(" / ")
+            )
+        });
+    }
+    if access_token.is_none() && cfg.user_id.is_none() {
+        return Err("Matrix password login needs [matrix] user_id".to_owned());
+    }
+    Ok(hespa_channels::MatrixSecrets {
+        access_token,
+        password,
+    })
+}
+
+/// Resolves the IMAP/SMTP password of the Email bridge (env var or `secret:` ref).
+fn resolve_email_password(
+    cfg: &hespa_proto::EmailConfig,
+    secret_cmd: Option<&str>,
+) -> std::result::Result<String, String> {
+    match resolve_secret_value(&cfg.password_env, secret_cmd) {
+        Ok(Some(password)) => Ok(password),
+        Ok(None) => Err(format!(
+            "Email needs a password: {} is empty or unset",
+            cfg.password_env.trim()
+        )),
+        Err(err) => Err(format!("failed resolving the Email password: {err:#}")),
+    }
 }
 
 /// Spawns `hespa daemon run` in the background and waits until `bind` accepts TCP connections.
@@ -735,6 +841,10 @@ pub async fn run_doctor(
         .status()
         .is_ok_and(|s| s.success());
     let docker_ok = detect_binary("docker");
+    let signal_backend = cfg
+        .signal
+        .as_ref()
+        .map(crate::channels_cmd::SignalBackend::detect);
     let podman_ok = detect_binary("podman");
 
     let bind: SocketAddr = cfg
@@ -814,11 +924,7 @@ pub async fn run_doctor(
                 "podman_installed": podman_ok,
                 "default_image": cfg.sandbox_image,
             },
-            "channels": {
-                "telegram_configured": cfg.telegram.is_some(),
-                "discord_configured": cfg.discord.is_some(),
-                "slack_configured": cfg.slack.is_some(),
-            },
+            "channels": crate::channels_cmd::channels_config_json(cfg, signal_backend.as_ref()),
             "daemon_running": daemon_running,
             "daemon_bind": cfg.daemon_bind,
             "update": update_status,
@@ -944,15 +1050,16 @@ pub async fn run_doctor(
             .unwrap_or("hespa-sandbox:latest")
     );
     println!(
-        "Channels       : telegram={} | discord={} | slack={}",
-        if cfg.telegram.is_some() { "on" } else { "off" },
-        if cfg.discord.is_some() { "on" } else { "off" },
-        if cfg.slack.is_some() {
-            "on (socket)"
+        "Channels       : {}",
+        if daemon_running {
+            "live status: `hespa channels`"
         } else {
-            "off"
-        },
+            "configuration (daemon stopped)"
+        }
     );
+    for line in crate::channels_cmd::channel_config_lines(cfg, signal_backend.as_ref()) {
+        println!("{line}");
+    }
     println!(
         "Tailscale CLI  : {}",
         if ts_ok { "installed" } else { "not found" }
@@ -1000,6 +1107,83 @@ mod tests {
         assert_eq!(normalize_local_bind_addr(explicit), explicit);
         assert_eq!(local_ws_url(explicit), "ws://100.64.0.5:7420/ws");
         Ok(())
+    }
+
+    fn matrix_cfg(token: Option<&str>, password: Option<&str>) -> hespa_proto::MatrixConfig {
+        hespa_proto::MatrixConfig {
+            homeserver_url: "https://matrix.example.org".to_owned(),
+            user_id: None,
+            access_token_env: token.map(str::to_owned),
+            password_env: password.map(str::to_owned),
+            device_name: "Hespa".to_owned(),
+            allowed_room_ids: Vec::new(),
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            whisper_cmd: None,
+            push_postfach: true,
+            auto_join: true,
+        }
+    }
+
+    #[test]
+    fn matrix_secrets_need_a_token_or_password() {
+        let unset = "HESPA_TEST_MATRIX_TOKEN_THAT_IS_NEVER_SET";
+        let err = resolve_matrix_secrets(&matrix_cfg(None, None), None)
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("set [matrix] access_token_env"), "{err}");
+        let err = resolve_matrix_secrets(&matrix_cfg(Some(unset), None), None)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            err.contains(unset) && err.contains("empty or unset"),
+            "{err}"
+        );
+
+        // `secret:` refs go through `secret_cmd` (argv, `{ref}` appended).
+        let secrets =
+            resolve_matrix_secrets(&matrix_cfg(Some("secret:tok-123"), None), Some("echo"))
+                .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(secrets.access_token.as_deref(), Some("tok-123"));
+        assert_eq!(secrets.password, None);
+
+        // Password login also needs the MXID.
+        let err = resolve_matrix_secrets(&matrix_cfg(None, Some("secret:pw")), Some("echo"))
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("user_id"), "{err}");
+        let mut with_user = matrix_cfg(None, Some("secret:pw"));
+        with_user.user_id = Some("@hespa:example.org".to_owned());
+        let secrets =
+            resolve_matrix_secrets(&with_user, Some("echo")).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(secrets.password.as_deref(), Some("pw"));
+    }
+
+    #[test]
+    fn email_password_is_required() {
+        let mut cfg: hespa_proto::EmailConfig = toml::from_str(
+            r#"
+            imap_host = "imap.example.org"
+            smtp_host = "smtp.example.org"
+            username = "hespa@example.org"
+            password_env = "HESPA_TEST_EMAIL_PASSWORD_THAT_IS_NEVER_SET"
+            default_bot = "coder"
+            "#,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let err = resolve_email_password(&cfg, None).err().unwrap_or_default();
+        assert!(
+            err.contains("Email needs a password")
+                && err.contains("HESPA_TEST_EMAIL_PASSWORD_THAT_IS_NEVER_SET"),
+            "{err}"
+        );
+        cfg.password_env = "secret:app-pass".to_owned();
+        assert_eq!(
+            resolve_email_password(&cfg, Some("echo")).ok().as_deref(),
+            Some("app-pass")
+        );
+        let err = resolve_email_password(&cfg, None).err().unwrap_or_default();
+        assert!(err.contains("secret_cmd"), "{err}");
     }
 
     #[test]
