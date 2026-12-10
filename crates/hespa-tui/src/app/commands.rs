@@ -702,8 +702,8 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         category: MenuCategory::System,
         action: CommandAction::ToggleMouse,
         label: "Toggle Mouse",
-        shortcut: "Ctrl+M",
-        keywords: "mouse capture drag select copy terminal",
+        shortcut: "/mouse · Ctrl+M",
+        keywords: "mouse capture drag select copy terminal native selection wheel scroll",
     },
     PaletteCommand {
         category: MenuCategory::System,
@@ -1143,6 +1143,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         takes_arg: true,
     },
     SlashCommandDef {
+        name: "/mouse",
+        tooltip: "Mouse capture: on | off | toggle (off = terminal's own selection)",
+        takes_arg: true,
+    },
+    SlashCommandDef {
         name: "/intro",
         tooltip: "Replay the animated HESPA startup sequence",
         takes_arg: false,
@@ -1330,6 +1335,7 @@ pub enum SlashCommand {
     Copy,
     CopyCode,
     Theme(String),
+    Mouse(String),
     Intro,
     Update(String),
     Hub(String),
@@ -1422,6 +1428,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
             }
         }
         "/theme" => Some(SlashCommand::Theme(arg)),
+        "/mouse" => Some(SlashCommand::Mouse(arg)),
         "/intro" => Some(SlashCommand::Intro),
         "/update" | "/updates" | "/upgrade" => Some(SlashCommand::Update(arg)),
         "/menu" => Some(SlashCommand::Menu),

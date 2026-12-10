@@ -823,11 +823,31 @@ index 8b21d40..a3f9c12 100644
 }
 
 pub(super) fn toggle_mouse_capture(state: &mut AppState) {
-    state.mouse_capture_enabled = !state.mouse_capture_enabled;
-    state.status_banner = Some(if state.mouse_capture_enabled {
-        "Mouse capture on".to_owned()
+    set_mouse_capture(state, !state.mouse_capture_enabled);
+}
+
+/// Turns mouse capture on (wheel scrolling, clickable cards, in-app selection) or off
+/// (the terminal's own drag-select and scrollback).
+pub(super) fn set_mouse_capture(state: &mut AppState, on: bool) {
+    state.mouse_capture_enabled = on;
+    if !on {
+        state.chat_selection = None;
+    }
+    state.status_banner = Some(if on {
+        "Mouse capture on: drag to select and copy, wheel scrolls".to_owned()
     } else {
-        "Mouse capture off (native select)".to_owned()
+        "Mouse capture off: the terminal selects natively (/mouse on to restore)".to_owned()
+    });
+}
+
+/// Copies a chat selection and says how much was copied.
+pub(super) fn copy_chat_selection(state: &mut AppState, text: &str) {
+    copy_to_clipboard(text);
+    let n = text.chars().count();
+    state.status_banner = Some(if n == 1 {
+        "Copied 1 character".to_owned()
+    } else {
+        format!("Copied {n} characters")
     });
 }
 
@@ -969,9 +989,25 @@ pub(super) fn copy_code_block_by_idx(idx: usize, state: &mut AppState) {
     ));
 }
 
+thread_local! {
+    /// What tests "copied": unit tests never touch the real clipboard or stdout.
+    static TEST_CLIPBOARD: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Text the last `copy_to_clipboard` call on this thread received (tests only).
+#[cfg(test)]
+pub(crate) fn take_test_clipboard() -> Option<String> {
+    TEST_CLIPBOARD.with(|c| c.borrow_mut().take())
+}
+
 /// Copies `text` to the system clipboard using native tools (`pbcopy`, `wl-copy`, `xclip`)
 /// with an OSC 52 terminal escape fallback (also emitted over SSH so remote terminals sync).
 pub(super) fn copy_to_clipboard(text: &str) {
+    if cfg!(test) {
+        TEST_CLIPBOARD.with(|c| *c.borrow_mut() = Some(text.to_owned()));
+        return;
+    }
     let copied = if cfg!(target_os = "macos") {
         pipe_to_command("pbcopy", &[], text)
     } else {
@@ -2121,6 +2157,12 @@ pub(super) async fn execute_slash_command(
                 crate::theme::Theme::BUILTIN_NAMES.join(" · ")
             ));
         }
+        SlashCommand::Mouse(arg) => match arg.to_ascii_lowercase().as_str() {
+            "" | "toggle" => toggle_mouse_capture(state),
+            "on" => set_mouse_capture(state, true),
+            "off" => set_mouse_capture(state, false),
+            _ => state.status_banner = Some("Usage: /mouse on | off | toggle".to_owned()),
+        },
         SlashCommand::Intro => {
             state.modal = Modal::None;
             state.motion.animations_enabled = true;
