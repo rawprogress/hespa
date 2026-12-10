@@ -26,6 +26,9 @@ mod modals_tasks;
 mod modals_update;
 mod modals_v03;
 mod modals_v04;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod screenshot_tests;
 mod sidebar;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
