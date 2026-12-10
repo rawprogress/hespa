@@ -1170,6 +1170,7 @@ mod tests {
             persona: String::new(),
             permissions: PermissionMode::BypassPermissions,
             created_at: now,
+            isolated_profile: None,
         };
         let session = Session {
             context: None,
@@ -1235,6 +1236,7 @@ mod tests {
             persona: String::new(),
             permissions: PermissionMode::BypassPermissions,
             created_at: now,
+            isolated_profile: None,
         };
         let session = Session {
             context: None,

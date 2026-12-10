@@ -88,6 +88,7 @@ fn config(engine: EngineKind, resume: bool, permissions: PermissionMode) -> Laun
         session_name: Some("Main".to_owned()),
         state_dir: Some(PathBuf::from("/run")),
         extra_mcp_servers: extra,
+        antigravity_profile_dir: None,
     }
 }
 

@@ -156,6 +156,7 @@ fn config(state_dir: &Path, mode: PermissionMode) -> LaunchConfig {
             json!({ "command": "npx", "args": ["github-mcp"], "env": { "GITHUB_TOKEN": "gh" } }),
         )]
         .into(),
+        antigravity_profile_dir: None,
     }
 }
 

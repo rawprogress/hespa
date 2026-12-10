@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- **Isolated Antigravity profile (opt-in).** An Antigravity bot can run `agy acp --gemini-dir <data_dir>/engines/antigravity/<bot_id>` instead of your own `~/.gemini` profile, so your global skills, custom commands and MCP servers stay out of it. Sign-in stays shared. Off by default.
+  - Per bot: `hespa bot update <bot> --isolated-profile on|off|default`, Edit Bot in the TUI (field **Profile**, also in demo mode) and in the Web PWA (**Antigravity Profile**).
+  - Default for every bot without its own setting: `[engine.antigravity] isolated_profile`.
+  - Changing the setting restarts idle processes. A thread that switches profiles gets a one-time notice, because its earlier Antigravity conversation stays in the other profile.
+  - Needs the ACP route (`[engine] native_acp`, the default).
+  - Schema version 28 adds `bots.isolated_profile`.
+
 ### Fixed
 - **`shared/USER.md` reaches every engine.** Persona files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) carried an `@<data_dir>/shared/USER.md` import that no engine loaded in Hespa's runs: Claude Code skips imports from outside the workspace in non-interactive sessions, Codex has no import syntax and Antigravity only expands `@[label](path)`. The profile is now copied into a managed `<!-- hespa:user-core -->` block (capped at the 4 KB `USER.md` budget), refreshed on every engine start, after an approved `USER.md` proposal and at daemon start. Existing persona files are migrated by replacing exactly the old import line; files without it are left alone. In a workspace inside a git work tree the profile never goes into a committable file: it is written to `.hespa/user-core.md`, which is excluded in the repository's local `.git/info/exclude` (`.gitignore` is not touched). The block only imports that file (`@.hespa/user-core.md` for Claude Code and Gemini, `@[USER.md](.hespa/user-core.md)` for Antigravity), and Codex gets the profile in the harness note instead.
 - The harness note lists every Hespa MCP tool the server exposes (it was missing 12, among them `playbook_*`, `evolution_*`, `knowledge_read` / `knowledge_list`, `kanban_create_batch`, `kanban_review_verdict`); the list is now generated from the server's tool definitions.

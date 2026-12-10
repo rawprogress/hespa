@@ -512,6 +512,8 @@ pub struct SessionManager {
     auto_confirm_memory: Arc<AtomicBool>,
     auto_confirm_evolution: Arc<AtomicBool>,
     allow_cross_bot_history: Arc<AtomicBool>,
+    /// `[engine.antigravity] isolated_profile`: default for bots without their own setting.
+    antigravity_isolated_default: Arc<AtomicBool>,
     /// `[jobs] archive_nothing_to_do`: archive quiet job threads (default `true`).
     archive_nothing_to_do: Arc<AtomicBool>,
     update_status: std::sync::RwLock<UpdateStatus>,

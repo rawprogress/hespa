@@ -115,6 +115,12 @@ impl SessionManager {
         let launch_permissions = self
             .effective_permissions(session_id, bot.permissions)
             .await;
+        let profile_dir =
+            (bot.engine == EngineKind::Antigravity).then(|| self.antigravity_profile_dir(bot.id));
+        let isolated = self.bot_uses_isolated_profile(&bot);
+        let profile_notice = profile_dir
+            .as_deref()
+            .and_then(|dir| profile_switch_notice(dir, session_id, isolated, resume));
         let config = LaunchConfig {
             engine: bot.engine,
             engine_session_id: session.engine_session_id,
@@ -135,6 +141,7 @@ impl SessionManager {
             extra_mcp_servers: self.bot_library_mcp_servers(bot.id),
             acp: bot.acp.clone(),
             extra_env: self.session_worktree_env(session_id),
+            antigravity_profile_dir: profile_dir.filter(|_| isolated),
         };
 
         let tool_hooks = self.engine_tool_hooks(bot.engine, bot.id, session_id);
@@ -152,6 +159,11 @@ impl SessionManager {
             }
         };
         let handle: Arc<dyn EngineHandle> = Arc::from(boxed_handle);
+        if let Some(message) = profile_notice
+            && let Err(err) = self.record_system_notice(session_id, bot.id, message.to_owned())
+        {
+            warn!(%session_id, error = %err, "failed recording profile switch notice");
+        }
         if let Err(err) = self.store.mark_engine_started(session_id) {
             let _ = handle.stop().await;
             self.release_process_mcp(mcp_token.as_deref(), mcp_config_path.as_deref())
@@ -568,4 +580,40 @@ impl SessionManager {
             let _ = h.stop().await;
         }
     }
+}
+
+/// Notice shown once when a resumed session starts in the isolated Antigravity profile.
+pub(super) const PROFILE_ISOLATED_NOTICE: &str = "Antigravity now runs with this bot's isolated profile. Its earlier Antigravity conversation stays in your shared profile, so the agent starts a new conversation for this thread; Hespa's history of the thread is unchanged.";
+/// Notice shown once when a resumed session moves back to the shared profile.
+pub(super) const PROFILE_SHARED_NOTICE: &str = "Antigravity now runs with your shared profile again. The conversation from the isolated profile cannot be resumed there, so the agent starts a new conversation for this thread; Hespa's history of the thread is unchanged.";
+
+/// Tracks which profile each session last started in (a marker file per session under
+/// `<profile_dir>/.hespa-sessions/`) and returns the one-time notice when a resumed
+/// session switches profiles (its native conversation lives in the other profile).
+fn profile_switch_notice(
+    profile_dir: &Path,
+    session_id: Uuid,
+    isolated: bool,
+    resume: bool,
+) -> Option<&'static str> {
+    let marker = profile_dir
+        .join(".hespa-sessions")
+        .join(session_id.to_string());
+    let was_isolated = marker.exists();
+    if isolated && !was_isolated {
+        if let Some(parent) = marker.parent()
+            && let Err(err) = hespa_engine::secure_file::create_private_dir_all(parent)
+                .and_then(|()| std::fs::write(&marker, b""))
+        {
+            warn!(%session_id, error = %err, "failed recording isolated profile marker");
+        }
+        return resume.then_some(PROFILE_ISOLATED_NOTICE);
+    }
+    if !isolated && was_isolated {
+        if let Err(err) = std::fs::remove_file(&marker) {
+            warn!(%session_id, error = %err, "failed removing isolated profile marker");
+        }
+        return resume.then_some(PROFILE_SHARED_NOTICE);
+    }
+    None
 }

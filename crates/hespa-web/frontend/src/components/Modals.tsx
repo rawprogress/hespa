@@ -216,6 +216,22 @@ function EngineStatusNote({
   );
 }
 
+
+/** Edit Bot choice for `Bot.isolated_profile` (Antigravity only). */
+type ProfileChoice = "default" | "isolated" | "shared";
+
+function profileChoiceFrom(setting: boolean | null | undefined): ProfileChoice {
+  if (setting === true) return "isolated";
+  if (setting === false) return "shared";
+  return "default";
+}
+
+function profileSettingFrom(choice: ProfileChoice): boolean | null {
+  if (choice === "isolated") return true;
+  if (choice === "shared") return false;
+  return null;
+}
+
 export function WorkspaceModals() {
   const {
     bots,
@@ -290,6 +306,7 @@ export function WorkspaceModals() {
   const [editSandboxMode, setEditSandboxMode] = useState<SandboxMode>("off");
   const [editSandboxImage, setEditSandboxImage] = useState("");
   const [editSandboxNetworkNone, setEditSandboxNetworkNone] = useState(false);
+  const [editProfile, setEditProfile] = useState<ProfileChoice>("default");
 
   // Thread / Fork form
   const [threadBotId, setThreadBotId] = useState("");
@@ -345,6 +362,7 @@ export function WorkspaceModals() {
       setEditSandboxMode(sb?.mode || "off");
       setEditSandboxImage(sb?.image || "");
       setEditSandboxNetworkNone(Boolean(sb?.network_none));
+      setEditProfile(profileChoiceFrom(editingBot.isolated_profile));
     }
     // The ACP draft is seeded only when a bot is opened (preset detection may refresh later).
   }, [editingBot, botSandboxes]);
@@ -441,6 +459,13 @@ export function WorkspaceModals() {
     const trimmedModel = editModel.trim();
     if (trimmedModel !== (editingBot.model || "")) {
       spec.model = trimmedModel || null;
+    }
+    // `null` follows `[engine.antigravity] isolated_profile` again.
+    if (
+      editEngine === "antigravity" &&
+      editProfile !== profileChoiceFrom(editingBot.isolated_profile)
+    ) {
+      spec.isolated_profile = profileSettingFrom(editProfile);
     }
     const curSb = botSandboxes[editingBot.id];
     const curMode: SandboxMode = curSb?.mode || "off";
@@ -791,6 +816,24 @@ export function WorkspaceModals() {
                   placeholder="Role, architectural guidelines, or project context…"
                 />
               </div>
+              {editEngine === "antigravity" && (
+                <div className="space-y-1">
+                  <label className="text-xs font-medium">Antigravity Profile</label>
+                  <NativeSelect
+                    value={editProfile}
+                    onChange={(e) => setEditProfile(e.target.value as ProfileChoice)}
+                  >
+                    <option value="default">Default (config)</option>
+                    <option value="isolated">Isolated (Hespa profile for this bot)</option>
+                    <option value="shared">Shared (your Antigravity profile)</option>
+                  </NativeSelect>
+                  <p className="text-[11px] text-muted-foreground">
+                    Isolated runs <code className="font-mono">agy acp</code> without your global
+                    skills, commands and MCP servers. Sign-in is shared. Default follows{" "}
+                    <code className="font-mono">[engine.antigravity] isolated_profile</code>.
+                  </p>
+                </div>
+              )}
               {/* Bot Container Sandbox */}
               <div className="rounded-lg border border-border bg-muted/25 p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">

@@ -59,6 +59,12 @@ pub enum BotAction {
         #[arg(long)]
         persona: Option<String>,
 
+        /// Antigravity bots: run `agy acp` with a Hespa-owned profile for this bot
+        /// (`on`), with your shared Antigravity profile (`off`), or follow
+        /// `[engine.antigravity] isolated_profile` (`default`).
+        #[arg(long, value_enum)]
+        isolated_profile: Option<CliProfileSetting>,
+
         #[command(flatten)]
         acp: AcpArgs,
     },
@@ -81,6 +87,33 @@ pub enum BotAction {
         #[arg(long)]
         network_none: bool,
     },
+}
+
+/// `hespa bot update --isolated-profile` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum CliProfileSetting {
+    On,
+    Off,
+    Default,
+}
+
+impl CliProfileSetting {
+    fn to_setting(self) -> Option<bool> {
+        match self {
+            Self::On => Some(true),
+            Self::Off => Some(false),
+            Self::Default => None,
+        }
+    }
+}
+
+/// `isolated` / `shared` / `default` label of a bot's own profile setting.
+pub(crate) fn profile_setting_label(setting: Option<bool>) -> &'static str {
+    match setting {
+        Some(true) => "isolated",
+        Some(false) => "shared",
+        None => "default",
+    }
 }
 
 pub async fn run_bot_command(
@@ -198,6 +231,7 @@ pub async fn run_bot_command(
             effort,
             permissions,
             persona,
+            isolated_profile,
             acp,
         } => {
             let acp = acp.to_config()?;
@@ -206,10 +240,11 @@ pub async fn run_bot_command(
                 && effort.is_none()
                 && permissions.is_none()
                 && persona.is_none()
+                && isolated_profile.is_none()
                 && acp.is_none()
             {
                 bail!(
-                    "specify at least one field to update (`--engine`, `--model`, `--effort`, `--permissions`, `--persona`, `--acp-preset`, `--acp-command`)"
+                    "specify at least one field to update (`--engine`, `--model`, `--effort`, `--permissions`, `--persona`, `--isolated-profile`, `--acp-preset`, `--acp-command`)"
                 );
             }
             let engine: Option<EngineKind> = match (engine, &acp) {
@@ -245,6 +280,7 @@ pub async fn run_bot_command(
                         effort: parsed_effort,
                         permissions: permissions.map(Into::into),
                         auth_mode: None,
+                        isolated_profile: isolated_profile.map(CliProfileSetting::to_setting),
                     },
                 },
             )
@@ -254,14 +290,24 @@ pub async fn run_bot_command(
                     if json_output {
                         println!("{}", serde_json::to_string_pretty(&bot)?);
                     } else {
+                        let profile = if bot.engine == EngineKind::Antigravity {
+                            format!(", profile={}", profile_setting_label(bot.isolated_profile))
+                        } else {
+                            String::new()
+                        };
                         println!(
-                            "Updated bot `{}` (engine={}, model={}, effort={}, permissions={}).",
+                            "Updated bot `{}` (engine={}, model={}, effort={}, permissions={}{profile}).",
                             bot.name,
                             engine_label(&bot),
                             bot.model.as_deref().unwrap_or("default"),
                             bot.effort.as_str(),
                             bot.permissions.as_cli_arg()
                         );
+                        if isolated_profile.is_some() && bot.engine != EngineKind::Antigravity {
+                            eprintln!(
+                                "Note: `--isolated-profile` only applies to Antigravity bots (`--engine antigravity`)."
+                            );
+                        }
                     }
                 }
                 ServerFrame::Error { message, .. } => bail!("{message}"),

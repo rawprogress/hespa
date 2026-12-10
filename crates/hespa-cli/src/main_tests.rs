@@ -1614,6 +1614,45 @@ fn parses_acp_bot_options() -> Result<()> {
         panic!("expected bot update");
     };
     assert!(matches!(engine, Some(commands::CliEngineKind::Acp)));
+
+    // `--isolated-profile on|off|default` for Antigravity bots.
+    for (raw, expected) in [
+        ("on", commands::CliProfileSetting::On),
+        ("off", commands::CliProfileSetting::Off),
+        ("default", commands::CliProfileSetting::Default),
+    ] {
+        let cli = Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "update",
+            "agy-bot",
+            "--isolated-profile",
+            raw,
+        ])?;
+        let Some(Commands::Bot {
+            action: BotAction::Update {
+                isolated_profile, ..
+            },
+        }) = cli.command
+        else {
+            panic!("expected bot update");
+        };
+        assert_eq!(isolated_profile, Some(expected));
+    }
+    assert!(
+        Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "update",
+            "agy-bot",
+            "--isolated-profile",
+            "maybe",
+        ])
+        .is_err()
+    );
+    assert_eq!(commands::profile_setting_label(Some(true)), "isolated");
+    assert_eq!(commands::profile_setting_label(Some(false)), "shared");
+    assert_eq!(commands::profile_setting_label(None), "default");
     assert_eq!(
         acp.to_config()?.and_then(|c| c.preset),
         Some("gemini".to_owned())

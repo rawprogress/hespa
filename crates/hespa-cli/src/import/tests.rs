@@ -692,6 +692,7 @@ fn handle(state: &mut MockState, frame: &ClientFrame) -> Vec<ServerFrame> {
                 permissions: spec.permissions,
                 acp: None,
                 created_at: now,
+                isolated_profile: None,
             };
             state.bots.push(bot.clone());
             let main_session = Session {

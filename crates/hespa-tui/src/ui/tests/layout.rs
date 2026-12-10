@@ -98,6 +98,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
         permissions: PermissionMode::BypassPermissions,
         auth_mode: AuthMode::default(),
         created_at: now,
+        isolated_profile: None,
     };
     let echo_main = Session {
         context: None,

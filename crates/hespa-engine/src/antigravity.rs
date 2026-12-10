@@ -1316,6 +1316,7 @@ mod tests {
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         }
     }
 
@@ -1714,6 +1715,7 @@ esac
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         };
 
         let (handle, mut rx) = factory.spawn(cfg.clone()).await.unwrap();

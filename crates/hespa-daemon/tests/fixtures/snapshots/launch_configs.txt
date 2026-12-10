@@ -27,6 +27,7 @@ LaunchConfig {
     extra_mcp_servers: {},
     acp: None,
     extra_env: [],
+    antigravity_profile_dir: None,
 }
 ### persona
 # snap-claude_code
@@ -65,6 +66,7 @@ LaunchConfig {
     extra_mcp_servers: {},
     acp: None,
     extra_env: [],
+    antigravity_profile_dir: None,
 }
 ### persona
 # snap-codex
@@ -103,6 +105,7 @@ LaunchConfig {
     extra_mcp_servers: {},
     acp: None,
     extra_env: [],
+    antigravity_profile_dir: None,
 }
 ### persona
 # snap-gemini
@@ -141,6 +144,7 @@ LaunchConfig {
     extra_mcp_servers: {},
     acp: None,
     extra_env: [],
+    antigravity_profile_dir: None,
 }
 ### persona
 # snap-antigravity

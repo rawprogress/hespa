@@ -580,6 +580,7 @@ impl SessionManager {
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         };
 
         let spawn_res = self.engine_factory.spawn(config).await;

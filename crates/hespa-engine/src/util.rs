@@ -865,6 +865,7 @@ mod tests {
             acp: None,
             extra_env: Vec::new(),
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         }
     }
 

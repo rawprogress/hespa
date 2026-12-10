@@ -1,5 +1,16 @@
 {
   "$defs": {
+    "AntigravityEngineSettings": {
+      "description": "`[engine.antigravity]` section of `config.toml`.",
+      "properties": {
+        "isolated_profile": {
+          "default": false,
+          "description": "Default for bots without their own setting: run `agy acp` with a Hespa-owned\nprofile per bot (`--gemini-dir <data_dir>/engines/antigravity/<bot_id>`), so the\nbot does not load the global skills, commands and MCP servers of your own\nAntigravity profile. Requires `native_acp`. Sign-in is shared either way.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "AutopilotBotOverride": {
       "description": "`[autopilot.bots.<name>]`: per-bot autopilot overrides.",
       "properties": {
@@ -332,6 +343,10 @@
     "EngineSettings": {
       "description": "`[engine]` section of `config.toml`.",
       "properties": {
+        "antigravity": {
+          "$ref": "#/$defs/AntigravityEngineSettings",
+          "description": "Antigravity CLI settings (`[engine.antigravity]`)."
+        },
         "codex": {
           "$ref": "#/$defs/CodexEngineSettings",
           "description": "Codex CLI settings (`[engine.codex]`)."

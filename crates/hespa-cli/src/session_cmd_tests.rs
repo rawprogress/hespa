@@ -45,6 +45,7 @@ fn bot() -> Bot {
         permissions: PermissionMode::default(),
         acp: None,
         created_at: Utc::now(),
+        isolated_profile: None,
     }
 }
 

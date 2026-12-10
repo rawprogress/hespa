@@ -563,6 +563,8 @@ pub enum Modal {
         sandbox_image: Option<String>,
         /// ACP agent preset name or command line (see `CreateBot::acp_agent`).
         acp_agent: String,
+        /// Index into `PROFILE_CHOICES` (Antigravity engine only).
+        profile_idx: usize,
         field: usize,
     },
     ModelPicker {

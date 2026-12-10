@@ -1348,6 +1348,7 @@ mod tests {
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         };
         let args = ClaudeEngineFactory::build_args(&cfg);
 
@@ -1401,6 +1402,7 @@ mod tests {
                 session_name: None,
                 state_dir: None,
                 extra_mcp_servers: Default::default(),
+                antigravity_profile_dir: None,
             };
             let args = ClaudeEngineFactory::build_args(&cfg);
             match expected {
@@ -1434,6 +1436,7 @@ mod tests {
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         };
         let args = ClaudeEngineFactory::build_args(&cfg);
         assert!(
@@ -1646,6 +1649,7 @@ echo '{"type":"system","subtype":"init","model":"claude-sonnet-4-6","claude_code
                 session_name: None,
                 state_dir: None,
                 extra_mcp_servers: Default::default(),
+                antigravity_profile_dir: None,
             })
             .await
             .unwrap();
@@ -1765,6 +1769,7 @@ cat > /dev/null
                     session_name: None,
                     state_dir: None,
                     extra_mcp_servers: Default::default(),
+                    antigravity_profile_dir: None,
                 },
                 Some(hooks),
             )
@@ -1942,6 +1947,7 @@ cat > /dev/null
             session_name: Some("  Fix the\n  login bug ".to_owned()),
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         };
         let args = ClaudeEngineFactory::build_args(&cfg);
         let pos = args.iter().position(|a| a == "--name");
@@ -1998,6 +2004,7 @@ cat > /dev/null
                 session_name: None,
                 state_dir: None,
                 extra_mcp_servers: Default::default(),
+                antigravity_profile_dir: None,
             })
             .await
             .unwrap();
@@ -2112,6 +2119,7 @@ echo '{{"type":"system","subtype":"init","model":"claude-opus-5-5","claude_code_
                 session_name: None,
                 state_dir: None,
                 extra_mcp_servers: Default::default(),
+                antigravity_profile_dir: None,
             })
             .await
             .unwrap();
@@ -2218,6 +2226,7 @@ esac
                 session_name: None,
                 state_dir: None,
                 extra_mcp_servers: Default::default(),
+                antigravity_profile_dir: None,
             })
             .await
             .unwrap();

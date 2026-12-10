@@ -461,6 +461,11 @@ Options:
       --persona <PERSONA>
 
 
+      --isolated-profile <ISOLATED_PROFILE>
+          Antigravity bots: run `agy acp` with a Hespa-owned profile for this bot (`on`), with your shared Antigravity profile (`off`), or follow `[engine.antigravity] isolated_profile` (`default`)
+
+          [possible values: on, off, default]
+
       --acp-preset <ACP_PRESET>
           Built-in ACP agent preset: `gemini`, `agy`, `opencode`, or `goose` (found on PATH)
 

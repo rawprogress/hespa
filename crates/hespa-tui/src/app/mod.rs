@@ -68,12 +68,13 @@ pub use cockpit::{
 pub use commands::{
     CommandAction, ENGINE_CHOICES, JOB_ACTION_CHOICES, JOB_DELIVERY_CHOICES, JOB_KIND_CHOICES,
     JobActionChoice, LIBRARY_KIND_CHOICES, MODE_PICKER_CHOICES, MenuCategory,
-    ONBOARDING_PERMISSION_CHOICES, PALETTE_COMMANDS, PERMISSION_CHOICES, PaletteCommand,
-    ROUTINE_PRESET_NAMES, SANDBOX_MODE_CHOICES, SLASH_COMMANDS, SlashCommand, SlashCommandDef,
-    SlashPopupItem, effort_hint, engine_short_tag, filter_slash_commands, fit_action_to_kind,
-    fuzzy_filter_commands, is_watch_kind_idx, next_permission_mode, next_watch_action_idx,
-    parse_effort_arg, parse_model_arg, parse_permission_mode_arg, parse_remember_arg,
-    parse_slash_command, permission_hint, permission_short_label,
+    ONBOARDING_PERMISSION_CHOICES, PALETTE_COMMANDS, PERMISSION_CHOICES, PROFILE_CHOICES,
+    PaletteCommand, ROUTINE_PRESET_NAMES, SANDBOX_MODE_CHOICES, SLASH_COMMANDS, SlashCommand,
+    SlashCommandDef, SlashPopupItem, effort_hint, engine_short_tag, filter_slash_commands,
+    fit_action_to_kind, fuzzy_filter_commands, is_watch_kind_idx, next_permission_mode,
+    next_watch_action_idx, parse_effort_arg, parse_model_arg, parse_permission_mode_arg,
+    parse_remember_arg, parse_slash_command, permission_hint, permission_short_label,
+    profile_choice_label,
 };
 pub use composer::{
     COMPOSER_MAX_VISIBLE_LINES, ComposerLayout, ComposerVisualLine, char_index_for_visual_col,

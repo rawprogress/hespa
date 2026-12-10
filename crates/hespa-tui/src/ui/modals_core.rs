@@ -20,7 +20,8 @@ use super::{
 };
 use crate::app::{
     AppState, MODE_PICKER_CHOICES, MenuCategory, Modal, ONBOARDING_PERMISSION_CHOICES,
-    PERMISSION_CHOICES, SANDBOX_MODE_CHOICES, effort_hint, fuzzy_filter_commands, permission_hint,
+    PERMISSION_CHOICES, PROFILE_CHOICES, SANDBOX_MODE_CHOICES, effort_hint, fuzzy_filter_commands,
+    permission_hint, profile_choice_label,
 };
 use crate::fx::apply_backdrop_scrim;
 
@@ -288,12 +289,14 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             sandbox_idx,
             sandbox_network_none,
             acp_agent,
+            profile_idx,
             field,
             ..
         } => {
             let edit_choices = state.visible_engine_choices(Some(*original_engine));
             let is_acp = edit_choices.get(*engine_idx) == Some(&EngineKind::Acp);
-            let popup = centered_rect(66, if is_acp { 24 } else { 21 }, area);
+            let is_agy = edit_choices.get(*engine_idx) == Some(&EngineKind::Antigravity);
+            let popup = centered_rect(66, if is_acp || is_agy { 24 } else { 21 }, area);
             state.last_floating_modal_rect.set(popup);
             frame.render_widget(Clear, popup);
             let block = modal_block(" Edit Bot ", t);
@@ -355,6 +358,20 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             ];
             if is_acp {
                 push_acp_agent_lines(&mut lines, state, acp_agent, *field == 7, t);
+            }
+            if is_agy {
+                let choice = PROFILE_CHOICES.get(*profile_idx).copied().unwrap_or(None);
+                lines.push(modal_selector(
+                    "Profile",
+                    profile_choice_label(choice),
+                    *field == 7,
+                    t,
+                ));
+                lines.push(Line::from(Span::styled(
+                    "  isolated: own skills, commands and MCP servers; same sign-in",
+                    Style::default().fg(t.text_muted),
+                )));
+                lines.push(Line::from(""));
             }
             lines.push(modal_hint(
                 "Tab next   ←/→ select   Enter save   Esc cancel",

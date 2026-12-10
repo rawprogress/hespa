@@ -57,6 +57,18 @@ available: boolean,
 version?: string | null, };
 
 /**
+ * `[engine.antigravity]` section of `config.toml`.
+ */
+export type AntigravityEngineSettings = { 
+/**
+ * Default for bots without their own setting: run `agy acp` with a Hespa-owned
+ * profile per bot (`--gemini-dir <data_dir>/engines/antigravity/<bot_id>`), so the
+ * bot does not load the global skills, commands and MCP servers of your own
+ * Antigravity profile. Requires `native_acp`. Sign-in is shared either way.
+ */
+isolated_profile: boolean, };
+
+/**
  * Details of an update that was applied before the current daemon start.
  */
 export type AppliedUpdate = { from_version: string, to_version: string, 
@@ -180,7 +192,14 @@ export type Bot = { id: string, name: string, engine: EngineKind, model: string 
 /**
  * ACP agent launch settings (only used by `EngineKind::Acp`).
  */
-acp?: AcpAgentConfig | null, };
+acp?: AcpAgentConfig | null, 
+/**
+ * Antigravity CLI only: run `agy acp` with a Hespa-owned profile directory
+ * (`--gemini-dir <data_dir>/engines/antigravity/<bot_id>`) instead of the user's
+ * shared `~/.gemini` profile (global skills, commands, MCP cache). `None` follows
+ * `[engine.antigravity] isolated_profile` (off by default).
+ */
+isolated_profile?: boolean | null, };
 
 export type BotCostSummary = { bot_id: string, bot_name: string, turns: number, cost_usd: number, input_tokens: number, output_tokens: number, cache_read_tokens: number, };
 
@@ -701,7 +720,11 @@ codex?: CodexEngineSettings,
  * installed CLI supports it (warm process, interactive approvals, per-session MCP
  * config). `false` keeps the per-turn headless adapters.
  */
-native_acp: boolean, };
+native_acp: boolean, 
+/**
+ * Antigravity CLI settings (`[engine.antigravity]`).
+ */
+antigravity?: AntigravityEngineSettings, };
 
 /**
  * Morning digest of one board/epic: PRs, CI state, blockers and decisions needed.
@@ -2728,7 +2751,11 @@ export type UpdateBotSpec = { engine?: EngineKind | null, persona?: string | nul
 /**
  * Replaces the ACP agent launch settings.
  */
-acp?: AcpAgentConfig | null, };
+acp?: AcpAgentConfig | null, 
+/**
+ * Sets [`Bot::isolated_profile`]: `Some(None)` follows the global default again.
+ */
+isolated_profile?: boolean | null | null, };
 
 /**
  * `[update]` section of `config.toml`.

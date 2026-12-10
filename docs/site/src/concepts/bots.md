@@ -11,6 +11,7 @@ one has its own:
 | Persona | `--persona "…"`, written into the engine's instruction file |
 | Auth | subscription, `--api-key-env`, or `--base-url` (see [Engines](engines.md#authentication)) |
 | Sandbox | `hespa bot sandbox <bot> docker\|podman\|off` (see [Container sandbox](../guides/container-sandbox.md)) |
+| Antigravity profile | `hespa bot update <bot> --isolated-profile on\|off\|default`, or the bot editor (see [Antigravity profile](../guides/acp-and-editors.md#isolated-antigravity-profile)) |
 | Library | skills and MCP servers assigned from the central library |
 
 ```bash

@@ -99,6 +99,14 @@ Engine subprocess settings (`[engine]`; `[engines]` is accepted as an alias).
 | `env_passthrough` | array of string |  | Extra daemon environment variable names passed to engine CLIs, their sandbox container runtime and host shell commands (quality gates, job pre-checks, `worktree_setup`) on top of Hespa's built-in allowlist. `HESPA_*` names are never passed through. |
 | `native_acp` | boolean | `true` | Run the `gemini` and `antigravity` engines over the Agent Client Protocol when the installed CLI supports it (warm process, interactive approvals, per-session MCP config). `false` keeps the per-turn headless adapters. |
 
+### `[engine.antigravity]`
+
+Antigravity CLI settings (`[engine.antigravity]`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `isolated_profile` | boolean | `false` | Default for bots without their own setting: run `agy acp` with a Hespa-owned profile per bot (`--gemini-dir <data_dir>/engines/antigravity/<bot_id>`), so the bot does not load the global skills, commands and MCP servers of your own Antigravity profile. Requires `native_acp`. Sign-in is shared either way. |
+
 ### `[engine.codex]`
 
 Codex CLI settings (`[engine.codex]`).

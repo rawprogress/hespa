@@ -287,6 +287,7 @@ async fn call_hespa_bot(
         session_name: None,
         state_dir: None,
         extra_mcp_servers: Default::default(),
+        antigravity_profile_dir: None,
     };
 
     let (handle, mut rx) = engine_factory
@@ -577,6 +578,7 @@ mod tests {
             auth_mode: AuthMode::Subscription,
             permissions: PermissionMode::Plan,
             created_at: Utc::now(),
+            isolated_profile: None,
         };
         let backend = PlaybookBackend::HespaBot {
             bot,

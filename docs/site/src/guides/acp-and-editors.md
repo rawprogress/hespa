@@ -52,6 +52,19 @@ Bots on the Antigravity CLI (`--engine antigravity`, or the `agy` ACP preset) ge
 - **`ask_question`.** Antigravity ends the turn with the question as text and takes your next message as the answer. Hespa records the open question as answered by your next message, not as a failed tool.
 - **Timers.** The harness note tells the agent to use `schedule_create` for reminders and recurring work. Antigravity's native timers only live as long as the agent process, which Hespa stops after 10 idle minutes.
 
+### Isolated Antigravity profile
+
+By default an Antigravity bot uses your own Antigravity profile (`~/.gemini`), so every global skill, custom command and MCP server you set up for `agy` also loads into the bot. To give a bot a clean profile of its own, opt in per bot:
+
+- **CLI**: `hespa bot update <bot> --isolated-profile on` (`off` = always shared, `default` = follow the config key).
+- **TUI**: Edit Bot (`/edit` or the command menu), field **Profile**.
+- **Web PWA**: Edit Bot, **Antigravity Profile**.
+- **Default for all bots** without their own setting: `[engine.antigravity] isolated_profile = true` in `config.toml` (off by default).
+
+Hespa then starts `agy acp --gemini-dir <data_dir>/engines/antigravity/<bot_id>`. Your sign-in is shared, so no new login is needed. Skills from the bot's Hespa library still reach it through its workspace. The isolated profile needs the ACP route (`[engine] native_acp = true`, the default). `agy --print` has no profile option, so with `native_acp = false` the bot keeps the shared profile and the daemon logs a warning.
+
+Antigravity keeps its conversations inside the profile. When you switch an existing thread to the other profile, its earlier Antigravity conversation cannot be resumed there. The thread shows a one-time notice and the agent starts a new conversation. Hespa's own history of the thread is unchanged.
+
 ## Use Hespa bots from your editor
 
 `hespa acp` is an ACP server on stdio. Each new editor session opens a new thread ("ACP Editor Session") on the chosen bot, so the conversation is also visible in the TUI, the Web PWA and `hespa session list`.

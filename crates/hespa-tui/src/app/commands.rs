@@ -9,6 +9,19 @@ use hespa_proto::{
 pub const SANDBOX_MODE_CHOICES: &[SandboxMode] =
     &[SandboxMode::Off, SandboxMode::Docker, SandboxMode::Podman];
 
+/// Antigravity profile settings cycled in the Edit Bot modal (`Bot::isolated_profile`):
+/// follow `[engine.antigravity] isolated_profile`, isolated, shared.
+pub const PROFILE_CHOICES: &[Option<bool>] = &[None, Some(true), Some(false)];
+
+/// Edit Bot label of a [`PROFILE_CHOICES`] entry.
+pub fn profile_choice_label(choice: Option<bool>) -> &'static str {
+    match choice {
+        None => "default (config)",
+        Some(true) => "isolated (Hespa profile)",
+        Some(false) => "shared (your agy profile)",
+    }
+}
+
 /// Selectable CLI engines cycled in Onboarding, Create Bot, and Edit Bot modals.
 pub const ENGINE_CHOICES: &[EngineKind] = &[
     EngineKind::ClaudeCode,

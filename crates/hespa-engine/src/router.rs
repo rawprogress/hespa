@@ -129,7 +129,16 @@ impl MultiEngineFactory {
         &self,
         config: &LaunchConfig,
     ) -> Option<Result<(Box<dyn EngineHandle>, mpsc::Receiver<EventPayload>), EngineError>> {
-        let (binary, args) = self.native_acp_args(config.engine).await?;
+        let (binary, mut args) = self.native_acp_args(config.engine).await?;
+        if let Some(dir) = antigravity_profile_dir(config) {
+            if let Err(source) = crate::secure_file::create_private_dir_all(dir) {
+                return Some(Err(EngineError::Spawn {
+                    binary: format!("{binary} (profile directory {})", dir.display()),
+                    source,
+                }));
+            }
+            args.extend(antigravity_profile_args(dir));
+        }
         let agent = crate::acp::ResolvedAgent {
             binary,
             args,
@@ -224,7 +233,16 @@ impl EngineFactory for MultiEngineFactory {
             },
             EngineKind::Antigravity => match self.spawn_native_acp(&config).await {
                 Some(result) => result,
-                None => self.antigravity.spawn(config).await,
+                None => {
+                    if let Some(dir) = antigravity_profile_dir(&config) {
+                        // `agy --print` has no profile flag: the isolated profile needs ACP.
+                        tracing::warn!(
+                            profile = %dir.display(),
+                            "Antigravity isolated profile needs `agy acp` (`[engine] native_acp`); using the shared profile"
+                        );
+                    }
+                    self.antigravity.spawn(config).await
+                }
             },
             EngineKind::Acp => self.acp.spawn(config).await,
         }
@@ -294,6 +312,25 @@ impl EngineFactory for MultiEngineFactory {
             }
         }
     }
+}
+
+/// The isolated Antigravity profile directory of `config` (Antigravity engine only).
+fn antigravity_profile_dir(config: &LaunchConfig) -> Option<&std::path::Path> {
+    if config.engine != EngineKind::Antigravity {
+        return None;
+    }
+    config
+        .antigravity_profile_dir
+        .as_deref()
+        .filter(|d| !d.as_os_str().is_empty())
+}
+
+/// `agy acp` arguments selecting the profile directory `dir`.
+fn antigravity_profile_args(dir: &std::path::Path) -> [String; 2] {
+    [
+        "--gemini-dir".to_owned(),
+        dir.to_string_lossy().into_owned(),
+    ]
 }
 
 #[cfg(test)]
@@ -455,6 +492,55 @@ fi
         assert!(router.spawn(cfg).await.is_ok());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn isolated_antigravity_profile_adds_gemini_dir_over_acp_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_agy = tmp.path().join("agy");
+        let args_log = tmp.path().join("args.log");
+        std::fs::write(
+            &fake_agy,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n  --version) echo 1.5.28 ;;\n  --help) printf 'Available subcommands:\\n  acp   Start the ACP stdio server\\n' ;;\n  acp) echo \"$@\" >> '{}'; exit 9 ;;\nesac\n",
+                args_log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let router = without_path_presets(
+            MultiEngineFactory::from_binaries(
+                "definitely-missing-claude-xyz",
+                None,
+                "definitely-missing-codex-xyz",
+                "definitely-missing-gemini-xyz",
+            )
+            .with_agy_bin(fake_agy.to_string_lossy()),
+        );
+        let mut cfg = sample_config(EngineKind::Antigravity);
+        cfg.workspace_path = tmp.path().to_path_buf();
+        // Shared profile (default): plain `agy acp`.
+        assert!(router.spawn(cfg.clone()).await.is_err());
+        // Isolated: `agy acp --gemini-dir <dir>`, the directory is created.
+        let profile = tmp.path().join("engines/antigravity/bot-1");
+        cfg.antigravity_profile_dir = Some(profile.clone());
+        assert!(router.spawn(cfg.clone()).await.is_err());
+        assert!(profile.is_dir());
+        let log = std::fs::read_to_string(&args_log).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines[0], "acp");
+        assert_eq!(lines[1], format!("acp --gemini-dir {}", profile.display()));
+
+        // Other engines never get the flag, whatever the field says.
+        let mut gemini = sample_config(EngineKind::Gemini);
+        gemini.antigravity_profile_dir = Some(profile.clone());
+        assert!(antigravity_profile_dir(&gemini).is_none());
+        let mut empty = sample_config(EngineKind::Antigravity);
+        empty.antigravity_profile_dir = Some(PathBuf::new());
+        assert!(antigravity_profile_dir(&empty).is_none());
+    }
+
     fn sample_config(engine: EngineKind) -> LaunchConfig {
         LaunchConfig {
             engine,
@@ -476,6 +562,7 @@ fi
             extra_env: Vec::new(),
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         }
     }
 
@@ -534,6 +621,7 @@ fi
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         };
         let res = router.spawn(claude_cfg).await;
         assert!(matches!(
@@ -561,6 +649,7 @@ fi
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         };
         let (codex_handle, _rx) = router.spawn(codex_cfg).await.unwrap();
         assert!(!codex_handle.capabilities().supports_interactive_permissions);
@@ -585,6 +674,7 @@ fi
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         };
         let (gemini_handle, _rx) = router.spawn(gemini_cfg).await.unwrap();
         assert!(
@@ -613,6 +703,7 @@ fi
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         };
         let (agy_handle, _rx) = router.spawn(agy_cfg).await.unwrap();
         assert!(agy_handle.capabilities().supports_streaming);

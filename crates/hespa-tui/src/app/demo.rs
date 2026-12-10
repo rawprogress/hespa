@@ -167,6 +167,7 @@ impl AppState {
                 persona: "Principal Rust systems engineer".to_owned(),
                 permissions: PermissionMode::Manual,
                 created_at: now,
+                isolated_profile: None,
             },
             Bot {
                 acp: None,
@@ -180,6 +181,7 @@ impl AppState {
                 persona: "Infrastructure & Tailscale specialist".to_owned(),
                 permissions: PermissionMode::BypassPermissions,
                 created_at: now,
+                isolated_profile: None,
             },
             Bot {
                 acp: None,
@@ -193,6 +195,7 @@ impl AppState {
                 persona: "Deep code & paper analyst".to_owned(),
                 permissions: PermissionMode::BypassPermissions,
                 created_at: now,
+                isolated_profile: Some(true),
             },
         ];
         // An Agent Client Protocol bot (opencode preset) next to the native engines.
@@ -209,6 +212,7 @@ impl AppState {
             persona: "Pragmatic refactoring partner".to_owned(),
             permissions: PermissionMode::Manual,
             created_at: now,
+            isolated_profile: None,
         });
         self.sessions_by_bot.insert(
             bot4_id,
@@ -966,6 +970,7 @@ impl AppState {
                     persona: "Remote build & benchmark runner".to_owned(),
                     permissions: PermissionMode::BypassPermissions,
                     created_at: now,
+                    isolated_profile: None,
                 }],
             },
             RemoteHostState {

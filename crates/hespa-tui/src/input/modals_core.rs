@@ -19,7 +19,8 @@ use crate::app::{
     AppState, CommandAction, Focus, HooksModalMode, HostsModalMode, JobsModalMode,
     KanbanDetailInputMode, KanbanModalMode, KnowledgeModalMode, LibraryModalMode,
     MODE_PICKER_CHOICES, MemoryModalMode, MenuCategory, Modal, ONBOARDING_PERMISSION_CHOICES,
-    PERMISSION_CHOICES, RoomsModalMode, SANDBOX_MODE_CHOICES, fuzzy_filter_commands,
+    PERMISSION_CHOICES, PROFILE_CHOICES, RoomsModalMode, SANDBOX_MODE_CHOICES,
+    fuzzy_filter_commands,
 };
 
 /// Banner when an `ACP agent` bot is saved without a usable agent.
@@ -442,7 +443,7 @@ pub(super) async fn handle_modal_key(
             }
         }
         Modal::EditBot { .. } => {
-            let (engine_choices_len, model_len, is_acp) = match &state.modal {
+            let (engine_choices_len, model_len, selected_engine) = match &state.modal {
                 Modal::EditBot {
                     original_engine,
                     engine_idx,
@@ -462,16 +463,16 @@ pub(super) async fn handle_modal_key(
                         )
                         .len()
                         .max(1);
-                    (
-                        choices.len().max(1),
-                        mlen,
-                        selected_engine == EngineKind::Acp,
-                    )
+                    (choices.len().max(1), mlen, selected_engine)
                 }
-                _ => (1, 1, false),
+                _ => (1, 1, EngineKind::ClaudeCode),
             };
-            // The ACP agent field (7) only exists for the `ACP agent` engine.
-            let field_count = if is_acp { 8 } else { 7 };
+            let is_acp = selected_engine == EngineKind::Acp;
+            let is_agy = selected_engine == EngineKind::Antigravity;
+            // Field 7 is the ACP agent for the `ACP agent` engine and the profile setting
+            // for Antigravity; other engines have no field 7.
+            let field_count = if is_acp || is_agy { 8 } else { 7 };
+            let profile_len = PROFILE_CHOICES.len();
             let (acp_prev, acp_next) = match &state.modal {
                 Modal::EditBot { acp_agent, .. } => (
                     state.cycle_acp_agent(acp_agent, -1),
@@ -490,6 +491,7 @@ pub(super) async fn handle_modal_key(
                 sandbox_idx,
                 sandbox_network_none,
                 acp_agent,
+                profile_idx,
                 field,
                 ..
             } = &mut state.modal
@@ -529,6 +531,9 @@ pub(super) async fn handle_modal_key(
                         6 => {
                             *sandbox_network_none = !*sandbox_network_none;
                         }
+                        7 if is_agy => {
+                            *profile_idx = (*profile_idx + profile_len - 1) % profile_len
+                        }
                         7 => *acp_agent = acp_prev,
                         _ => {}
                     },
@@ -547,6 +552,7 @@ pub(super) async fn handle_modal_key(
                         4 => *perm_idx = (*perm_idx + 1) % PERMISSION_CHOICES.len(),
                         5 => *sandbox_idx = (*sandbox_idx + 1) % SANDBOX_MODE_CHOICES.len(),
                         6 => *sandbox_network_none = !*sandbox_network_none,
+                        7 if is_agy => *profile_idx = (*profile_idx + 1) % profile_len,
                         7 => *acp_agent = acp_next,
                         _ => {}
                     },
@@ -562,10 +568,10 @@ pub(super) async fn handle_modal_key(
                     KeyCode::Char(c) if *field == 1 => {
                         persona.push(c);
                     }
-                    KeyCode::Backspace if *field == 7 => {
+                    KeyCode::Backspace if *field == 7 && is_acp => {
                         acp_agent.pop();
                     }
-                    KeyCode::Char(c) if *field == 7 => {
+                    KeyCode::Char(c) if *field == 7 && is_acp => {
                         acp_agent.push(c);
                     }
                     _ => {}
@@ -602,6 +608,9 @@ pub(super) async fn handle_modal_key(
                             }
                             if bot.engine == EngineKind::Acp {
                                 bot.acp = spec.acp;
+                            }
+                            if let Some(profile) = spec.isolated_profile {
+                                bot.isolated_profile = profile;
                             }
                         }
                         state.status_banner = Some("Bot updated".to_owned());

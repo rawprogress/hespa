@@ -2177,3 +2177,130 @@ async fn launch_config_snapshot_for_every_engine() {
         "launch config snapshot changed; regenerate only for intended changes.\n--- actual ---\n{out}"
     );
 }
+
+#[tokio::test]
+async fn isolated_antigravity_profile_is_opt_in_restarts_and_notices_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let launches = Arc::new(Mutex::new(Vec::new()));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let factory = Arc::new(RecordingFactory {
+        launches: Arc::clone(&launches),
+        stops: Arc::clone(&stops),
+    });
+    let mgr = SessionManager::new(Arc::clone(&store), factory, None, "test-host".to_owned());
+    let mut bcast = mgr.subscribe();
+    let (bot, main) = mgr
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "agy-bot".to_owned(),
+            engine: EngineKind::Antigravity,
+            workspace_path: tmp.path().join("agy-ws").to_string_lossy().into_owned(),
+            persona: String::new(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    assert_eq!(bot.isolated_profile, None);
+    let profile = tmp
+        .path()
+        .join("engines")
+        .join("antigravity")
+        .join(bot.id.to_string());
+    assert_eq!(mgr.antigravity_profile_dir(bot.id), profile);
+    let notices = |events: &[SessionEvent], text: &str| {
+        events
+            .iter()
+            .filter(
+                |e| matches!(&e.payload, EventPayload::SystemNotice { message } if message == text),
+            )
+            .count()
+    };
+    let turn = |text: &'static str| {
+        let mgr = Arc::clone(&mgr);
+        async move {
+            mgr.send_message(main.id, Uuid::new_v4(), text.to_owned(), InboxMode::Queue)
+                .await
+                .unwrap();
+        }
+    };
+
+    // Default: shared profile, nothing created.
+    turn("turn 1").await;
+    wait_until_turn_complete(&mut bcast).await;
+    assert_eq!(launches.lock().await[0].antigravity_profile_dir, None);
+    assert!(!profile.exists());
+
+    // Opting in restarts the idle process; the resumed session gets the notice once.
+    let updated = mgr
+        .update_bot(
+            bot.id,
+            &UpdateBotSpec {
+                isolated_profile: Some(Some(true)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.isolated_profile, Some(true));
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    turn("turn 2").await;
+    wait_until_turn_complete(&mut bcast).await;
+    {
+        let recorded = launches.lock().await;
+        assert!(recorded[1].resume);
+        assert_eq!(
+            recorded[1].antigravity_profile_dir.as_deref(),
+            Some(profile.as_path())
+        );
+    }
+    let events = store.replay_events(main.id, 0).unwrap();
+    assert_eq!(
+        notices(&events, super::processes::PROFILE_ISOLATED_NOTICE),
+        1
+    );
+
+    // A later restart in the same profile says nothing.
+    mgr.update_bot(
+        bot.id,
+        &UpdateBotSpec {
+            effort: Some(ReasoningEffort::High),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    turn("turn 3").await;
+    wait_until_turn_complete(&mut bcast).await;
+    let events = store.replay_events(main.id, 0).unwrap();
+    assert_eq!(
+        notices(&events, super::processes::PROFILE_ISOLATED_NOTICE),
+        1
+    );
+
+    // Back to the default (global off): shared profile again, with its own notice.
+    mgr.update_bot(
+        bot.id,
+        &UpdateBotSpec {
+            isolated_profile: Some(None),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    turn("turn 4").await;
+    wait_until_turn_complete(&mut bcast).await;
+    assert_eq!(launches.lock().await[3].antigravity_profile_dir, None);
+    let events = store.replay_events(main.id, 0).unwrap();
+    assert_eq!(notices(&events, super::processes::PROFILE_SHARED_NOTICE), 1);
+
+    // The global default turns it on for bots without their own setting.
+    mgr.set_antigravity_isolated_default(true);
+    let bot = store.get_bot(bot.id).unwrap();
+    assert!(mgr.bot_uses_isolated_profile(&bot));
+    let mut claude = bot.clone();
+    claude.engine = EngineKind::ClaudeCode;
+    assert!(!mgr.bot_uses_isolated_profile(&claude));
+}

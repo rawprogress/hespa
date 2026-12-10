@@ -78,6 +78,27 @@ impl SessionManager {
         self.allow_cross_bot_history.store(allow, Ordering::SeqCst);
     }
 
+    /// Applies `[engine.antigravity] isolated_profile` (default `false`).
+    pub fn set_antigravity_isolated_default(&self, isolated: bool) {
+        self.antigravity_isolated_default
+            .store(isolated, Ordering::SeqCst);
+    }
+
+    /// Whether `bot` runs with its isolated Antigravity profile.
+    pub fn bot_uses_isolated_profile(&self, bot: &Bot) -> bool {
+        bot.uses_isolated_profile(self.antigravity_isolated_default.load(Ordering::SeqCst))
+    }
+
+    /// The isolated Antigravity profile directory of `bot_id`:
+    /// `<data_dir>/engines/antigravity/<bot_id>`.
+    pub fn antigravity_profile_dir(&self, bot_id: Uuid) -> PathBuf {
+        self.store
+            .data_dir()
+            .join("engines")
+            .join("antigravity")
+            .join(bot_id.to_string())
+    }
+
     pub fn set_auto_confirm(&self, memory: bool, evolution: bool) {
         self.auto_confirm_memory.store(memory, Ordering::SeqCst);
         self.auto_confirm_evolution
