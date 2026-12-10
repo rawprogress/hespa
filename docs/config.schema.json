@@ -362,6 +362,26 @@
       },
       "type": "object"
     },
+    "LongReplyMode": {
+      "description": "What a spoken reply contains when the text is longer than `max_chars`.",
+      "oneOf": [
+        {
+          "const": "excerpt",
+          "description": "The first `max_chars` characters, cut at a sentence boundary.",
+          "type": "string"
+        },
+        {
+          "const": "summary",
+          "description": "A short spoken summary from an OpenAI-compatible chat endpoint\n(`[voice.speak.summary]`, else `[playbooks.llm]`); falls back to `excerpt`.",
+          "type": "string"
+        },
+        {
+          "const": "text_only",
+          "description": "Long replies stay text only.",
+          "type": "string"
+        }
+      ]
+    },
     "MailSecurity": {
       "description": "Transport security of an IMAP or SMTP connection.",
       "oneOf": [
@@ -806,6 +826,162 @@
       },
       "type": "object"
     },
+    "SpeakBackend": {
+      "description": "Text-to-speech backend for spoken chat replies.",
+      "oneOf": [
+        {
+          "enum": [
+            "off"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "First available: endpoint, `piper`, macOS `say`, `espeak-ng` / `espeak`.",
+          "type": "string"
+        },
+        {
+          "const": "endpoint",
+          "description": "OpenAI-compatible `POST /v1/audio/speech`.",
+          "type": "string"
+        },
+        {
+          "const": "piper",
+          "description": "Piper (`piper --model <voice.onnx>`).",
+          "type": "string"
+        },
+        {
+          "const": "say",
+          "description": "macOS `say`.",
+          "type": "string"
+        },
+        {
+          "const": "espeak",
+          "description": "`espeak-ng` or `espeak`.",
+          "type": "string"
+        }
+      ]
+    },
+    "SpeakConfig": {
+      "description": "`[voice.speak]`: spoken replies in Telegram (voice notes), Discord and Slack (audio files).",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/SpeakBackend",
+          "default": "auto"
+        },
+        "default_on": {
+          "default": false,
+          "description": "Spoken replies for chats that never used `/voice` (default off).",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/SpeakEndpointConfig",
+          "default": {
+            "api_key_env": null,
+            "base_url": "",
+            "model": null,
+            "voice": null
+          }
+        },
+        "long_reply": {
+          "$ref": "#/$defs/LongReplyMode",
+          "default": "excerpt"
+        },
+        "max_chars": {
+          "default": 600,
+          "description": "Replies longer than this many characters use `long_reply`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "piper_model": {
+          "default": null,
+          "description": "Piper voice model (`.onnx`). Default: `$HESPA_PIPER_MODEL`, then the first `*.onnx`\nin `<data_dir>/models/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpeakSummaryConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "voice": {
+          "default": null,
+          "description": "Voice for `say` / `espeak` (e.g. `Samantha`, `en-us`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SpeakEndpointConfig": {
+      "description": "OpenAI-compatible `/v1/audio/speech` endpoint.",
+      "properties": {
+        "api_key_env": {
+          "default": null,
+          "description": "Environment variable (or `secret:` reference) holding the API key.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "default": "",
+          "description": "Base URL ending in `/v1`.",
+          "type": "string"
+        },
+        "model": {
+          "default": null,
+          "description": "Model (default `tts-1`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "voice": {
+          "default": null,
+          "description": "Voice name (default `alloy`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "SpeakSummaryConfig": {
+      "description": "OpenAI-compatible chat endpoint used to summarize long replies before speaking them.",
+      "properties": {
+        "api_key_env": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_url",
+        "model"
+      ],
+      "type": "object"
+    },
     "TelegramConfig": {
       "description": "Optional Telegram channel configuration in `~/.config/hespa/config.toml`.",
       "properties": {
@@ -974,6 +1150,10 @@
             "string",
             "null"
           ]
+        },
+        "speak": {
+          "$ref": "#/$defs/SpeakConfig",
+          "description": "Spoken replies (`/voice on` in a chat)."
         },
         "timeout_secs": {
           "default": 300,
