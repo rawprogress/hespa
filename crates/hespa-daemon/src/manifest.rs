@@ -2,14 +2,19 @@
 //! - `worktree_symlinks`: fast symlinks from the main repo into every new worktree (e.g. `.env`, `node_modules`).
 //! - `worktree_setup`: shell bootstrap commands executed inside every new worktree
 //!   (in the bot's sandbox container when it has one; refused on the host for tainted sessions).
-//! - `default_gates`: shell quality gates automatically attached to Goals & Kanban tasks in this repo.
+//! - `default_gates`: shell quality gates automatically attached to Goals & Kanban tasks in this repo
+//!   (turn stage, 60s timeout).
+//! - `[[gates]]`: staged gates `{ cmd, timeout_secs, stage = "turn" | "final" }`; `final` gates only
+//!   run when the agent declares the work complete. Combined with `default_gates` and task gates.
 //! - `max_concurrency`: maximum parallel isolated worktrees per bot for this repo (default: 3).
 //! - `reviewer_bot`: optional default cross-engine reviewer bot name (e.g. `"codex"`).
-//! - `preview_cmd`: optional dev preview command (with `$HESPA_PORT`).
+//! - `preview_cmd`: optional dev preview command started in the background for every new
+//!   worktree, with the worktree's port block (`$HESPA_PORT`, `$PORT`).
 
 use std::path::Path;
 use std::time::Duration;
 
+use hespa_proto::QualityGate;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
 use tracing::{info, warn};
@@ -52,6 +57,9 @@ pub struct RepoManifest {
     /// Surfaced to coding agents via MCP `playbook_search` hints.
     #[serde(default)]
     pub playbooks: Vec<String>,
+    /// Staged quality gates (`[[gates]] cmd, timeout_secs, stage = "turn" | "final"`).
+    #[serde(default)]
+    pub gates: Vec<QualityGate>,
 }
 
 impl RepoManifest {
@@ -81,6 +89,24 @@ impl RepoManifest {
             .map_or(DEFAULT_WORKTREE_CONCURRENCY, |c| c.clamp(1, 12))
     }
 
+    /// Every repository gate: `default_gates` (turn stage, default timeout) followed by
+    /// `[[gates]]`; empty commands and duplicates are dropped.
+    pub fn repo_gates(&self) -> Vec<QualityGate> {
+        let mut out: Vec<QualityGate> = Vec::new();
+        let plain = self
+            .default_gates
+            .iter()
+            .map(|c| QualityGate::turn(c.trim()));
+        for gate in plain.chain(self.gates.iter().cloned()) {
+            let cmd = gate.cmd.trim().to_owned();
+            if cmd.is_empty() || out.iter().any(|g| g.cmd == cmd) {
+                continue;
+            }
+            out.push(QualityGate { cmd, ..gate });
+        }
+        out
+    }
+
     /// Formats the optional `.hespa.toml` `preview_cmd` as a concise hint for worktree
     /// bootstrap notices and Kanban task briefings.
     pub fn preview_hint(&self) -> Option<String> {
@@ -88,7 +114,13 @@ impl RepoManifest {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(|cmd| format!("Preview command (`.hespa.toml` `preview_cmd`): `{cmd}` (supports `$HESPA_PORT`)"))
+            .map(|cmd| {
+                format!(
+                    "Preview command (`.hespa.toml` `preview_cmd`): `{cmd}` — Hespa starts it in the \
+                     background for each new worktree with that worktree's port block \
+                     (`$HESPA_PORT` / `$PORT`, `$HESPA_PORT_COUNT` ports)."
+                )
+            })
     }
 
     /// Runs `worktree_symlinks` and `worktree_setup` inside `worktree_dir` relative to `repo_dir`.
@@ -102,6 +134,7 @@ impl RepoManifest {
         worktree_dir: &Path,
         exec: &ShellExec,
         untrusted: bool,
+        extra_env: &[(String, String)],
     ) -> Result<Vec<String>, String> {
         let mut notes = Vec::new();
         if self.worktree_setup.iter().any(|c| !c.trim().is_empty()) {
@@ -140,7 +173,7 @@ impl RepoManifest {
             if trimmed.is_empty() {
                 continue;
             }
-            let setup_env = [
+            let mut setup_env = vec![
                 (
                     "HESPA_MAIN_REPO".to_owned(),
                     repo_dir.to_string_lossy().into_owned(),
@@ -150,6 +183,12 @@ impl RepoManifest {
                     worktree_dir.to_string_lossy().into_owned(),
                 ),
             ];
+            setup_env.extend(
+                extra_env
+                    .iter()
+                    .filter(|(k, _)| k != "HESPA_MAIN_REPO" && k != "HESPA_WORKTREE")
+                    .cloned(),
+            );
             let mut cmd = exec
                 .command(worktree_dir, trimmed, &setup_env)
                 .map_err(|err| format!(".hespa.toml worktree_setup `{trimmed}` not run: {err}"))?;
@@ -231,7 +270,7 @@ preview_cmd = "pnpm dev --port $HESPA_PORT"
         );
 
         let notes = manifest
-            .bootstrap_worktree(&repo, &wt, &ShellExec::host(), false)
+            .bootstrap_worktree(&repo, &wt, &ShellExec::host(), false, &[])
             .await
             .unwrap();
         assert!(notes.iter().any(|n| n.contains("symlinked .env")));
@@ -243,6 +282,43 @@ preview_cmd = "pnpm dev --port $HESPA_PORT"
                 .trim(),
             "ready"
         );
+    }
+
+    #[test]
+    fn staged_gates_combine_with_default_gates() {
+        let manifest: RepoManifest = toml::from_str(
+            r#"
+default_gates = ["cargo check", "cargo test"]
+
+[[gates]]
+cmd = "cargo test"
+stage = "final"
+
+[[gates]]
+cmd = "cargo clippy -- -D warnings"
+timeout_secs = 600
+
+[[gates]]
+cmd = "./scripts/e2e.sh"
+timeout_secs = 1800
+stage = "final"
+"#,
+        )
+        .unwrap();
+        let gates = manifest.repo_gates();
+        let labels: Vec<String> = gates.iter().map(QualityGate::label).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "cargo check",
+                "cargo test",
+                "cargo clippy -- -D warnings [600s]",
+                "./scripts/e2e.sh [final, 1800s]",
+            ]
+        );
+        // Old manifests keep parsing unchanged.
+        let legacy: RepoManifest = toml::from_str("default_gates = [\"make test\"]").unwrap();
+        assert_eq!(legacy.repo_gates(), vec![QualityGate::turn("make test")]);
     }
 
     #[tokio::test]
@@ -260,7 +336,7 @@ preview_cmd = "pnpm dev --port $HESPA_PORT"
         let manifest = RepoManifest::load(&repo);
 
         let err = manifest
-            .bootstrap_worktree(&repo, &wt, &ShellExec::host(), true)
+            .bootstrap_worktree(&repo, &wt, &ShellExec::host(), true, &[])
             .await
             .unwrap_err();
         assert!(err.contains("Refused"), "{err}");
@@ -273,6 +349,7 @@ preview_cmd = "pnpm dev --port $HESPA_PORT"
                 &wt,
                 &ShellExec::host().with_host_unrestricted(true),
                 true,
+                &[],
             )
             .await
             .unwrap();
@@ -282,7 +359,7 @@ preview_cmd = "pnpm dev --port $HESPA_PORT"
         let empty = RepoManifest::default();
         assert!(
             empty
-                .bootstrap_worktree(&repo, &wt, &ShellExec::host(), true)
+                .bootstrap_worktree(&repo, &wt, &ShellExec::host(), true, &[])
                 .await
                 .is_ok()
         );
@@ -309,7 +386,7 @@ preview_cmd = "pnpm dev --port $HESPA_PORT"
             ..RepoManifest::default()
         };
         let err = manifest
-            .bootstrap_worktree(&repo, &wt, &exec, true)
+            .bootstrap_worktree(&repo, &wt, &exec, true, &[])
             .await
             .unwrap_err();
         let wt_str = wt.to_string_lossy().into_owned();

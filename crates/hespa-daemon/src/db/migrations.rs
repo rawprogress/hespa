@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 18;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 19;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -700,6 +700,62 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
                 ON postfach(read, created_at DESC);
             ",
         )?;
+    }
+
+    if user_version < 19 {
+        // Autopilot resilience: parked sessions (rate-limit sit-out), restart-resume
+        // counter, staged goal gates and per-worktree port blocks.
+        let session_cols = table_columns(conn, "sessions")?;
+        let goal_cols = table_columns(conn, "session_goals")?;
+        let mut sql = String::new();
+        for (col, ddl) in [
+            (
+                "parked_until",
+                "ALTER TABLE sessions ADD COLUMN parked_until TEXT;\n",
+            ),
+            (
+                "park_kind",
+                "ALTER TABLE sessions ADD COLUMN park_kind TEXT;\n",
+            ),
+            (
+                "park_reason",
+                "ALTER TABLE sessions ADD COLUMN park_reason TEXT;\n",
+            ),
+            (
+                "restart_resumes",
+                "ALTER TABLE sessions ADD COLUMN restart_resumes INTEGER NOT NULL DEFAULT 0;\n",
+            ),
+        ] {
+            if !session_cols.contains(col) {
+                sql.push_str(ddl);
+            }
+        }
+        if !goal_cols.contains("staged_gates_json") {
+            sql.push_str(
+                "ALTER TABLE session_goals ADD COLUMN staged_gates_json TEXT NOT NULL DEFAULT '[]';\n",
+            );
+        }
+        sql.push_str(
+            "
+            CREATE TABLE IF NOT EXISTS worktree_ports (
+                worktree_path TEXT PRIMARY KEY,
+                slot INTEGER NOT NULL UNIQUE,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS parked_job_runs (
+                session_id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                job_name TEXT NOT NULL,
+                bot_id TEXT NOT NULL,
+                delivery TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                nothing_to_do INTEGER NOT NULL DEFAULT 0,
+                nothing_to_do_reason TEXT,
+                thread_done_summary TEXT
+            );
+            ",
+        );
+        apply_step(conn, 19, &sql)?;
     }
 
     Ok(())

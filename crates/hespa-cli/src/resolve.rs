@@ -365,6 +365,7 @@ mod tests {
             parent_id: None,
             worktree_path: None,
             unread_count: 0,
+            parked: None,
             last_seq: 0,
             pinned: false,
             archived: false,

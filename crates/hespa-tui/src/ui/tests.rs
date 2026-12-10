@@ -50,7 +50,7 @@ fn renders_demo_with_top_nav_tool_cards_diffs_engine_tags_and_worktree_badge() {
     // Clickable Workspace Dock items in the borderless Sidebar (including Playbooks, Kanban & Hooks)
     for nav in [
         "Chat",
-        "Kanban 3",
+        "Kanban 4",
         "Playbooks",
         "Memory",
         "Rooms",
@@ -722,6 +722,7 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
             contract: GoalContract::default(),
             subgoals: Vec::new(),
             quality_gates: vec!["cargo test --workspace".to_owned()],
+            staged_gates: Vec::new(),
             max_turns: 15,
             turns_used: 3,
             status: GoalStatus::Active,
@@ -830,7 +831,7 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
     };
     let kb_browse = render_to_string(140, 34, &state);
     assert!(kb_browse.contains("Kanban Board"));
-    assert!(kb_browse.contains("all boards · 3 open"));
+    assert!(kb_browse.contains("all boards · 4 open"));
     // Multi-column architectural Kanban headers on wide terminal
     assert!(kb_browse.contains("TODO"));
     assert!(kb_browse.contains("READY"));
@@ -1036,6 +1037,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
         parent_id: None,
         worktree_path: None,
         unread_count: 0,
+        parked: None,
         pinned: false,
         archived: false,
         last_seq: 0,
@@ -1074,6 +1076,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
             parent_id: Some(orig_session_id),
             worktree_path: None,
             unread_count: 0,
+            parked: None,
             pinned: false,
             archived: false,
             last_seq: 0,
@@ -2174,6 +2177,7 @@ fn sidebar_groups_kanban_and_archive_strips_prefix_and_shows_contextual_footer()
         parent_id: None,
         worktree_path: None,
         unread_count: 2,
+        parked: None,
         pinned: false,
         archived: false,
         last_seq: 0,
@@ -2191,6 +2195,7 @@ fn sidebar_groups_kanban_and_archive_strips_prefix_and_shows_contextual_footer()
         parent_id: None,
         worktree_path: None,
         unread_count: 0,
+        parked: None,
         pinned: false,
         archived: true,
         last_seq: 0,
@@ -2633,8 +2638,12 @@ fn demo_thread_showcases_subagents_and_background_tasks() {
     assert!(rendered.contains("Agent · general-purpose · Draft auth hardening notes"));
     assert!(rendered.contains("⏵ Background task started · Run daemon e2e suite"));
     assert!(rendered.contains("✕ Background task failed"));
-    assert!(rendered.contains("ws-auth-audit ⏵2"));
+    assert!(rendered.contains("ws-auth-audit ⏸ ⏵2"));
     assert!(rendered.contains("⏵ 1 subagent · 1 background"));
+    // Autopilot: the parked demo run shows its rate-limit wait in the dock.
+    assert!(rendered.contains("WAITING"));
+    assert!(rendered.contains("Waiting for rate limit reset at"));
+    assert!(rendered.contains("five_hour usage limit reached"));
 }
 
 #[test]

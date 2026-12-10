@@ -1809,12 +1809,16 @@ async fn execute_tool(
             .map_err(|e| e.to_string())?
         {
             Some(goal) => Ok(format!(
-                "Goal `{}` | status={} | turns={}/{} | gates={} | last_gate={}",
+                "Goal `{}` | status={} | turns={}/{} | gates=[{}] | last_gate={}",
                 goal.objective,
                 goal.status.as_str(),
                 goal.turns_used,
                 goal.max_turns,
-                goal.quality_gates.len(),
+                goal.all_gates()
+                    .iter()
+                    .map(hespa_proto::QualityGate::label)
+                    .collect::<Vec<_>>()
+                    .join("; "),
                 goal.last_gate_summary.as_deref().unwrap_or("none")
             )),
             None => Ok("No active Goal attached to this session.".to_owned()),

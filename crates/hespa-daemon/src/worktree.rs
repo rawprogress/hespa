@@ -28,17 +28,34 @@ pub async fn is_git_repo(dir: &Path) -> bool {
     )
 }
 
+fn worktree_leaf(thread_id: Uuid, title: &str) -> String {
+    let slug = slugify_title(title);
+    let simple_id = thread_id.simple().to_string();
+    let short_id = simple_id.get(..8).unwrap_or(&simple_id);
+    format!("{slug}-{short_id}")
+}
+
+/// Path [`create_thread_worktree`] uses for `thread_id` / `title` (known before the
+/// worktree exists, so its resources can be allocated first).
+pub fn thread_worktree_path(repo_dir: &Path, thread_id: Uuid, title: &str) -> PathBuf {
+    repo_dir
+        .join(".hespa-worktrees")
+        .join(worktree_leaf(thread_id, title))
+}
+
 /// Creates an isolated Git worktree at `<repo_dir>/.hespa-worktrees/<slug>-<short_id>`
 /// checked out on a fresh branch `hespa/<slug>-<short_id>`.
 ///
 /// `.hespa.toml` `worktree_setup` runs through `exec` (the bot's sandbox when it has one)
-/// and is refused on the host when the worktree is created for an `untrusted` session.
+/// with `extra_env` (the worktree's port block etc.) and is refused on the host when the
+/// worktree is created for an `untrusted` session.
 pub async fn create_thread_worktree(
     repo_dir: &Path,
     thread_id: Uuid,
     title: &str,
     exec: &crate::shell_exec::ShellExec,
     untrusted: bool,
+    extra_env: &[(String, String)],
 ) -> Result<PathBuf, String> {
     if !is_git_repo(repo_dir).await {
         return Err(format!(
@@ -47,10 +64,7 @@ pub async fn create_thread_worktree(
         ));
     }
 
-    let slug = slugify_title(title);
-    let simple_id = thread_id.simple().to_string();
-    let short_id = simple_id.get(..8).unwrap_or(&simple_id);
-    let leaf = format!("{slug}-{short_id}");
+    let leaf = worktree_leaf(thread_id, title);
     let branch = format!("hespa/{leaf}");
 
     let worktrees_root = repo_dir.join(".hespa-worktrees");
@@ -71,7 +85,7 @@ pub async fn create_thread_worktree(
     let manifest = crate::manifest::RepoManifest::load(repo_dir);
     if (!manifest.worktree_symlinks.is_empty() || !manifest.worktree_setup.is_empty())
         && let Err(err) = manifest
-            .bootstrap_worktree(repo_dir, &worktree_path, exec, untrusted)
+            .bootstrap_worktree(repo_dir, &worktree_path, exec, untrusted, extra_env)
             .await
     {
         let _ = remove_worktree(repo_dir, &worktree_path).await;
@@ -1070,7 +1084,8 @@ mod tests {
                 Uuid::new_v4(),
                 "Feature X",
                 &crate::shell_exec::ShellExec::host(),
-                false
+                false,
+                &[],
             )
             .await
             .is_err()
@@ -1088,6 +1103,7 @@ mod tests {
             "Fix Parser Edge Cases!",
             &crate::shell_exec::ShellExec::host(),
             false,
+            &[],
         )
         .await
         .unwrap();
@@ -1132,6 +1148,7 @@ mod tests {
             "Feature Merge",
             &crate::shell_exec::ShellExec::host(),
             false,
+            &[],
         )
         .await
         .unwrap();
@@ -1161,6 +1178,7 @@ mod tests {
             "Throwaway",
             &crate::shell_exec::ShellExec::host(),
             false,
+            &[],
         )
         .await
         .unwrap();
@@ -1252,6 +1270,7 @@ worktree_setup = ["echo bootstrapped > .bootstrap-marker"]
             "Structured Diff",
             &crate::shell_exec::ShellExec::host(),
             false,
+            &[],
         )
         .await
         .unwrap();
@@ -1340,6 +1359,7 @@ new file mode 100644
             "Committed Feature",
             &crate::shell_exec::ShellExec::host(),
             false,
+            &[],
         )
         .await
         .unwrap();
@@ -1377,6 +1397,7 @@ new file mode 100644
             "Failing Bootstrap",
             &crate::shell_exec::ShellExec::host(),
             false,
+            &[],
         )
         .await;
         assert!(fail_res.is_err());

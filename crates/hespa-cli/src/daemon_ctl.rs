@@ -193,6 +193,7 @@ pub async fn run_daemon(
         .set_default_sandbox_image(cfg.sandbox_image.clone())
         .await;
     manager.set_playbooks_config(cfg.playbooks.clone()).await;
+    manager.set_autopilot_config(cfg.autopilot.clone());
     manager.set_auto_confirm(cfg.auto_confirm_memory, cfg.auto_confirm_evolution);
     manager.set_allow_cross_bot_history(cfg.allow_cross_bot_history);
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);

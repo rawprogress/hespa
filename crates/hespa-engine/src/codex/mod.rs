@@ -208,6 +208,7 @@ impl CodexEngineFactory {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         Self::configure_env(&mut cmd, &config.auth_mode)?;
+        cmd.envs(config.extra_env.iter().map(|(k, v)| (k, v)));
         for (key, value) in extra_env {
             cmd.env(key, value);
         }
@@ -1030,6 +1031,7 @@ mod tests {
     fn sample_codex_config(permissions: PermissionMode) -> LaunchConfig {
         LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Codex,
             engine_session_id: Uuid::new_v4(),
             resume: false,

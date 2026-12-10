@@ -399,6 +399,7 @@ fn draw_agents_zone(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                         }
                     };
                     let status_suffix = match sess.status {
+                        _ if sess.parked.is_some() => " ⏸".to_owned(),
                         SessionStatus::Running => format!(" {spinner}"),
                         SessionStatus::Done => " ✓".to_owned(),
                         SessionStatus::WaitingPermission => " ◆".to_owned(),

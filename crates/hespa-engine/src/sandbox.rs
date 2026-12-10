@@ -286,6 +286,9 @@ pub fn build_container_command_with_runtime(
     scoped_env: &[(String, String)],
 ) -> Result<Command, EngineError> {
     ensure_runtime_binary_exists(runtime)?;
+    let mut combined_env = scoped_env.to_vec();
+    combined_env.extend(config.extra_env.iter().cloned());
+    let scoped_env = combined_env.as_slice();
     let args = build_container_args(config, engine_binary, engine_args, scoped_env);
     let mut cmd = Command::new(runtime);
     cmd.args(&args)
@@ -317,6 +320,7 @@ mod tests {
     ) -> LaunchConfig {
         LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::ClaudeCode,
             engine_session_id: Uuid::new_v4(),
             resume: false,

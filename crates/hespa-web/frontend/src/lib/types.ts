@@ -127,9 +127,27 @@ export interface Session {
   archived?: boolean;
   /** Latest engine context-window fill (absent while unknown). */
   context?: ContextUsage | null;
+  /** Autopilot: the unattended run waits (e.g. for an engine rate-limit reset). */
+  parked?: SessionPark | null;
   last_seq: number;
   created_at: string;
   updated_at: string;
+}
+
+/** Why an unattended run is parked and when it resumes on its own. */
+export interface SessionPark {
+  kind: "rate_limit";
+  /** RFC 3339 UTC instant at which the autopilot resumes the run. */
+  until: string;
+  reason: string;
+}
+
+/** A shell quality gate from `.hespa.toml` (`[[gates]]` / `default_gates`). */
+export interface QualityGate {
+  cmd: string;
+  timeout_secs?: number | null;
+  /** `turn` runs after every goal turn; `final` only when completion is declared. */
+  stage?: "turn" | "final";
 }
 
 /** How full a session's engine context window is. */
@@ -373,6 +391,8 @@ export interface SessionGoal {
   contract: GoalContract;
   subgoals: string[];
   quality_gates: string[];
+  /** Repository gates with per-gate timeout and stage (from `.hespa.toml`). */
+  staged_gates?: QualityGate[];
   max_turns: number;
   turns_used: number;
   status: GoalStatus;

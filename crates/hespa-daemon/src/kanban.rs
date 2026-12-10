@@ -157,12 +157,18 @@ async fn launch_kanban_task(
             let repo_dir = PathBuf::from(&bot.workspace_path);
             let thread_id = Uuid::new_v4();
             let exec = mgr.shell_exec_for_bot(bot_id).await?;
+            let wt_env = mgr.worktree_env(&crate::worktree::thread_worktree_path(
+                &repo_dir,
+                thread_id,
+                &task.title,
+            ));
             let wt_path = crate::worktree::create_thread_worktree(
                 &repo_dir,
                 thread_id,
                 &task.title,
                 &exec,
                 is_untrusted,
+                &wt_env,
             )
             .await
             .map_err(ManagerError::Worktree)?;
@@ -228,10 +234,20 @@ async fn launch_kanban_task(
     }
     if let Some(preview_hint) = manifest.preview_hint() {
         prompt.push_str(&format!("\n{preview_hint}\n"));
-        let _ = mgr.record_system_notice(session.id, bot_id, preview_hint);
     }
-    if task.goal_mode || task.quality_gate_cmd.is_some() || !manifest.default_gates.is_empty() {
-        let mut gates: Vec<String> = task
+    if let Some((repo, wt)) = created_worktree.as_ref()
+        && let Some(notice) = mgr
+            .start_worktree_preview(bot_id, repo, wt, is_untrusted)
+            .await
+    {
+        let _ = mgr.record_system_notice(session.id, bot_id, notice);
+    }
+    let repo_gates = manifest.repo_gates();
+    if task.goal_mode || task.quality_gate_cmd.is_some() {
+        // The task's own gate and the repository gates (`.hespa.toml` `default_gates` +
+        // `[[gates]]`) combine; the repository gates are stored as staged gates and always
+        // count as agent-authored (the manifest lives in the agent-writable workspace).
+        let gates: Vec<String> = task
             .quality_gate_cmd
             .as_deref()
             .map(str::trim)
@@ -239,12 +255,7 @@ async fn launch_kanban_task(
             .map(|cmd| vec![cmd.to_owned()])
             .unwrap_or_default();
         // Unknown provenance counts as agent-authored (fail closed).
-        let mut gates_from_agent = mgr.store.kanban_gate_from_agent(task.id).unwrap_or(true);
-        if gates.is_empty() && task.goal_mode {
-            gates = manifest.default_gates.clone();
-            // `.hespa.toml` lives in the agent-writable workspace.
-            gates_from_agent = true;
-        }
+        let gates_from_agent = mgr.store.kanban_gate_from_agent(task.id).unwrap_or(true);
         if task.goal_mode || !gates.is_empty() {
             // Persist goal without double-dispatching, then dispatch the full Kanban prompt.
             match mgr.attach_goal_record(
@@ -256,7 +267,27 @@ async fn launch_kanban_task(
                 DEFAULT_GOAL_MAX_TURNS,
                 gates_from_agent,
             ) {
-                Ok(goal) => {
+                Ok(mut goal) => {
+                    if !repo_gates.is_empty() {
+                        goal.staged_gates = repo_gates;
+                        if let Ok(saved) = mgr.store.update_session_goal(&goal) {
+                            goal = saved;
+                        }
+                    }
+                    let all = goal.all_gates();
+                    if !all.is_empty() {
+                        prompt.push_str(
+                            "\nShell quality gates (all must exit 0 before the task completes):\n",
+                        );
+                        for gate in &all {
+                            let stage = if gate.stage == hespa_proto::GateStage::Final {
+                                " — final: runs when you declare completion"
+                            } else {
+                                ""
+                            };
+                            prompt.push_str(&format!("  - `{}`{stage}\n", gate.cmd));
+                        }
+                    }
                     mgr.broadcast(DaemonBroadcast::GoalUpdated(session.id, Some(goal)));
                 }
                 Err(err) => {

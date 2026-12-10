@@ -1,7 +1,7 @@
 //! Session Goals (`/goal`) and Recurring Session Loops (`/loop`) persistence.
 
 use chrono::{DateTime, Utc};
-use hespa_proto::{GoalContract, GoalStatus, LoopStatus, SessionGoal, SessionLoop};
+use hespa_proto::{GoalContract, GoalStatus, LoopStatus, QualityGate, SessionGoal, SessionLoop};
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
@@ -16,7 +16,8 @@ impl Store {
         let conn = self.lock_conn();
         conn.query_row(
             "SELECT id, session_id, objective, contract_json, subgoals_json, quality_gates_json,
-                    max_turns, turns_used, status, last_gate_summary, created_at, updated_at
+                    max_turns, turns_used, status, last_gate_summary, created_at, updated_at,
+                    staged_gates_json
              FROM session_goals WHERE session_id = ?1",
             params![session_id.to_string()],
             row_to_goal,
@@ -29,7 +30,8 @@ impl Store {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
             "SELECT id, session_id, objective, contract_json, subgoals_json, quality_gates_json,
-                    max_turns, turns_used, status, last_gate_summary, created_at, updated_at
+                    max_turns, turns_used, status, last_gate_summary, created_at, updated_at,
+                    staged_gates_json
              FROM session_goals
              WHERE status IN ('active', 'paused')
              ORDER BY updated_at DESC",
@@ -47,13 +49,15 @@ impl Store {
         let contract_json = serde_json::to_string(&goal.contract)?;
         let subgoals_json = serde_json::to_string(&goal.subgoals)?;
         let quality_gates_json = serde_json::to_string(&goal.quality_gates)?;
+        let staged_gates_json = serde_json::to_string(&goal.staged_gates)?;
 
         let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO session_goals (
                 id, session_id, objective, contract_json, subgoals_json, quality_gates_json,
-                max_turns, turns_used, status, last_gate_summary, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                max_turns, turns_used, status, last_gate_summary, created_at, updated_at,
+                staged_gates_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(session_id) DO UPDATE SET
                 id = excluded.id,
                 objective = excluded.objective,
@@ -65,7 +69,8 @@ impl Store {
                 status = excluded.status,
                 last_gate_summary = excluded.last_gate_summary,
                 created_at = excluded.created_at,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                staged_gates_json = excluded.staged_gates_json",
             params![
                 goal.id.to_string(),
                 goal.session_id.to_string(),
@@ -79,6 +84,7 @@ impl Store {
                 goal.last_gate_summary,
                 goal.created_at.to_rfc3339(),
                 goal.updated_at.to_rfc3339(),
+                staged_gates_json,
             ],
         )?;
         Ok(goal.clone())
@@ -88,11 +94,13 @@ impl Store {
         let contract_json = serde_json::to_string(&goal.contract)?;
         let subgoals_json = serde_json::to_string(&goal.subgoals)?;
         let quality_gates_json = serde_json::to_string(&goal.quality_gates)?;
+        let staged_gates_json = serde_json::to_string(&goal.staged_gates)?;
 
         let conn = self.lock_conn();
         let affected = conn.execute(
             "UPDATE session_goals
-             SET objective = ?1,
+             SET staged_gates_json = ?11,
+                 objective = ?1,
                  contract_json = ?2,
                  subgoals_json = ?3,
                  quality_gates_json = ?4,
@@ -113,6 +121,7 @@ impl Store {
                 goal.last_gate_summary,
                 goal.updated_at.to_rfc3339(),
                 goal.session_id.to_string(),
+                staged_gates_json,
             ],
         )?;
         if affected == 0 {
@@ -288,6 +297,7 @@ pub(super) fn row_to_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionGo
     let last_gate_summary: Option<String> = row.get(9)?;
     let created_str: String = row.get(10)?;
     let updated_str: String = row.get(11)?;
+    let staged_json: String = row.get(12)?;
 
     Ok(SessionGoal {
         id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),
@@ -296,6 +306,7 @@ pub(super) fn row_to_goal(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionGo
         contract: serde_json::from_str::<GoalContract>(&contract_json).unwrap_or_default(),
         subgoals: serde_json::from_str::<Vec<String>>(&subgoals_json).unwrap_or_default(),
         quality_gates: serde_json::from_str::<Vec<String>>(&gates_json).unwrap_or_default(),
+        staged_gates: serde_json::from_str::<Vec<QualityGate>>(&staged_json).unwrap_or_default(),
         max_turns: u32::try_from(max_turns_i64.max(0)).unwrap_or(20),
         turns_used: u32::try_from(turns_used_i64.max(0)).unwrap_or(0),
         status: GoalStatus::parse_str(&status_str),

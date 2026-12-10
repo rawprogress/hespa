@@ -412,6 +412,14 @@ fn draw_kanban_modal(
                         if tk.status == KanbanStatus::Blocked {
                             meta.push_str(" !");
                         }
+                        if let Some(park) = tk
+                            .session_id
+                            .and_then(|sid| state.find_session(sid))
+                            .and_then(|s| s.parked.as_ref())
+                        {
+                            let local = park.until.with_timezone(&chrono::Local);
+                            meta.push_str(&format!(" ⏸{}", local.format("%H:%M")));
+                        }
 
                         let card_lines = vec![
                             Line::from(vec![
@@ -575,6 +583,16 @@ fn draw_kanban_modal(
                             Style::default().fg(t.warning).bg(row_bg),
                         ));
                     }
+                    if let Some(park) = task
+                        .session_id
+                        .and_then(|sid| state.find_session(sid))
+                        .and_then(|s| s.parked.as_ref())
+                    {
+                        spans.push(Span::styled(
+                            format!(" ⏸ {}", park.status_line()),
+                            Style::default().fg(t.warning).bg(row_bg),
+                        ));
+                    }
                     if task.quality_gate_cmd.is_some() {
                         spans.push(Span::styled(
                             " gate",
@@ -706,6 +724,22 @@ fn draw_kanban_modal(
                     lines.push(Line::from(vec![
                         Span::styled("  PR: ", Style::default().fg(t.text_muted)),
                         Span::styled(pr.clone(), Style::default().fg(t.accent)),
+                    ]));
+                }
+                if let Some(park) = task
+                    .session_id
+                    .and_then(|sid| state.find_session(sid))
+                    .and_then(|s| s.parked.as_ref())
+                {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("  ⏸ {}", park.status_line()),
+                            Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            "  (continues automatically)",
+                            Style::default().fg(t.text_muted),
+                        ),
                     ]));
                 }
                 if let Some(gate) = &task.quality_gate_cmd {

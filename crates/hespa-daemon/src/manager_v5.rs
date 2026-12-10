@@ -287,6 +287,7 @@ impl SessionManager {
                 .map(|g| g.trim().to_owned())
                 .filter(|g| !g.is_empty())
                 .collect(),
+            staged_gates: Vec::new(),
             max_turns: max_turns.max(1),
             turns_used: 0,
             status: GoalStatus::Active,
@@ -303,15 +304,20 @@ impl SessionManager {
     /// Runs `goal`'s quality gates for `session_id`: inside the bot's sandbox container
     /// when it has one, otherwise on the host unless the gates were authored by an agent
     /// and the session is tainted (then they are refused without running).
+    ///
+    /// Turn-stage gates always run; final-stage gates only when `completing`. Repository
+    /// gates (`staged_gates`, from the agent-writable `.hespa.toml`) count as agent-authored.
     pub(crate) async fn run_goal_gates(
         &self,
         session_id: Uuid,
         bot_id: Uuid,
         workspace: &Path,
         goal: &SessionGoal,
+        completing: bool,
     ) -> crate::goals::GateRunOutcome {
-        if goal.quality_gates.is_empty() {
-            return crate::goals::run_quality_gates(&ShellExec::host(), workspace, &[]).await;
+        let gates = crate::goals::gates_for_stage(&goal.all_gates(), completing);
+        if gates.is_empty() {
+            return crate::goals::run_quality_gates(&ShellExec::host(), workspace, &[], &[]).await;
         }
         let exec = match self.shell_exec_for_bot(bot_id).await {
             Ok(exec) => exec,
@@ -323,14 +329,15 @@ impl SessionManager {
         };
         // Unknown provenance is treated as agent-authored (fail closed).
         let origin = match self.store.goal_gates_from_agent(session_id) {
-            Ok(false) => CommandOrigin::Operator,
-            Ok(true) | Err(_) => CommandOrigin::Agent,
+            Ok(false) if goal.staged_gates.is_empty() => CommandOrigin::Operator,
+            Ok(_) | Err(_) => CommandOrigin::Agent,
         };
         let tainted = self.is_session_untrusted(session_id).await;
         if let Err(reason) = exec.authorize(origin, tainted, "the goal's quality gates") {
             return crate::goals::GateRunOutcome::refused(reason);
         }
-        crate::goals::run_quality_gates(&exec, workspace, &goal.quality_gates).await
+        let env = self.session_worktree_env(session_id);
+        crate::goals::run_quality_gates(&exec, workspace, &gates, &env).await
     }
 
     pub async fn set_goal(
@@ -492,7 +499,7 @@ impl SessionManager {
 
         let workspace = self.session_workspace_path(session_id)?;
         let gate_outcome = self
-            .run_goal_gates(session_id, sess.bot_id, &workspace, &goal)
+            .run_goal_gates(session_id, sess.bot_id, &workspace, &goal, true)
             .await;
         goal.last_gate_summary = Some(gate_outcome.summary.clone());
         goal.updated_at = Utc::now();
@@ -1187,7 +1194,7 @@ impl SessionManager {
 
     /// Blocks the running Kanban task bound to `session_id` without consuming retries
     /// (used when retrying cannot help, e.g. refused quality gates).
-    fn on_kanban_task_blocked(&self, session_id: Uuid, reason: &str) {
+    pub(crate) fn on_kanban_task_blocked(&self, session_id: Uuid, reason: &str) {
         let Ok(Some(task)) = self.store.get_kanban_task_by_session(session_id) else {
             return;
         };
@@ -1279,6 +1286,7 @@ impl SessionManager {
 
         let config = LaunchConfig {
             acp: bot.acp.clone(),
+            extra_env: Vec::new(),
             engine: bot.engine,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -1771,6 +1779,7 @@ impl SessionManager {
         bot_id: Uuid,
         reply_text: &str,
         turn_failed: bool,
+        autopilot: crate::autopilot::TurnEndFlags,
     ) {
         // 1. Fire TurnEnd hooks asynchronously.
         self.fire_hook_event(
@@ -1815,9 +1824,12 @@ impl SessionManager {
             }
         }
 
-        // 3. Autonomous Goal Ralph-Loop evaluation.
-        let mut goal_handled_failure = false;
-        if let Ok(Some(mut goal)) = self.store.get_session_goal(session_id)
+        // 3. Autonomous Goal Ralph-Loop evaluation. A turn the autopilot parked (rate
+        // limit) or interrupted (watchdog) is continued by the autopilot and costs no
+        // goal turn.
+        let mut goal_handled_failure = autopilot.handled();
+        if !autopilot.handled()
+            && let Ok(Some(mut goal)) = self.store.get_session_goal(session_id)
             && goal.status == GoalStatus::Active
         {
             goal.turns_used = goal.turns_used.saturating_add(1);
@@ -1826,10 +1838,13 @@ impl SessionManager {
             let ws = self
                 .session_workspace_path(session_id)
                 .unwrap_or_else(|_| PathBuf::from("."));
-            let gate_outcome = self.run_goal_gates(session_id, bot_id, &ws, &goal).await;
+            let has_marker = !turn_failed && crate::goals::has_goal_complete_marker(reply_text);
+            let gate_outcome = self
+                .run_goal_gates(session_id, bot_id, &ws, &goal, has_marker)
+                .await;
             goal.last_gate_summary = Some(gate_outcome.summary.clone());
 
-            if !goal.quality_gates.is_empty() {
+            if goal.has_gates() {
                 let gate_log = if gate_outcome.all_passed {
                     format!(
                         "Quality gates passed ({}, {}ms)",
@@ -1850,7 +1865,6 @@ impl SessionManager {
                 );
             }
 
-            let has_marker = !turn_failed && crate::goals::has_goal_complete_marker(reply_text);
             if gate_outcome.refused {
                 // Retrying cannot help: pause until the operator sets the gates or a sandbox.
                 self.gate_failure_streaks.lock().await.remove(&session_id);

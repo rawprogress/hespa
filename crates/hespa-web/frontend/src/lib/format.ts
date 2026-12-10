@@ -89,6 +89,24 @@ export function formatTime(iso: string | null | undefined): string {
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+/** `Waiting for rate limit reset at HH:MM` (adds the weekday when not today). */
+export function parkStatusLine(park: { kind: string; until: string }): string {
+  const d = new Date(park.until);
+  if (Number.isNaN(d.getTime())) return "Waiting for rate limit reset";
+  const sameDay = d.toDateString() === new Date().toDateString();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const when = sameDay ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
+  return `Waiting for rate limit reset at ${when}`;
+}
+
+/** Human label of a staged gate, e.g. `cargo test [final, 900s]`. */
+export function gateLabel(gate: { cmd: string; timeout_secs?: number | null; stage?: string }): string {
+  const tags: string[] = [];
+  if (gate.stage === "final") tags.push("final");
+  if (gate.timeout_secs) tags.push(`${gate.timeout_secs}s`);
+  return tags.length ? `${gate.cmd} [${tags.join(", ")}]` : gate.cmd;
+}
+
 export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "";
   const d = new Date(iso);

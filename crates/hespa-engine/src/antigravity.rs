@@ -1103,6 +1103,7 @@ impl EngineHandle for AntigravityHandle {
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
             AntigravityEngineFactory::configure_env(&mut cmd);
+            cmd.envs(self.config.extra_env.iter().map(|(k, v)| (k, v)));
             (self.binary.clone(), cmd)
         };
 
@@ -1297,6 +1298,7 @@ mod tests {
     ) -> LaunchConfig {
         LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Antigravity,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -1694,6 +1696,7 @@ esac
         let sid = Uuid::new_v4();
         let cfg = LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Antigravity,
             engine_session_id: sid,
             resume: false,

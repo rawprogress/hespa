@@ -58,6 +58,7 @@ fn session(sid: &str, kind: SessionKind, title: &str, worktree: Option<&str>) ->
         parent_id: None,
         worktree_path: worktree.map(str::to_owned),
         unread_count: 0,
+        parked: None,
         last_seq: 42,
         pinned: false,
         archived: false,

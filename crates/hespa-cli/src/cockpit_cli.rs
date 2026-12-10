@@ -942,6 +942,7 @@ mod tests {
             contract: GoalContract::default(),
             subgoals: Vec::new(),
             quality_gates: Vec::new(),
+            staged_gates: Vec::new(),
             max_turns: 20,
             turns_used: 3,
             status: GoalStatus::Active,

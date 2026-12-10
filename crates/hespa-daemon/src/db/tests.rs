@@ -1545,6 +1545,7 @@ fn migrate_v5_to_v6_creates_backup_and_supports_v6_tables() {
         contract: GoalContract::default(),
         subgoals: vec!["Add tests".to_owned()],
         quality_gates: vec!["true".to_owned()],
+        staged_gates: Vec::new(),
         max_turns: 5,
         turns_used: 0,
         status: GoalStatus::Active,
@@ -2206,10 +2207,21 @@ fn recover_interrupted_on_boot_fails_running_inbox_and_blocks_orphaned_kanban() 
     // Simulate restart by reopening the store and running boot recovery.
     drop(store);
     let reopened = Store::open(tmp.path()).unwrap();
-    let (interrupted, recovered_kanban) = reopened.recover_interrupted_on_boot().unwrap();
+    let (interrupted, running_kanban) = reopened.recover_interrupted_on_boot().unwrap();
 
     assert_eq!(interrupted, vec![(main.id, bot.id)]);
-    assert_eq!(recovered_kanban, 1);
+    // Running tasks are reported, not touched: the manager resumes or blocks them.
+    assert_eq!(running_kanban, vec![running_task.id]);
+    assert_eq!(
+        reopened.get_kanban_task(running_task.id).unwrap().status,
+        KanbanStatus::Running
+    );
+    assert_eq!(
+        reopened
+            .block_kanban_after_restart(&running_kanban, "Daemon restarted")
+            .unwrap(),
+        1
+    );
 
     // Session status reset to idle.
     assert_eq!(
@@ -2246,7 +2258,7 @@ fn recover_interrupted_on_boot_fails_running_inbox_and_blocks_orphaned_kanban() 
     assert_eq!(recovered_task.status, KanbanStatus::Blocked);
     assert_eq!(
         recovered_task.last_error.as_deref(),
-        Some("Daemon restarted while task was running — reply or resume to continue.")
+        Some("Daemon restarted")
     );
     assert_eq!(
         reopened.get_kanban_task(done_task.id).unwrap().status,

@@ -9,6 +9,7 @@
 //! outbound webhooks.
 
 pub mod acp;
+pub mod autopilot;
 pub mod cockpit;
 pub mod evolution;
 pub mod goals;
@@ -21,6 +22,10 @@ pub mod session_ops;
 pub mod update;
 
 pub use acp::{AcpAgentConfig, AcpPresetInfo, acp_config_from_command_line, split_command_line};
+pub use autopilot::{
+    AutopilotBotOverride, AutopilotConfig, DEFAULT_GATE_TIMEOUT_SECS, GateStage, ParkKind,
+    QualityGate, SessionPark,
+};
 pub use cockpit::{
     FEATURE_NEEDS_YOU, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask,
     MissionLoop, MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind,
@@ -448,6 +453,10 @@ pub struct HespaConfig {
     /// Remote access for phones and other browsers (`[remote]`).
     #[serde(default, skip_serializing_if = "RemoteConfig::is_default")]
     pub remote: RemoteConfig,
+    /// Resilience of unattended runs (`[autopilot]`): restart resume, rate-limit
+    /// sit-out, turn watchdog and per-worktree resources.
+    #[serde(default)]
+    pub autopilot: AutopilotConfig,
 }
 
 /// `[engine]` section of `config.toml`.
@@ -584,6 +593,7 @@ impl Default for HespaConfig {
             update: UpdateConfig::default(),
             engine: EngineSettings::default(),
             remote: RemoteConfig::default(),
+            autopilot: AutopilotConfig::default(),
         }
     }
 }
@@ -1023,6 +1033,9 @@ pub struct Session {
     /// Latest known context-window fill of the engine conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<ContextUsage>,
+    /// Set while an unattended run waits to continue automatically (rate-limit reset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked: Option<SessionPark>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

@@ -450,6 +450,7 @@ mod tests {
             session_name: None,
             state_dir: None,
             acp: None,
+            extra_env: Vec::new(),
             extra_mcp_servers: library.into_iter().collect(),
         }
     }

@@ -1,21 +1,24 @@
 //! Session lifecycle, durable event log, FTS5 history search, durable inbox,
 //! and Git turn checkpoints (`/rewind`).
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hespa_proto::{
-    Attachment, Checkpoint, ContextUsage, EventPayload, InboxMode, SearchHit, Session,
-    SessionEvent, SessionKind, SessionStatus,
+    Attachment, Checkpoint, ContextUsage, EventPayload, InboxMode, ParkKind, SearchHit, Session,
+    SessionEvent, SessionKind, SessionPark, SessionStatus,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 use super::{DbError, InboxItem, Store, parse_rfc3339_or_now};
 
+/// `(interrupted (session_id, bot_id) pairs, running Kanban task ids)` found at boot.
+pub type BootRecoveryRows = (Vec<(Uuid, Uuid)>, Vec<Uuid>);
+
 impl Store {
     pub fn list_sessions(&self, bot_id: Uuid) -> Result<Vec<Session>, DbError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at, context_used_tokens, context_window_tokens
+            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at, context_used_tokens, context_window_tokens, parked_until, park_kind, park_reason
              FROM sessions WHERE bot_id = ?1
              ORDER BY
                CASE WHEN kind = 'main' THEN 0 ELSE 1 END,
@@ -36,7 +39,7 @@ impl Store {
     pub fn get_session(&self, session_id: Uuid) -> Result<Session, DbError> {
         let conn = self.lock_conn();
         conn.query_row(
-            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at, context_used_tokens, context_window_tokens
+            "SELECT id, bot_id, kind, engine_session_id, title, status, parent_id, worktree_path, unread_count, last_seq, pinned, archived, created_at, updated_at, context_used_tokens, context_window_tokens, parked_until, park_kind, park_reason
              FROM sessions WHERE id = ?1",
             params![session_id.to_string()],
             row_to_session,
@@ -180,6 +183,7 @@ impl Store {
             parent_id,
             worktree_path: wt,
             unread_count: 0,
+            parked: None,
             last_seq: 0,
             pinned: false,
             archived: false,
@@ -230,6 +234,7 @@ impl Store {
             parent_id: Some(parent.id),
             worktree_path: parent.worktree_path.clone(),
             unread_count: 0,
+            parked: None,
             last_seq: 0,
             pinned: false,
             archived: false,
@@ -636,10 +641,13 @@ impl Store {
     /// - Marks those crashed `'running'` inbox rows `'failed'` (leaving truly queued `'pending'`
     ///   rows untouched so follow-up messages still drain cleanly).
     /// - Resets any `'running'` / `'waiting_permission'` sessions back to `'idle'`.
-    /// - Moves orphaned `'running'` Kanban tasks to `'blocked'` with an explanatory `last_error`.
     ///
-    /// Returns `(interrupted_sessions, recovered_kanban_count)`.
-    pub fn recover_interrupted_on_boot(&self) -> Result<(Vec<(Uuid, Uuid)>, usize), DbError> {
+    /// Kanban tasks left `'running'` are returned untouched: the manager either sends them
+    /// a continuation prompt (`[autopilot] resume_after_restart`) or blocks them with
+    /// [`Store::block_kanban_after_restart`].
+    ///
+    /// Returns `(interrupted_sessions, running_kanban_task_ids)`.
+    pub fn recover_interrupted_on_boot(&self) -> Result<BootRecoveryRows, DbError> {
         let now = Utc::now().to_rfc3339();
         let conn = self.lock_conn();
         let tx = conn.unchecked_transaction()?;
@@ -662,6 +670,17 @@ impl Store {
                 }
             }
         }
+        let mut running_kanban = Vec::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT id FROM kanban_tasks WHERE status = 'running' ORDER BY id")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                if let Ok(id) = Uuid::parse_str(&row?) {
+                    running_kanban.push(id);
+                }
+            }
+        }
 
         tx.execute(
             "UPDATE inbox SET status = 'failed' WHERE status = 'running'",
@@ -673,17 +692,30 @@ impl Store {
              WHERE status IN ('running', 'waiting_permission')",
             params![now],
         )?;
-        let recovered_kanban = tx.execute(
-            "UPDATE kanban_tasks
-             SET status = 'blocked',
-                 last_error = 'Daemon restarted while task was running — reply or resume to continue.',
-                 updated_at = ?1
-             WHERE status = 'running'",
-            params![now],
-        )?;
 
         tx.commit()?;
-        Ok((interrupted, recovered_kanban))
+        Ok((interrupted, running_kanban))
+    }
+
+    /// Moves the given still-`'running'` Kanban tasks to `'blocked'` with an explanatory
+    /// `last_error` (restart resume disabled or exhausted). Returns the number blocked.
+    pub fn block_kanban_after_restart(
+        &self,
+        task_ids: &[Uuid],
+        reason: &str,
+    ) -> Result<usize, DbError> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.lock_conn();
+        let mut blocked = 0;
+        for id in task_ids {
+            blocked += conn.execute(
+                "UPDATE kanban_tasks
+                 SET status = 'blocked', last_error = ?1, updated_at = ?2
+                 WHERE id = ?3 AND status = 'running'",
+                params![reason, now, id.to_string()],
+            )?;
+        }
+        Ok(blocked)
     }
 
     /// Returns distinct session IDs that currently have `'pending'` inbox rows,
@@ -901,6 +933,16 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let updated_str: String = row.get(13)?;
     let context_used: Option<i64> = row.get(14)?;
     let context_window: Option<i64> = row.get(15)?;
+    let parked_until: Option<String> = row.get(16)?;
+    let park_kind: Option<String> = row.get(17)?;
+    let park_reason: Option<String> = row.get(18)?;
+    let parked = parked_until
+        .and_then(|raw| DateTime::parse_from_rfc3339(&raw).ok())
+        .map(|until| SessionPark {
+            kind: ParkKind::parse_str(park_kind.as_deref().unwrap_or_default()),
+            until: until.with_timezone(&Utc),
+            reason: park_reason.unwrap_or_default(),
+        });
     let context = match (context_used, context_window) {
         (Some(used), Some(window)) => Some(ContextUsage {
             used_tokens: u64::try_from(used.max(0)).unwrap_or(0),
@@ -933,6 +975,7 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         parent_id: parent_str.and_then(|s| Uuid::parse_str(&s).ok()),
         worktree_path,
         unread_count: u32::try_from(unread_i64.max(0)).unwrap_or(0),
+        parked,
         last_seq,
         pinned: pinned_i64 != 0,
         archived: archived_i64 != 0,

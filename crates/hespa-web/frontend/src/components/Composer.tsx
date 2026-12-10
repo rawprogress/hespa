@@ -4,6 +4,7 @@ import {
   Loader2,
   Paperclip,
   Pause,
+  PauseCircle,
   Play,
   Repeat,
   Square,
@@ -20,7 +21,9 @@ import {
   formatBytes,
   formatCountdown,
   formatModelOption,
+  gateLabel,
   modelsForEngine,
+  parkStatusLine,
   shortEngine,
   uuidv4,
 } from "@/lib/format";
@@ -131,6 +134,16 @@ export function Composer({
   const activeLoop =
     activeSessionId && !activeRoom && !activeRemote ? loopsBySession[activeSessionId] || null : null;
   const showLoop = activeLoop && (activeLoop.status === "active" || activeLoop.status === "paused");
+  const activePark = !activeRoom && !activeRemote ? activeSession?.parked || null : null;
+  const goalGates = activeGoal
+    ? [
+        ...activeGoal.quality_gates.map((cmd) => ({ cmd, stage: "turn" as const })),
+        ...(activeGoal.staged_gates || []).filter(
+          (g) => !activeGoal.quality_gates.includes(g.cmd)
+        ),
+      ]
+    : [];
+  const finalGateCount = goalGates.filter((g) => g.stage === "final").length;
 
   useEffect(() => {
     if (!showLoop || activeLoop?.status !== "active") return;
@@ -484,8 +497,20 @@ export function Composer({
     <div className="shrink-0 bg-background pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-1 sm:px-6">
       <div className="relative mx-auto w-full max-w-[780px] space-y-2">
         {/* Live Goal & Loop Dock */}
-        {(showGoal || showLoop) && activeSessionId && (
+        {(showGoal || showLoop || activePark) && activeSessionId && (
           <div className="flex flex-col gap-1.5">
+            {activePark && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs">
+                <Badge variant="warning">
+                  <PauseCircle className="h-3 w-3" />
+                  WAITING
+                </Badge>
+                <span className="font-medium text-foreground">{parkStatusLine(activePark)}</span>
+                <span className="truncate text-muted-foreground">
+                  {activePark.reason} · continues automatically
+                </span>
+              </div>
+            )}
             {showGoal && activeGoal && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs">
                 <div className="flex min-w-0 items-center gap-2">
@@ -496,9 +521,13 @@ export function Composer({
                   <span className="truncate font-medium text-foreground">
                     {activeGoal.objective}
                   </span>
-                  {activeGoal.quality_gates.length > 0 && (
-                    <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
-                      · {activeGoal.quality_gates.length} gates
+                  {goalGates.length > 0 && (
+                    <span
+                      className="hidden font-mono text-[11px] text-muted-foreground sm:inline"
+                      title={goalGates.map(gateLabel).join("\n")}
+                    >
+                      · {goalGates.length} gates
+                      {finalGateCount > 0 ? ` (${finalGateCount} final)` : ""}
                     </span>
                   )}
                 </div>

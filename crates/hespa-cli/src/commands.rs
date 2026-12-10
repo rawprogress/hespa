@@ -989,6 +989,9 @@ pub async fn run_session_command(
                             if let Some(label) = s.context.and_then(|c| c.label()) {
                                 tags.push_str(&format!("  ctx={label}"));
                             }
+                            if let Some(park) = &s.parked {
+                                tags.push_str(&format!("  [{}]", park.status_line()));
+                            }
                             println!(
                                 "{}  {:<6}  {:<18}  seq={:<4}  {}{}{}",
                                 s.id,

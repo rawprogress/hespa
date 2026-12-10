@@ -3838,6 +3838,7 @@ async fn sidebar_one_key_actions_group_toggles_and_slash_commands() {
             parent_id: None,
             worktree_path: None,
             unread_count: 1,
+            parked: None,
             pinned: false,
             archived: false,
             last_seq: 0,

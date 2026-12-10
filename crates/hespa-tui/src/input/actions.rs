@@ -1582,6 +1582,7 @@ pub(super) async fn execute_slash_command(
                             parent_id: state.selected_session_id,
                             worktree_path: None,
                             unread_count: 0,
+                            parked: None,
                             pinned: false,
                             archived: false,
                             last_seq: 0,
@@ -2055,6 +2056,7 @@ pub(super) async fn create_thread_now(
                 parent_id,
                 worktree_path: wt_path,
                 unread_count: 0,
+                parked: None,
                 pinned: false,
                 archived: false,
                 last_seq: 0,
@@ -2121,6 +2123,7 @@ pub(super) async fn fork_session_now(
                 parent_id: Some(session_id),
                 worktree_path: None,
                 unread_count: 0,
+                parked: None,
                 pinned: false,
                 archived: false,
                 last_seq,
@@ -2166,6 +2169,7 @@ pub(super) fn create_demo_bot_from_spec(state: &mut AppState, spec: CreateBotSpe
         parent_id: None,
         worktree_path: None,
         unread_count: 0,
+        parked: None,
         pinned: false,
         archived: false,
         last_seq: 0,
@@ -2244,11 +2248,13 @@ pub(super) async fn execute_goal_slash(
     match parsed {
         ParsedGoalCommand::GateList => {
             if let Some(goal) = state.goals_by_session.get(&session_id) {
-                if goal.quality_gates.is_empty() {
+                let gates = goal.all_gates();
+                if gates.is_empty() {
                     state.status_banner = Some("No quality gates set".to_owned());
                 } else {
-                    state.status_banner =
-                        Some(format!("Gates: {}", goal.quality_gates.join(" ; ")));
+                    let labels: Vec<String> =
+                        gates.iter().map(hespa_proto::QualityGate::label).collect();
+                    state.status_banner = Some(format!("Gates: {}", labels.join(" ; ")));
                 }
             } else {
                 state.status_banner = Some("No active goal".to_owned());
@@ -2271,6 +2277,7 @@ pub(super) async fn execute_goal_slash(
                         contract,
                         subgoals: Vec::new(),
                         quality_gates,
+                        staged_gates: Vec::new(),
                         max_turns,
                         turns_used: 0,
                         status: GoalStatus::Active,

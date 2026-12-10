@@ -35,6 +35,7 @@ use uuid::Uuid;
 fn sample_launch_config(sid: Uuid, resume: bool) -> LaunchConfig {
     LaunchConfig {
         acp: None,
+        extra_env: Vec::new(),
         engine: EngineKind::ClaudeCode,
         engine_session_id: sid,
         resume,
@@ -321,6 +322,7 @@ fn claude_build_args_invariants_for_new_and_resumed_sessions() {
     // Blank / None optional fields are cleanly omitted.
     let minimal = LaunchConfig {
         acp: None,
+        extra_env: Vec::new(),
         engine: EngineKind::ClaudeCode,
         engine_session_id: sid,
         resume: false,
@@ -740,6 +742,7 @@ fn codex_jsonl_fixture_parsing_and_arg_construction() {
     // Verify first-turn and follow-up resume args.
     let cfg = LaunchConfig {
         acp: None,
+        extra_env: Vec::new(),
         engine: EngineKind::Codex,
         engine_session_id: Uuid::new_v4(),
         resume: false,
@@ -836,6 +839,7 @@ fn gemini_jsonl_fixture_parsing_and_arg_construction() {
 
     let cfg = LaunchConfig {
         acp: None,
+        extra_env: Vec::new(),
         engine: EngineKind::Gemini,
         engine_session_id: Uuid::new_v4(),
         resume: false,
@@ -945,6 +949,7 @@ esac
     let (codex_handle, mut codex_rx) = router
         .spawn(LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Codex,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -1015,6 +1020,7 @@ esac
     let (gemini_handle, mut gemini_rx) = router
         .spawn(LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Gemini,
             engine_session_id: Uuid::new_v4(),
             resume: false,
@@ -1083,6 +1089,7 @@ esac
     let (agy_handle, mut agy_rx) = router
         .spawn(LaunchConfig {
             acp: None,
+            extra_env: Vec::new(),
             engine: EngineKind::Antigravity,
             engine_session_id: Uuid::new_v4(),
             resume: false,

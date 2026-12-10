@@ -863,6 +863,7 @@ mod tests {
             session_name: None,
             state_dir: state_dir.map(Path::to_path_buf),
             acp: None,
+            extra_env: Vec::new(),
             extra_mcp_servers: Default::default(),
         }
     }
