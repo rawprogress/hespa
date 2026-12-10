@@ -97,6 +97,7 @@ User documentation is an [mdBook](https://rust-lang.github.io/mdBook/) in `docs/
 
 - A user-facing change updates the matching page under `docs/site/src/` (concept, guide or reference) in the same pull request.
 - `docs/site/src/reference/generated/` is generated from the clap definitions (CLI reference) and the committed JSON Schemas under `docs/` (config references). Run `./scripts/gen-docs.sh` after changing a command, a flag or a config key, and commit the result. `cargo test` (and therefore `make check` and CI) fails when these pages are stale or a relative link in the book points nowhere.
+- The README stays short and jargon-free: what Hespa is, screenshots, a few highlights, a diagram, the quickstart and links into the book. `cargo test` also checks that every relative link and image in it resolves. Its screenshots come from demo mode: `docs/assets/tui-*.svg` are rendered from the TUI's `TestBackend` (`HESPA_TUI_SCREENSHOTS=docs/assets cargo test -p hespa-tui readme_screenshots -- --ignored`), `docs/assets/web-*.png` are taken from `hespa daemon run --demo` in a headless browser (dark theme, desktop at 1280×800 and a phone viewport, kept under 400 KB each). Retake them when the views they show change visibly.
 - Preview locally with `cargo install mdbook --locked` and `./scripts/gen-docs.sh --serve`. `make check` builds the book when `mdbook` is on `PATH`.
 
 ---
