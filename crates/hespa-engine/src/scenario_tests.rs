@@ -28,6 +28,7 @@ fn launch(engine: EngineKind, workspace: &Path) -> LaunchConfig {
         extra_mcp_servers: BTreeMap::new(),
         acp: None,
         extra_env: Vec::new(),
+        antigravity_profile_dir: None,
     }
 }
 

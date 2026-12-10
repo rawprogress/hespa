@@ -841,6 +841,9 @@ pub struct EngineSettings {
     /// config). `false` keeps the per-turn headless adapters.
     #[serde(default = "default_true")]
     pub native_acp: bool,
+    /// Antigravity CLI settings (`[engine.antigravity]`).
+    #[serde(default, skip_serializing_if = "AntigravityEngineSettings::is_default")]
+    pub antigravity: AntigravityEngineSettings,
 }
 
 impl Default for EngineSettings {
@@ -849,7 +852,32 @@ impl Default for EngineSettings {
             env_passthrough: Vec::new(),
             codex: CodexEngineSettings::default(),
             native_acp: true,
+            antigravity: AntigravityEngineSettings::default(),
         }
+    }
+}
+
+/// `[engine.antigravity]` section of `config.toml`.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct AntigravityEngineSettings {
+    /// Default for bots without their own setting: run `agy acp` with a Hespa-owned
+    /// profile per bot (`--gemini-dir <data_dir>/engines/antigravity/<bot_id>`), so the
+    /// bot does not load the global skills, commands and MCP servers of your own
+    /// Antigravity profile. Requires `native_acp`. Sign-in is shared either way.
+    #[serde(default)]
+    pub isolated_profile: bool,
+}
+
+impl AntigravityEngineSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

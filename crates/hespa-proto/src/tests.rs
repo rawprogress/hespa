@@ -1162,10 +1162,23 @@ fn v04_competitive_upgrade_types_and_frames_roundtrip() {
             codex: CodexEngineSettings {
                 transport: CodexTransport::Exec,
             },
+            antigravity: AntigravityEngineSettings {
+                isolated_profile: true,
+            },
         },
         ..HespaConfig::default()
     };
     assert_roundtrip(&cfg);
+
+    // `[engine.antigravity] isolated_profile` is off by default and omitted when off.
+    assert!(!HespaConfig::default().engine.antigravity.isolated_profile);
+    let agy: HespaConfig = serde_json::from_value(
+        json!({ "engine": { "antigravity": { "isolated_profile": true } } }),
+    )
+    .unwrap();
+    assert!(agy.engine.antigravity.isolated_profile);
+    let default_engine = serde_json::to_value(EngineSettings::default()).unwrap();
+    assert!(default_engine.get("antigravity").is_none());
 
     // `[engine.codex] transport` (also accepted as `[engines.codex]`), app-server by default.
     let aliased: HespaConfig =

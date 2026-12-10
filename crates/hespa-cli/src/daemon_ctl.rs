@@ -305,6 +305,7 @@ async fn run_daemon_with(
     manager.set_autopilot_config(cfg.autopilot.clone());
     manager.set_auto_confirm(cfg.auto_confirm_memory, cfg.auto_confirm_evolution);
     manager.set_allow_cross_bot_history(cfg.allow_cross_bot_history);
+    manager.set_antigravity_isolated_default(cfg.engine.antigravity.isolated_profile);
     manager.set_source_tool_trust(hespa_daemon::manager::ToolTrustOptIns {
         email: cfg.email.as_ref().is_some_and(|e| e.trust_tools),
         webhooks: cfg.webhooks.trust_tools,

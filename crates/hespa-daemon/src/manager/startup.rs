@@ -146,6 +146,7 @@ impl SessionManager {
             auto_confirm_memory: Arc::new(AtomicBool::new(true)),
             auto_confirm_evolution: Arc::new(AtomicBool::new(true)),
             allow_cross_bot_history: Arc::new(AtomicBool::new(false)),
+            antigravity_isolated_default: Arc::new(AtomicBool::new(false)),
             archive_nothing_to_do: Arc::new(AtomicBool::new(true)),
             knowledge_vault: std::sync::RwLock::new(None),
             knowledge_vault_untrusted: AtomicBool::new(false),

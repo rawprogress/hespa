@@ -108,9 +108,12 @@ impl SessionManager {
                 let reset = self.store.reset_session_engine_context(s.id)?;
                 let _ = self.tx.send(DaemonBroadcast::SessionUpdated(reset));
             }
-        } else if previous.effort != updated.effort || previous.acp != updated.acp {
-            // Effort and ACP args/env are launch settings only: restart idle processes
-            // (resumed on next turn).
+        } else if previous.effort != updated.effort
+            || previous.acp != updated.acp
+            || previous.isolated_profile != updated.isolated_profile
+        {
+            // Effort, ACP args/env and the engine profile are launch settings only:
+            // restart idle processes (resumed on next turn).
             self.stop_idle_bot_processes(bot_id).await?;
         } else if previous.model != updated.model || previous.permissions != updated.permissions {
             self.switch_warm_processes_live(&previous, &updated).await?;

@@ -219,6 +219,10 @@ impl AppState {
             .acp
             .as_ref()
             .map_or_else(|| self.default_acp_agent(), acp_agent_input);
+        let profile_idx = PROFILE_CHOICES
+            .iter()
+            .position(|c| *c == bot.isolated_profile)
+            .unwrap_or(0);
         self.modal = Modal::EditBot {
             bot_id: bot.id,
             bot_name: bot.name,
@@ -234,6 +238,7 @@ impl AppState {
             sandbox_network_none,
             sandbox_image,
             acp_agent,
+            profile_idx,
             field: 0,
         };
         true
@@ -453,6 +458,7 @@ impl AppState {
             effort_idx,
             perm_idx,
             acp_agent,
+            profile_idx,
             ..
         } = &self.modal
         {
@@ -489,6 +495,9 @@ impl AppState {
             };
             let effort = ReasoningEffort::ALL.get(*effort_idx).copied();
             let permissions = PERMISSION_CHOICES.get(*perm_idx).copied();
+            // Only Antigravity bots show (and send) the profile setting.
+            let isolated_profile = (selected_engine == EngineKind::Antigravity)
+                .then(|| PROFILE_CHOICES.get(*profile_idx).copied().unwrap_or(None));
             return Some((
                 *bot_id,
                 UpdateBotSpec {
@@ -499,6 +508,7 @@ impl AppState {
                     effort,
                     permissions,
                     auth_mode: None,
+                    isolated_profile,
                 },
             ));
         }

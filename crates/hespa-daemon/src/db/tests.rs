@@ -310,6 +310,7 @@ fn update_bot_respects_hand_edited_claude_md() {
                 effort: Some(ReasoningEffort::XHigh),
                 permissions: Some(PermissionMode::AcceptEdits),
                 auth_mode: None,
+                isolated_profile: None,
             },
         )
         .unwrap();

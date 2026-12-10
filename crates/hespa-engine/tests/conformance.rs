@@ -53,6 +53,7 @@ fn sample_launch_config(sid: Uuid, resume: bool) -> LaunchConfig {
         session_name: None,
         state_dir: None,
         extra_mcp_servers: Default::default(),
+        antigravity_profile_dir: None,
     }
 }
 
@@ -340,6 +341,7 @@ fn claude_build_args_invariants_for_new_and_resumed_sessions() {
         session_name: None,
         state_dir: None,
         extra_mcp_servers: Default::default(),
+        antigravity_profile_dir: None,
     };
     let min_args = ClaudeEngineFactory::build_args(&minimal);
     assert!(!min_args.iter().any(|a| a == "--model"));
@@ -760,6 +762,7 @@ fn codex_jsonl_fixture_parsing_and_arg_construction() {
         session_name: None,
         state_dir: None,
         extra_mcp_servers: Default::default(),
+        antigravity_profile_dir: None,
     };
     let atts = vec![Attachment::Image {
         path: "/tmp/ui.png".to_owned(),
@@ -857,6 +860,7 @@ fn gemini_jsonl_fixture_parsing_and_arg_construction() {
         session_name: None,
         state_dir: None,
         extra_mcp_servers: Default::default(),
+        antigravity_profile_dir: None,
     };
     let args = GeminiEngineFactory::build_args(&cfg, Some("gem_sess_99"));
     assert_eq!(&args[0..3], &["-p", "--output-format", "stream-json"]);
@@ -967,6 +971,7 @@ esac
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         })
         .await
         .unwrap();
@@ -1038,6 +1043,7 @@ esac
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         })
         .await
         .unwrap();
@@ -1107,6 +1113,7 @@ esac
             session_name: None,
             state_dir: None,
             extra_mcp_servers: Default::default(),
+            antigravity_profile_dir: None,
         })
         .await
         .unwrap();

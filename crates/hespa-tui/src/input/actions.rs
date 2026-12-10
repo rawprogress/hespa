@@ -2411,6 +2411,7 @@ pub(super) fn create_demo_bot_from_spec(state: &mut AppState, spec: CreateBotSpe
         persona: spec.persona,
         permissions: spec.permissions,
         created_at: now,
+        isolated_profile: None,
     };
     let main_session = Session {
         context: None,

@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 27;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 28;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -873,6 +873,17 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
                 updated_at TEXT NOT NULL
             );",
         )?;
+    }
+
+    if user_version < 28 {
+        // Per-bot isolated engine profile (Antigravity `--gemini-dir`); NULL follows
+        // `[engine.antigravity] isolated_profile`.
+        let cols = table_columns(conn, "bots")?;
+        let mut sql = String::new();
+        if !cols.contains("isolated_profile") {
+            sql.push_str("ALTER TABLE bots ADD COLUMN isolated_profile INTEGER;\n");
+        }
+        apply_step(conn, 28, &sql)?;
     }
 
     Ok(())

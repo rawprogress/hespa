@@ -53,7 +53,7 @@ impl Store {
     pub fn list_bots(&self) -> Result<Vec<Bot>, DbError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json
+            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json, isolated_profile
              FROM bots ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], row_to_bot)?;
@@ -67,7 +67,7 @@ impl Store {
     pub fn get_bot(&self, bot_id: Uuid) -> Result<Bot, DbError> {
         let conn = self.lock_conn();
         conn.query_row(
-            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json
+            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json, isolated_profile
              FROM bots WHERE id = ?1",
             params![bot_id.to_string()],
             row_to_bot,
@@ -79,7 +79,7 @@ impl Store {
     pub fn get_bot_by_name(&self, name: &str) -> Result<Option<Bot>, DbError> {
         let conn = self.lock_conn();
         conn.query_row(
-            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json
+            "SELECT id, name, engine, model, effort, auth_mode_json, workspace_path, persona, permissions, created_at, acp_json, isolated_profile
              FROM bots WHERE name = ?1",
             params![name],
             row_to_bot,
@@ -110,6 +110,7 @@ impl Store {
             persona: spec.persona.clone(),
             permissions: spec.permissions,
             created_at: now,
+            isolated_profile: None,
         };
         let main_session = Session {
             context: None,
@@ -218,6 +219,9 @@ impl Store {
         if let Some(ref acp) = spec.acp {
             bot.acp = Some(acp.clone()).filter(AcpAgentConfig::is_launchable);
         }
+        if let Some(isolated) = spec.isolated_profile {
+            bot.isolated_profile = isolated;
+        }
         validate_acp(bot.engine, bot.acp.as_ref())?;
 
         let auth_json = serde_json::to_string(&bot.auth_mode)?;
@@ -228,8 +232,8 @@ impl Store {
             let conn = self.lock_conn();
             let affected = conn.execute(
                 "UPDATE bots
-                 SET engine = ?1, model = ?2, effort = ?3, auth_mode_json = ?4, persona = ?5, permissions = ?6, acp_json = ?7
-                 WHERE id = ?8",
+                 SET engine = ?1, model = ?2, effort = ?3, auth_mode_json = ?4, persona = ?5, permissions = ?6, acp_json = ?7, isolated_profile = ?8
+                 WHERE id = ?9",
                 params![
                     bot.engine.as_str(),
                     bot.model,
@@ -238,6 +242,7 @@ impl Store {
                     bot.persona,
                     perm_json,
                     acp_json,
+                    bot.isolated_profile,
                     bot.id.to_string(),
                 ],
             )?;
@@ -587,6 +592,7 @@ fn row_to_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     let perm_json: String = row.get(8)?;
     let created_str: String = row.get(9)?;
     let acp_json: Option<String> = row.get(10)?;
+    let isolated_profile: Option<bool> = row.get(11)?;
 
     let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil());
     // A stored setting that no longer parses falls back to the default, but visibly:
@@ -612,6 +618,7 @@ fn row_to_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
         persona,
         permissions,
         created_at,
+        isolated_profile,
     })
 }
 

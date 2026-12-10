@@ -134,6 +134,9 @@ pub struct LaunchConfig {
     /// per-worktree port block (`HESPA_PORT`, `COMPOSE_PROJECT_NAME`). Applied after the
     /// filtered environment; forwarded with `-e NAME` into sandbox containers.
     pub extra_env: Vec<(String, String)>,
+    /// Antigravity CLI over ACP only: profile directory passed as `agy acp --gemini-dir`
+    /// (the bot's isolated profile). `None` uses the user's shared profile.
+    pub antigravity_profile_dir: Option<PathBuf>,
 }
 
 /// Handle to a running engine process for one active session.

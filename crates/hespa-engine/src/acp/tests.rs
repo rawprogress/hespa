@@ -413,6 +413,7 @@ fn launch(ws: &Path, caps: &str, permissions: PermissionMode) -> LaunchConfig {
         extra_env: Vec::new(),
         state_dir: None,
         extra_mcp_servers: BTreeMap::new(),
+        antigravity_profile_dir: None,
     }
 }
 

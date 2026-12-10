@@ -494,3 +494,72 @@ async fn acp_agent_field_cycles_presets_accepts_commands_and_requires_an_agent()
             if spec.acp.as_ref().and_then(|a| a.preset.as_deref()) == Some("opencode")
     ));
 }
+
+#[tokio::test]
+async fn edit_bot_profile_field_exists_for_antigravity_only() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let (tx, mut rx) = mpsc::channel(8);
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+    // Demo data: the Antigravity bot opts into the isolated profile.
+    let agy_idx = state
+        .bots
+        .iter()
+        .position(|b| b.engine == EngineKind::Antigravity)
+        .unwrap();
+    assert_eq!(state.bots[agy_idx].isolated_profile, Some(true));
+    state.selected_bot_idx = agy_idx;
+    assert!(state.open_edit_bot_modal());
+    assert!(matches!(state.modal, Modal::EditBot { profile_idx: 1, .. }));
+    // Field 7 is the profile selector: → cycles isolated → shared.
+    for _ in 0..7 {
+        handle_key(key(KeyCode::Tab), &mut state, None).await;
+    }
+    assert!(matches!(state.modal, Modal::EditBot { field: 7, .. }));
+    handle_key(key(KeyCode::Right), &mut state, None).await;
+    assert!(matches!(state.modal, Modal::EditBot { profile_idx: 2, .. }));
+    // Typing does not go anywhere on the selector.
+    handle_key(key(KeyCode::Char('x')), &mut state, None).await;
+    assert_eq!(
+        state
+            .build_update_bot_spec()
+            .map(|(_, s)| s.isolated_profile),
+        Some(Some(Some(false)))
+    );
+
+    // Demo mode applies the setting locally.
+    handle_key(key(KeyCode::Enter), &mut state, None).await;
+    assert_eq!(state.bots[agy_idx].isolated_profile, Some(false));
+
+    // Live mode sends it in UpdateBot; → wraps back to "default (config)".
+    state.demo_mode = false;
+    assert!(state.open_edit_bot_modal());
+    if let Modal::EditBot { field, .. } = &mut state.modal {
+        *field = 7;
+    }
+    handle_key(key(KeyCode::Right), &mut state, Some(&tx)).await;
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UpdateBot { ref spec, .. }) if spec.isolated_profile == Some(None)
+    ));
+
+    // Other engines have no field 7 and never send the setting.
+    let claude_idx = state
+        .bots
+        .iter()
+        .position(|b| b.engine == EngineKind::ClaudeCode)
+        .unwrap();
+    state.selected_bot_idx = claude_idx;
+    assert!(state.open_edit_bot_modal());
+    for _ in 0..7 {
+        handle_key(key(KeyCode::Tab), &mut state, None).await;
+    }
+    assert!(matches!(state.modal, Modal::EditBot { field: 0, .. }));
+    assert_eq!(
+        state
+            .build_update_bot_spec()
+            .map(|(_, s)| s.isolated_profile),
+        Some(None)
+    );
+}

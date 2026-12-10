@@ -110,7 +110,25 @@ fn renders_live_status_strip_and_model_effort_mode_pickers_clean_macos() {
     let edit_out = render_to_string(120, 34, &state);
     assert!(edit_out.contains("Effort"));
     assert!(edit_out.contains("◀ high ▶"));
+    assert!(!edit_out.contains("Profile"));
     assert_clean_macos_ui(&edit_out);
+
+    // Antigravity bots get the profile selector (demo bot: isolated).
+    state.modal = Modal::None;
+    state.selected_bot_idx = state
+        .bots
+        .iter()
+        .position(|b| b.engine == hespa_proto::EngineKind::Antigravity)
+        .unwrap();
+    assert!(state.open_edit_bot_modal());
+    if let Modal::EditBot { field, .. } = &mut state.modal {
+        *field = 7;
+    }
+    let agy_out = render_to_string(120, 34, &state);
+    assert!(agy_out.contains("Profile"));
+    assert!(agy_out.contains("◀ isolated (Hespa profile) ▶"));
+    assert!(agy_out.contains("same sign-in"));
+    assert_clean_macos_ui(&agy_out);
 }
 
 #[test]

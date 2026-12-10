@@ -120,6 +120,8 @@ check = true                      # false = never contact the network for update
 # env_passthrough = ["GH_TOKEN", "KUBECONFIG"]
 # [engine.codex]
 # transport = "app-server"
+# [engine.antigravity]
+# isolated_profile = false        # true = Hespa-owned agy profile per bot (opt-in)
 
 # [autopilot]
 # turn_stall_minutes = 20

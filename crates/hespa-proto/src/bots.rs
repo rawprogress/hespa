@@ -360,6 +360,19 @@ pub struct Bot {
     /// ACP agent launch settings (only used by `EngineKind::Acp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp: Option<AcpAgentConfig>,
+    /// Antigravity CLI only: run `agy acp` with a Hespa-owned profile directory
+    /// (`--gemini-dir <data_dir>/engines/antigravity/<bot_id>`) instead of the user's
+    /// shared `~/.gemini` profile (global skills, commands, MCP cache). `None` follows
+    /// `[engine.antigravity] isolated_profile` (off by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolated_profile: Option<bool>,
+}
+
+impl Bot {
+    /// Whether this bot runs with an isolated engine profile, given the global default.
+    pub fn uses_isolated_profile(&self, global_default: bool) -> bool {
+        self.engine == EngineKind::Antigravity && self.isolated_profile.unwrap_or(global_default)
+    }
 }
 
 /// Specification to create a new bot.
@@ -411,4 +424,11 @@ pub struct UpdateBotSpec {
     /// Replaces the ACP agent launch settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp: Option<AcpAgentConfig>,
+    /// Sets [`Bot::isolated_profile`]: `Some(None)` follows the global default again.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub isolated_profile: Option<Option<bool>>,
 }
