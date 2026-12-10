@@ -9,6 +9,10 @@ check: ## Stage 2: Run full local CI (Web PWA build + fmt + clippy -D warnings +
 e2e: ## Web PWA Playwright smoke suite (desktop + mobile) against replay daemons; E2E_ARGS="--project desktop"
 	@./scripts/workflow.sh e2e $(E2E_ARGS)
 
+.PHONY: upgrade-smoke
+upgrade-smoke: ## Stage 2/3: Previous signed release -> current build on one scratch data dir; UPGRADE_ARGS="--from v0.4.3 | --db <path>"
+	@./scripts/upgrade-smoke.sh $(UPGRADE_ARGS)
+
 container-check: ## Stage 2/3: Build & test cleanly in Podman (or Docker) + container smoke test
 	@./scripts/workflow.sh container-check
 
