@@ -231,7 +231,14 @@ hespa doctor
 # Try the 60 FPS TUI offline with sample bots, worktrees, diffs, Kanban, Playbooks, and Inbox items
 hespa --demo
 # (or `hespa tui --demo --no-intro`)
+
+# Try the Web PWA (and every client) against a real daemon with scripted engines:
+# sample bots for Claude Code, Codex and Gemini, a thread waiting on an Edit permission,
+# a plan review, Kanban cards and a review in Needs-You. No engine CLI, account or API call.
+hespa daemon run --demo          # http://127.0.0.1:7430/, throwaway data dir, ignores config.toml
 ```
+
+Replay mode is a regular daemon whose engines replay a scripted scenario instead of running the CLIs: `hespa daemon run --replay builtin:demo|builtin:e2e|<scenario.json> --data-dir <dir>` (an explicit data dir is required, and the user's `config.toml` is only used when `HESPA_CONFIG` is set). Scenarios script text, thinking, tool calls, permission prompts, plan reviews, questions, subagents, task lists and file writes per turn; see `crates/hespa-engine/fixtures/replay/` and [CONTRIBUTING.md](CONTRIBUTING.md#end-to-end-tests-web-pwa).
 
 The embedded Web PWA is available immediately at `http://127.0.0.1:7420/` (with its own first-run setup dialog when 0 bots exist, or anytime via `⌘K → Setup & Onboarding Wizard` / `/onboard`).
 

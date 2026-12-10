@@ -1,0 +1,113 @@
+{
+  "name": "demo",
+  "model": "replay-sonnet",
+  "chunk_delay_ms": 12,
+  "turns": [
+    {
+      "match": ["plan"],
+      "steps": [
+        { "type": "thinking", "text": "The request touches storage and the HTTP layer; propose a short plan first." },
+        {
+          "type": "permission",
+          "tool": "ExitPlanMode",
+          "input": { "plan": "## Plan\n1. Add a `rate_limits` table with a migration\n2. Middleware that counts requests per token\n3. Return `429` with `Retry-After`\n4. Tests for the limiter and the middleware" },
+          "allow": [
+            { "type": "todo", "items": [
+              { "content": "Add rate_limits migration", "status": "in_progress" },
+              { "content": "Limiter middleware", "status": "pending" },
+              { "content": "429 + Retry-After", "status": "pending" },
+              { "content": "Tests", "status": "pending" } ] },
+            { "type": "text", "text": "Plan approved. Starting with the migration." }
+          ],
+          "deny": [ { "type": "text", "text": "Understood, I'll rework the plan. What should change?" } ]
+        }
+      ]
+    },
+    {
+      "match": ["question", "which", "choose"],
+      "steps": [
+        {
+          "type": "permission",
+          "tool": "AskUserQuestion",
+          "input": { "questions": [ { "question": "Where should the cache live?", "header": "Cache", "multiSelect": false,
+            "options": [
+              { "label": "In-process LRU", "description": "Fast, per instance" },
+              { "label": "Redis", "description": "Shared across instances" },
+              { "label": "SQLite", "description": "Persistent, zero setup" } ] } ] },
+          "allow": [ { "type": "text", "text": "Great, I'll use **{{answer}}** for the cache." } ],
+          "deny": [ { "type": "text", "text": "No problem, I'll keep the current behaviour." } ]
+        }
+      ]
+    },
+    {
+      "match": ["subagent", "explore", "research"],
+      "steps": [
+        { "type": "text", "text": "I'll send a subagent to map the code first." },
+        {
+          "type": "subagent",
+          "description": "Map the request pipeline",
+          "subagent_type": "Explore",
+          "steps": [
+            { "type": "tool", "name": "Grep", "input": { "pattern": "fn handle_request", "path": "src" }, "result": "src/server.rs:42: pub async fn handle_request(" },
+            { "type": "tool", "name": "Read", "input": { "file_path": "src/server.rs" }, "result": "// 180 lines" },
+            { "type": "text", "text": "Requests enter in `src/server.rs:42`, pass auth, then the router." }
+          ],
+          "summary": "Requests enter at src/server.rs:42 → auth → router."
+        },
+        { "type": "text", "text": "Requests enter at `src/server.rs:42`, go through auth and then the router. The limiter fits right after auth." }
+      ]
+    },
+    {
+      "match": ["fail"],
+      "steps": [
+        { "type": "tool", "name": "Bash", "input": { "command": "cargo test" }, "result": "error[E0425]: cannot find value `limit` in this scope", "is_error": true },
+        { "type": "fail", "message": "Tests failed: cannot find value `limit` in this scope." }
+      ]
+    },
+    {
+      "engines": ["codex"],
+      "steps": [
+        { "type": "text", "text": "Codex (replay) here. Checking the workspace for {{prompt}}." },
+        { "type": "tool", "name": "shell", "input": { "command": ["rg", "-n", "TODO", "src"] }, "result": "src/lib.rs:12: // TODO: handle empty input" },
+        {
+          "type": "permission",
+          "tool": "apply_patch",
+          "description": "Apply a patch to src/lib.rs",
+          "input": { "file_path": "src/lib.rs", "old_string": "    // TODO: handle empty input\n    parse(input)", "new_string": "    if input.is_empty() {\n        return Ok(Vec::new());\n    }\n    parse(input)" },
+          "allow": [
+            { "type": "tool", "name": "Edit", "input": { "file_path": "src/lib.rs", "old_string": "    // TODO: handle empty input\n    parse(input)", "new_string": "    if input.is_empty() {\n        return Ok(Vec::new());\n    }\n    parse(input)" }, "result": "Patch applied." },
+            { "type": "text", "text": "Empty input now returns an empty list." }
+          ],
+          "deny": [ { "type": "text", "text": "Patch not applied." } ]
+        }
+      ]
+    },
+    {
+      "steps": [
+        { "type": "thinking", "text": "Read the handler, propose a focused change, ask before editing." },
+        { "type": "text", "text": "Let me look at the relevant code for: {{prompt}}" },
+        { "type": "todo", "items": [
+          { "content": "Read the handler", "status": "completed" },
+          { "content": "Add input validation", "status": "in_progress", "active_form": "Adding input validation" },
+          { "content": "Run the tests", "status": "pending" } ] },
+        { "type": "tool", "name": "Read", "input": { "file_path": "src/handler.rs" }, "result": "pub fn handle(input: &str) -> Result<Reply> {\n    let parsed = parse(input)?;\n    Ok(reply(parsed))\n}" },
+        {
+          "type": "permission",
+          "tool": "Edit",
+          "description": "Edit src/handler.rs",
+          "input": { "file_path": "src/handler.rs", "old_string": "    let parsed = parse(input)?;", "new_string": "    if input.trim().is_empty() {\n        return Err(Error::EmptyInput);\n    }\n    let parsed = parse(input)?;" },
+          "allow": [
+            { "type": "tool", "name": "Edit", "input": { "file_path": "src/handler.rs", "old_string": "    let parsed = parse(input)?;", "new_string": "    if input.trim().is_empty() {\n        return Err(Error::EmptyInput);\n    }\n    let parsed = parse(input)?;" }, "result": "The file src/handler.rs has been updated." },
+            { "type": "tool", "name": "Bash", "input": { "command": "cargo test handler" }, "result": "running 4 tests\ntest handler::rejects_empty ... ok\ntest result: ok. 4 passed; 0 failed" },
+            { "type": "todo", "items": [
+              { "content": "Read the handler", "status": "completed" },
+              { "content": "Add input validation", "status": "completed" },
+              { "content": "Run the tests", "status": "completed" } ] },
+            { "type": "text", "text": "Done. Empty input is rejected with `Error::EmptyInput`, and all 4 handler tests pass." }
+          ],
+          "deny": [ { "type": "text", "text": "Okay, I won't edit the file. Want a different approach?" } ]
+        }
+      ]
+    }
+  ]
+}

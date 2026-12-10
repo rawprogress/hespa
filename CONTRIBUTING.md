@@ -71,6 +71,23 @@ For TUI changes, also verify offline demo rendering interactively:
 cargo run -p hespa-cli -- --demo
 ```
 
+### End-to-end tests (Web PWA)
+
+`make e2e` runs a Playwright smoke suite (`crates/hespa-web/frontend/e2e/`) against a **real daemon in replay mode**: every engine replays the scripted scenario `builtin:e2e` (`crates/hespa-engine/fixtures/replay/e2e.json`), so no engine CLI, account or network is needed. The target rebuilds the Web PWA assets, runs `cargo build -p hespa-cli` (the assets are compiled into the binary), installs Playwright's Chromium if missing and runs every spec on a desktop (1440×900) and a mobile (Pixel 7) project. It is not part of `make check`; CI runs it as the `e2e` job.
+
+```bash
+make e2e                                   # build + run everything
+make e2e E2E_ARGS="--project desktop -g kanban"
+cd crates/hespa-web/frontend && pnpm e2e   # re-run without rebuilding (binary must be current)
+```
+
+- **Isolation:** each test starts its own `hespa daemon run --replay builtin:e2e` with a fresh temp dir (data dir, `config.toml`, `HOME`/XDG dirs, bot workspace) that is deleted afterwards; inherited `HESPA_*` variables are dropped. Your real data dir, config and port 7420 are never touched.
+- **Binary:** `HESPA_BIN=/path/to/hespa` overrides the default `<CARGO_TARGET_DIR or target>/debug/hespa`. After changing frontend sources, rebuild the assets *and* the binary before re-running.
+- **Ports:** worker *n* binds `127.0.0.1:$((HESPA_E2E_PORT + n))`, `HESPA_E2E_PORT` defaulting to `17690` (4 workers locally, 2 in CI).
+- **New scenario turns:** add a turn to `e2e.json` (`match` substrings, then `text` / `thinking` / `tool` / `permission` / `subagent` / `todo` / `write_file` / `delay` / `fail` steps; see the module docs in `crates/hespa-engine/src/scenario.rs`), rebuild the binary (built-in scenarios are embedded) and drive it from a spec by sending a matching prompt. `HESPA_E2E_SCENARIO=path/to/scenario.json` runs the suite against another scenario file.
+- **Failures:** the HTML report, traces and screenshots land in `crates/hespa-web/frontend/playwright-report/` and `test-results/` (the daemon log is attached to failed tests); open a trace with `pnpm exec playwright show-trace <trace.zip>`.
+- **Screenshots / visual checks:** `hespa daemon run --demo` starts a replay daemon with seeded sample data (bots, a conversation waiting at a permission prompt, a plan review, Kanban cards, Needs-You items) in a throwaway temp dir on `http://127.0.0.1:7430`.
+
 ---
 
 ## Replay-Fixture Policy for Claude CLI Version Bumps

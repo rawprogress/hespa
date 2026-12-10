@@ -16,6 +16,7 @@ pub mod pin;
 pub mod replay;
 pub mod router;
 pub mod sandbox;
+pub mod scenario;
 pub mod secure_file;
 pub(crate) mod util;
 

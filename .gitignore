@@ -3,6 +3,9 @@ analyse/
 research/
 PLAN.md
 crates/hespa-web/frontend/tsconfig.tsbuildinfo
+crates/hespa-web/frontend/playwright-report/
+crates/hespa-web/frontend/test-results/
+crates/hespa-web/frontend/blob-report/
 node_modules/
 .DS_Store
 *.db

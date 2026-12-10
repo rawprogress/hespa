@@ -508,6 +508,7 @@ export function KanbanView() {
             return (
               <div
                 key={col.id}
+                data-testid={`kanban-column-${col.id}`}
                 className={cn(
                   "flex h-full w-[286px] shrink-0 flex-col rounded-xl border border-border bg-muted/30",
                   planned && "border-dashed bg-transparent"
@@ -693,8 +694,11 @@ export function KanbanView() {
           </DialogHeader>
           <form onSubmit={handleCreate} className="space-y-3.5">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-foreground">Title</label>
+              <label htmlFor="kanban-task-title" className="text-xs font-medium text-foreground">
+                Title
+              </label>
               <Input
+                id="kanban-task-title"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}

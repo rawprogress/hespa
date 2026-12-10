@@ -32,7 +32,7 @@ use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
 
@@ -107,12 +107,29 @@ struct Cli {
 enum Commands {
     /// Manage or run the single-owner Hespa daemon (SQLite + Multi-Engine + WebSocket + MCP + Web PWA).
     Daemon {
-        #[arg(long, env = "HESPA_BIND")]
+        #[arg(long, global = true, env = "HESPA_BIND")]
         bind: Option<SocketAddr>,
 
         /// Optional pinned Claude Code version prefix (e.g. "2.1.336").
         #[arg(long, env = "HESPA_PIN_CLAUDE")]
         pin_claude: Option<String>,
+
+        /// Serve every engine from a scripted replay scenario instead of the real CLIs
+        /// (`builtin:demo`, `builtin:e2e` or a scenario JSON file). Needs an explicit
+        /// `--data-dir` / `HESPA_DATA_DIR` so replay sessions never mix with real data.
+        #[arg(
+            long,
+            global = true,
+            env = "HESPA_REPLAY",
+            value_name = "builtin:NAME|PATH"
+        )]
+        replay: Option<String>,
+
+        /// Demo mode: replay daemon (`builtin:demo` unless `--replay` is given) with sample
+        /// bots, conversations, Kanban cards and Needs-You items, in a throwaway data
+        /// directory, on 127.0.0.1:7430 unless `--bind` is set. Ignores config.toml.
+        #[arg(long, global = true)]
+        demo: bool,
 
         #[command(subcommand)]
         action: Option<DaemonAction>,
@@ -616,6 +633,11 @@ fn is_readonly_command(cli: &Cli) -> bool {
             | Commands::Transcribe { .. },
         ) => true,
         Some(Commands::Tui { demo, .. }) => *demo,
+        // Replay / demo daemons never create or modify the user's config.toml.
+        Some(Commands::Daemon { demo: true, .. }) => true,
+        Some(Commands::Daemon {
+            replay: Some(_), ..
+        }) => true,
         None => cli.demo,
         _ => false,
     }
@@ -651,6 +673,7 @@ async fn main() -> Result<()> {
     } else {
         config::load_or_create_config(&config_path)?
     };
+    let explicit_data_dir = cli.data_dir.is_some();
     let data_dir = config::resolve_data_dir(cli.data_dir)?;
     client::set_cli_data_dir(data_dir.clone());
     let bots_dir = config::resolve_bots_dir(&cfg)?;
@@ -735,8 +758,69 @@ async fn main() -> Result<()> {
         }
         Some(Commands::Daemon {
             bind,
+            replay,
+            demo,
+            action,
+            ..
+        }) if demo || replay.is_some() => {
+            if !matches!(action, None | Some(DaemonAction::Run)) {
+                bail!("`--replay` / `--demo` only work with `hespa daemon run` (foreground)");
+            }
+            let (data_dir, cfg) = if demo {
+                let dir = if explicit_data_dir {
+                    data_dir
+                } else {
+                    let dir = std::env::temp_dir().join("hespa-demo");
+                    // Fresh demo on every start.
+                    let _ = std::fs::remove_dir_all(&dir);
+                    dir
+                };
+                (
+                    dir,
+                    daemon_ctl::replay_config(&hespa_proto::HespaConfig::default()),
+                )
+            } else {
+                if !explicit_data_dir {
+                    bail!(
+                        "`--replay` needs an explicit `--data-dir` (or HESPA_DATA_DIR) so scripted sessions never land in your real data directory"
+                    );
+                }
+                // Only an explicit HESPA_CONFIG is used; otherwise defaults (the user's own
+                // config.toml is never read or written by a replay daemon).
+                let explicit_config =
+                    std::env::var_os("HESPA_CONFIG").is_some_and(|v| !v.is_empty());
+                let base = if explicit_config {
+                    cfg
+                } else {
+                    hespa_proto::HespaConfig::default()
+                };
+                (data_dir, daemon_ctl::replay_config(&base))
+            };
+            let config_path =
+                if demo || std::env::var_os("HESPA_CONFIG").is_none_or(|v| v.is_empty()) {
+                    data_dir.join("config.toml")
+                } else {
+                    config_path
+                };
+            let bind_addr = match bind {
+                Some(b) => b,
+                None if demo => SocketAddr::from(([127, 0, 0, 1], 7430)),
+                None => cfg
+                    .daemon_bind
+                    .parse()
+                    .context("invalid daemon_bind in config.toml")?,
+            };
+            let spec = replay.unwrap_or_else(|| "builtin:demo".to_owned());
+            let factory = hespa_engine::scenario::ScenarioEngineFactory::load(&spec)
+                .with_context(|| format!("loading replay scenario `{spec}`"))?;
+            daemon_ctl::run_replay_daemon(bind_addr, &data_dir, &config_path, &cfg, factory, demo)
+                .await
+        }
+        Some(Commands::Daemon {
+            bind,
             pin_claude,
             action,
+            ..
         }) => {
             let bind_addr = match bind {
                 Some(b) => b,
@@ -1221,13 +1305,44 @@ mod tests {
                 bind,
                 pin_claude,
                 action,
+                replay,
+                demo,
             }) => {
                 assert_eq!(bind, Some("127.0.0.1:17440".parse()?));
                 assert_eq!(pin_claude.as_deref(), Some("2.1.336"));
                 assert!(matches!(action, Some(DaemonAction::Start)));
+                assert!(replay.is_none() && !demo);
             }
             other => anyhow::bail!("expected Daemon command, got {other:?}"),
         }
+        Ok(())
+    }
+
+    #[test]
+    fn parses_daemon_replay_and_demo_flags() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "hespa",
+            "daemon",
+            "run",
+            "--replay",
+            "builtin:e2e",
+            "--bind",
+            "127.0.0.1:17690",
+        ])?;
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Daemon { ref replay, demo: false, bind: Some(_), action: Some(DaemonAction::Run), .. })
+                if replay.as_deref() == Some("builtin:e2e")
+        ));
+        let demo = Cli::try_parse_from(["hespa", "daemon", "--demo"])?;
+        assert!(matches!(
+            demo.command,
+            Some(Commands::Daemon {
+                demo: true,
+                action: None,
+                ..
+            })
+        ));
         Ok(())
     }
 
