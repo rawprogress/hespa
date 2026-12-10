@@ -7,14 +7,11 @@ pub fn encode(vector: &[f32]) -> Vec<u8> {
 
 /// Decodes a blob written by [`encode`] (`None` for a malformed length).
 pub fn decode(blob: &[u8]) -> Option<Vec<f32>> {
-    if blob.is_empty() || blob.len() % 4 != 0 {
+    let (chunks, rest) = blob.as_chunks::<4>();
+    if chunks.is_empty() || !rest.is_empty() {
         return None;
     }
-    Some(
-        blob.chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect(),
-    )
+    Some(chunks.iter().map(|c| f32::from_le_bytes(*c)).collect())
 }
 
 /// Cosine similarity (`None` for different dimensions or a zero vector).

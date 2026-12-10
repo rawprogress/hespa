@@ -965,8 +965,8 @@ impl MemoryStore {
         let mut cardinalities: HashMap<String, Cardinality> = HashMap::new();
         for fact in &facts {
             let key = predicate_key(&fact.predicate);
-            if !cardinalities.contains_key(&key) {
-                cardinalities.insert(key, resolve_cardinality(&conn, &fact.predicate)?);
+            if let std::collections::hash_map::Entry::Vacant(slot) = cardinalities.entry(key) {
+                slot.insert(resolve_cardinality(&conn, &fact.predicate)?);
             }
         }
         let last_access = last_access_by_fact(&conn)?;

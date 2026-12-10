@@ -1,18 +1,31 @@
 import React, { useState } from "react";
-import { CheckCircle2, History, Plus, RefreshCw, Search, X, XCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  Download,
+  History,
+  ListChecks,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  X,
+  XCircle,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input, NativeSelect } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatDateTime } from "@/lib/format";
 import { useHespa } from "@/lib/store";
-import type { MemoryFact } from "@/lib/types";
+import type { MemoryFact, MemoryExportFormat, MemoryReviewReason } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function MemoryView() {
@@ -23,6 +36,8 @@ export function MemoryView() {
     memoryRecalled,
     memoryHistory,
     clearMemorySearch,
+    memoryReview,
+    setMemoryReview,
     autoConfirmMemory,
     autoConfirmEvolution,
     setAutoConfirm,
@@ -37,6 +52,34 @@ export function MemoryView() {
   const [predicate, setPredicate] = useState("");
   const [objectVal, setObjectVal] = useState("");
   const [botId, setBotId] = useState("");
+  const [forgetTarget, setForgetTarget] = useState<MemoryFact | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const requestExport = (format: MemoryExportFormat) => {
+    setExportOpen(false);
+    sendFrame({ type: "export_memory", bot_id: null, include_invalidated: true, format });
+  };
+
+  const requestReview = () => {
+    clearMemorySearch();
+    sendFrame({ type: "review_memory", bot_id: null });
+  };
+
+  const confirmForget = () => {
+    if (!forgetTarget) return;
+    sendFrame({ type: "forget_memory", fact_id: forgetTarget.id, confirm: true });
+    setForgetTarget(null);
+  };
+
+  const resolveReviewItem = (factId: string) => {
+    if (!memoryReview) return;
+    setMemoryReview({
+      ...memoryReview,
+      items: memoryReview.items.filter((i) => i.fact.id !== factId),
+    });
+  };
+
+  const embeddings = memoryStats.embeddings?.enabled ? memoryStats.embeddings : null;
 
   const handleRecall = (e: React.FormEvent) => {
     e.preventDefault();
@@ -147,6 +190,16 @@ export function MemoryView() {
                 Invalidate
               </Button>
             )}
+            <Button
+              variant="ghost"
+              size="xs"
+              className="hover:text-destructive"
+              aria-label="Delete permanently"
+              title="Delete permanently (incl. history)"
+              onClick={() => setForgetTarget(fact)}
+            >
+              <Trash2 className="h-3 w-3" />
+            </Button>
           </div>
         </div>
       </div>
@@ -163,6 +216,19 @@ export function MemoryView() {
             <Badge variant="success">confirmed {memoryStats.confirmed_facts}</Badge>
             <Badge variant="warning">inferred {memoryStats.inferred_facts}</Badge>
             <Badge variant="secondary">recalls {memoryStats.total_recalls}</Badge>
+            {embeddings && (
+              <Badge
+                variant={embeddings.last_error ? "warning" : "outline"}
+                title={
+                  embeddings.last_error
+                    ? `Embeddings: ${embeddings.last_error}`
+                    : `Embeddings model ${embeddings.model ?? ""}`
+                }
+              >
+                embeddings {embeddings.embedded_facts}/
+                {embeddings.embedded_facts + embeddings.pending_facts}
+              </Badge>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -197,6 +263,34 @@ export function MemoryView() {
               <RefreshCw className="h-3.5 w-3.5" />
               Refresh
             </Button>
+            <Button variant="outline" size="sm" onClick={requestReview}>
+              <ListChecks className="h-3.5 w-3.5" />
+              Review
+            </Button>
+            <Popover open={exportOpen} onOpenChange={setExportOpen}>
+              <PopoverTrigger asChild>
+                <Button variant="outline" size="sm">
+                  <Download className="h-3.5 w-3.5" />
+                  Export
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-56 p-1.5">
+                <button
+                  type="button"
+                  className="w-full rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+                  onClick={() => requestExport("markdown")}
+                >
+                  Markdown (readable)
+                </button>
+                <button
+                  type="button"
+                  className="w-full rounded-md px-2.5 py-1.5 text-left text-xs hover:bg-accent"
+                  onClick={() => requestExport("json")}
+                >
+                  JSON (full, incl. history)
+                </button>
+              </PopoverContent>
+            </Popover>
             <Button variant="default" size="sm" onClick={() => setCreateOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
               Remember Fact
@@ -224,7 +318,7 @@ export function MemoryView() {
           <Button type="submit" variant="secondary" size="sm">
             Recall
           </Button>
-          {(memoryRecalled || memoryHistory) && (
+          {(memoryRecalled || memoryHistory || memoryReview) && (
             <Button
               type="button"
               variant="ghost"
@@ -233,6 +327,7 @@ export function MemoryView() {
                 setQuery("");
                 setAsOf("");
                 clearMemorySearch();
+                setMemoryReview(null);
               }}
             >
               <X className="h-3.5 w-3.5" />
@@ -245,7 +340,83 @@ export function MemoryView() {
       {/* Facts List */}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
         <div className="mx-auto max-w-4xl space-y-2.5">
-          {memoryHistory ? (
+          {memoryReview && !memoryHistory && !memoryRecalled ? (
+            <>
+              <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted-foreground">
+                <span className="font-medium">
+                  Memory review · {memoryReview.items.length} to check of{" "}
+                  {memoryReview.scanned_facts} active facts
+                </span>
+                <span className="font-mono text-[11px] tabular-nums">
+                  stale after {memoryReview.stale_after_days} days ·{" "}
+                  {formatDateTime(memoryReview.generated_at)}
+                </span>
+              </div>
+              {memoryReview.items.length === 0 ? (
+                <div className="py-12 text-center text-xs text-muted-foreground">
+                  Nothing to review. Memory looks consistent.
+                </div>
+              ) : (
+                memoryReview.items.map((item) => (
+                  <div
+                    key={`${item.reason}-${item.fact.id}`}
+                    className="space-y-2 rounded-xl border border-border bg-card p-3.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-baseline gap-1.5 text-[13.5px]">
+                        <span className="font-semibold text-foreground">{item.fact.subject}</span>
+                        <span className="font-mono text-xs text-sky-500 dark:text-sky-400">
+                          {item.fact.predicate}
+                        </span>
+                        <span className="text-foreground">{item.fact.object}</span>
+                      </div>
+                      <Badge variant={REVIEW_VARIANT[item.reason]}>
+                        {REVIEW_LABEL[item.reason]}
+                      </Badge>
+                    </div>
+                    <div className="text-xs text-muted-foreground">{item.detail}</div>
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      <Button
+                        variant="success"
+                        size="xs"
+                        onClick={() => {
+                          sendFrame({ type: "confirm_memory", fact_id: item.fact.id });
+                          resolveReviewItem(item.fact.id);
+                        }}
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        Keep
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          sendFrame({
+                            type: "invalidate_memory",
+                            fact_id: item.fact.id,
+                            reason: "outdated (memory review)",
+                          });
+                          resolveReviewItem(item.fact.id);
+                        }}
+                      >
+                        <XCircle className="h-3 w-3" />
+                        Outdated
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="hover:text-destructive"
+                        onClick={() => setForgetTarget(item.fact)}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Delete
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </>
+          ) : memoryHistory ? (
             <>
               <div className="text-xs font-medium text-muted-foreground">
                 Timeline history for <span className="text-foreground">{memoryHistory.subject}</span>
@@ -275,6 +446,37 @@ export function MemoryView() {
           )}
         </div>
       </div>
+
+      {/* Permanent delete confirmation */}
+      <Dialog open={forgetTarget != null} onOpenChange={(open) => !open && setForgetTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete permanently?</DialogTitle>
+            <DialogDescription>
+              Removes the fact, every earlier and later version, its access log, embeddings and
+              audit mentions. This cannot be undone. Use Invalidate to keep the history instead.
+            </DialogDescription>
+          </DialogHeader>
+          {forgetTarget && (
+            <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-[13px]">
+              <span className="font-semibold">{forgetTarget.subject}</span>{" "}
+              <span className="font-mono text-xs text-sky-500 dark:text-sky-400">
+                {forgetTarget.predicate}
+              </span>{" "}
+              {forgetTarget.object}
+            </div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setForgetTarget(null)}>
+              Keep
+            </Button>
+            <Button type="button" variant="destructive" onClick={confirmForget}>
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete permanently
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Remember Dialog */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
@@ -335,3 +537,15 @@ export function MemoryView() {
     </div>
   );
 }
+
+const REVIEW_LABEL: Record<MemoryReviewReason, string> = {
+  contradiction: "Contradiction",
+  low_confidence: "Low confidence",
+  stale: "Stale",
+};
+
+const REVIEW_VARIANT: Record<MemoryReviewReason, "destructive" | "warning" | "secondary"> = {
+  contradiction: "destructive",
+  low_confidence: "warning",
+  stale: "secondary",
+};

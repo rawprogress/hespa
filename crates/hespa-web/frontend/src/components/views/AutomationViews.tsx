@@ -317,6 +317,8 @@ function actionBadgeMeta(
       return { label: "Reminder", variant: "info" };
     case "digest":
       return { label: action.summarize ? "Digest · summarized" : "Digest", variant: "info" };
+    case "memory_review":
+      return { label: "Memory Review", variant: "info" };
   }
 }
 
@@ -653,6 +655,8 @@ export function JobsView() {
         return { kind: "reminder" };
       case "digest":
         return { kind: "digest", summarize: digestSummarize };
+      case "memory_review":
+        return { kind: "memory_review" };
     }
   };
 
@@ -1384,6 +1388,9 @@ export function JobsView() {
                       <option value="backup">Auto Backup</option>
                       <option value="playbook_queue">Playbook Queue</option>
                       <option value="epic_report">Epic Report (Kanban digest)</option>
+                      <option value="memory_review">
+                        Memory Review (flag stale / contradicting facts)
+                      </option>
                     </>
                   )}
                 </NativeSelect>
@@ -1598,6 +1605,13 @@ export function JobsView() {
                     />
                   </div>
                 )}
+              </div>
+            )}
+
+            {actionKind === "memory_review" && (
+              <div className="rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                Scans this bot's and shared memory for contradicting, low-confidence and stale facts
+                and posts a checklist to the Inbox (no LLM call). Nothing is changed automatically.
               </div>
             )}
 

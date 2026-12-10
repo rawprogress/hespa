@@ -57,7 +57,10 @@ import type {
   CatalogEntry,
   GalleryEntry,
   GalleryRecipe,
+  MemoryCompaction,
+  MemoryExport,
   MemoryFact,
+  MemoryReviewReport,
   MemoryStats,
   PendingPermission,
   PermissionBehavior,
@@ -193,7 +196,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/playbooks", hint: "", desc: "Open multi-media AI Playbooks" },
   { name: "/hooks", hint: "", desc: "Open event hooks & outbound webhooks" },
   { name: "/config-issues", hint: "", desc: "Config problems (unknown keys, newer version)" },
-  { name: "/memory", hint: "", desc: "Open bi-temporal ACT-R memory" },
+  { name: "/memory", hint: "[review | export md|json]", desc: "Open bi-temporal ACT-R memory" },
   {
     name: "/remember",
     hint: "<subject | predicate | object> or <note>",
@@ -472,6 +475,9 @@ export interface HespaStore extends SelfUpdateState {
   memoryRecalled: RecalledFact[] | null;
   memoryHistory: { subject: string; facts: MemoryFact[] } | null;
   clearMemorySearch: () => void;
+  /** Last memory review (contradicting, low-confidence, stale facts); null until requested. */
+  memoryReview: MemoryReviewReport | null;
+  setMemoryReview: (report: MemoryReviewReport | null) => void;
 
   jobs: Job[];
   jobRuns: JobRun[];
@@ -836,6 +842,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     subject: string;
     facts: MemoryFact[];
   } | null>(null);
+  const [memoryReview, setMemoryReview] = useState<MemoryReviewReport | null>(null);
 
   const [jobs, setJobs] = useState<Job[]>([]);
   const [jobRuns, setJobRuns] = useState<JobRun[]>([]);
@@ -1865,6 +1872,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             spec: r.spec,
             prompt: r.prompt,
             target: "thread",
+            action: r.action ?? { kind: "bot_prompt" },
             pre_check_cmd: r.pre_check_cmd ?? null,
             delivery: r.delivery,
             use_local_tz: true,
@@ -2181,7 +2189,21 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           sendFrame({ type: "list_config_issues" }, { silent: true });
           return true;
         }
-        if (cmd === "/memory") { setActiveView("memory"); return true; }
+        if (cmd === "/memory") {
+          setActiveView("memory");
+          const [sub, fmt] = arg.toLowerCase().split(/\s+/);
+          if (sub === "review") {
+            sendFrame({ type: "review_memory", bot_id: null });
+          } else if (sub === "export") {
+            sendFrame({
+              type: "export_memory",
+              bot_id: null,
+              include_invalidated: true,
+              format: fmt === "json" ? "json" : "markdown",
+            });
+          }
+          return true;
+        }
         if (cmd === "/remember") {
           if (!arg) {
             showToast("Usage: /remember <subject> | <predicate> | <object> or /remember <note>", false);
@@ -3230,6 +3252,50 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           break;
         }
+        case "memory_exported": {
+          const exp = msg.export as MemoryExport;
+          const mime =
+            exp.format === "json" ? "application/json" : "text/markdown;charset=utf-8";
+          const blob = new Blob([exp.content], { type: mime });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = exp.filename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast(`Exported ${exp.fact_count} memory facts to ${exp.filename}`, true);
+          break;
+        }
+        case "memory_forgotten": {
+          const gone = new Set((msg.fact_ids as string[]) || []);
+          setMemoryFacts((prev) => prev.filter((f) => !gone.has(f.id)));
+          setMemoryRecalled((prev) => (prev ? prev.filter((h) => !gone.has(h.fact.id)) : prev));
+          setMemoryHistory((prev) =>
+            prev ? { ...prev, facts: prev.facts.filter((f) => !gone.has(f.id)) } : prev
+          );
+          setMemoryReview((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  items: prev.items.filter(
+                    (i) => !gone.has(i.fact.id) && !(i.related && gone.has(i.related.id))
+                  ),
+                }
+              : prev
+          );
+          showToast(`Permanently deleted ${gone.size} memory fact(s) incl. history`, true);
+          break;
+        }
+        case "memory_review":
+          setMemoryReview(msg.report as MemoryReviewReport);
+          break;
+        case "memory_compacted": {
+          const rep = msg.report as MemoryCompaction;
+          showToast(`Memory access log compacted: ${rep.rows_removed} rows folded`, true);
+          break;
+        }
         case "memory_history_result":
           setMemoryHistory({
             subject: String(msg.subject || ""),
@@ -4160,6 +4226,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       memoryRecalled,
       memoryHistory,
       clearMemorySearch,
+      memoryReview,
+      setMemoryReview,
       jobs,
       jobRuns,
       hooks,
@@ -4365,6 +4433,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       memoryRecalled,
       memoryHistory,
       clearMemorySearch,
+      memoryReview,
+      setMemoryReview,
       jobs,
       jobRuns,
       hooks,

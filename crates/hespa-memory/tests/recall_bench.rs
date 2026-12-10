@@ -65,7 +65,7 @@ fn synthetic_spec(i: usize) -> RememberFactSpec {
         valid_from: None,
         source_session_id: None,
         source_seq: None,
-        epistemic: if i % 5 == 0 {
+        epistemic: if i.is_multiple_of(5) {
             EpistemicState::Confirmed
         } else {
             EpistemicState::Inferred
