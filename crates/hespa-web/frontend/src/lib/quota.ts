@@ -4,6 +4,10 @@ import type { EngineKind, EngineQuota, QuotaStats, QuotaWindow } from "./types";
 
 export type QuotaTone = "ok" | "near" | "limited" | "muted";
 
+/** Share of a window (percent) shown as near its limit (`QUOTA_NEAR_LIMIT_PCT`). Display
+ *  only: nothing is held back because of engine usage. */
+export const NEAR_LIMIT_PCT = 80;
+
 /** Engines of a quota report; older daemons send none. */
 export function engineQuotas(stats: QuotaStats | null | undefined): EngineQuota[] {
   return stats?.engines ?? [];
@@ -21,10 +25,10 @@ export function maxUsedPct(quota: EngineQuota): number | null {
 }
 
 /** Color tone of one window bar. */
-export function windowTone(w: QuotaWindow, throttlePct: number): QuotaTone {
+export function windowTone(w: QuotaWindow): QuotaTone {
   if (w.stale || w.used_pct == null) return w.limited && !w.stale ? "limited" : "muted";
   if (w.limited || w.used_pct >= 100) return "limited";
-  if (w.used_pct >= throttlePct) return "near";
+  if (w.used_pct >= NEAR_LIMIT_PCT) return "near";
   return "ok";
 }
 

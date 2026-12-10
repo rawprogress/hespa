@@ -261,14 +261,6 @@ impl SessionManager {
         *self.mcp_url.write().await = Some(url);
     }
 
-    pub async fn set_quota_throttle_pct(&self, pct: f64) {
-        *self.quota_throttle_pct.write().await = pct.clamp(0.0, 100.0);
-    }
-
-    pub async fn quota_throttle_pct(&self) -> f64 {
-        *self.quota_throttle_pct.read().await
-    }
-
     pub async fn set_rate_limit_utilization(&self, raw: Option<f64>) {
         *self.last_rate_limit_pct.write().await = raw.map(crate::scheduler::utilization_to_pct);
     }
@@ -474,7 +466,7 @@ impl SessionManager {
     }
 
     pub async fn quota_stats(&self) -> Result<QuotaStats, ManagerError> {
-        let throttle = *self.quota_throttle_pct.read().await;
+        let throttle = hespa_proto::QUOTA_NEAR_LIMIT_PCT;
         let util = *self.last_rate_limit_pct.read().await;
         let engines = self.engine_quotas().await;
         let store = Arc::clone(&self.store);

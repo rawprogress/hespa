@@ -1,5 +1,5 @@
-//! Per-engine usage limits: observing engine reports, on-demand refresh, persistence
-//! and the scheduler guardrail.
+//! Per-engine usage limits: observing engine reports, on-demand refresh and
+//! persistence. Display only: nothing is held back because of engine usage.
 
 use hespa_proto::{EngineQuota, RateLimitStatus};
 
@@ -119,7 +119,6 @@ impl SessionManager {
     /// Usage limits of every installed engine (and of engines with a stored snapshot),
     /// in [`ENGINE_ORDER`], with derived status and staleness.
     pub async fn engine_quotas(&self) -> Vec<EngineQuota> {
-        let throttle = *self.quota_throttle_pct.read().await;
         let available: HashSet<EngineKind> = self
             .engines
             .read()
@@ -138,12 +137,7 @@ impl SessionManager {
                     engine,
                     ..EngineQuota::default()
                 });
-                finalize(
-                    quota,
-                    now,
-                    throttle,
-                    self.engine_factory.can_read_quota(engine),
-                )
+                finalize(quota, now, self.engine_factory.can_read_quota(engine))
             })
             .collect()
     }
@@ -151,19 +145,6 @@ impl SessionManager {
     /// Highest current window use (percent) of `engine`, if any is known.
     pub async fn engine_quota_pct(&self, engine: EngineKind) -> Option<f64> {
         let quota = self.engine_quotas.read().await.get(&engine).cloned()?;
-        let throttle = *self.quota_throttle_pct.read().await;
-        finalize(quota, Utc::now().timestamp(), throttle, false).max_used_pct()
-    }
-
-    /// Scheduler guardrail: whether the engine `bot_id` runs on is at or above
-    /// `quota_throttle_pct`. Engines without a known current value never throttle.
-    pub async fn is_quota_throttled_for_bot(&self, bot_id: Uuid) -> bool {
-        let Ok(bot) = self.store.get_bot(bot_id) else {
-            return false;
-        };
-        let Some(pct) = self.engine_quota_pct(bot.engine).await else {
-            return false;
-        };
-        pct >= *self.quota_throttle_pct.read().await
+        finalize(quota, Utc::now().timestamp(), false).max_used_pct()
     }
 }

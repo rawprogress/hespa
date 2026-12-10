@@ -52,7 +52,6 @@ import type {
   JobRun,
   JobRunOutcome,
   JobTarget,
-  QuotaPolicy,
   UpdateJobSpec,
 } from "@/lib/types";
 
@@ -449,7 +448,6 @@ export function JobsView() {
   const [playbookSlug, setPlaybookSlug] = useState("");
   const [epicReportBoard, setEpicReportBoard] = useState("");
   const [delivery, setDelivery] = useState<JobDelivery>("inbox_on_output");
-  const [quotaPolicy, setQuotaPolicy] = useState<QuotaPolicy>("skip_when_high");
   const [activeHours, setActiveHours] = useState("");
   const [preCheck, setPreCheck] = useState("");
   const [idleOnly, setIdleOnly] = useState(false);
@@ -527,7 +525,6 @@ export function JobsView() {
     setPlaybookSlug(playbooks[0]?.slug || "");
     setEpicReportBoard("");
     setDelivery("inbox_on_output");
-    setQuotaPolicy("skip_when_high");
     setActiveHours("");
     setPreCheck("");
     setIdleOnly(false);
@@ -551,7 +548,6 @@ export function JobsView() {
     setPrompt(preset.prompt);
     setActiveHours("");
     setIdleOnly(false);
-    setQuotaPolicy("skip_when_high");
     if (preset.actionKind === "evolve_layer_b") {
       setCampaignId(evolutionCampaigns[0]?.id || "");
     }
@@ -600,7 +596,6 @@ export function JobsView() {
     );
     setEpicReportBoard(act.kind === "epic_report" ? act.board || "" : "");
     setDelivery(effectiveDelivery(job));
-    setQuotaPolicy(job.quota_policy || "skip_when_high");
     setActiveHours(job.active_hours || "");
     setPreCheck(job.pre_check_cmd || "");
     setIdleOnly(Boolean(job.idle_only));
@@ -718,7 +713,6 @@ export function JobsView() {
         active_hours: cleanActiveHours,
         idle_only: idleOnly,
         pre_check_cmd: cleanPreCheck,
-        quota_policy: quotaPolicy,
         action: builtAction,
         delivery,
         use_local_tz: useLocalTz,
@@ -745,7 +739,6 @@ export function JobsView() {
         active_hours: cleanActiveHours,
         idle_only: idleOnly || kind === "heartbeat",
         pre_check_cmd: cleanPreCheck,
-        quota_policy: quotaPolicy,
         action: builtAction,
         delivery,
         use_local_tz: useLocalTz,
@@ -1747,8 +1740,8 @@ export function JobsView() {
               </div>
             )}
 
-            {/* Guardrails: Active Hours, Quota Guard, Pre-Check, Idle-Only */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {/* Guardrails: Active Hours, Pre-Check, Idle-Only */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <label className="text-xs font-medium">
                   Active Hours ({timezone.trim() || (useLocalTz ? "Local" : "UTC")})
@@ -1759,16 +1752,6 @@ export function JobsView() {
                   className="font-mono text-xs"
                   placeholder="08:00-20:00"
                 />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-medium">Quota Policy</label>
-                <NativeSelect
-                  value={quotaPolicy}
-                  onChange={(e) => setQuotaPolicy(e.target.value as QuotaPolicy)}
-                >
-                  <option value="skip_when_high">Skip when high</option>
-                  <option value="run">Always run</option>
-                </NativeSelect>
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Pre-Check Cmd</label>
@@ -1911,7 +1894,6 @@ export function RemindDialog() {
       prompt: cleanText,
       target: "thread",
       idle_only: false,
-      quota_policy: "run",
       action: { kind: "reminder" },
       delivery: "inbox_on_output",
       use_local_tz: true,

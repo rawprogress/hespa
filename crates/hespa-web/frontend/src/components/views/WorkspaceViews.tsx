@@ -815,7 +815,6 @@ export function QuotaView() {
 
   const utilPct = highest?.pct ?? quotaStats?.utilization_pct ?? null;
   const clampedUtil = utilPct != null ? Math.max(0, Math.min(100, utilPct)) : 0;
-  const throttlePct = quotaStats ? Math.max(0, Math.min(100, quotaStats.throttle_pct)) : 80;
   const cachePct = quotaStats ? Math.max(0, Math.min(100, Math.round(quotaStats.cache_hit_ratio * 100))) : 0;
 
   const sortedCosts = quotaStats
@@ -878,19 +877,13 @@ export function QuotaView() {
                 <div className="rounded-xl border border-border bg-card p-4 space-y-2">
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <span className="truncate" title={highest ? `Highest current window: ${highest.name}` : undefined}>
-                      {highest ? `Highest: ${highest.name}` : "Utilization / Throttle"}
-                    </span>
-                    <span className="font-mono text-[11px] tabular-nums">
-                      cap {Math.round(throttlePct)}%
+                      {highest ? `Highest: ${highest.name}` : "Highest engine usage"}
                     </span>
                   </div>
                   <div className="font-mono text-2xl font-semibold tracking-tight text-foreground tabular-nums">
                     {utilPct != null ? `${Math.round(utilPct)}%` : "—"}
-                    <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                      / {Math.round(throttlePct)}%
-                    </span>
                   </div>
-                  <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
                     <div
                       className={`h-full rounded-full transition-all ${
                         clampedUtil >= 90
@@ -901,11 +894,6 @@ export function QuotaView() {
                       }`}
                       style={{ width: `${clampedUtil}%` }}
                     />
-                    <div
-                      title={`Throttle threshold: ${Math.round(throttlePct)}%`}
-                      className="absolute bottom-0 top-0 w-0.5 bg-foreground/60"
-                      style={{ left: `${throttlePct}%` }}
-                    />
                   </div>
                 </div>
               </div>
@@ -915,12 +903,12 @@ export function QuotaView() {
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-foreground">Engine limits</span>
                     <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                      throttle {Math.round(throttlePct)}% · reset times in local time
+                      reset times in local time
                     </span>
                   </div>
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-start">
                     {engines.map((q) => (
-                      <EngineQuotaCard key={q.engine} quota={q} throttlePct={throttlePct} now={nowSecs} />
+                      <EngineQuotaCard key={q.engine} quota={q} now={nowSecs} />
                     ))}
                   </div>
                 </section>

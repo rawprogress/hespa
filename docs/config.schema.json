@@ -1493,10 +1493,12 @@
       }
     },
     "quota_throttle_pct": {
-      "default": 80.0,
-      "description": "Skip `skip_when_high` jobs once the usage limits of the job's engine (its highest current window) cross this percentage (0–100).",
+      "description": "Deprecated and ignored: jobs are never skipped because of engine usage. Still\naccepted so existing files validate; `hespa config validate` warns about it.",
       "format": "double",
-      "type": "number"
+      "type": [
+        "number",
+        "null"
+      ]
     },
     "remote": {
       "$ref": "#/$defs/RemoteConfig",

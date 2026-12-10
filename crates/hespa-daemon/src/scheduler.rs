@@ -1,5 +1,5 @@
 //! Proactive job scheduler: Cron, fixed-interval, one-shot, Heartbeat,
-//! zero-token pre-check jobs, quota guardrails, and local `notify` FileWatch.
+//! zero-token pre-check jobs, and local `notify` FileWatch.
 //!
 //! Safety guarantees:
 //! - `next_run_at` is persisted BEFORE dispatching a turn so a daemon crash
@@ -8,8 +8,8 @@
 //!   bot's container when it is sandboxed); exit 0 + empty stdout skips waking any
 //!   LLM (0 tokens burned). Agent-authored pre-checks never run on the host for a
 //!   tainted session.
-//! - Quota guardrail skips `QuotaPolicy::SkipWhenHigh` jobs once subscription
-//!   rate-limit utilization of the job's bot's engine crosses `quota_throttle_pct`.
+//! - Engine usage never holds a job back (`quota_policy` is ignored); a turn that hits
+//!   a rate limit is parked until the limit resets (see `autopilot`).
 //! - Respects optional `active_hours` windows (including overnight wrap-around
 //!   like `"22:00-06:00"`) and `idle_only` guards.
 
@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, Utc};
 use croner::Cron;
-use hespa_proto::{Job, JobKind, JobRunOutcome, JobTarget, QuotaPolicy};
+use hespa_proto::{Job, JobKind, JobRunOutcome, JobTarget};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -390,7 +390,7 @@ pub fn spawn_scheduler(weak_mgr: Weak<SessionManager>) {
     spawn_file_watcher(weak_fw);
 }
 
-/// Evaluates all due jobs at `now`, checking active hours, idle guard, quota guardrail,
+/// Evaluates all due jobs at `now`, checking active hours, idle guard
 /// and zero-token pre-check before waking any LLM or running system actions.
 pub async fn tick_due_jobs(mgr: &Arc<SessionManager>, now: DateTime<Utc>) {
     let jobs = match mgr.due_jobs(now) {
@@ -434,25 +434,6 @@ pub async fn tick_due_jobs(mgr: &Arc<SessionManager>, now: DateTime<Utc>) {
                 None
             }
         };
-
-        // Quota guardrail: skip occurrence cleanly without burning quota when utilization is high.
-        if job.quota_policy == QuotaPolicy::SkipWhenHigh
-            && mgr.is_quota_throttled_for_bot(job.bot_id).await
-        {
-            debug!(
-                job_id = %job.id,
-                name = %job.name,
-                "skipping job due to quota guardrail (utilization >= quota_throttle_pct)"
-            );
-            let _ = mgr.record_skipped_job_run(
-                &job,
-                "schedule",
-                JobRunOutcome::SkippedQuota,
-                "skipped due to quota guardrail",
-            );
-            let _ = mgr.mark_job_ran(job.id, now, next_run);
-            continue;
-        }
 
         // Feed / calendar watches poll their source first (zero tokens when nothing is
         // new) and run `pre_check_cmd` themselves. Polls run in the background so a slow
@@ -586,19 +567,6 @@ pub async fn dispatch_file_watch_change(
         );
         return false;
     }
-    if job.quota_policy == QuotaPolicy::SkipWhenHigh
-        && mgr.is_quota_throttled_for_bot(job.bot_id).await
-    {
-        debug!(job_id = %job.id, name = %job.name, "skipping file_watch due to quota guardrail");
-        let _ = mgr.record_skipped_job_run(
-            job,
-            "file_watch",
-            JobRunOutcome::SkippedQuota,
-            "file_watch skipped due to quota guardrail",
-        );
-        return false;
-    }
-
     let pre_check_output = if let Some(ref cmd) = job.pre_check_cmd {
         match mgr.run_job_pre_check(job, cmd).await {
             PreCheckOutcome::Skip => {
@@ -853,7 +821,7 @@ mod tests {
     use hespa_engine::replay::ReplayEngineFactory;
     use hespa_proto::{
         AuthMode, CreateBotSpec, CreateJobSpec, EngineKind, EventPayload, PermissionMode,
-        ReasoningEffort,
+        QuotaPolicy, ReasoningEffort,
     };
 
     use super::*;
@@ -1038,149 +1006,6 @@ mod tests {
         // 3. Non-zero exit code with empty stdout still triggers!
         let fail_outcome = run_pre_check(&ShellExec::host(), &ws, "exit 2").await;
         assert!(matches!(fail_outcome, PreCheckOutcome::Trigger(s) if s.contains("exit_code: 2")));
-    }
-
-    #[tokio::test]
-    async fn quota_guardrail_skips_when_utilization_exceeds_threshold() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(tmp.path()).unwrap());
-        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
-        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
-
-        mgr.set_quota_throttle_pct(80.0).await;
-
-        let ws = tmp.path().join("bot-quota");
-        let (bot, _main) = mgr
-            .create_bot(&CreateBotSpec {
-                acp: None,
-                name: "quotabot".to_owned(),
-                engine: EngineKind::ClaudeCode,
-                workspace_path: ws.to_string_lossy().into_owned(),
-                persona: "Quota test".to_owned(),
-                model: None,
-                effort: ReasoningEffort::Default,
-                auth_mode: AuthMode::Subscription,
-                permissions: PermissionMode::BypassPermissions,
-            })
-            .unwrap();
-        let (codex_bot, _main) = mgr
-            .create_bot(&CreateBotSpec {
-                acp: None,
-                name: "codexbot".to_owned(),
-                engine: EngineKind::Codex,
-                workspace_path: tmp.path().join("bot-codex").to_string_lossy().into_owned(),
-                persona: "Quota test".to_owned(),
-                model: None,
-                effort: ReasoningEffort::Default,
-                auth_mode: AuthMode::Subscription,
-                permissions: PermissionMode::BypassPermissions,
-            })
-            .unwrap();
-
-        // Claude's 5-hour window at 85% >= 80%: Claude bots are throttled, Codex bots
-        // (whose engine reported nothing) are not.
-        mgr.observe_rate_limit(
-            bot.id,
-            &hespa_proto::RateLimitStatus {
-                status: "allowed_warning".to_owned(),
-                rate_limit_type: Some("five_hour".to_owned()),
-                utilization: Some(0.85),
-                resets_at: Some(Utc::now().timestamp() + 3_600),
-                ..Default::default()
-            },
-        )
-        .await;
-        assert!(mgr.is_quota_throttled_for_bot(bot.id).await);
-        assert!(!mgr.is_quota_throttled_for_bot(codex_bot.id).await);
-
-        mgr.create_job(&CreateJobSpec {
-            bot_id: codex_bot.id,
-            name: "codex-low-prio".to_owned(),
-            kind: JobKind::Every,
-            spec: "60".to_owned(),
-            prompt: "Background scan".to_owned(),
-            target: JobTarget::Thread,
-            active_hours: None,
-            idle_only: false,
-            pre_check_cmd: None,
-            quota_policy: QuotaPolicy::SkipWhenHigh,
-            action: hespa_proto::JobAction::default(),
-            delivery: hespa_proto::JobDelivery::default(),
-            use_local_tz: true,
-            timezone: None,
-            deliver_to: Vec::new(),
-        })
-        .unwrap();
-
-        let throttled_job = mgr
-            .create_job(&CreateJobSpec {
-                bot_id: bot.id,
-                name: "low-prio".to_owned(),
-                kind: JobKind::Every,
-                spec: "60".to_owned(),
-                prompt: "Background scan".to_owned(),
-                target: JobTarget::Thread,
-                active_hours: None,
-                idle_only: false,
-                pre_check_cmd: None,
-                quota_policy: QuotaPolicy::SkipWhenHigh,
-                action: hespa_proto::JobAction::default(),
-                delivery: hespa_proto::JobDelivery::default(),
-                use_local_tz: true,
-                timezone: None,
-                deliver_to: Vec::new(),
-            })
-            .unwrap();
-
-        let critical_job = mgr
-            .create_job(&CreateJobSpec {
-                bot_id: bot.id,
-                name: "always-run".to_owned(),
-                kind: JobKind::Every,
-                spec: "60".to_owned(),
-                prompt: "Critical alert".to_owned(),
-                target: JobTarget::Thread,
-                active_hours: None,
-                idle_only: false,
-                pre_check_cmd: None,
-                quota_policy: QuotaPolicy::Run,
-                action: hespa_proto::JobAction::default(),
-                delivery: hespa_proto::JobDelivery::default(),
-                use_local_tz: true,
-                timezone: None,
-                deliver_to: Vec::new(),
-            })
-            .unwrap();
-
-        let future = Utc::now() + chrono::Duration::seconds(120);
-        tick_due_jobs(&mgr, future).await;
-
-        let sessions = store.list_sessions(bot.id).unwrap();
-        assert!(
-            !sessions.iter().any(|s| s.title == "job: low-prio"),
-            "SkipWhenHigh job must be skipped when utilization >= threshold"
-        );
-        assert!(
-            sessions.iter().any(|s| s.title == "job: always-run"),
-            "Run policy job must still execute when throttled"
-        );
-        let codex_sessions = store.list_sessions(codex_bot.id).unwrap();
-        assert!(
-            codex_sessions
-                .iter()
-                .any(|s| s.title == "job: codex-low-prio"),
-            "the guardrail reads the utilization of the job's own engine"
-        );
-        // Skipped job still had its next_run_at advanced so it doesn't spin.
-        assert!(
-            store
-                .get_job(throttled_job.id)
-                .unwrap()
-                .next_run_at
-                .unwrap()
-                > future
-        );
-        let _ = critical_job;
     }
 
     #[tokio::test]

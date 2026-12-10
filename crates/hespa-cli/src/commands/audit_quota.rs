@@ -140,7 +140,6 @@ pub(crate) fn render_quota_text(stats: &hespa_proto::QuotaStats, now: i64) -> St
             );
         }
     }
-    let _ = writeln!(out, "Throttle threshold: {:.0}%", stats.throttle_pct);
     let _ = writeln!(out, "Total tracked cost: ${:.4}", stats.total_cost_usd);
     let _ = writeln!(
         out,

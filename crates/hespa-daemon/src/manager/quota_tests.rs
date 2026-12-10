@@ -152,7 +152,11 @@ async fn quota_stats_list_every_engine_with_its_windows() {
     let codex = &stats.engines[1];
     assert!(codex.can_refresh);
     assert_eq!(codex.account.as_deref(), Some("plus"));
-    assert_eq!(codex.status, QuotaStatus::Near, "91% >= the 80% throttle");
+    assert_eq!(
+        codex.status,
+        QuotaStatus::Near,
+        "91% is at or above the near-limit threshold"
+    );
     assert_eq!(codex.windows[0].source, QuotaSource::Read);
 
     let gemini = &stats.engines[2];
@@ -249,6 +253,6 @@ async fn turns_of_engines_with_a_read_call_refresh_in_the_background_once() {
     mgr.maybe_refresh_quota_after_turn(codex_bot.id);
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(factory.reads.load(Ordering::SeqCst), 1);
-    assert!(mgr.is_quota_throttled_for_bot(codex_bot.id).await);
-    assert!(!mgr.is_quota_throttled_for_bot(claude_bot.id).await);
+    assert_eq!(mgr.engine_quota_pct(EngineKind::Codex).await, Some(91.0));
+    assert_eq!(mgr.engine_quota_pct(EngineKind::ClaudeCode).await, None);
 }

@@ -1,4 +1,4 @@
-use hespa_proto::{QuotaStats, QuotaStatus};
+use hespa_proto::{QUOTA_NEAR_LIMIT_PCT, QuotaStats, QuotaStatus};
 
 use super::*;
 
@@ -133,16 +133,10 @@ pub(crate) fn engine_quota_lines(
     t: &crate::theme::Theme,
     now: i64,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::from(vec![
-        Span::styled(
-            "  Engine limits",
-            Style::default().fg(t.text).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("   throttle {:.0}%", stats.throttle_pct),
-            Style::default().fg(t.text_muted),
-        ),
-    ])];
+    let mut lines = vec![Line::from(Span::styled(
+        "  Engine limits",
+        Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+    ))];
     if stats.engines.is_empty() {
         // Older daemon: only the last reported utilization is known.
         let text = stats
@@ -213,7 +207,7 @@ pub(crate) fn engine_quota_lines(
                 t.text_muted
             } else if w.limited || w.used_pct.is_some_and(|u| u >= 100.0) {
                 t.danger
-            } else if w.used_pct.is_some_and(|u| u >= stats.throttle_pct) {
+            } else if w.used_pct.is_some_and(|u| u >= QUOTA_NEAR_LIMIT_PCT) {
                 t.warning
             } else {
                 t.success

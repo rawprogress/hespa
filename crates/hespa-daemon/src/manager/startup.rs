@@ -130,7 +130,6 @@ impl SessionManager {
             mcp_url: Arc::new(RwLock::new(None)),
             claude_version,
             host_name,
-            quota_throttle_pct: Arc::new(RwLock::new(80.0)),
             last_rate_limit_pct: Arc::new(RwLock::new(None)),
             engine_quotas: Arc::new(RwLock::new(initial_engine_quotas)),
             quota_refresh_attempts: Arc::new(std::sync::Mutex::new(HashMap::new())),

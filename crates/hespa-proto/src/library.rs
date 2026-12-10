@@ -209,6 +209,8 @@ pub struct QuotaStats {
     /// Legacy: the last utilization any engine reported during a turn (percent). New
     /// clients read the per-engine windows in `engines`.
     pub utilization_pct: Option<f64>,
+    /// Legacy: the near-limit threshold (percent) of `QuotaStatus::Near`. It no longer
+    /// throttles anything; kept for older clients.
     pub throttle_pct: f64,
     pub total_cost_usd: f64,
     pub cache_hit_ratio: f64,
@@ -219,6 +221,10 @@ pub struct QuotaStats {
     pub engines: Vec<EngineQuota>,
 }
 
+/// Share of a window (percent) from which an engine's status is `near`. Display only:
+/// Hespa never holds back work because of engine usage.
+pub const QUOTA_NEAR_LIMIT_PCT: f64 = 80.0;
+
 /// How full an engine's usage limits are.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
@@ -228,9 +234,9 @@ pub struct QuotaStats {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaStatus {
-    /// Every current window is below the throttle threshold.
+    /// Every current window is below the near-limit threshold.
     Ok,
-    /// A current window reached the throttle threshold (`quota_throttle_pct`).
+    /// A current window is at or above [`QUOTA_NEAR_LIMIT_PCT`].
     Near,
     /// The engine rejected requests or a window is used up.
     Limited,

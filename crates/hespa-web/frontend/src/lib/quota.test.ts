@@ -53,12 +53,12 @@ describe("engine quota helpers", () => {
   });
 
   it("tones bars by threshold and limit", () => {
-    expect(windowTone(win("a", 30), 80)).toBe("ok");
-    expect(windowTone(win("a", 80), 80)).toBe("near");
-    expect(windowTone(win("a", 100), 80)).toBe("limited");
-    expect(windowTone(win("a", 20, { limited: true }), 80)).toBe("limited");
-    expect(windowTone(win("a", 99, { stale: true }), 80)).toBe("muted");
-    expect(windowTone(win("a", null), 80)).toBe("muted");
+    expect(windowTone(win("a", 30))).toBe("ok");
+    expect(windowTone(win("a", 80))).toBe("near");
+    expect(windowTone(win("a", 100))).toBe("limited");
+    expect(windowTone(win("a", 20, { limited: true }))).toBe("limited");
+    expect(windowTone(win("a", 99, { stale: true }))).toBe("muted");
+    expect(windowTone(win("a", null))).toBe("muted");
   });
 
   it("labels engines without a surface", () => {

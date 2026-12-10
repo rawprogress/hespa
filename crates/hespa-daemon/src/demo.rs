@@ -265,64 +265,8 @@ fn seed_workspace_data(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use std::time::Duration;
-
-    use hespa_engine::scenario::ScenarioEngineFactory;
-    use hespa_proto::NeedsYouKind;
-
-    use super::*;
-    use crate::db::Store;
-
-    #[tokio::test]
-    async fn demo_seed_creates_bots_conversations_cards_and_needs_you_items() {
-        let tmp = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open(&tmp.path().join("data")).unwrap());
-        let mgr = SessionManager::new(
-            store,
-            Arc::new(ScenarioEngineFactory::load("builtin:demo").unwrap()),
-            None,
-            "test".to_owned(),
-        );
-        seed_demo(&mgr, tmp.path()).await.unwrap();
-        // Idempotent.
-        seed_demo(&mgr, tmp.path()).await.unwrap();
-        assert_eq!(mgr.list_bots().unwrap().len(), DEMO_BOTS.len());
-        assert_eq!(mgr.store.list_kanban_tasks(None).unwrap().len(), 4);
-        assert_eq!(mgr.list_jobs(None).unwrap().len(), 1);
-        assert_eq!(mgr.list_postfach(true).unwrap().len(), 2);
-        mgr.set_knowledge_vault(Some(&tmp.path().join(DEMO_VAULT_DIR).to_string_lossy()));
-        let docs = mgr.list_knowledge().unwrap();
-        assert!(docs.iter().any(|d| d.name == "api-conventions"), "{docs:?}");
-        assert_eq!(
-            docs.iter()
-                .filter(|d| d.name.starts_with(hespa_proto::KNOWLEDGE_VAULT_PREFIX))
-                .count(),
-            DEMO_VAULT_NOTES.len()
-        );
-
-        let mut kinds = Vec::new();
-        for _ in 0..200 {
-            let snap = mgr.needs_you(false).await.unwrap();
-            kinds = snap.items.iter().map(|i| i.kind).collect::<Vec<_>>();
-            if kinds.contains(&NeedsYouKind::Permission)
-                && kinds.contains(&NeedsYouKind::PlanReview)
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-        assert!(kinds.contains(&NeedsYouKind::Permission), "{kinds:?}");
-        assert!(kinds.contains(&NeedsYouKind::PlanReview), "{kinds:?}");
-        assert!(kinds.contains(&NeedsYouKind::KanbanReview), "{kinds:?}");
-    }
-}
-
-/// Usage-limit snapshots for the Quota view: Claude (stream), Codex (read, near the
-/// throttle) and Antigravity (read). Gemini stays "not reported by this engine".
+/// Usage-limit snapshots for the Quota view: Claude (stream), Codex (read, near its
+/// limit) and Antigravity (read). Gemini stays "not reported by this engine".
 pub async fn seed_demo_quotas(mgr: &Arc<SessionManager>) {
     let now = chrono::Utc::now().timestamp();
     let window =
@@ -390,5 +334,61 @@ pub async fn seed_demo_quotas(mgr: &Arc<SessionManager>) {
     ];
     for quota in snapshots {
         mgr.set_engine_quota(quota).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::time::Duration;
+
+    use hespa_engine::scenario::ScenarioEngineFactory;
+    use hespa_proto::NeedsYouKind;
+
+    use super::*;
+    use crate::db::Store;
+
+    #[tokio::test]
+    async fn demo_seed_creates_bots_conversations_cards_and_needs_you_items() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&tmp.path().join("data")).unwrap());
+        let mgr = SessionManager::new(
+            store,
+            Arc::new(ScenarioEngineFactory::load("builtin:demo").unwrap()),
+            None,
+            "test".to_owned(),
+        );
+        seed_demo(&mgr, tmp.path()).await.unwrap();
+        // Idempotent.
+        seed_demo(&mgr, tmp.path()).await.unwrap();
+        assert_eq!(mgr.list_bots().unwrap().len(), DEMO_BOTS.len());
+        assert_eq!(mgr.store.list_kanban_tasks(None).unwrap().len(), 4);
+        assert_eq!(mgr.list_jobs(None).unwrap().len(), 1);
+        assert_eq!(mgr.list_postfach(true).unwrap().len(), 2);
+        mgr.set_knowledge_vault(Some(&tmp.path().join(DEMO_VAULT_DIR).to_string_lossy()));
+        let docs = mgr.list_knowledge().unwrap();
+        assert!(docs.iter().any(|d| d.name == "api-conventions"), "{docs:?}");
+        assert_eq!(
+            docs.iter()
+                .filter(|d| d.name.starts_with(hespa_proto::KNOWLEDGE_VAULT_PREFIX))
+                .count(),
+            DEMO_VAULT_NOTES.len()
+        );
+
+        let mut kinds = Vec::new();
+        for _ in 0..200 {
+            let snap = mgr.needs_you(false).await.unwrap();
+            kinds = snap.items.iter().map(|i| i.kind).collect::<Vec<_>>();
+            if kinds.contains(&NeedsYouKind::Permission)
+                && kinds.contains(&NeedsYouKind::PlanReview)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(kinds.contains(&NeedsYouKind::Permission), "{kinds:?}");
+        assert!(kinds.contains(&NeedsYouKind::PlanReview), "{kinds:?}");
+        assert!(kinds.contains(&NeedsYouKind::KanbanReview), "{kinds:?}");
     }
 }

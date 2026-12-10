@@ -126,11 +126,11 @@ Hespa never estimates their limits.
 - The latest values per engine are kept in `hespa.db` (`engine_quotas`) and survive
   restarts. Values older than an hour are marked stale with their age; a window whose
   reset time has passed counts as unknown until the engine reports it again.
-- Status per engine: *ok*, *near limit* (a window at or above `quota_throttle_pct`),
-  *limited* (a window used up or rejected by the engine) or *unknown*.
-- The scheduler guardrail (`quota_policy = "skip_when_high"`) compares
-  `quota_throttle_pct` with the highest current window of the engine the job's bot runs
-  on, so a full Claude window no longer skips jobs of Codex bots.
+- Status per engine: *ok*, *near limit* (a window at 80 % or more), *limited* (a window
+  used up or rejected by the engine) or *unknown*.
+- The limits are shown, never enforced: Hespa does not skip or delay jobs because of
+  engine usage. When a turn does hit a limit, the run is parked until the engine's
+  reset time instead of retrying (see [Autopilot](autopilot.md)).
 
 ## Codex permission mapping
 

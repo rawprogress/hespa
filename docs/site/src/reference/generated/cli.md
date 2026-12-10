@@ -1110,10 +1110,6 @@ Options:
       --pre-check <PRE_CHECK>
           Zero-token pre-check shell command (exit 0 + empty stdout skips LLM wakeup)
 
-      --quota-policy <QUOTA_POLICY>
-          [default: skip-when-high]
-          [possible values: run, skip-when-high]
-
   -h, --help
           Print help (see a summary with '-h')
 ```

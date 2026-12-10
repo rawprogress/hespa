@@ -948,9 +948,10 @@ export type HespaConfig = {
  */
 config_version: number, theme: string, daemon_bind: string, claude_bin: string, codex_bin: string, gemini_bin: string, agy_bin: string, pin_claude_version: string | null, bots_dir: string | null, 
 /**
- * Skip `skip_when_high` jobs once the usage limits of the job's engine (its highest current window) cross this percentage (0–100).
+ * Deprecated and ignored: jobs are never skipped because of engine usage. Still
+ * accepted so existing files validate; `hespa config validate` warns about it.
  */
-quota_throttle_pct: number, notifications: NotificationConfig, telegram: TelegramConfig | null, discord: DiscordConfig | null, slack: SlackConfig | null, matrix: MatrixConfig | null, signal: SignalConfig | null, email: EmailConfig | null, 
+quota_throttle_pct?: number | null, notifications: NotificationConfig, telegram: TelegramConfig | null, discord: DiscordConfig | null, slack: SlackConfig | null, matrix: MatrixConfig | null, signal: SignalConfig | null, email: EmailConfig | null, 
 /**
  * Optional external secret-manager resolver command (e.g. `"op read {ref}"` or `"bws secret get {ref}"`).
  * When set, `*_env` fields starting with `secret:` are resolved via this command at startup.
@@ -2191,6 +2192,10 @@ options: Array<QuestionOption>, multi_select: boolean, };
  */
 export type QuietHoursMode = "hold" | "silent";
 
+/**
+ * Deprecated and ignored: jobs are never skipped because of engine usage. Kept so
+ * stored jobs, older clients and MCP calls that send it keep working.
+ */
 export type QuotaPolicy = "run" | "skip_when_high";
 
 /**
@@ -2203,7 +2208,12 @@ export type QuotaStats = {
  * Legacy: the last utilization any engine reported during a turn (percent). New
  * clients read the per-engine windows in `engines`.
  */
-utilization_pct: number | null, throttle_pct: number, total_cost_usd: number, cache_hit_ratio: number, bot_costs: Array<BotCostSummary>, 
+utilization_pct: number | null, 
+/**
+ * Legacy: the near-limit threshold (percent) of `QuotaStatus::Near`. It no longer
+ * throttles anything; kept for older clients.
+ */
+throttle_pct: number, total_cost_usd: number, cache_hit_ratio: number, bot_costs: Array<BotCostSummary>, 
 /**
  * Usage limits per engine, in a fixed engine order. Engines without an official way
  * to report limits are listed with `reported = false`.

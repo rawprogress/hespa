@@ -25,8 +25,8 @@ const STATUS_VARIANT = {
   unknown: "secondary",
 } as const;
 
-function WindowRow({ w, throttlePct, now }: { w: QuotaWindow; throttlePct: number; now: number }) {
-  const tone = windowTone(w, throttlePct);
+function WindowRow({ w, now }: { w: QuotaWindow; now: number }) {
+  const tone = windowTone(w);
   const used = w.used_pct == null ? null : Math.max(0, Math.min(100, w.used_pct));
   let tail = "";
   if (w.stale) tail = "reset since observed";
@@ -48,7 +48,7 @@ function WindowRow({ w, throttlePct, now }: { w: QuotaWindow; throttlePct: numbe
         </span>
       </div>
       <div
-        className="relative h-1.5 w-full overflow-hidden rounded-full bg-secondary"
+        className="h-1.5 w-full overflow-hidden rounded-full bg-secondary"
         role="meter"
         aria-label={`${w.label} used`}
         aria-valuemin={0}
@@ -58,26 +58,13 @@ function WindowRow({ w, throttlePct, now }: { w: QuotaWindow; throttlePct: numbe
         {used != null && (
           <div className={cn("h-full rounded-full transition-all", BAR_TONE[tone])} style={{ width: `${used}%` }} />
         )}
-        <div
-          title={`Throttle threshold: ${Math.round(throttlePct)}%`}
-          className="absolute bottom-0 top-0 w-0.5 bg-foreground/50"
-          style={{ left: `${Math.max(0, Math.min(100, throttlePct))}%` }}
-        />
       </div>
       {tail && <div className="font-mono text-[11px] text-muted-foreground tabular-nums">{tail}</div>}
     </div>
   );
 }
 
-export function EngineQuotaCard({
-  quota,
-  throttlePct,
-  now,
-}: {
-  quota: EngineQuota;
-  throttlePct: number;
-  now: number;
-}) {
+export function EngineQuotaCard({ quota, now }: { quota: EngineQuota; now: number }) {
   const statusVariant = quota.reported ? STATUS_VARIANT[quota.status] : "outline";
   return (
     <div className="rounded-xl border border-border bg-card p-4 space-y-3" data-testid={`engine-quota-${quota.engine}`}>
@@ -115,7 +102,7 @@ export function EngineQuotaCard({
       ) : (
         <div className="space-y-3">
           {quota.windows.map((w) => (
-            <WindowRow key={w.key} w={w} throttlePct={throttlePct} now={now} />
+            <WindowRow key={w.key} w={w} now={now} />
           ))}
         </div>
       )}

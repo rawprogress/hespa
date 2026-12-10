@@ -491,7 +491,6 @@ pub struct SessionManager {
     mcp_url: Arc<RwLock<Option<String>>>,
     claude_version: Option<String>,
     host_name: String,
-    quota_throttle_pct: Arc<RwLock<f64>>,
     last_rate_limit_pct: Arc<RwLock<Option<f64>>>,
     /// Latest observed usage limits per engine (persisted in `engine_quotas`).
     engine_quotas: Arc<RwLock<HashMap<EngineKind, hespa_proto::EngineQuota>>>,

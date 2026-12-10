@@ -4,10 +4,11 @@
 //! `rate_limit_event`, Codex `account/rateLimits/updated`), merged window by window, and
 //! on demand (Codex `account/rateLimits/read`, `agy usage --json`), which replace the
 //! snapshot. Values are never guessed: engines without an official surface are listed as
-//! "not reported".
+//! "not reported". The values are for display: nothing is held back because of them.
 
 use hespa_proto::{
-    EngineKind, EngineQuota, QuotaSource, QuotaStatus, QuotaWindow, RateLimitStatus,
+    EngineKind, EngineQuota, QUOTA_NEAR_LIMIT_PCT, QuotaSource, QuotaStatus, QuotaWindow,
+    RateLimitStatus,
 };
 
 /// Engines in the order the clients list them.
@@ -126,12 +127,7 @@ pub fn apply_read_error(
 
 /// Fills the derived fields (`stale`, `status`, `observed_at`, `reported`,
 /// `can_refresh`) for serving at `now`.
-pub fn finalize(
-    mut quota: EngineQuota,
-    now: i64,
-    throttle_pct: f64,
-    can_refresh: bool,
-) -> EngineQuota {
+pub fn finalize(mut quota: EngineQuota, now: i64, can_refresh: bool) -> EngineQuota {
     quota.reported = engine_reports_quota(quota.engine);
     quota.can_refresh = can_refresh;
     for window in &mut quota.windows {
@@ -141,11 +137,11 @@ pub fn finalize(
     quota.stale = quota
         .observed_at
         .is_some_and(|t| now.saturating_sub(t) > STALE_AFTER_SECS);
-    quota.status = status_of(&quota, throttle_pct);
+    quota.status = status_of(&quota);
     quota
 }
 
-fn status_of(quota: &EngineQuota, throttle_pct: f64) -> QuotaStatus {
+fn status_of(quota: &EngineQuota) -> QuotaStatus {
     let current: Vec<&QuotaWindow> = quota.windows.iter().filter(|w| !w.stale).collect();
     if current.is_empty() {
         return QuotaStatus::Unknown;
@@ -158,7 +154,7 @@ fn status_of(quota: &EngineQuota, throttle_pct: f64) -> QuotaStatus {
     }
     if current
         .iter()
-        .any(|w| w.used_pct.is_some_and(|u| u >= throttle_pct))
+        .any(|w| w.used_pct.is_some_and(|u| u >= QUOTA_NEAR_LIMIT_PCT))
     {
         return QuotaStatus::Near;
     }
@@ -272,31 +268,25 @@ mod tests {
             ..EngineQuota::default()
         };
         q.windows[0].observed_at = now - 10;
-        let f = finalize(q.clone(), now, 80.0, false);
+        let f = finalize(q.clone(), now, false);
         assert_eq!(f.status, QuotaStatus::Ok);
         assert!(f.reported && !f.stale && !f.can_refresh);
         assert_eq!(f.observed_at, Some(now - 10));
 
         q.windows[0].used_pct = Some(85.0);
-        assert_eq!(
-            finalize(q.clone(), now, 80.0, false).status,
-            QuotaStatus::Near
-        );
+        assert_eq!(finalize(q.clone(), now, false).status, QuotaStatus::Near);
         q.windows[0].limited = true;
-        assert_eq!(
-            finalize(q.clone(), now, 80.0, false).status,
-            QuotaStatus::Limited
-        );
+        assert_eq!(finalize(q.clone(), now, false).status, QuotaStatus::Limited);
 
         // The window reset since it was observed: its value no longer counts.
-        let reset = finalize(q.clone(), now + 120, 80.0, false);
+        let reset = finalize(q.clone(), now + 120, false);
         assert!(reset.windows[0].stale);
         assert_eq!(reset.status, QuotaStatus::Unknown);
         assert_eq!(reset.max_used_pct(), None);
 
         // Old observations are flagged with their age.
         q.windows[0].resets_at = None;
-        let old = finalize(q, now + STALE_AFTER_SECS + 60, 80.0, false);
+        let old = finalize(q, now + STALE_AFTER_SECS + 60, false);
         assert!(old.stale);
         assert_eq!(old.status, QuotaStatus::Limited);
     }
@@ -309,7 +299,6 @@ mod tests {
                 ..EngineQuota::default()
             },
             1,
-            80.0,
             false,
         );
         assert!(!gemini.reported);
