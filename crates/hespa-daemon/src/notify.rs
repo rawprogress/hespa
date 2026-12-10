@@ -6,11 +6,14 @@
 //! [`NotifyKind`] that decides its priority, whether it gets through quiet hours, and
 //! whether it carries Allow/Deny actions (permission prompts).
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hespa_proto::{NotificationConfig, NotifyKind, NotifyPriority};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::RwLock;
@@ -39,6 +42,8 @@ pub struct Notification {
     pub session_id: Option<Uuid>,
     /// Pending prompt request id (enables Allow/Deny for [`NotifyKind::Permission`]).
     pub request_id: Option<String>,
+    /// Per-event priority; `None` uses the kind's `[notifications.priority]`.
+    pub priority: Option<NotifyPriority>,
 }
 
 impl Notification {
@@ -49,7 +54,15 @@ impl Notification {
             body: truncate_chars(body.into().trim(), MAX_BODY_CHARS),
             session_id: None,
             request_id: None,
+            priority: None,
         }
+    }
+
+    /// Overrides the kind's priority for this one notification.
+    #[must_use]
+    pub fn with_priority(mut self, priority: NotifyPriority) -> Self {
+        self.priority = Some(priority);
+        self
     }
 
     #[must_use]
@@ -80,12 +93,99 @@ pub struct ActionTokens {
     pub deny: String,
 }
 
+/// Most notifications kept for the quiet-hours summary (older ones are only counted).
+const HELD_CAP: usize = 100;
+/// Lines listed in the quiet-hours summary body.
+const SUMMARY_LINES: usize = 8;
+/// How often a pending quiet-hours summary checks whether quiet hours ended.
+const FLUSH_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Held notifications and escalation progress survive daemon restarts (e.g. an
+/// auto-update during quiet hours) in `<data_dir>/notify_state.json`.
+pub const STATE_FILE: &str = "notify_state.json";
+/// Persisted entries older than this are dropped on load.
+const STATE_MAX_AGE_HOURS: i64 = 24;
+
+/// One notification held during quiet hours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Held {
+    title: String,
+    priority: NotifyPriority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<Uuid>,
+    held_at: DateTime<Utc>,
+}
+
+/// Escalation progress of one Needs-You item (see `manager::escalation`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Escalation {
+    /// When the item was last alerted (the original alert or a reminder).
+    pub last_sent: DateTime<Utc>,
+    /// Reminders sent so far.
+    pub retries: u32,
+}
+
+/// Quiet-hours queue and escalation tracker (persisted as [`STATE_FILE`]).
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct NotifyState {
+    #[serde(default)]
+    held: Vec<Held>,
+    /// Held beyond [`HELD_CAP`].
+    #[serde(default)]
+    overflow: usize,
+    /// Escalation progress per Needs-You item id.
+    #[serde(default)]
+    escalations: HashMap<String, Escalation>,
+    /// A flusher task is waiting for quiet hours to end.
+    #[serde(skip)]
+    flusher: bool,
+}
+
+impl NotifyState {
+    fn load(path: &Path, now: DateTime<Utc>) -> Self {
+        let mut state = match std::fs::read(path) {
+            Ok(bytes) => serde_json::from_slice::<Self>(&bytes).unwrap_or_else(|err| {
+                warn!(error = %err, "ignoring unreadable notification state file");
+                Self::default()
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(err) => {
+                warn!(error = %err, "failed reading notification state file");
+                Self::default()
+            }
+        };
+        state.prune(now);
+        state
+    }
+
+    fn prune(&mut self, now: DateTime<Utc>) {
+        let cutoff = now - chrono::Duration::hours(STATE_MAX_AGE_HOURS);
+        self.held.retain(|h| h.held_at >= cutoff);
+        if self.held.is_empty() {
+            self.overflow = 0;
+        }
+        self.escalations.retain(|_, e| e.last_sent >= cutoff);
+    }
+}
+
+/// Result of [`Notifier::flush_held_if_due`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldFlush {
+    /// Quiet hours are still on.
+    Waiting,
+    /// Flushed; the summary that was delivered, if anything was held.
+    Done(Option<Notification>),
+}
+
 /// Non-blocking desktop & phone push notifier.
 #[derive(Debug, Clone)]
 pub struct Notifier {
     config: Arc<RwLock<NotificationConfig>>,
     client: reqwest::Client,
     remote: Option<Arc<RemoteAccess>>,
+    state: Arc<Mutex<NotifyState>>,
+    /// `None` = in memory only (tests, no data dir).
+    state_path: Option<Arc<PathBuf>>,
 }
 
 impl Default for Notifier {
@@ -108,7 +208,70 @@ impl Notifier {
             config: Arc::new(RwLock::new(config)),
             client,
             remote: None,
+            state: Arc::new(Mutex::new(NotifyState::default())),
+            state_path: None,
         }
+    }
+
+    /// Persists held notifications and escalation progress in `<data_dir>/`
+    /// [`STATE_FILE`] (loaded now; entries older than 24 h are dropped). Call
+    /// [`Notifier::resume_held`] once a runtime is up.
+    #[must_use]
+    pub fn with_state_dir(mut self, data_dir: &Path) -> Self {
+        let path = data_dir.join(STATE_FILE);
+        *self.lock_state() = NotifyState::load(&path, Utc::now());
+        self.state_path = Some(Arc::new(path));
+        self
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, NotifyState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn persist(&self, state: &NotifyState) {
+        let Some(path) = &self.state_path else {
+            return;
+        };
+        match serde_json::to_vec_pretty(state) {
+            Ok(bytes) => {
+                if let Err(err) = hespa_engine::secure_file::write_private_file_atomic(path, &bytes)
+                {
+                    warn!(error = %err, "failed persisting notification state");
+                }
+            }
+            Err(err) => warn!(error = %err, "failed serializing notification state"),
+        }
+    }
+
+    /// Restarts the end-of-quiet-hours summary for notifications held before a restart.
+    pub fn resume_held(&self) {
+        let start = {
+            let mut state = self.lock_state();
+            !state.held.is_empty() && !std::mem::replace(&mut state.flusher, true)
+        };
+        if start {
+            debug!("resuming held quiet-hours notifications after restart");
+            self.spawn_flusher();
+        }
+    }
+
+    /// Runs `f` on the escalation tracker and persists it when it changed.
+    pub fn update_escalations<R>(
+        &self,
+        f: impl FnOnce(&mut HashMap<String, Escalation>) -> R,
+    ) -> R {
+        let mut state = self.lock_state();
+        let before = state.escalations.clone();
+        let out = f(&mut state.escalations);
+        if state.escalations != before {
+            self.persist(&state);
+        }
+        out
+    }
+
+    /// Needs-You items currently tracked for escalation.
+    pub fn escalating_count(&self) -> usize {
+        self.lock_state().escalations.len()
     }
 
     /// Enables Web Push, notification actions and deep links via the remote-access state.
@@ -127,6 +290,89 @@ impl Notifier {
 
     pub async fn config(&self) -> NotificationConfig {
         self.config.read().await.clone()
+    }
+
+    /// Effective priority of `kind` without waiting (built-in default while the
+    /// configuration is being replaced).
+    pub fn priority_hint(&self, kind: NotifyKind) -> NotifyPriority {
+        self.config
+            .try_read()
+            .map(|cfg| cfg.priority_for(kind))
+            .unwrap_or_else(|_| kind.default_priority())
+    }
+
+    /// Notifications waiting for the end of quiet hours.
+    pub fn held_count(&self) -> usize {
+        let state = self.lock_state();
+        state.held.len() + state.overflow
+    }
+
+    fn hold(&self, n: &Notification, priority: NotifyPriority) {
+        let start_flusher = {
+            let mut state = self.lock_state();
+            if state.held.len() < HELD_CAP {
+                state.held.push(Held {
+                    title: n.title.clone(),
+                    priority,
+                    session_id: n.session_id,
+                    held_at: Utc::now(),
+                });
+            } else {
+                state.overflow += 1;
+            }
+            self.persist(&state);
+            !std::mem::replace(&mut state.flusher, true)
+        };
+        debug!(
+            kind = n.kind.as_str(),
+            "holding notification until quiet hours end"
+        );
+        if start_flusher {
+            self.spawn_flusher();
+        }
+    }
+
+    fn spawn_flusher(&self) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            // No runtime: the next `hold` / `resume_held` retries.
+            self.lock_state().flusher = false;
+            return;
+        };
+        let this = self.clone();
+        handle.spawn(async move {
+            loop {
+                tokio::time::sleep(FLUSH_INTERVAL).await;
+                if this.flush_held_if_due(Utc::now()).await != HeldFlush::Waiting {
+                    break;
+                }
+            }
+        });
+    }
+
+    /// Delivers the held notifications as one summary once quiet hours are over (or
+    /// turned off). The state file is cleared only after the summary was handed to
+    /// the channels, so a restart in between repeats it rather than losing it.
+    pub async fn flush_held_if_due(&self, now: DateTime<Utc>) -> HeldFlush {
+        let cfg = self.config.read().await.clone();
+        if quiet::is_quiet(&cfg, now) {
+            return HeldFlush::Waiting;
+        }
+        let (items, overflow) = {
+            let mut state = self.lock_state();
+            state.flusher = false;
+            (
+                std::mem::take(&mut state.held),
+                std::mem::take(&mut state.overflow),
+            )
+        };
+        let summary = summarize_held(&items, overflow);
+        if let Some(summary) = &summary {
+            let delivery = quiet::delivery_with_priority(&cfg, summary.kind, summary.priority, now);
+            self.deliver_now(&cfg, summary, delivery).await;
+            let state = self.lock_state();
+            self.persist(&state);
+        }
+        HeldFlush::Done(summary)
     }
 
     /// Fires an update/system notification asynchronously without blocking the caller.
@@ -170,7 +416,11 @@ impl Notifier {
         else {
             return false;
         };
-        let delivery = quiet::delivery_for(&cfg, n.kind, Utc::now());
+        let mut delivery = quiet::delivery_with_priority(&cfg, n.kind, n.priority, Utc::now());
+        if delivery.hold {
+            // Explicit ntfy targets are not held: they arrive silently instead.
+            delivery.priority = NotifyPriority::Min;
+        }
         let base_url = self.remote.as_ref().and_then(|r| r.cached_base_url());
         let headers = build_ntfy_headers(
             n,
@@ -192,10 +442,24 @@ impl Notifier {
             .await;
     }
 
-    /// Delivers `n` to every configured channel; returns the channels it was handed to.
+    /// Delivers `n` to every configured channel; returns the channels it was handed to
+    /// (`["held"]` while quiet hours hold it for the summary).
     pub async fn deliver_event(&self, n: &Notification) -> Vec<String> {
         let cfg = self.config.read().await.clone();
-        let delivery = quiet::delivery_for(&cfg, n.kind, Utc::now());
+        let delivery = quiet::delivery_with_priority(&cfg, n.kind, n.priority, Utc::now());
+        if delivery.hold {
+            self.hold(n, delivery.priority);
+            return vec!["held".to_owned()];
+        }
+        self.deliver_now(&cfg, n, delivery).await
+    }
+
+    async fn deliver_now(
+        &self,
+        cfg: &NotificationConfig,
+        n: &Notification,
+        delivery: Delivery,
+    ) -> Vec<String> {
         let mut channels = Vec::new();
 
         if delivery.desktop {
@@ -244,7 +508,7 @@ impl Notifier {
             && let Some(remote) = &self.remote
         {
             let sent = self
-                .send_web_push(remote, &cfg, n, delivery, tokens.as_ref())
+                .send_web_push(remote, cfg, n, delivery, tokens.as_ref())
                 .await;
             if sent > 0 {
                 channels.push(format!("web_push:{sent}"));
@@ -383,6 +647,41 @@ const fn ntfy_tag(kind: NotifyKind) -> &'static str {
     }
 }
 
+/// The quiet-hours summary for `held` (`None` when nothing was held).
+fn summarize_held(held: &[Held], overflow: usize) -> Option<Notification> {
+    let total = held.len() + overflow;
+    if total == 0 {
+        return None;
+    }
+    let priority = held
+        .iter()
+        .map(|h| h.priority)
+        .max()
+        .unwrap_or_default()
+        .clamp(NotifyPriority::Default, NotifyPriority::High);
+    let mut lines: Vec<String> = held
+        .iter()
+        .take(SUMMARY_LINES)
+        .map(|h| format!("• {}", h.title))
+        .collect();
+    let rest = total.saturating_sub(lines.len());
+    if rest > 0 {
+        lines.push(format!("+{rest} more"));
+    }
+    let title = if total == 1 {
+        "Hespa: 1 notification during quiet hours".to_owned()
+    } else {
+        format!("Hespa: {total} notifications during quiet hours")
+    };
+    let mut n =
+        Notification::new(NotifyKind::Inbox, title, lines.join("\n")).with_priority(priority);
+    let first = held.first().and_then(|h| h.session_id);
+    if first.is_some() && held.iter().all(|h| h.session_id == first) {
+        n.session_id = first;
+    }
+    Some(n)
+}
+
 /// Deep link into the Web PWA for a session (`<base>/?session=<id>`).
 fn session_link(base_url: &str, session_id: Option<Uuid>) -> String {
     let base = base_url.trim_end_matches('/');
@@ -401,10 +700,15 @@ pub fn build_ntfy_headers(
     base_url: Option<&str>,
     tokens: Option<&ActionTokens>,
 ) -> Vec<(&'static str, String)> {
+    let tags = match delivery.priority {
+        NotifyPriority::Urgent => format!("rotating_light,{}", ntfy_tag(n.kind)),
+        NotifyPriority::High => format!("exclamation,{}", ntfy_tag(n.kind)),
+        _ => ntfy_tag(n.kind).to_owned(),
+    };
     let mut headers = vec![
         ("Title", sanitize_header_value(&n.title)),
         ("Priority", delivery.priority.ntfy_level().to_string()),
-        ("Tags", ntfy_tag(n.kind).to_owned()),
+        ("Tags", tags),
     ];
     if let Some(base) = base_url.map(str::trim).filter(|b| !b.is_empty()) {
         let open = session_link(base, n.session_id);
@@ -459,6 +763,8 @@ pub fn build_web_push_payload(
         "session_id": n.session_id,
         "silent": delivery.silent,
         "urgent": delivery.priority >= NotifyPriority::High,
+        "priority": delivery.priority.as_str(),
+        "require_interaction": delivery.priority == NotifyPriority::Urgent,
         "actions": actions,
         "ts": Utc::now().timestamp_millis(),
     })
@@ -662,6 +968,7 @@ mod event_tests {
             priority: NotifyPriority::High,
             silent: false,
             desktop: true,
+            hold: false,
         }
     }
 
@@ -692,7 +999,7 @@ mod event_tests {
         };
         assert_eq!(get("Title"), Some("Hespa Permission (coder)"));
         assert_eq!(get("Priority"), Some("4"));
-        assert_eq!(get("Tags"), Some("lock"));
+        assert_eq!(get("Tags"), Some("exclamation,lock"));
         let open = format!("https://box.example-tailnet.ts.net/?session={sid}");
         assert_eq!(get("Click"), Some(open.as_str()));
         assert_eq!(
@@ -717,6 +1024,7 @@ mod event_tests {
                 priority: NotifyPriority::Min,
                 silent: true,
                 desktop: false,
+                hold: false,
             },
             None,
             None,
@@ -760,6 +1068,7 @@ mod event_tests {
                 priority: NotifyPriority::Min,
                 silent: true,
                 desktop: false,
+                hold: false,
             },
             None,
         );
@@ -773,5 +1082,210 @@ mod event_tests {
     fn long_bodies_are_truncated_for_push_payloads() {
         let n = Notification::new(NotifyKind::Failure, "x", "é".repeat(5000));
         assert_eq!(n.body.chars().count(), MAX_BODY_CHARS + 1);
+    }
+
+    #[test]
+    fn quiet_hours_summary_lists_held_titles() {
+        assert!(summarize_held(&[], 0).is_none());
+        let sid = Uuid::new_v4();
+        let held: Vec<Held> = (0..10)
+            .map(|i| Held {
+                held_at: Utc::now(),
+                title: format!("Item {i}"),
+                priority: if i == 3 {
+                    NotifyPriority::Urgent
+                } else {
+                    NotifyPriority::Low
+                },
+                session_id: Some(sid),
+            })
+            .collect();
+        let n = summarize_held(&held, 2).unwrap();
+        assert_eq!(n.title, "Hespa: 12 notifications during quiet hours");
+        assert!(n.body.starts_with("• Item 0\n• Item 1"));
+        assert!(n.body.ends_with("+4 more"));
+        // Capped at high so the summary itself never shouts.
+        assert_eq!(n.priority, Some(NotifyPriority::High));
+        assert_eq!(n.session_id, Some(sid));
+    }
+
+    /// Quiet hours from one hour ago to one hour from now (UTC).
+    fn quiet_now_config() -> NotificationConfig {
+        let mut cfg = NotificationConfig {
+            desktop: false,
+            web_push: false,
+            ..NotificationConfig::default()
+        };
+        let minute = quiet::minute_of_day(Utc::now(), Some("UTC"));
+        let start = (minute + 1440 - 60) % 1440;
+        let end = (minute + 60) % 1440;
+        cfg.quiet_hours = Some(format!(
+            "{:02}:{:02}-{:02}:{:02}",
+            start / 60,
+            start % 60,
+            end / 60,
+            end % 60
+        ));
+        cfg.timezone = Some("UTC".to_owned());
+        cfg
+    }
+
+    #[tokio::test]
+    async fn held_notifications_flush_once_quiet_hours_end() {
+        let notifier = Notifier::new(quiet_now_config());
+        let now = Utc::now();
+        let sent = notifier
+            .deliver_event(&Notification::new(NotifyKind::Inbox, "A", "a"))
+            .await;
+        assert_eq!(sent, vec!["held".to_owned()]);
+        let urgent = notifier
+            .deliver_event(
+                &Notification::new(NotifyKind::Inbox, "B", "b")
+                    .with_priority(NotifyPriority::Urgent),
+            )
+            .await;
+        assert!(
+            urgent.is_empty(),
+            "urgent is delivered now (no channel configured)"
+        );
+        assert_eq!(notifier.held_count(), 1);
+
+        // Still quiet: nothing is flushed.
+        assert_eq!(notifier.flush_held_if_due(now).await, HeldFlush::Waiting);
+        assert_eq!(notifier.held_count(), 1);
+        // Two hours later the window is over.
+        let later = now + chrono::Duration::hours(2);
+        let HeldFlush::Done(Some(summary)) = notifier.flush_held_if_due(later).await else {
+            panic!("expected a summary");
+        };
+        assert_eq!(summary.title, "Hespa: 1 notification during quiet hours");
+        assert_eq!(notifier.held_count(), 0);
+        assert_eq!(
+            notifier.flush_held_if_due(later).await,
+            HeldFlush::Done(None)
+        );
+    }
+
+    /// Accepts one HTTP request on loopback and returns its raw text.
+    async fn capture_one_request(listener: tokio::net::TcpListener) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut chunk).await.unwrap();
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf);
+            if let Some(head_end) = text.find("\r\n\r\n") {
+                let len = text[..head_end]
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                if buf.len() >= head_end + 4 + len {
+                    break;
+                }
+            }
+            if n == 0 {
+                break;
+            }
+        }
+        sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    #[tokio::test]
+    async fn held_notifications_and_escalations_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = quiet_now_config();
+        cfg.ntfy_url = Some(format!(
+            "http://{}/hespa-test",
+            listener.local_addr().unwrap()
+        ));
+        cfg.ntfy_actions = false;
+
+        // Before the restart: one held notification and one escalating item.
+        {
+            let notifier = Notifier::new(cfg.clone()).with_state_dir(dir.path());
+            let sent = notifier
+                .deliver_event(&Notification::new(
+                    NotifyKind::Inbox,
+                    "Nightly report",
+                    "ok",
+                ))
+                .await;
+            assert_eq!(sent, vec!["held".to_owned()]);
+            notifier.update_escalations(|m| {
+                m.insert(
+                    "question:1".to_owned(),
+                    Escalation {
+                        last_sent: Utc::now(),
+                        retries: 1,
+                    },
+                );
+            });
+        }
+        assert!(dir.path().join(STATE_FILE).is_file());
+
+        // After the restart (e.g. an auto-update): both are still there …
+        let notifier = Notifier::new(cfg.clone()).with_state_dir(dir.path());
+        assert_eq!(notifier.held_count(), 1);
+        assert_eq!(notifier.escalating_count(), 1);
+        notifier.update_escalations(|m| assert_eq!(m["question:1"].retries, 1));
+
+        // … and the summary is delivered once quiet hours end.
+        let capture = tokio::spawn(capture_one_request(listener));
+        let later = Utc::now() + chrono::Duration::hours(2);
+        let HeldFlush::Done(Some(summary)) = notifier.flush_held_if_due(later).await else {
+            panic!("expected a summary after the restart");
+        };
+        assert!(summary.body.contains("Nightly report"));
+        let request = tokio::time::timeout(Duration::from_secs(10), capture)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request.contains("POST /hespa-test"));
+        assert!(request.contains("1 notification during quiet hours"));
+        assert!(request.contains("Nightly report"));
+
+        // The delivered summary is gone from disk; a third start holds nothing.
+        let again = Notifier::new(cfg).with_state_dir(dir.path());
+        assert_eq!(again.held_count(), 0);
+        assert_eq!(again.escalating_count(), 1);
+    }
+
+    #[test]
+    fn stale_state_entries_are_dropped_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Utc::now() - chrono::Duration::hours(25);
+        let fresh = Utc::now() - chrono::Duration::hours(1);
+        let state = json!({
+            "held": [
+                { "title": "old", "priority": "default", "held_at": old },
+                { "title": "fresh", "priority": "high", "held_at": fresh }
+            ],
+            "overflow": 0,
+            "escalations": {
+                "a": { "last_sent": old, "retries": 1 },
+                "b": { "last_sent": fresh, "retries": 0 }
+            }
+        });
+        std::fs::write(dir.path().join(STATE_FILE), state.to_string()).unwrap();
+        let notifier = Notifier::default().with_state_dir(dir.path());
+        assert_eq!(notifier.held_count(), 1);
+        assert_eq!(notifier.escalating_count(), 1);
+
+        // A corrupt file is ignored, not fatal.
+        std::fs::write(dir.path().join(STATE_FILE), b"{not json").unwrap();
+        assert_eq!(
+            Notifier::default().with_state_dir(dir.path()).held_count(),
+            0
+        );
     }
 }

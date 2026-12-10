@@ -34,6 +34,12 @@ import {
   isPushEnabledHere,
   logoutThisBrowser,
   pushSupport,
+  TEST_PRIORITIES,
+  escalationSummary,
+  type PriorityChoice,
+  priorityLabel,
+  quietBypassSummary,
+  quietHoursSummary,
 } from "@/lib/remote";
 import { useHespa } from "@/lib/store";
 import type { PairingInfo, WebSessionInfo } from "@/lib/types";
@@ -292,6 +298,7 @@ export function DevicesDialog() {
 
   const sessions = webSessions ?? [];
   const notify = remoteNotify;
+  const [testPriority, setTestPriority] = useState<PriorityChoice>("normal");
 
   return (
     <Dialog open={devicesOpen} onOpenChange={setDevicesOpen}>
@@ -386,14 +393,17 @@ export function DevicesDialog() {
               ok={!!notify?.web_push}
             />
             <StatusRow label="ntfy" value={notify?.ntfy ? "configured" : "not configured"} ok={!!notify?.ntfy} />
-            <StatusRow
-              label="Quiet hours"
-              value={
-                notify?.quiet_hours
-                  ? `${notify.quiet_hours}${notify.quiet_now ? " · active now" : ""}`
-                  : "off"
-              }
-            />
+            <StatusRow label="Quiet hours" value={quietHoursSummary(notify)} />
+            {notify?.quiet_hours && <StatusRow label="Gets through" value={quietBypassSummary(notify)} />}
+            <StatusRow label="Escalation" value={escalationSummary(notify)} />
+            {notify?.priorities && Object.keys(notify.priorities).length > 0 && (
+              <StatusRow
+                label="Priorities"
+                value={Object.entries(notify.priorities)
+                  .map(([kind, p]) => `${kind} ${priorityLabel(p)}`)
+                  .join(" · ")}
+              />
+            )}
           </div>
 
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
@@ -426,7 +436,24 @@ export function DevicesDialog() {
           </p>
 
           <div className="flex flex-wrap gap-2 pt-1">
-            <Button size="sm" variant="secondary" onClick={sendTestNotification} disabled={testSending}>
+            <select
+              aria-label="Test notification priority"
+              value={testPriority}
+              onChange={(e) => setTestPriority(e.target.value as PriorityChoice)}
+              className="h-8 rounded-md border border-border bg-background px-2 text-[12px]"
+            >
+              {TEST_PRIORITIES.map((p) => (
+                <option key={p.value} value={p.value}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => sendTestNotification(testPriority)}
+              disabled={testSending}
+            >
               {testSending ? (
                 <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
               ) : (

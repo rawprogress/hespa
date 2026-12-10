@@ -1082,9 +1082,13 @@ fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
-                Ok(DaemonBroadcast::PostfachAdded(item)) => {
+                Ok(DaemonBroadcast::PostfachAdded(item, priority)) => {
                     if out_bcast
-                        .send(ServerFrame::PostfachAdded { item, push: true })
+                        .send(ServerFrame::PostfachAdded {
+                            item,
+                            push: true,
+                            priority,
+                        })
                         .await
                         .is_err()
                     {
@@ -1093,7 +1097,11 @@ fn spawn_broadcast_forwarder(
                 }
                 Ok(DaemonBroadcast::PostfachRecorded(item)) => {
                     if out_bcast
-                        .send(ServerFrame::PostfachAdded { item, push: false })
+                        .send(ServerFrame::PostfachAdded {
+                            item,
+                            push: false,
+                            priority: hespa_proto::NotifyPriority::Default,
+                        })
                         .await
                         .is_err()
                     {
@@ -3031,8 +3039,8 @@ async fn dispatch_frame(
                 Ok(Some(web_sessions_frame(manager).await))
             }
         }
-        ClientFrame::SendTestNotification => {
-            let channels = manager.send_test_notification().await;
+        ClientFrame::SendTestNotification { priority } => {
+            let channels = manager.send_test_notification(priority).await;
             Ok(Some(ServerFrame::TestNotificationSent { channels }))
         }
         // "What needs me?" cockpit
@@ -3097,7 +3105,13 @@ async fn web_sessions_frame(manager: &SessionManager) -> ServerFrame {
     remote.reachable(false).await;
     ServerFrame::WebSessions {
         sessions: remote.list_sessions(),
-        notify: remote.notify_status(&cfg, Utc::now()),
+        notify: {
+            let mut status = remote.notify_status(&cfg, Utc::now());
+            let (held, escalating) = manager.notification_counters();
+            status.held = u32::try_from(held).unwrap_or(u32::MAX);
+            status.escalating = u32::try_from(escalating).unwrap_or(u32::MAX);
+            status
+        },
     }
 }
 

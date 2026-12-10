@@ -112,7 +112,7 @@ impl CockpitState {
                 }
                 true
             }
-            DaemonBroadcast::PostfachAdded(_)
+            DaemonBroadcast::PostfachAdded(..)
             | DaemonBroadcast::PostfachRecorded(_)
             | DaemonBroadcast::ProposalUpdated(_)
             | DaemonBroadcast::KanbanTaskUpdated(_)

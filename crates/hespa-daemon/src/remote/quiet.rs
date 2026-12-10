@@ -2,7 +2,7 @@
 //! delivery decision (priority, silent delivery, desktop suppression).
 
 use chrono::{DateTime, Local, Timelike, Utc};
-use hespa_proto::{NotificationConfig, NotifyKind, NotifyPriority};
+use hespa_proto::{NotificationConfig, NotifyKind, NotifyPriority, QuietHoursMode};
 use jiff::tz::TimeZone;
 
 /// A daily time window in minutes since midnight; `start > end` wraps past midnight.
@@ -110,23 +110,47 @@ pub struct Delivery {
     pub silent: bool,
     /// Show a native desktop notification.
     pub desktop: bool,
+    /// Hold for the end-of-quiet-hours summary instead of delivering now.
+    pub hold: bool,
 }
 
 /// Decides priority and silence for a notification of `kind` at `now`.
 pub fn delivery_for(cfg: &NotificationConfig, kind: NotifyKind, now: DateTime<Utc>) -> Delivery {
-    let quiet = is_quiet(cfg, now) && !cfg.quiet_hours_bypass.contains(&kind);
-    if quiet {
-        Delivery {
+    delivery_with_priority(cfg, kind, None, now)
+}
+
+/// Like [`delivery_for`] with an explicit per-event priority (`None` = the kind's
+/// configured priority). `urgent` gets through quiet hours unless
+/// `urgent_bypasses_quiet_hours = false`.
+pub fn delivery_with_priority(
+    cfg: &NotificationConfig,
+    kind: NotifyKind,
+    priority: Option<NotifyPriority>,
+    now: DateTime<Utc>,
+) -> Delivery {
+    let priority = priority.unwrap_or_else(|| cfg.priority_for(kind));
+    let bypass = cfg.quiet_hours_bypass.contains(&kind)
+        || (priority == NotifyPriority::Urgent && cfg.urgent_bypasses_quiet_hours);
+    let quiet = !bypass && is_quiet(cfg, now);
+    match (quiet, cfg.quiet_hours_mode) {
+        (false, _) => Delivery {
+            priority,
+            silent: false,
+            desktop: cfg.desktop,
+            hold: false,
+        },
+        (true, QuietHoursMode::Silent) => Delivery {
             priority: NotifyPriority::Min,
             silent: true,
             desktop: false,
-        }
-    } else {
-        Delivery {
-            priority: cfg.priority_for(kind),
-            silent: false,
-            desktop: cfg.desktop,
-        }
+            hold: false,
+        },
+        (true, QuietHoursMode::Hold) => Delivery {
+            priority,
+            silent: true,
+            desktop: false,
+            hold: true,
+        },
     }
 }
 
@@ -225,7 +249,8 @@ mod tests {
     #[test]
     fn permission_prompts_bypass_quiet_hours_by_default() {
         let now = Utc.with_ymd_and_hms(2026, 7, 1, 23, 0, 0).unwrap();
-        let c = cfg("22:00-07:00", Some("UTC"));
+        let mut c = cfg("22:00-07:00", Some("UTC"));
+        c.quiet_hours_mode = QuietHoursMode::Silent;
 
         let perm = delivery_for(&c, NotifyKind::Permission, now);
         assert!(!perm.silent);
@@ -253,5 +278,44 @@ mod tests {
         let inbox = delivery_for(&c, NotifyKind::Inbox, noon);
         assert!(!inbox.silent);
         assert_eq!(inbox.priority, NotifyPriority::Default);
+    }
+
+    #[test]
+    fn hold_mode_holds_and_urgent_gets_through() {
+        let now = Utc.with_ymd_and_hms(2026, 7, 1, 23, 0, 0).unwrap();
+        let c = cfg("22:00-07:00", Some("UTC"));
+        assert_eq!(c.quiet_hours_mode, QuietHoursMode::Hold);
+
+        let inbox = delivery_for(&c, NotifyKind::Inbox, now);
+        assert!(inbox.hold);
+        assert!(!inbox.desktop);
+
+        // Per-event urgent priority bypasses quiet hours by default …
+        let urgent =
+            delivery_with_priority(&c, NotifyKind::Inbox, Some(NotifyPriority::Urgent), now);
+        assert!(!urgent.hold);
+        assert!(!urgent.silent);
+        assert_eq!(urgent.priority, NotifyPriority::Urgent);
+        // … unless turned off.
+        let mut strict = c.clone();
+        strict.urgent_bypasses_quiet_hours = false;
+        assert!(
+            delivery_with_priority(
+                &strict,
+                NotifyKind::Inbox,
+                Some(NotifyPriority::Urgent),
+                now
+            )
+            .hold
+        );
+
+        // Permission prompts are on the bypass list.
+        assert!(!delivery_for(&c, NotifyKind::Permission, now).hold);
+
+        // Outside quiet hours a per-event priority wins over the kind's.
+        let noon = Utc.with_ymd_and_hms(2026, 7, 1, 12, 0, 0).unwrap();
+        let low = delivery_with_priority(&c, NotifyKind::Failure, Some(NotifyPriority::Low), noon);
+        assert_eq!(low.priority, NotifyPriority::Low);
+        assert!(!low.hold);
     }
 }

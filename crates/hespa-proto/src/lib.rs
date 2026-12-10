@@ -79,8 +79,8 @@ pub use playbooks::{
     PlaybookObservationSummary, PlaybookSearchHit, PlaybookSourceKind, PlaybookSummary,
 };
 pub use remote::{
-    NotifyKind, NotifyPriority, PairingInfo, ReachableUrlSource, RemoteConfig, RemoteNotifyStatus,
-    WebSessionInfo, WebSessionOrigin,
+    EscalationConfig, NotifyKind, NotifyPriority, PairingInfo, QuietHoursMode, ReachableUrlSource,
+    RemoteConfig, RemoteNotifyStatus, WebSessionInfo, WebSessionOrigin,
 };
 pub use session_ops::{
     ContextRefSuggestion, DeliverableFile, DeliverableKind, ExportFormat, HandoffTarget,
@@ -420,6 +420,16 @@ pub struct NotificationConfig {
     /// Per-kind priority overrides (`[notifications.priority]`, e.g. `inbox = "low"`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub priority: remote::NotifyPriorityMap,
+    /// `hold` (default): collect notifications during quiet hours and deliver one
+    /// summary when they end; `silent`: deliver them right away without sound.
+    #[serde(default, skip_serializing_if = "remote::QuietHoursMode::is_default")]
+    pub quiet_hours_mode: remote::QuietHoursMode,
+    /// `urgent` notifications always get through quiet hours (default `true`).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub urgent_bypasses_quiet_hours: bool,
+    /// Re-send unanswered high-urgency Needs-You items (`[notifications.escalation]`).
+    #[serde(default, skip_serializing_if = "remote::EscalationConfig::is_default")]
+    pub escalation: remote::EscalationConfig,
     /// Push "turn finished" only for turns that ran at least this many seconds
     /// (default 120; `0` disables these notifications).
     #[serde(
@@ -442,6 +452,9 @@ impl Default for NotificationConfig {
             timezone: None,
             quiet_hours_bypass: remote::default_quiet_hours_bypass(),
             priority: remote::NotifyPriorityMap::new(),
+            quiet_hours_mode: remote::QuietHoursMode::Hold,
+            urgent_bypasses_quiet_hours: true,
+            escalation: remote::EscalationConfig::default(),
             long_turn_secs: remote::DEFAULT_LONG_TURN_SECS,
         }
     }
@@ -460,6 +473,11 @@ impl NotificationConfig {
 #[allow(clippy::trivially_copy_pass_by_ref)]
 const fn is_true(value: &bool) -> bool {
     *value
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_priority(p: &NotifyPriority) -> bool {
+    *p == NotifyPriority::Default
 }
 
 fn is_default_quiet_bypass(kinds: &[NotifyKind]) -> bool {
@@ -3940,8 +3958,12 @@ pub enum ClientFrame {
         id: String,
     },
     /// Send a test notification through every configured channel (replies with
-    /// `test_notification_sent`).
-    SendTestNotification,
+    /// `test_notification_sent`). `priority` tests how that priority is delivered
+    /// (quiet hours included); default: normal.
+    SendTestNotification {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<NotifyPriority>,
+    },
     // "What needs me?" cockpit
     /// Lists everything waiting for a human (replies with `needs_you`). With
     /// `include_remote`, registered mesh hosts are queried too (best effort).
@@ -4084,6 +4106,9 @@ pub enum ServerFrame {
         /// `false` = record only: channel bridges do not push this item.
         #[serde(default = "default_true", skip_serializing_if = "is_true")]
         push: bool,
+        /// Notification priority of the item (channel bridges badge high / urgent).
+        #[serde(default, skip_serializing_if = "is_default_priority")]
+        priority: NotifyPriority,
     },
     /// Targeted job output for one messaging channel (only for clients announcing
     /// [`FEATURE_CHANNEL_DELIVERY`]).

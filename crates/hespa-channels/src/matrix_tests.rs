@@ -1044,6 +1044,7 @@ async fn deliveries_and_inbox_pushes_follow_the_dm_and_route_rules() {
     daemon.push(ServerFrame::PostfachAdded {
         item: route_fixtures::postfach_item(bot.id),
         push: true,
+        priority: hespa_proto::NotifyPriority::Default,
     });
     daemon.push(ServerFrame::ChannelDelivery {
         delivery: route_fixtures::delivery(ChannelKind::Matrix, Some(OTHER), bot.id),
@@ -1101,6 +1102,7 @@ async fn deliveries_and_inbox_pushes_follow_the_dm_and_route_rules() {
     daemon2.push(ServerFrame::PostfachAdded {
         item: route_fixtures::postfach_item(bot2.id),
         push: true,
+        priority: hespa_proto::NotifyPriority::Default,
     });
     hs2.wait_for("routed inbox push", |s| !s.sent.is_empty())
         .await;

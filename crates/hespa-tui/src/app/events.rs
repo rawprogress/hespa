@@ -433,7 +433,7 @@ impl AppState {
             ServerFrame::Postfach { items } => {
                 self.postfach = items;
             }
-            ServerFrame::PostfachAdded { item, push } => {
+            ServerFrame::PostfachAdded { item, push, .. } => {
                 let title = item.title.clone();
                 if let Some(existing) = self.postfach.iter_mut().find(|p| p.id == item.id) {
                     *existing = item;
