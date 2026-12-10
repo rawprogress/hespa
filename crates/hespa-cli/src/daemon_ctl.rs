@@ -146,6 +146,17 @@ enum EngineSetup<'a> {
     },
 }
 
+impl EngineSetup<'_> {
+    /// Host name the daemon reports: the machine's own, or the fixed demo name for replay
+    /// and demo daemons so their pages and screenshots never reveal the real one.
+    fn host_name(&self) -> String {
+        match self {
+            Self::Real { .. } => host_name(),
+            Self::Replay { .. } => hespa_proto::DEMO_HOST_NAME.to_owned(),
+        }
+    }
+}
+
 /// Config for replay / demo daemons: no self-updates, no channel bridges, no
 /// notifications, no remote mesh.
 pub fn replay_config(cfg: &HespaConfig) -> HespaConfig {
@@ -229,6 +240,7 @@ async fn run_daemon_with(
     hespa_engine::env::set_env_passthrough(cfg.engine.env_passthrough.clone());
 
     let mut seed_demo = false;
+    let daemon_host_name = engines_setup.host_name();
     let (multi_factory, engines): (Arc<dyn EngineFactory>, _) = match engines_setup {
         EngineSetup::Real {
             claude_bin,
@@ -270,8 +282,12 @@ async fn run_daemon_with(
 
     // Queued inbox items wait until config is applied and the listener (and thus the
     // loopback MCP endpoint) is bound: `serve_with_web` completes startup.
-    let manager =
-        SessionManager::new_awaiting_startup(store, multi_factory, claude_version, host_name());
+    let manager = SessionManager::new_awaiting_startup(
+        store,
+        multi_factory,
+        claude_version,
+        daemon_host_name,
+    );
     manager.set_config_path(config_path.to_path_buf());
     manager.set_engines(engines).await;
     manager.set_quota_throttle_pct(cfg.quota_throttle_pct).await;
@@ -1273,6 +1289,23 @@ fn env_secret(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_and_demo_daemons_report_the_fixed_demo_host_name() -> Result<()> {
+        for demo in [false, true] {
+            let setup = EngineSetup::Replay {
+                factory: ScenarioEngineFactory::load("builtin:e2e")?,
+                demo,
+            };
+            assert_eq!(setup.host_name(), hespa_proto::DEMO_HOST_NAME);
+        }
+        let real = EngineSetup::Real {
+            claude_bin: "claude",
+            pin_claude: None,
+        };
+        assert_eq!(real.host_name(), host_name());
+        Ok(())
+    }
 
     #[test]
     fn normalize_local_bind_rewrites_wildcards_to_loopback() -> Result<()> {

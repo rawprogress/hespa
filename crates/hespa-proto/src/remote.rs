@@ -16,6 +16,11 @@ pub const DEFAULT_PAIRING_TTL_SECS: u64 = 300;
 /// Longest lifetime a pairing code may be requested with, in seconds.
 pub const MAX_PAIRING_TTL_SECS: u64 = 900;
 
+/// Host name that `--demo` / `--replay` daemons and the TUI demo report instead of the
+/// machine's real one (Web header, `hello`, Hub view, MCP), so screenshots of the demo
+/// never show it.
+pub const DEMO_HOST_NAME: &str = "macbook-pro";
+
 /// Default minimum turn duration (seconds) before "turn finished" is pushed to phones.
 pub const DEFAULT_LONG_TURN_SECS: u64 = 120;
 

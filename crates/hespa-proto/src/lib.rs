@@ -86,8 +86,8 @@ pub use playbooks::{
     PlaybookObservationSummary, PlaybookSearchHit, PlaybookSourceKind, PlaybookSummary,
 };
 pub use remote::{
-    EscalationConfig, NotifyKind, NotifyPriority, PairingInfo, QuietHoursMode, ReachableUrlSource,
-    RemoteConfig, RemoteNotifyStatus, WebSessionInfo, WebSessionOrigin,
+    DEMO_HOST_NAME, EscalationConfig, NotifyKind, NotifyPriority, PairingInfo, QuietHoursMode,
+    ReachableUrlSource, RemoteConfig, RemoteNotifyStatus, WebSessionInfo, WebSessionOrigin,
 };
 pub use session_ops::{
     ContextRefSuggestion, DeliverableFile, DeliverableKind, ExportFormat, HandoffTarget,
