@@ -62,10 +62,18 @@ official `PreToolUse` hook callback. See [Hooks and webhooks](../guides/hooks-an
 
 ## Untrusted input
 
-Turns that ingest content from outside (GitHub issue bodies, webhook payloads, chat
-messages from group members) are marked **untrusted**. During such turns, memory writes,
-scratchpad writes and agent-written host commands are blocked, and autopilot tasks born
-from untrusted input are never shipped or merged without your approval.
+Sessions that ingest content from outside (email, webhook payloads, GitHub issues and CI
+logs, feed and calendar watches) are **tainted**. A tainted session runs with `manual`
+instead of `bypassPermissions` or `acceptEdits`, so the engine asks before it runs
+commands or edits files, and it may only use a read-only allowlist of Harness-MCP tools:
+memory writes, scratchpad writes, scheduling and agent-written host commands are blocked.
+Autopilot tasks born from untrusted input are never shipped or merged without your
+approval.
+
+To keep the bot's own mode for one source, set `trust_tools = true` under `[email]`,
+`[webhooks]`, `[github]` or `[watch]`; the MCP allowlist still applies. The full model,
+including which sources count as trusted, is on the [Security](../project/security.md#trust-model)
+page.
 
 ## Isolation
 

@@ -100,18 +100,23 @@ username = "hespa@example.org"
 password_env = "HESPA_EMAIL_PASSWORD"     # an app password, or "secret:<ref>"
 allowed_senders = ["you@example.org", "@your-company.example"]
 default_bot = "research"
+trusted_authserv_id = "mx.example.org"    # authserv-id your own mail server writes into Authentication-Results
 ```
 
 - **Matrix** also reaches WhatsApp, Signal or Telegram contacts through mautrix bridges: allow the portal room and the puppet users. Replies are rendered Markdown; media is uploaded and downloaded.
-- **Signal** drives an auto-detected [`signal-cli`](https://github.com/AsamK/signal-cli) in JSON-RPC mode (spawned over stdio and restarted when it exits, or an existing `signal-cli daemon --http`). Groups are addressed as `group.<id>`.
-- **Email** is always untrusted: every mail conversation gets its own tainted thread (never Main), there is no pairing and no remote control. Replies keep `In-Reply-To` / `References`, so the conversation stays one thread; old mail is never answered.
+- **Matrix** applies `allowed_user_ids` in every room. A room counts as a direct chat only when the homeserver reports exactly two joined members, and a paired DM room only accepts the user who paired it.
+- **Signal** drives an auto-detected [`signal-cli`](https://github.com/AsamK/signal-cli) in JSON-RPC mode (spawned over stdio and restarted when it exits, or an existing `signal-cli daemon --http`). Groups are addressed as `group.<id>`. Senders are identified by their ACI UUID; pairing pins it and the phone number is only shown as a name.
+- **Email** is always untrusted: every mail conversation gets its own tainted thread (never Main) that runs with `manual` permissions unless `[email] trust_tools = true`, there is no pairing and no remote control. Replies keep `In-Reply-To` / `References`, so the conversation stays one thread; old mail is never answered.
+- **Email authentication:** with `require_authentication = true` (the default) the bridge needs `trusted_authserv_id` and refuses to start without it. Only `Authentication-Results` headers with that id count, and a mail needs `dmarc=pass` or an aligned `dkim=pass`; anything else is dropped. Mail with more than one `From` header or address is rejected. `require_authentication = false` filters by address only and is reported as a warning.
 
 Delivery targets for routines are `matrix[:room]`, `signal[:number|group.id]` and `email:<address>`. Pair Matrix and Signal accounts with `hespa pairing approve matrix|signal <CODE>`. All keys are in the [config reference](../reference/config.md).
 
 ## Using a bot from chat
 
 Plain messages go to the `default_bot`, or to the bot a [route](#routes) assigns to the chat.
-Prefix a message with `@bot` to address another bot. Built-in commands:
+Prefix a message with `@bot` to address another bot, or `@bot@host` to reach a bot on one
+of your other hosts through the [hub](hub.md) (the reply comes back to this chat).
+Built-in commands:
 
 | Command | Effect |
 |---|---|
@@ -123,10 +128,38 @@ Prefix a message with `@bot` to address another bot. Built-in commands:
 | `/kanban [list\|create <title>\|dispatch]` | Kanban board |
 | `/needs` | Everything waiting for you, with one-tap Allow / Always / Deny / Approve / Reject / Resume / Ack buttons |
 | `/memory <query>`, `/save [md\|json\|html]`, `/status`, `/help` | Memory search, transcript export, status, help |
+| `/voice on\|off\|status` | [Spoken replies](voice.md#spoken-replies) in this chat (Telegram, Discord, Slack) |
 
 Other slash commands are passed through to the engine. Permission prompts, questions and plan reviews arrive as messages with buttons. Files the agent produces (deliverables) are uploaded to the chat.
 
-To continue a session from the terminal in a chat, hand it off: `hespa handoff <session> telegram` (or `/handoff telegram` in the TUI).
+Telegram replies are formatted: agent Markdown is sent as Telegram HTML (code blocks with
+language, inline code, bold, italic, links, headings, quotes, lists; tables as
+preformatted text), with a plain-text fallback if Telegram rejects the markup. When you
+reply to a message, the quoted message reaches the bot as context; shared locations and
+venues arrive as text with an OpenStreetMap link.
+
+To continue a session from the terminal in a chat, hand it off: `hespa handoff <session> telegram`
+(or `/handoff telegram|discord|slack [chat]` in the TUI and Web). The chat then continues
+that session and receives its replies.
+
+## One person, many chats
+
+If you talk to your bots from several apps, link your identities so Hespa treats them as
+one person:
+
+```bash
+hespa identity link telegram:123456 slack:U0123ABC discord:987654
+hespa identity list
+hespa identity unlink slack:U0123ABC
+```
+
+The same is available as `/identity` in the TUI and the Web PWA ("Linked identities").
+Ids are user ids (a DM matches its user) or chat / channel ids.
+
+- Linked identities share the routed session per bot: `/thread` or `/main` in one chat
+  switches the others too.
+- A session's replies, prompts and spoken replies go to the chat that wrote to it last, so a
+  conversation started in Telegram and continued in Slack answers in Slack only.
 
 ## Routes
 
@@ -159,7 +192,7 @@ Routines can also send to a specific chat with `--to telegram:<chat_id>` (see
 - **Allowlists are fail-closed.** Messages from chats that are not listed are ignored; direct messages get a pairing code and nothing else.
 - **Delivery is durable.** Outgoing messages are queued on disk per channel and retried with backoff for up to 24 hours; messages that still fail end up as dead letters in the Inbox.
 - **Bursts can be merged.** `collect_debounce_ms = 1200` (top level of `config.toml`) combines quickly sent messages into one prompt.
-- Chat messages are untrusted input for the agent. Combine shared chats with a restrictive [permission mode](../concepts/permissions.md) or the [container sandbox](container-sandbox.md).
+- Messages from allowlisted chats and users are trusted operator input; email is always untrusted (see the [trust model](../project/security.md#trust-model)). In shared group chats every member of an allowed chat can prompt bots unless you set `allowed_user_ids`; combine shared chats with a restrictive [permission mode](../concepts/permissions.md) or the [container sandbox](container-sandbox.md).
 
 ## Troubleshooting
 
@@ -170,6 +203,6 @@ Routines can also send to a specific chat with `--to telegram:<chat_id>` (see
 ## See also
 
 - [Channels](../concepts/channels.md)
-- [`hespa pairing`](../reference/cli.md#hespa-pairing), [`hespa handoff`](../reference/cli.md#hespa-handoff)
+- [`hespa pairing`](../reference/cli.md#hespa-pairing), [`hespa handoff`](../reference/cli.md#hespa-handoff), [`hespa identity`](../reference/cli.md#hespa-identity)
 - [config.toml reference](../reference/config.md)
 - [Security model](../project/security.md)

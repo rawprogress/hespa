@@ -77,6 +77,8 @@ TUI: `/jobs`. Web PWA: Routines view, "New Routine". Agents can create routines 
 | `heartbeat` | Seconds | At an interval; the bot calls `nothing_to_do` when there is nothing to report |
 | `webhook` | A label | On `POST /hooks/<job-id>` with the routine's Bearer secret |
 | `file-watch` | A directory | When files in the directory change |
+| `feed-watch` | A feed URL with options, e.g. `https://example.org/feed.xml every=30m` | When the feed has new items ([event triggers](../concepts/jobs.md#event-triggers)) |
+| `calendar-watch` | An iCalendar URL or `.ics` file with options, e.g. `team.ics lead=30m` | Before events, or when the coming window changes |
 
 ### Options that keep routines cheap and quiet
 

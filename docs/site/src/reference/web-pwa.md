@@ -29,3 +29,11 @@ Every view has its own URL, so browser back/forward, reload, bookmarks and the i
 | `⌘/Ctrl+.` | Interrupt the running turn |
 | `⌘/Ctrl+/` or `/help` | Keyboard shortcuts & slash commands |
 | `↑` / `↓` in an empty composer | Previous / next prompt of this thread (kept in the browser's local storage) |
+
+## Slash commands and dialogs
+
+Besides the engine's own slash commands, the Web composer understands the Hespa commands
+of the TUI, for example `/memory [review | export md|json]`, `/hub [bot@host message]`,
+`/channels`, `/identity`, `/config-issues` and `/handoff telegram|discord|slack`. Typing
+`@bot@host` at the start of a message sends it to a bot on another host through the
+[hub](../guides/hub.md). Every dialog is also in the command palette (`⌘/Ctrl+K`).

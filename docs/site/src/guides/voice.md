@@ -1,4 +1,4 @@
-# Voice transcription
+# Voice: transcription and spoken replies
 
 One shared module turns speech into text everywhere Hespa accepts audio:
 
@@ -60,8 +60,49 @@ One of these backends:
   as is.
 - One transcription is limited to `timeout_secs` (default 300).
 
+## Spoken replies
+
+Bots can also answer with their voice in Telegram, Discord and Slack. The text reply is
+always sent; the audio follows after the turn.
+
+1. **Turn it on per chat** with `/voice on` (`/voice off`, `/voice status`). The choice is
+   kept in `<data_dir>/chat-voice.json`. `[voice.speak] default_on = true` speaks in every
+   chat that did not opt out.
+2. **Pick a speech backend.** With `backend = "auto"` Hespa uses the first one available:
+
+   | Backend | What you need |
+   |---|---|
+   | OpenAI-compatible endpoint | A server answering `/v1/audio/speech` (OpenAI, Kokoro-FastAPI, LocalAI, speaches, …) in `[voice.speak.endpoint]` |
+   | Piper | `piper` on `PATH` and a voice model (`piper_model`, `$HESPA_PIPER_MODEL` or `<data_dir>/models/*.onnx`) |
+   | macOS `say` | Nothing (built in) |
+   | eSpeak | `espeak-ng` or `espeak` on `PATH` |
+
+   ```toml
+   [voice.speak]
+   backend = "auto"          # auto | endpoint | piper | say | espeak | off
+   max_chars = 600           # longer replies use long_reply
+   long_reply = "excerpt"    # excerpt | summary | text_only
+
+   [voice.speak.endpoint]
+   base_url = "http://127.0.0.1:8880/v1"
+   model = "tts-1"
+   voice = "alloy"
+   ```
+
+3. **Check it:** `hespa doctor` lists the speech backends, and
+   `hespa speak "Hello from Hespa" -o hello.ogg` synthesizes locally without a daemon.
+
+How it works:
+
+- Markdown, code blocks, tables and URLs are stripped before speaking.
+- Long replies are cut at a sentence (`excerpt`), summarized by an OpenAI-compatible model
+  (`summary`, using `[voice.speak.summary]`, then `[playbooks.llm]`, then the excerpt), or
+  not spoken (`text_only`).
+- With `ffmpeg` on `PATH` the audio becomes OGG/Opus: Telegram gets a native voice note,
+  Discord and Slack an audio attachment. Without `ffmpeg` the raw file is sent.
+
 ## See also
 
 - [Chat channels](chat-channels.md)
-- [`[voice]` keys](../reference/config.md)
+- [`[voice]` and `[voice.speak]` keys](../reference/config.md)
 - [Playbooks](playbooks.md)

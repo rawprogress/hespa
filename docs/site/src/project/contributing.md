@@ -12,6 +12,24 @@ request. In short:
 - No `unsafe`, no `.unwrap()` / `.expect()` outside tests, zero clippy warnings.
 - `make check` runs the same checks as CI.
 
+## Tests
+
+| Command | What it runs |
+|---|---|
+| `make check` | Web PWA typecheck, Vitest and build, `cargo fmt`, clippy `-D warnings`, workspace tests, freshness of generated files (TypeScript wire types, JSON Schemas, docs reference), docs build |
+| `make e2e` | Playwright smoke suite (desktop and mobile) for the Web PWA against isolated replay daemons (`hespa daemon run --replay builtin:e2e`); no engine CLI or network needed |
+| `make it-channels` | Integration tests of the Matrix, Email and Signal bridges against real servers in containers |
+
+The Web PWA's wire types (`ClientFrame`, `ServerFrame` and every payload) are generated
+from `hespa-proto` with ts-rs into `crates/hespa-web/frontend/src/lib/proto/`. After
+changing a protocol type, run `scripts/gen-ts-types.sh` and commit the result; `sendFrame`
+only accepts valid frames and incoming frames are narrowed by `type`, so the compiler
+points at every place that needs an update. The SPA route list lives in
+`crates/hespa-web/frontend/src/lib/routes.json`, shared by the router and the daemon.
+
+Details, including how to add replay scenario turns and e2e specs, are in
+[CONTRIBUTING.md](https://github.com/rawprogress/hespa/blob/main/CONTRIBUTING.md).
+
 ## Working on the documentation
 
 The book lives in `docs/site/`. Pages are Markdown files under `docs/site/src/`, and the
