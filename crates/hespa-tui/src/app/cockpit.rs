@@ -430,10 +430,15 @@ impl AppState {
             .filter(|t| matches!(t.status, KanbanStatus::Review | KanbanStatus::Blocked))
         {
             let review = task.status == KanbanStatus::Review;
+            let flags = task.ship.open_integrity_flags();
             let (kind, title, actions) = if review {
                 (
                     NeedsYouKind::KanbanReview,
-                    format!("Review: {}", task.title),
+                    if flags.is_empty() {
+                        format!("Review: {}", task.title)
+                    } else {
+                        format!("Gate integrity: {}", task.title)
+                    },
                     vec![
                         NeedsYouActionKind::Approve,
                         NeedsYouActionKind::Reply,
@@ -449,7 +454,11 @@ impl AppState {
             };
             let mut item = blank(format!("kanban:{}", task.id), kind, &title, 0);
             item.created_at = task.updated_at;
-            item.detail = task.last_error.clone().unwrap_or_default();
+            item.detail = if review && !flags.is_empty() {
+                flags.join(" · ")
+            } else {
+                task.last_error.clone().unwrap_or_default()
+            };
             item.actions = actions;
             item.task_id = Some(task.id);
             item.session_id = task.session_id;
