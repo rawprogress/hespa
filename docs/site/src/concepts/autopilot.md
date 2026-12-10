@@ -20,7 +20,7 @@ needs one.
 5. **Ship** (`ship = "pr"`). After approval the daemon commits leftovers, pushes the branch
    and opens a pull request with `gh`. The task moves to *Awaiting CI*.
 6. **CI.** The daemon polls the checks. A red run starts a fix turn with the failing job
-   logs; green marks the task done. After `max_ci_fix_rounds` (default 3) it escalates.
+   logs; green marks the task done. After `max_ci_fix_rounds` (default 3) it escalates to Needs You; `0` never escalates.
 7. **Merge** (opt-in `auto_merge = true`). Green pull requests are merged one at a time
    in dependency order, rebasing and re-running gates when the base moved. Rebase
    conflicts get a resolver turn in the coder's session before anything is escalated.
