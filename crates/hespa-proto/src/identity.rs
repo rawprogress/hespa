@@ -35,7 +35,14 @@ impl IdentityRef {
         let (channel, id) = raw.split_once(':').ok_or_else(|| {
             format!("`{raw}` is not `channel:id` (e.g. telegram:123, slack:U0123)")
         })?;
+        // Linking covers the bridges with shared thread routing (Telegram, Discord, Slack).
         let channel = ChannelKind::from_str_loose(channel)
+            .filter(|c| {
+                matches!(
+                    c,
+                    ChannelKind::Telegram | ChannelKind::Discord | ChannelKind::Slack
+                )
+            })
             .ok_or_else(|| format!("unknown channel `{channel}` (telegram, discord or slack)"))?;
         let id = id.trim();
         if id.is_empty() || id.len() > 64 || id.chars().any(|c| c.is_whitespace() || c == ':') {
@@ -133,6 +140,7 @@ mod tests {
             Ok("slack:U0123".to_owned())
         );
         assert!(IdentityRef::parse("matrix:@a").is_err());
+        assert!(IdentityRef::parse("signal:+4912345").is_err());
         assert!(IdentityRef::parse("telegram:").is_err());
         assert!(IdentityRef::parse("telegram 1").is_err());
         assert!(IdentityRef::parse("slack:a b").is_err());
