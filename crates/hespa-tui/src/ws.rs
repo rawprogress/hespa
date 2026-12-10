@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use hespa_proto::ws_close::{CLOSE_WAIT, close_handshake};
 use hespa_proto::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
@@ -31,12 +32,15 @@ pub(crate) enum WsEvent {
 
 /// Spawns a resilient WebSocket reconnect supervisor with exponential backoff,
 /// 15s `ClientFrame::Ping` heartbeats, and full state refresh on every (re)connect.
+///
+/// On shutdown it sends the frames still queued and closes with a handshake; await the returned
+/// handle (bounded) before the process exits so the last frames reach the daemon.
 pub(crate) fn spawn_ws_supervisor(
     ws_url: String,
     mut out_rx: mpsc::Receiver<ClientFrame>,
     ev_tx: mpsc::Sender<WsEvent>,
     mut shutdown_rx: watch::Receiver<bool>,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut attempt: u32 = 0;
 
@@ -144,7 +148,12 @@ pub(crate) fn spawn_ws_supervisor(
                     tokio::select! {
                         _ = shutdown_rx.changed() => {
                             if *shutdown_rx.borrow() {
-                                let _ = ws_tx.send(Message::Close(None)).await;
+                                while let Ok(frame) = out_rx.try_recv() {
+                                    if let Ok(json) = serde_json::to_string(&frame) {
+                                        let _ = ws_tx.send(Message::Text(json.into())).await;
+                                    }
+                                }
+                                close_handshake(&mut ws_tx, &mut ws_rx, Message::Close(None), CLOSE_WAIT).await;
                                 return;
                             }
                         }
@@ -165,7 +174,7 @@ pub(crate) fn spawn_ws_supervisor(
                                     }
                                 }
                                 None => {
-                                    let _ = ws_tx.send(Message::Close(None)).await;
+                                    close_handshake(&mut ws_tx, &mut ws_rx, Message::Close(None), CLOSE_WAIT).await;
                                     return;
                                 }
                             }
@@ -207,7 +216,7 @@ pub(crate) fn spawn_ws_supervisor(
                 break;
             }
         }
-    });
+    })
 }
 
 async fn sleep_or_shutdown(duration: Duration, shutdown_rx: &mut watch::Receiver<bool>) -> bool {
@@ -216,3 +225,7 @@ async fn sleep_or_shutdown(duration: Duration, shutdown_rx: &mut watch::Receiver
         _ = shutdown_rx.changed() => *shutdown_rx.borrow(),
     }
 }
+
+#[cfg(test)]
+#[path = "ws_tests.rs"]
+mod tests;

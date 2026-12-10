@@ -9,7 +9,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-hespa-proto.workspace = true
+hespa-proto = { workspace = true, features = ["ws"] }
 hespa-voice.workspace = true
 base64.workspace = true
 chrono.workspace = true
