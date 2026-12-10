@@ -37,7 +37,7 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa loop`](#hespa-loop) | Manage recurring session prompt loops (`/loop`) |
 | [`hespa export`](#hespa-export) | Export a session transcript (`md`, `json`, or `html`) with automatic secret redaction |
 | [`hespa btw`](#hespa-btw) | Ask an ephemeral read-only side question against a session without interrupting it |
-| [`hespa handoff`](#hespa-handoff) | Hand off a session summary directly to Telegram or Discord |
+| [`hespa handoff`](#hespa-handoff) | Hand off a session summary directly to Telegram, Discord or Slack |
 | [`hespa audit`](#hespa-audit) | View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes) |
 | [`hespa quota`](#hespa-quota) | View live quota utilization, cache-hit ratio, and per-bot cost stats |
 | [`hespa library`](#hespa-library) | Manage the central Skill and MCP server library |
@@ -48,6 +48,7 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa onboard`](#hespa-onboard) | Interactive first-run onboarding wizard (engine detection, install, auth, config, starter bots, OS service) |
 | [`hespa channels`](#hespa-channels) | Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue |
 | [`hespa pairing`](#hespa-pairing) | Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email) |
+| [`hespa identity`](#hespa-identity) | Link one person's chat identities across Telegram, Discord and Slack: linked identities share the routed session and replies go to the chat used last |
 | [`hespa pair`](#hespa-pair) | Pair a phone or another browser with the Web PWA: prints a QR code with a one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN) |
 | [`hespa auth`](#hespa-auth) | Manage signed-in Web PWA devices (list, sign out) |
 | [`hespa notify`](#hespa-notify) | Notification helpers (send a test notification) |
@@ -56,6 +57,7 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa config`](#hespa-config) | Show Hespa config, data directory, Web UI URL, and shared paths; `validate` checks the config strictly, `schema` prints its JSON Schema |
 | [`hespa doctor`](#hespa-doctor) | Check all engine CLIs (Claude Code, Codex, Gemini, Antigravity), auth status, Tailscale, and daemon health |
 | [`hespa transcribe`](#hespa-transcribe) | Transcribe an audio file (voice note, mp3, m4a, wav, …) with the `[voice]` backends |
+| [`hespa speak`](#hespa-speak) | Speak text with the `[voice.speak]` text-to-speech backends (what `/voice on` chats hear) and write the audio file (OGG/Opus when `ffmpeg` is available) |
 | [`hespa update`](#hespa-update) | Check for, install, or roll back a Hespa release (signed GitHub Releases) |
 
 ## `hespa`
@@ -97,7 +99,7 @@ Commands:
   loop        Manage recurring session prompt loops (`/loop`)
   export      Export a session transcript (`md`, `json`, or `html`) with automatic secret redaction
   btw         Ask an ephemeral read-only side question against a session without interrupting it
-  handoff     Hand off a session summary directly to Telegram or Discord
+  handoff     Hand off a session summary directly to Telegram, Discord or Slack
   audit       View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes)
   quota       View live quota utilization, cache-hit ratio, and per-bot cost stats
   library     Manage the central Skill and MCP server library
@@ -108,6 +110,7 @@ Commands:
   onboard     Interactive first-run onboarding wizard (engine detection, install, auth, config, starter bots, OS service) [alias: setup]
   channels    Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) from the running daemon: state, account, allowlist, routes, outbound queue
   pairing     Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email)
+  identity    Link one person's chat identities across Telegram, Discord and Slack: linked identities share the routed session and replies go to the chat used last
   pair        Pair a phone or another browser with the Web PWA: prints a QR code with a one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN)
   auth        Manage signed-in Web PWA devices (list, sign out)
   notify      Notification helpers (send a test notification)
@@ -116,6 +119,7 @@ Commands:
   config      Show Hespa config, data directory, Web UI URL, and shared paths; `validate` checks the config strictly, `schema` prints its JSON Schema
   doctor      Check all engine CLIs (Claude Code, Codex, Gemini, Antigravity), auth status, Tailscale, and daemon health
   transcribe  Transcribe an audio file (voice note, mp3, m4a, wav, …) with the `[voice]` backends
+  speak       Speak text with the `[voice.speak]` text-to-speech backends (what `/voice on` chats hear) and write the audio file (OGG/Opus when `ffmpeg` is available)
   update      Check for, install, or roll back a Hespa release (signed GitHub Releases)
   help        Print this message or the help of the given subcommand(s)
 
@@ -193,9 +197,6 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --bind <BIND>
-          [env: HESPA_BIND]
-
       --pin-claude <PIN_CLAUDE>
           Optional pinned Claude Code version prefix (e.g. "2.1.336")
 
@@ -999,10 +1000,18 @@ Options:
 
 
       --kind <KIND>
-          [possible values: cron, every, at, heartbeat, webhook, file-watch]
+          Possible values:
+          - cron
+          - every
+          - at
+          - heartbeat
+          - webhook
+          - file-watch
+          - feed-watch:     RSS/Atom feed: `<url> [every=30m] [mode=batch|per_item] [max=10]`
+          - calendar-watch: iCalendar URL or `.ics` file: `<source> [every=15m] [lead=60m] [mode=reminder|briefing] [window=24h]`
 
       --spec <SPEC>
-          Cron expression, interval seconds, one-shot time for `at` (`+2h`, `tomorrow 09:00`, `fri 18:00`, ISO 8601), webhook label, or directory path (for file-watch)
+          Cron expression, interval seconds, one-shot time for `at` (`+2h`, `tomorrow 09:00`, `fri 18:00`, ISO 8601), webhook label, directory path (file-watch), feed URL with options (feed-watch) or calendar URL / .ics path with options (calendar-watch)
 
       --prompt <PROMPT>
           Prompt text for `bot-prompt` actions, reminder text for `reminder`, extra instructions for `digest --summarize` (optional/empty for system actions)
@@ -1066,7 +1075,7 @@ Options:
           [possible values: run, skip-when-high]
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 #### `hespa job update`
@@ -1085,7 +1094,15 @@ Options:
 
 
       --kind <KIND>
-          [possible values: cron, every, at, heartbeat, webhook, file-watch]
+          Possible values:
+          - cron
+          - every
+          - at
+          - heartbeat
+          - webhook
+          - file-watch
+          - feed-watch:     RSS/Atom feed: `<url> [every=30m] [mode=batch|per_item] [max=10]`
+          - calendar-watch: iCalendar URL or `.ics` file: `<source> [every=15m] [lead=60m] [mode=reminder|briefing] [window=24h]`
 
       --spec <SPEC>
 
@@ -1133,7 +1150,7 @@ Options:
 
 
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 #### `hespa job remind`
@@ -1669,9 +1686,10 @@ Manage shared Markdown knowledge notes (`shared/KNOWLEDGE/`)
 Usage: hespa knowledge <COMMAND>
 
 Commands:
-  list
-  search
-  save
+  list    List shared/KNOWLEDGE docs and, when `[knowledge] vault_path` is set, vault notes
+  search  Search shared docs and the read-only vault
+  show    Print one document (`name` or `vault:Folder/Note.md`)
+  save    Save a shared/KNOWLEDGE doc from a file (vault notes are never written)
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1682,6 +1700,8 @@ Options:
 #### `hespa knowledge list`
 
 ```text
+List shared/KNOWLEDGE docs and, when `[knowledge] vault_path` is set, vault notes
+
 Usage: hespa knowledge list
 
 Options:
@@ -1692,6 +1712,8 @@ Options:
 #### `hespa knowledge search`
 
 ```text
+Search shared docs and the read-only vault
+
 Usage: hespa knowledge search <QUERY>
 
 Arguments:
@@ -1703,9 +1725,27 @@ Options:
           Print help
 ```
 
+#### `hespa knowledge show`
+
+```text
+Print one document (`name` or `vault:Folder/Note.md`)
+
+Usage: hespa knowledge show <NAME>
+
+Arguments:
+  <NAME>
+
+
+Options:
+  -h, --help
+          Print help
+```
+
 #### `hespa knowledge save`
 
 ```text
+Save a shared/KNOWLEDGE doc from a file (vault notes are never written)
+
 Usage: hespa knowledge save <NAME> <FILE>
 
 Arguments:
@@ -3328,7 +3368,7 @@ Options:
 ### `hespa handoff`
 
 ```text
-Hand off a session summary directly to Telegram or Discord
+Hand off a session summary directly to Telegram, Discord or Slack
 
 Usage: hespa handoff [OPTIONS] <SESSION> <TARGET>
 
@@ -3337,7 +3377,7 @@ Arguments:
           Session UUID, unique id prefix, title or bot name
 
   <TARGET>
-          [possible values: telegram, discord]
+          [possible values: telegram, discord, slack]
 
 Options:
       --chat-id <CHAT_ID>
@@ -3820,6 +3860,68 @@ Options:
           Print help
 ```
 
+### `hespa identity`
+
+```text
+Link one person's chat identities across Telegram, Discord and Slack: linked identities share the routed session and replies go to the chat used last
+
+Usage: hespa identity <COMMAND>
+
+Commands:
+  list    List linked identities
+  link    Link chat identities of one person (`telegram:123 slack:U0123 discord:456`). Linked identities share the routed session; replies go to the chat used last
+  unlink  Remove one identity from its link group
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `hespa identity list`
+
+```text
+List linked identities
+
+Usage: hespa identity list
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `hespa identity link`
+
+```text
+Link chat identities of one person (`telegram:123 slack:U0123 discord:456`). Linked identities share the routed session; replies go to the chat used last
+
+Usage: hespa identity link <IDENTITIES> <IDENTITIES>...
+
+Arguments:
+  <IDENTITIES> <IDENTITIES>...
+          Two or more `channel:id` identities (user id, or a chat/channel id)
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `hespa identity unlink`
+
+```text
+Remove one identity from its link group
+
+Usage: hespa identity unlink <IDENTITY>
+
+Arguments:
+  <IDENTITY>
+          `channel:id`, e.g. `slack:U0123`
+
+Options:
+  -h, --help
+          Print help
+```
+
 ### `hespa pair`
 
 ```text
@@ -4028,6 +4130,25 @@ Arguments:
 Options:
   -h, --help
           Print help (see a summary with '-h')
+```
+
+### `hespa speak`
+
+```text
+Speak text with the `[voice.speak]` text-to-speech backends (what `/voice on` chats hear) and write the audio file (OGG/Opus when `ffmpeg` is available)
+
+Usage: hespa speak [OPTIONS] <TEXT>
+
+Arguments:
+  <TEXT>
+          Text or Markdown to speak (long text follows `[voice.speak] long_reply`)
+
+Options:
+  -o, --output <OUTPUT>
+          Output file (default `./hespa-speech.<ext>`)
+
+  -h, --help
+          Print help
 ```
 
 ### `hespa update`

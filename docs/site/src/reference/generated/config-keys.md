@@ -82,9 +82,12 @@ Email bridge (`[email]`): IMAP IDLE inbound, SMTP replies with threading headers
 | `password_env` | string |  | Environment variable (or `secret:<ref>`) holding the password / app password. |
 | `poll_interval_secs` | integer | `60` | Polling interval when the server does not support IDLE. |
 | `push_postfach` | boolean | `false` | Push Inbox items by mail to addresses routed with `inbox = true` (never to every allowed sender). |
+| `require_authentication` | boolean | `true` | Accept mail only when the receiving server verified the sender (`dmarc=pass`, or a `dkim=pass` aligned with the `From` domain). Default `true`; turning it off makes the allowlist a plain `From` filter. |
 | `smtp_host` | string |  |  |
 | `smtp_port` | integer | `465` |  |
 | `smtp_security` | `"tls"`, `"starttls"`, `"none"` | `"tls"` | `"tls"`: Implicit TLS (IMAPS 993, SMTPS 465). `"starttls"`: Plain connection upgraded with `STARTTLS` (IMAP 143, SMTP submission 587). `"none"`: No encryption. Only accepted for loopback hosts (local relays, test servers). |
+| `trust_tools` | boolean | `false` | Let email threads keep the bot's permission mode (default `false`: threads holding mail never run with `bypassPermissions` / `acceptEdits`, so the bot asks first). |
+| `trusted_authserv_id` | string |  | The `authserv-id` your receiving mail server writes into `Authentication-Results` (e.g. `mx.example.org`). Only those headers are evaluated; any others in a mail could have been added by the sender. Required while `require_authentication` is on. |
 | `username` | string |  | Login name for IMAP and SMTP. |
 
 ### `[engine]`
@@ -104,6 +107,14 @@ Codex CLI settings (`[engine.codex]`).
 |---|---|---|---|
 | `transport` | `"app-server"`, `"exec"` | `"app-server"` | How Hespa talks to Codex CLI (`"app-server"` by default, `"exec"` to force the per-turn `codex exec --json` transport). `"app-server"`: One warm `codex app-server` process per session (JSON-RPC over stdio) with steering, interactive approvals and questions. Falls back to `exec` with a notice when the app-server cannot be started or its handshake fails. `"exec"`: One `codex exec --json` process per turn (no approvals, no steering). |
 
+### `[github]`
+
+GitHub events, untrusted Kanban tasks and CI / review follow-ups (`[github]`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `trust_tools` | boolean | `false` | Keep the bot's permission mode in sessions holding this source's content. |
+
 ### `[jobs]`
 
 Scheduled job behavior (`[jobs]`).
@@ -111,6 +122,15 @@ Scheduled job behavior (`[jobs]`).
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `archive_nothing_to_do` | boolean | `true` | Archive the fresh thread of a job run that ended with `nothing_to_do` (default `true`), so a 30-minute heartbeat does not leave dozens of empty threads a day. |
+
+### `[knowledge]`
+
+Shared knowledge settings (`[knowledge]`): an optional read-only external vault.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `vault_path` | string |  | Folder of Markdown notes (for example an Obsidian vault) that bots, the TUI, the Web PWA and the CLI can search and read next to `shared/KNOWLEDGE/`. Read recursively and never written. `~` expands to the home directory. |
+| `vault_untrusted_access` | boolean |  | Let sessions that ingested untrusted content (webhooks, feeds, calendars, …) search, list and read vault notes. Default `false`: they only see the curated `shared/KNOWLEDGE/` documents. |
 
 ### `[matrix]`
 
@@ -284,3 +304,53 @@ OpenAI-compatible `/v1/audio/transcriptions` endpoint (`[voice.endpoint]`).
 | `api_key_env` | string |  | Environment variable holding the API key (optional; also `secret:<ref>`). |
 | `base_url` | string | `""` | Base URL including the API prefix, e.g. `http://127.0.0.1:8000/v1` or `https://api.openai.com/v1`. Empty disables the endpoint. |
 | `model` | string |  | Model name sent with each request (default `whisper-1`). |
+
+### `[voice.speak]`
+
+Spoken replies (`/voice on` in a chat).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `backend` | any | `"auto"` |  |
+| `default_on` | boolean | `false` | Spoken replies for chats that never used `/voice` (default off). |
+| `long_reply` | `"excerpt"`, `"summary"`, `"text_only"` | `"excerpt"` | `"excerpt"`: The first `max_chars` characters, cut at a sentence boundary. `"summary"`: A short spoken summary from an OpenAI-compatible chat endpoint (`[voice.speak.summary]`, else `[playbooks.llm]`); falls back to `excerpt`. `"text_only"`: Long replies stay text only. |
+| `max_chars` | integer | `600` | Replies longer than this many characters use `long_reply`. |
+| `piper_model` | string |  | Piper voice model (`.onnx`). Default: `$HESPA_PIPER_MODEL`, then the first `*.onnx` in `<data_dir>/models/`. |
+| `voice` | string |  | Voice for `say` / `espeak` (e.g. `Samantha`, `en-us`). |
+
+### `[voice.speak.endpoint]`
+
+OpenAI-compatible `/v1/audio/speech` endpoint.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `api_key_env` | string |  | Environment variable (or `secret:` reference) holding the API key. |
+| `base_url` | string | `""` | Base URL ending in `/v1`. |
+| `model` | string |  | Model (default `tts-1`). |
+| `voice` | string |  | Voice name (default `alloy`). |
+
+### `[voice.speak.summary]`
+
+OpenAI-compatible chat endpoint used to summarize long replies before speaking them.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `api_key_env` | string |  |  |
+| `base_url` | string |  |  |
+| `model` | string |  |  |
+
+### `[watch]`
+
+`feed_watch` / `calendar_watch` job turns (feed items, calendar events, `[watch]`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `trust_tools` | boolean | `false` | Keep the bot's permission mode in sessions holding this source's content. |
+
+### `[webhooks]`
+
+Webhook job turns (`POST /hooks/<job>`, `[webhooks]`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `trust_tools` | boolean | `false` | Keep the bot's permission mode in sessions holding this source's content. |
