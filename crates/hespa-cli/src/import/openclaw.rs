@@ -142,11 +142,24 @@ struct Agent {
     is_default: bool,
 }
 
+/// A configured path: `~` expanded; relative paths resolve against the current directory
+/// like OpenClaw does, falling back to the state directory when that does not exist.
+fn resolve_path(raw: &str, root: &Path, home: &Path) -> PathBuf {
+    let path = text::expand_home(raw, home);
+    if path.is_absolute() {
+        return path;
+    }
+    match std::env::current_dir() {
+        Ok(cwd) if cwd.join(&path).exists() => cwd.join(path),
+        _ => root.join(path),
+    }
+}
+
 /// Agents from `agents.entries` (map) or the legacy `agents.list` (array).
 fn agents(cfg: &Value, root: &Path, vars: &HashMap<String, String>, home: &Path) -> Vec<Agent> {
     let agents_cfg = cfg.get("agents").cloned().unwrap_or(Value::Null);
     let defaults_ws = str_at(&agents_cfg, &["defaults", "workspace"])
-        .map(|s| text::expand_home(&text::substitute(s, vars), home));
+        .map(|s| resolve_path(&text::substitute(s, vars), root, home));
     let mut raw: Vec<(String, Value)> = Vec::new();
     if let Some(entries) = agents_cfg.get("entries").and_then(Value::as_object) {
         raw.extend(entries.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -186,7 +199,7 @@ fn agents(cfg: &Value, root: &Path, vars: &HashMap<String, String>, home: &Path)
         .map(|(idx, (id, v))| {
             let is_default = explicit_default.map_or(idx == 0 || only_one, |d| d == idx);
             let workspace = str_at(&v, &["workspace"])
-                .map(|s| text::expand_home(&text::substitute(s, vars), home))
+                .map(|s| resolve_path(&text::substitute(s, vars), root, home))
                 .unwrap_or_else(|| {
                     if is_default {
                         default_ws.clone()

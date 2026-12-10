@@ -99,10 +99,15 @@ pub fn format_catalog(entries: &[CatalogEntry]) -> String {
 }
 
 /// Message printed after adding a recipe.
-pub fn format_added(entry: &CatalogEntry) -> String {
+pub fn format_added(entry: &CatalogEntry, already_installed: bool) -> String {
     let r = &entry.recipe;
+    let verb = if already_installed {
+        "is already in the library (kept)"
+    } else {
+        "was added to the library"
+    };
     let mut out = format!(
-        "Added `{}` ({}) to the library. Assign it: hespa library assign --bot <bot> --item {}\n",
+        "`{}` ({}) {verb}. Assign it: hespa library assign --bot <bot> --item {}\n",
         r.id, r.name, r.id
     );
     if !entry.missing_bins.is_empty() {
@@ -136,11 +141,14 @@ pub async fn run_library_catalog(url: &str, json_output: bool) -> Result<()> {
 
 pub async fn run_library_add_recipe(url: &str, recipe: &str, json_output: bool) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
+    let id = recipe.trim().to_ascii_lowercase();
+    let (before, _) = fetch_catalog(&mut ws).await?;
+    let already = before.iter().any(|e| e.recipe.id == id && e.installed);
     let entry = add_catalog_recipe(&mut ws, recipe).await?;
     if json_output {
         println!("{}", serde_json::to_string_pretty(&entry)?);
     } else {
-        print!("{}", format_added(&entry));
+        print!("{}", format_added(&entry, already));
     }
     Ok(())
 }
@@ -280,8 +288,9 @@ mod tests {
             .iter()
             .find(|e| e.recipe.id == "github")
             .expect("github");
-        let added = format_added(github);
-        assert!(added.contains("Added `github`"));
+        let added = format_added(github, false);
+        assert!(added.contains("`github` (GitHub) was added to the library"));
+        assert!(format_added(github, true).contains("already in the library (kept)"));
         assert!(added.contains("GITHUB_PERSONAL_ACCESS_TOKEN"));
         assert!(added.contains("Docs: https://github.com/github/github-mcp-server"));
     }

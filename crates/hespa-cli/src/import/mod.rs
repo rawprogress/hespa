@@ -51,6 +51,13 @@ impl ImportSource {
             Self::Hermes => "Hermes",
         }
     }
+
+    pub const fn cli_name(self) -> &'static str {
+        match self {
+            Self::Openclaw => "openclaw",
+            Self::Hermes => "hermes",
+        }
+    }
 }
 
 /// `hespa import` arguments.
@@ -909,10 +916,59 @@ fn parse_i64_ids(ids: &[String], what: &str, warnings: &mut Vec<String>) -> Vec<
     out
 }
 
+/// Channel sections to add to `config.toml`.
+#[derive(Serialize)]
+struct NewChannelSections {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telegram: Option<TelegramConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    discord: Option<DiscordConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slack: Option<SlackConfig>,
+}
+
+/// Appends the new sections to the end of `config.toml`, keeping the user's comments and
+/// layout (the sections are known to be absent). The previous file goes to the backup ring.
+fn append_config_sections(
+    config_path: &Path,
+    sections: &NewChannelSections,
+    source: ImportSource,
+) -> Result<()> {
+    let body = toml::to_string_pretty(sections)?;
+    if body.trim().is_empty() {
+        return Ok(());
+    }
+    let mut raw = fs::read_to_string(config_path).unwrap_or_default();
+    if !raw.is_empty() && !raw.ends_with('\n') {
+        raw.push('\n');
+    }
+    raw.push_str(&format!(
+        "\n# Added by `hespa import {}`\n{body}",
+        source.cli_name()
+    ));
+    // Validate before writing: the result must still parse as a Hespa config.
+    toml::from_str::<HespaConfig>(&raw).context("merged config.toml would be invalid")?;
+    if config_path.exists() {
+        crate::config::rotate_config_backup_ring(config_path)?;
+    }
+    let mut tmp = config_path.as_os_str().to_os_string();
+    tmp.push(".import.tmp");
+    let tmp = PathBuf::from(tmp);
+    fs::write(&tmp, &raw)?;
+    fs::rename(&tmp, config_path)
+        .with_context(|| format!("failed to write {}", config_path.display()))?;
+    Ok(())
+}
+
 /// Writes channel sections (only when absent) and, with `--include-secrets`, tokens to
 /// `secrets.env`.
 fn apply_channels(plan: &ImportPlan, config_path: &Path, report: &mut ApplyReport) -> Result<()> {
-    let mut cfg: HespaConfig = crate::config::load_or_create_config(config_path)?;
+    let existing: HespaConfig = crate::config::load_or_create_config(config_path)?;
+    let mut cfg = NewChannelSections {
+        telegram: existing.telegram.clone(),
+        discord: existing.discord.clone(),
+        slack: existing.slack.clone(),
+    };
     let mut changed = false;
     let mut secrets: BTreeMap<String, String> = BTreeMap::new();
     let mut warnings = Vec::new();
@@ -967,12 +1023,18 @@ fn apply_channels(plan: &ImportPlan, config_path: &Path, report: &mut ApplyRepor
         }
     }
     if changed {
-        crate::config::save_config(config_path, &cfg)?;
+        let added = NewChannelSections {
+            telegram: cfg.telegram.filter(|_| existing.telegram.is_none()),
+            discord: cfg.discord.filter(|_| existing.discord.is_none()),
+            slack: cfg.slack.filter(|_| existing.slack.is_none()),
+        };
+        append_config_sections(config_path, &added, plan.source)?;
     }
     report.config_changes.extend(warnings);
+    let mut written = 0;
     if !secrets.is_empty() {
         let path = crate::config::secrets_env_path(config_path);
-        let written = crate::config::merge_secrets_env(&path, &secrets)?;
+        written = crate::config::merge_secrets_env(&path, &secrets)?;
         if written > 0 {
             report.config_changes.push(format!(
                 "wrote {written} token(s) to {} (mode 0600)",
@@ -980,7 +1042,7 @@ fn apply_channels(plan: &ImportPlan, config_path: &Path, report: &mut ApplyRepor
             ));
         }
     }
-    if changed || !secrets.is_empty() {
+    if changed || written > 0 {
         report.config_changes.push(
             "restart the daemon to start the channel bridges: hespa daemon restart".to_owned(),
         );

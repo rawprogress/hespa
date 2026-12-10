@@ -1211,15 +1211,17 @@ mod tests {
             );
         }
 
-        // Jobs & Library + starter templates
+        // Jobs & Library + catalog / recipe gallery
         for token in [
             "create_job",
             "toggle_job",
             "delete_job",
             "pre_check_cmd",
             "assign_library_item",
-            "Playwright MCP",
-            "GitHub MCP",
+            "list_catalog",
+            "add_catalog_recipe",
+            "MCP & Skill Catalog",
+            "Ready-made Routines",
         ] {
             assert!(
                 res.body.contains(token),

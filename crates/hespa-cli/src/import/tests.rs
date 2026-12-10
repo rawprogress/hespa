@@ -937,11 +937,20 @@ async fn include_secrets_writes_private_secrets_env() {
         config_path: hespa.path().join("config.toml"),
         bots_dir: hespa.path().join("bots"),
     };
+    fs::write(&ctx.config_path, "# my own notes\n[tui]\nintro = false\n").unwrap();
     let plan = hermes::build_plan(src.path(), &opts(true)).unwrap();
     let (url, _state) = mock_daemon().await;
     let mut ws = connect_and_hello(&url).await.unwrap();
     let report = apply_plan(&mut ws, &plan, &ctx).await.unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
+    // The user's config is extended, not rewritten.
+    let cfg_text = fs::read_to_string(&ctx.config_path).unwrap();
+    assert!(cfg_text.starts_with("# my own notes\n[tui]\nintro = false\n"));
+    assert!(cfg_text.contains("# Added by `hespa import hermes`\n[telegram]"));
+    assert!(cfg_text.contains("[discord]"));
+    let cfg = crate::config::load_config_readonly(&ctx.config_path).unwrap();
+    assert!(!cfg.tui.intro);
+    assert_eq!(cfg.telegram.unwrap().allowed_user_ids, vec![123_456_789]);
     let secrets = crate::config::secrets_env_path(&ctx.config_path);
     let body = fs::read_to_string(&secrets).unwrap();
     assert!(body.contains("HESPA_TELEGRAM_TOKEN=999999:FAKE-hermes-telegram"));
@@ -962,10 +971,9 @@ async fn include_secrets_writes_private_secrets_env() {
     let mut ws = connect_and_hello(&url).await.unwrap();
     let report = apply_plan(&mut ws, &plan, &ctx).await.unwrap();
     assert!(
-        !report
-            .config_changes
-            .iter()
-            .any(|c| c.contains("secrets.env"))
+        report.config_changes.is_empty(),
+        "{:?}",
+        report.config_changes
     );
 }
 

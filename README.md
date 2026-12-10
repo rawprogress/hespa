@@ -75,6 +75,7 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
 - **OpenAI-Compatible HTTP API (`/v1/*`) & Editor ACP (`hespa acp`)**:
   - `GET /v1/models`, `POST /v1/chat/completions` (JSON + SSE streaming), and `POST /v1/runs` (durable `Idempotency-Key` deduplication), guarded by daemon Bearer auth + `Origin` validation and backed directly by untouched CLI bots.
   - `hespa acp [--bot <name>]`: stdio JSON-RPC 2.0 Agent Client Protocol adapter streaming `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, and `session/request_permission` handoffs to Zed, JetBrains, and Neovim.
+- **Curated MCP & Skill Catalog**: `hespa library catalog`, TUI `/catalog` (or `c` in the library) and the Web Library "Catalog" panel list well-known public MCP servers (GitHub, Playwright, Home Assistant, Obsidian, Google Calendar, CalDAV, IMAP/SMTP mail) and a server-health skill. Each recipe shows whether its binaries are on `PATH` and its environment variables are set on the daemon host, plus install and setup hints; adding one is a single step (`hespa library add <recipe>`). Nothing is installed automatically and secrets stay in the environment as `${VAR}` references.
 - **Portable `agentskills.io` Library Curation & Inbox `skill_propose`**: Syncs managed `SKILL.md` skills into `.claude/skills/`, `.agents/skills/`, and `.gemini/skills/` per bot engine, gates skills by frontmatter `requires.{bins,env,os}` eligibility, supports SHA-pinned HTTPS/Git installs (`hespa library install`) and pin/archive curation (`hespa library curate`), and lets agents propose new skills via MCP `skill_propose`. Skills are activated right away and recorded in the Inbox (`auto_confirm_evolution = true`, the default), or held for operator review when it is set to `false`.
 - **Kanban CI Completion Contracts & Per-Job Scratchpads**: Gate Kanban card completion on remote GitHub branch-protection CI checks via `gh` (`hespa kanban contract <task-id> <owner/repo|clear>`), and give recurring Cron/Heartbeat jobs persistent 64 KiB private scratchpads (`hespa job scratch` + MCP `job_scratch_read`/`job_scratch_write`).
 - **Claude Code control protocol**: Hespa only uses official `control_request` surfaces of the untouched `claude` CLI:
@@ -199,6 +200,9 @@ hespa onboard
 # Non-interactive defaults for servers / CI
 hespa onboard --yes
 
+# Pick ready-made routines for the first bot without prompts
+hespa onboard --yes --recipe morning-briefing --recipe home-server-checks
+
 # Launch the TUI (auto-starts local daemon; pass --no-onboard to skip first-run setup)
 hespa
 ```
@@ -215,6 +219,47 @@ hespa --demo
 ```
 
 The embedded Web PWA is available immediately at `http://127.0.0.1:7420/` (with its own first-run setup dialog when 0 bots exist, or anytime via `⌘K → Setup & Onboarding Wizard` / `/onboard`).
+
+### Routine Recipes
+
+The last onboarding step (CLI, TUI and Web) offers ready-made routines for the new bot. They are ordinary jobs you can edit, pause or delete later; open the gallery anytime with `/recipes` (TUI and Web), the Web Routines view or `hespa job recipes`.
+
+| Recipe | Schedule | What it does |
+|---|---|---|
+| `morning-briefing` | weekdays 08:00 | What changed in the workspace, open Inbox items and today's priorities |
+| `ci-triage` | every 30 min | When the latest CI run on the default branch failed, finds the root cause and proposes a fix (needs `gh`); no wake-up while CI is green |
+| `dependency-audit` | Mondays 09:00 | Runs the ecosystem's audit tools and reports vulnerable or badly outdated dependencies |
+| `pr-review` | webhook | Reviews a pull request when your forge or CI posts to `POST /hooks/<job-id>` with the job's Bearer secret (needs `gh`) |
+| `home-server-checks` | every 6 h | Disk usage, failed `systemd` units, unhealthy containers and expiring certificates; uses whatever of `df`, `systemctl`, `docker` and `openssl` is on `PATH` and only wakes the bot when something is wrong |
+
+```bash
+hespa job recipes
+hespa job from-recipe ci-triage --bot coder
+```
+
+### Switching from OpenClaw or Hermes
+
+`hespa import openclaw [path]` and `hespa import hermes [path]` read an existing OpenClaw (`~/.openclaw`, `OPENCLAW_STATE_DIR`, `--profile`) or Hermes Agent (`~/.hermes`, `HERMES_HOME`, active or `--profile` profile) installation and move it into Hespa. Without flags the command is a dry run: it prints a plan and marks what is new (`+`), already in Hespa (`=`) or skipped (`-`, with the reason). `--apply` executes the plan through the running daemon; re-running is safe and only adds what is missing.
+
+| Source | Becomes in Hespa |
+|---|---|
+| Agents / profiles, model | Bots (engine from the model provider, override with `--engine`; `--bot` renames a single agent) |
+| `SOUL.md`, `IDENTITY.md`, personality, system prompt, `AGENTS.md` rules | The bot persona (seeded into `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`); originals are copied to `<workspace>/imported/<source>/` |
+| `USER.md` | Global memory facts about the user |
+| `MEMORY.md` / Hermes `memories/` | Memory facts scoped to the bot |
+| Skills (`SKILL.md` folders; bundled and hub-cached skills are skipped) | Library skills, assigned to the bot |
+| MCP servers | Library MCP items; literal secrets become `${VAR}` references |
+| Cron jobs (cron, interval, one-shot) | Routines with the same schedule, delivery and enabled state |
+| Telegram / Discord / Slack channels and allowlists | `[telegram]`, `[discord]`, `[slack]` sections in `config.toml` (only when the section does not exist yet) |
+
+Tokens are never copied unless you pass `--include-secrets`. Without it the report names the environment variable to set. With it, tokens are written to `secrets.env` next to `config.toml` (mode `0600`; the daemon reads it as a fallback after the process environment and ignores it when it is readable by group or others). Daily logs, heartbeat checklists, shell-command cron payloads, channels Hespa has no bridge for and similar items are listed as skipped. Memory is written through the daemon; the source installation is only read.
+
+```bash
+hespa import openclaw                 # dry run against ~/.openclaw
+hespa import hermes --profile work    # dry run for a Hermes profile
+hespa import openclaw --apply         # create bots, memory, library items, routines, channel config
+hespa import hermes ~/backup/hermes --apply --include-secrets --engine codex
+```
 
 ---
 
@@ -257,7 +302,8 @@ desktop = true
 # public_url = "https://workstation.your-tailnet.ts.net"   # e.g. behind `tailscale serve`
 # session_days = 30               # signed-in devices expire after this many idle days
 
-# Optional Telegram bridge (tokens are read strictly from environment variables)
+# Optional Telegram bridge (tokens are read from environment variables, then from a
+# `secrets.env` file next to this config: KEY=value lines, mode 0600)
 # [telegram]
 # bot_token_env = "HESPA_TELEGRAM_TOKEN"
 # allowed_chat_ids = [123456789]
@@ -554,8 +600,13 @@ hespa job list
 hespa job create --bot coder --name ci-watch --kind every --spec 300 --pre-check "./scripts/has-failures.sh" --prompt "Inspect failures"
 hespa job toggle <job-id> --enabled false
 hespa job scratch <job-id> --set "Last audited commit: abc123"
+hespa job recipes
+hespa job from-recipe morning-briefing --bot coder
 hespa knowledge list
 hespa library list
+hespa library catalog                 # curated MCP servers & skills with availability on this host
+hespa library add github              # one-step add of a catalog recipe
+hespa library add --kind mcp --name my-server --file server.json
 hespa library install https://example.com/SKILL.md --sha <full-sha256-or-40-hex-commit>
 hespa library curate <item-id> --pin --unarchive
 hespa host list
@@ -638,7 +689,7 @@ Hespa uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts, 
 | `Ctrl+C` | Like Claude Code: clears a non-empty composer (`↑` brings the text back), interrupts a running turn when the composer is empty, otherwise shows "Press Ctrl+C again to exit"; a second `Ctrl+C` within 1.5 s exits |
 | `Ctrl+D` / `Ctrl+Q` | Quit (`Ctrl+D` only on an empty composer; with text it deletes the character under the cursor) |
 
-Useful slash commands inside the composer include `/goal`, `/loop`, `/kanban`, `/playbooks`, `/hooks`, `/btw`, `/bg`, `/handoff`, `/save`, `/model`, `/effort`, `/mode`, `/theme`, `/worktree`, `/rewind`, `/memory`, `/remember` (`<note>` or `<subject> | <predicate> | <object>`), `/room`, `/audit`, `/quota`, `/tasks`, `/image`, `/output`, `/hosts`, `/inbox`, `/jobs`, `/knowledge`, `/library`, and any native CLI slash commands reported on session init. `/rewind` first saves the current state, including uncommitted and untracked files, as `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can always be undone with `git restore --source=<ref> --worktree -- .`.
+Useful slash commands inside the composer include `/goal`, `/loop`, `/kanban`, `/playbooks`, `/hooks`, `/btw`, `/bg`, `/handoff`, `/save`, `/model`, `/effort`, `/mode`, `/theme`, `/worktree`, `/rewind`, `/memory`, `/remember` (`<note>` or `<subject> | <predicate> | <object>`), `/room`, `/audit`, `/quota`, `/tasks`, `/image`, `/output`, `/hosts`, `/inbox`, `/jobs`, `/knowledge`, `/library`, `/catalog`, `/recipes`, and any native CLI slash commands reported on session init. `/rewind` first saves the current state, including uncommitted and untracked files, as `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can always be undone with `git restore --source=<ref> --worktree -- .`.
 
 ## Web PWA Links & Shortcuts
 
