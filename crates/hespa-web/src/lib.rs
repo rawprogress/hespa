@@ -1185,6 +1185,11 @@ mod tests {
             "invalidate_memory",
             "memory_history",
             "as_of",
+            "export_memory",
+            "forget_memory",
+            "review_memory",
+            "memory_review",
+            "memory_forgotten",
         ] {
             assert!(res.body.contains(token), "missing memory token: {token}");
         }

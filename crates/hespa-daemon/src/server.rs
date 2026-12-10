@@ -1140,6 +1140,15 @@ fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
+                Ok(DaemonBroadcast::MemoryForgotten(fact_ids)) => {
+                    if out_bcast
+                        .send(ServerFrame::MemoryForgotten { fact_ids })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Ok(DaemonBroadcast::RoomUpdated(room)) => {
                     if out_bcast
                         .send(ServerFrame::RoomUpdated { room })
@@ -1696,7 +1705,8 @@ async fn dispatch_frame(
             as_of,
             limit,
         } => manager
-            .recall_memory(&query, bot_id, as_of, limit)
+            .recall_memory_hybrid(&query, bot_id, as_of, limit)
+            .await
             .map(|hits| Some(ServerFrame::MemoryRecalled { query, hits }))
             .map_err(|e| e.to_string()),
         ClientFrame::RememberMemory { spec } => manager
@@ -1714,6 +1724,26 @@ async fn dispatch_frame(
         ClientFrame::MemoryHistory { subject, predicate } => manager
             .memory_history(&subject, predicate.as_deref())
             .map(|facts| Some(ServerFrame::MemoryHistoryResult { subject, facts }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::ExportMemory {
+            bot_id,
+            include_invalidated,
+            format,
+        } => manager
+            .export_memory(bot_id, include_invalidated, format)
+            .map(|export| Some(ServerFrame::MemoryExported { export }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::ForgetMemory { fact_id, confirm } => manager
+            .forget_memory_hard(fact_id, confirm)
+            .map(|_| None)
+            .map_err(|e| e.to_string()),
+        ClientFrame::ReviewMemory { bot_id } => manager
+            .review_memory(bot_id)
+            .map(|report| Some(ServerFrame::MemoryReview { report }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::CompactMemory => manager
+            .compact_memory()
+            .map(|report| Some(ServerFrame::MemoryCompacted { report }))
             .map_err(|e| e.to_string()),
         // War-Rooms
         ClientFrame::ListRooms => manager

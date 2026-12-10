@@ -174,6 +174,8 @@ pub enum DaemonBroadcast {
     ChannelStatuses(Vec<hespa_proto::ChannelStatus>),
     ProposalUpdated(UserCoreProposal),
     MemoryUpdated(MemoryFact),
+    /// Facts permanently deleted by `forget --hard`.
+    MemoryForgotten(Vec<Uuid>),
     RoomUpdated(Room),
     RoomDeleted(Uuid),
     RoomMessageAdded(RoomMessage),
@@ -496,6 +498,8 @@ pub struct SessionManager {
     pub(crate) autopilot: crate::autopilot::AutopilotState,
     /// Ship pipeline worker state (`crate::ship`).
     pub(crate) ship_runtime: Arc<crate::ship::ShipRuntime>,
+    /// Memory maintenance state (`crate::memory_ops`).
+    pub(crate) memory_runtime: Arc<crate::memory_ops::MemoryRuntime>,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -652,6 +656,7 @@ impl SessionManager {
             cockpit: cockpit::CockpitState::default(),
             autopilot: crate::autopilot::AutopilotState::default(),
             ship_runtime: Arc::new(crate::ship::ShipRuntime::default()),
+            memory_runtime: Arc::new(crate::memory_ops::MemoryRuntime::default()),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned
@@ -724,6 +729,8 @@ impl SessionManager {
         // Rate-limit park resumes and the turn watchdog (15s).
         crate::autopilot::spawn_autopilot_worker(Arc::downgrade(&mgr));
         crate::ship::spawn_ship_worker(Arc::downgrade(&mgr));
+        // Daily access-log compaction and (opt-in) embedding backfill.
+        crate::memory_ops::spawn_memory_worker(Arc::downgrade(&mgr));
 
         // Drain any queued 'pending' inbox rows on boot (deferred until startup completes).
         if startup_complete {
@@ -2258,6 +2265,7 @@ impl SessionManager {
                 );
                 Ok(finished)
             }
+            JobAction::MemoryReview => self.run_memory_review_job(job, trigger),
             JobAction::EpicReport { board } => {
                 let run = self.start_job_run(job, trigger, None)?;
                 let started = Instant::now();
@@ -2984,7 +2992,7 @@ impl SessionManager {
     // Bi-Temporal ACT-R Cognitive Memory (`hespa-memory`)
     // =========================================================================
 
-    fn memory_store(&self) -> Result<&Arc<MemoryStore>, ManagerError> {
+    pub(crate) fn memory_store(&self) -> Result<&Arc<MemoryStore>, ManagerError> {
         self.memory
             .as_ref()
             .ok_or_else(|| ManagerError::Memory("cognitive memory store is unavailable".to_owned()))
@@ -2998,7 +3006,7 @@ impl SessionManager {
     ) -> Result<(Vec<MemoryFact>, MemoryStats), ManagerError> {
         let mem = self.memory_store()?;
         let facts = mem.list_facts(bot_id, include_invalidated, limit)?;
-        let stats = mem.stats()?;
+        let stats = self.memory_stats()?;
         Ok((facts, stats))
     }
 
@@ -3037,6 +3045,9 @@ impl SessionManager {
         let _ = self
             .tx
             .send(DaemonBroadcast::MemoryUpdated(outcome.fact.clone()));
+        if !outcome.deduplicated {
+            self.memory_runtime.wake_worker();
+        }
         let superseded_note = if outcome.superseded_ids.is_empty() {
             String::new()
         } else {
@@ -3047,8 +3058,12 @@ impl SessionManager {
             spec.source_session_id,
             "memory_write",
             &format!(
-                "remembered ({}, {}, {}){}",
-                outcome.fact.subject, outcome.fact.predicate, outcome.fact.object, superseded_note
+                "remembered ({}, {}, {}) id={}{}",
+                outcome.fact.subject,
+                outcome.fact.predicate,
+                outcome.fact.object,
+                outcome.fact.id,
+                superseded_note
             ),
         );
         self.fire_hook_event(
@@ -7804,3 +7819,5 @@ mod delivery_tests;
 
 #[cfg(test)]
 mod channel_tests;
+#[cfg(test)]
+mod memory_tests;

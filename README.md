@@ -115,7 +115,7 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
     | `bypassPermissions` | `never` | `danger-full-access` | user |
 
   - When `codex app-server` is missing or its handshake fails, the session falls back to `codex exec --json` with a notice. `exec` cannot ask for approval, so `manual` and `acceptEdits` run with `never` inside the `workspace-write` sandbox there, `plan` stays `read-only`, `auto` uses `on-request` with `auto_review`, and `bypassPermissions` uses `--dangerously-bypass-approvals-and-sandbox`. Force it with `[engine.codex] transport = "exec"`; `hespa doctor` shows the configured transport.
-- **Bi-Temporal ACT-R Cognitive Memory (`hespa-memory`)**: Stores semantic `(subject, predicate, object)` facts in `memory.db` with `valid_from`/`valid_until`, `observed_at`, provenance, ACT-R power-law activation decay, 1-hop entity spreading, scope-safe invalidation, untrusted-turn write-blocking, instant `/remember` in TUI/Web/CLI, and live saved-fact toasts.
+- **Bi-Temporal ACT-R Cognitive Memory (`hespa-memory`)**: Stores semantic `(subject, predicate, object)` facts in `memory.db` with `valid_from`/`valid_until`, `observed_at`, provenance, ACT-R power-law activation decay, 1-hop entity spreading, scope-safe invalidation, untrusted-turn write-blocking, instant `/remember` in TUI/Web/CLI, and live saved-fact toasts. Recall is indexed (FTS5 with Unicode folding and English/German stemming plus a trigram index for substrings, so "deployments" finds "deploy" and "Straße" finds "strasse"), the access log is compacted automatically, and optional embeddings from any OpenAI-compatible `/v1/embeddings` endpoint add semantic ranking (`[memory.embeddings]`, off by default). `hespa memory export` (JSON or Markdown), `hespa memory forget --hard` (true deletion including history, with confirmation) and the weekly `memory_review` routine (contradicting, low-confidence and stale facts to the Inbox) keep long-term memory correct.
 
 ### Overnight Autopilot (Ship Pipeline)
 
@@ -361,6 +361,17 @@ desktop = true
 # auto_confirm_memory = true       # trusted memory_remember / USER.md proposals apply directly (false = Inbox approval)
 # auto_confirm_evolution = true    # trusted skill_propose / Layer-A evolution candidates activate directly
 # allow_cross_bot_history = false  # true lets MCP history_search / schedule_list / evolution_status use all_bots (never tainted sessions)
+
+# Optional memory tuning (all keys optional)
+# [memory]
+# stale_after_days = 60            # memory review flags facts not recalled for this long (0 = off)
+# [memory.embeddings]              # off by default; any OpenAI-compatible /v1/embeddings endpoint
+# enabled = true
+# base_url = "http://localhost:11434/v1"   # Ollama, LM Studio, vLLM, llama.cpp, oMLX or a cloud API
+# model = "nomic-embed-text"
+# api_key_env = "OPENAI_API_KEY"   # optional; also accepts "secret:<ref>" via secret_cmd
+# timeout_secs = 10
+# batch_size = 32
 
 # Optional Slack Socket Mode bridge (Block Kit permission buttons + thread replies)
 # [slack]
@@ -716,6 +727,10 @@ hespa memory recall "deploy" --json
 hespa memory history "deploy"
 hespa memory confirm <fact-id>
 hespa memory invalidate <fact-id> --reason "migrated to us-east-1"
+hespa memory forget <fact-id> --hard        # permanent delete incl. history (asks; --yes in scripts)
+hespa memory export --format md -o memory.md   # or --format json, --all for invalidated history
+hespa memory review                         # contradicting, low-confidence and stale facts
+hespa job create --bot coder --name memory-review --kind cron --spec "0 9 * * 1" --action memory-review
 
 # Inbox (proactive digests & USER.md proposals)
 hespa inbox --unread

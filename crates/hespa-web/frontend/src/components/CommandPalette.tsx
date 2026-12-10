@@ -184,6 +184,7 @@ export function CommandPalette() {
                 AI Playbooks (Multi-Media Handbooks)
               </Command.Item>
               <Command.Item
+                value="cognitive memory facts recall review export forget delete"
                 onSelect={() => run(() => setActiveView("memory"))}
                 className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
               >
@@ -226,7 +227,7 @@ export function CommandPalette() {
                 MCP &amp; Skill Catalog
               </Command.Item>
               <Command.Item
-                value="routine recipes gallery morning briefing ci triage dependency audit pr review home server"
+                value="routine recipes gallery morning briefing ci triage dependency audit pr review home server memory review"
                 onSelect={() => run(() => setRecipesOpen(true))}
                 className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
               >

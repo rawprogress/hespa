@@ -49,6 +49,7 @@ fn job_action_badge(
         JobAction::EpicReport { .. } => ("Report", t.accent),
         JobAction::Reminder => ("Remind", t.accent),
         JobAction::Digest { .. } => ("Digest", t.accent_secondary),
+        JobAction::MemoryReview => ("Memory", t.accent_secondary),
     }
 }
 
@@ -105,6 +106,9 @@ fn job_action_subtitle(job: &hespa_proto::Job) -> String {
             None => "Epic digest for all boards (0 LLM tokens)".to_owned(),
         },
         JobAction::Reminder => job.prompt.clone(),
+        JobAction::MemoryReview => {
+            "Flag contradicting, low-confidence and stale memory facts (0 LLM tokens)".to_owned()
+        }
         JobAction::Digest { summarize } => {
             let base = if *summarize {
                 "Bot-summarized digest of new Inbox items"
@@ -850,6 +854,10 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                         prompt.clone()
                     },
                 ),
+                JobActionChoice::MemoryReview => (
+                    "Scope",
+                    "all memory · stale threshold from [memory] stale_after_days".to_owned(),
+                ),
             };
             let deliver_display = if deliver_to.is_empty() && *field != 9 {
                 "(inbox · e.g. inbox, telegram:123, email:me@example.org, ntfy)".to_owned()
@@ -1463,6 +1471,20 @@ fn draw_memory_modal(
             Style::default().fg(t.accent_secondary),
         ));
     }
+    if let Some(emb) = stats.embeddings.as_ref().filter(|e| e.enabled) {
+        header_spans.push(Span::styled(
+            format!(
+                " · embeddings {}/{}",
+                emb.embedded_facts,
+                emb.embedded_facts + emb.pending_facts
+            ),
+            Style::default().fg(if emb.last_error.is_some() {
+                t.warning
+            } else {
+                t.text_muted
+            }),
+        ));
+    }
     header_spans.push(Span::styled("  │  ", Style::default().fg(t.border)));
     header_spans.push(Span::styled(
         if state.auto_confirm_memory {
@@ -1481,6 +1503,56 @@ fn draw_memory_modal(
     ));
 
     match mode {
+        MemoryModalMode::Review { selected } => {
+            draw_memory_review(frame, inner, state, header_spans, *selected);
+        }
+        MemoryModalMode::ConfirmForget { label, .. } => {
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(2),
+                    Constraint::Min(6),
+                    Constraint::Length(1),
+                ])
+                .split(inner);
+            let top = vec![
+                Line::from(header_spans),
+                Line::from(Span::styled(
+                    " ".to_owned() + &"─".repeat(inner.width.saturating_sub(2) as usize),
+                    Style::default().fg(t.border),
+                )),
+            ];
+            frame.render_widget(Paragraph::new(top), layout[0]);
+            let body = vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  Delete permanently?",
+                    Style::default().fg(t.danger).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!(
+                        "  {}",
+                        truncate(label, inner.width.saturating_sub(4) as usize)
+                    ),
+                    Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  Removes the fact, every earlier and later version, its access log,",
+                    Style::default().fg(t.text_muted),
+                )),
+                Line::from(Span::styled(
+                    "  embeddings and audit mentions. This cannot be undone.",
+                    Style::default().fg(t.text_muted),
+                )),
+            ];
+            frame.render_widget(Paragraph::new(body), layout[1]);
+            frame.render_widget(
+                Paragraph::new(modal_hint("y delete permanently   n / Esc keep", t)),
+                layout[2],
+            );
+        }
         MemoryModalMode::Remember {
             subject,
             predicate,
@@ -1745,12 +1817,114 @@ fn draw_memory_modal(
                 MemoryModalMode::Filter => "Type to recall   ↑/↓ select   Enter done   Esc back",
                 MemoryModalMode::History { .. } => "↑/↓ scroll history   Esc close history drawer",
                 _ => {
-                    "c confirm  x invalidate  h history  i all-inv  a remember  t auto-confirm  / recall  Esc"
+                    "c confirm  x invalidate  D delete  t auto-confirm  R review  e/E export  h history  a add  i all  / recall"
                 }
             };
             frame.render_widget(Paragraph::new(modal_hint(hint, t)), layout[2]);
         }
     }
+}
+
+fn draw_memory_review(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    state: &AppState,
+    header_spans: Vec<Span<'static>>,
+    selected: usize,
+) {
+    let t = &state.theme;
+    let layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Min(4),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+    let summary = state.memory_review.as_ref().map_or_else(
+        || "Loading memory review…".to_owned(),
+        hespa_proto::MemoryReviewReport::summary_line,
+    );
+    let top = vec![
+        Line::from(header_spans),
+        Line::from(Span::styled(
+            format!("  {summary}"),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            " ".to_owned() + &"─".repeat(inner.width.saturating_sub(2) as usize),
+            Style::default().fg(t.border),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(top), layout[0]);
+
+    let items = state
+        .memory_review
+        .as_ref()
+        .map(|r| r.items.as_slice())
+        .unwrap_or_default();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if items.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  Nothing to review.",
+            Style::default().fg(t.text_muted),
+        )));
+    }
+    let list_h = (layout[1].height as usize / 2).max(1);
+    let sel = selected.min(items.len().saturating_sub(1));
+    let scroll_top = if sel >= list_h { sel + 1 - list_h } else { 0 };
+    let width = layout[1].width.saturating_sub(24).max(16) as usize;
+    for (i, item) in items.iter().enumerate().skip(scroll_top).take(list_h) {
+        let is_sel = i == sel;
+        let row_bg = if is_sel { t.surface_active } else { t.bg };
+        let color = match item.reason {
+            hespa_proto::MemoryReviewReason::Contradiction => t.danger,
+            hespa_proto::MemoryReviewReason::LowConfidence => t.warning,
+            hespa_proto::MemoryReviewReason::Stale => t.text_muted,
+        };
+        let triple = format!(
+            "{} · {} → {}",
+            item.fact.subject, item.fact.predicate, item.fact.object
+        );
+        lines.push(
+            Line::from(vec![
+                Span::styled(
+                    if is_sel { " ▎ " } else { "   " },
+                    Style::default().fg(t.text).bg(row_bg),
+                ),
+                Span::styled(
+                    format!("{:<15}", item.reason.label()),
+                    Style::default()
+                        .fg(color)
+                        .bg(row_bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    truncate(&triple, width),
+                    Style::default().fg(t.text).bg(row_bg),
+                ),
+            ])
+            .style(Style::default().bg(row_bg)),
+        );
+        lines.push(
+            Line::from(Span::styled(
+                format!("                  {}", truncate(&item.detail, width)),
+                Style::default().fg(t.text_muted).bg(row_bg),
+            ))
+            .style(Style::default().bg(row_bg)),
+        );
+    }
+    frame.render_widget(
+        Paragraph::new(lines).style(Style::default().bg(t.bg)),
+        layout[1],
+    );
+    frame.render_widget(
+        Paragraph::new(modal_hint(
+            "c keep (confirm)  x outdated (invalidate)  D delete permanently  r refresh  Esc back",
+            t,
+        )),
+        layout[2],
+    );
 }
 
 fn draw_rooms_modal(

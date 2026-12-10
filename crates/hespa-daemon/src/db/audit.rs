@@ -47,6 +47,31 @@ impl Store {
         })
     }
 
+    /// Replaces the summary of `kinds` audit rows that mention any of `needles` with
+    /// `replacement` (used when a memory fact is permanently forgotten). Returns the
+    /// number of redacted rows.
+    pub fn redact_audit(
+        &self,
+        kinds: &[&str],
+        needles: &[String],
+        replacement: &str,
+    ) -> Result<usize, DbError> {
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        let mut redacted = 0;
+        for kind in kinds {
+            for needle in needles.iter().filter(|n| !n.trim().is_empty()) {
+                redacted += tx.execute(
+                    "UPDATE audit_log SET summary = ?1
+                     WHERE kind = ?2 AND instr(summary, ?3) > 0",
+                    params![replacement, kind, needle],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(redacted)
+    }
+
     pub fn list_audit(
         &self,
         bot_id: Option<Uuid>,

@@ -169,6 +169,7 @@ pub enum JobActionChoice {
     Reminder,
     Digest,
     DigestSummary,
+    MemoryReview,
 }
 
 impl JobActionChoice {
@@ -183,6 +184,7 @@ impl JobActionChoice {
             Self::Reminder => "Reminder (fixed text)",
             Self::Digest => "Inbox Digest",
             Self::DigestSummary => "Inbox Digest · LLM summary",
+            Self::MemoryReview => "Memory Review",
         }
     }
 
@@ -209,6 +211,7 @@ impl JobActionChoice {
             JobAction::Reminder => 6,
             JobAction::Digest { summarize: false } => 7,
             JobAction::Digest { summarize: true } => 8,
+            JobAction::MemoryReview => 9,
         }
     }
 }
@@ -224,6 +227,7 @@ pub const JOB_ACTION_CHOICES: &[JobActionChoice] = &[
     JobActionChoice::Reminder,
     JobActionChoice::Digest,
     JobActionChoice::DigestSummary,
+    JobActionChoice::MemoryReview,
 ];
 
 /// `true` when the kind at `kind_idx` is a feed / calendar watch.
@@ -550,7 +554,7 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: CommandAction::OpenMemory,
         label: "Memory",
         shortcut: "/memory",
-        keywords: "bi-temporal cognitive facts recall confirm invalidate",
+        keywords: "bi-temporal cognitive facts recall confirm invalidate review export forget delete",
     },
     PaletteCommand {
         category: MenuCategory::Automation,
@@ -957,7 +961,7 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/memory",
-        tooltip: "Bi-temporal facts",
+        tooltip: "Bi-temporal facts (review · export md|json · <query>)",
         takes_arg: false,
     },
     SlashCommandDef {

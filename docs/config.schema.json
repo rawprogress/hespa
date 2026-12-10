@@ -492,6 +492,64 @@
       ],
       "type": "object"
     },
+    "MemoryConfig": {
+      "description": "`[memory]` section of `config.toml`.",
+      "properties": {
+        "embeddings": {
+          "$ref": "#/$defs/MemoryEmbeddingsConfig",
+          "description": "Optional semantic recall through an OpenAI-compatible `/v1/embeddings` endpoint."
+        },
+        "stale_after_days": {
+          "default": 60,
+          "description": "Current facts not recalled for this many days are flagged as stale by the memory\nreview (`memory_review` routine, `hespa memory review`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "MemoryEmbeddingsConfig": {
+      "description": "`[memory.embeddings]`: off by default. When enabled, Hespa sends fact texts and recall\nqueries to `base_url` (Ollama, LM Studio, vLLM, llama.cpp, oMLX or a cloud API) and\nblends cosine similarity into recall ranking. Lexical recall keeps working whenever\nthe endpoint is unreachable.",
+      "properties": {
+        "api_key_env": {
+          "description": "Environment variable holding the API key (`secret:` references are resolved via\n`secret_cmd`). Local endpoints usually need none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "default": "",
+          "description": "Base URL of the OpenAI-compatible API, e.g. `http://127.0.0.1:11434/v1`.\n`/embeddings` is appended unless the URL already ends with it.",
+          "type": "string"
+        },
+        "batch_size": {
+          "default": 32,
+          "description": "Facts embedded per request while backfilling.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "model": {
+          "default": "",
+          "description": "Embedding model name, e.g. `nomic-embed-text`.",
+          "type": "string"
+        },
+        "timeout_secs": {
+          "default": 10,
+          "description": "Request timeout in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "NetworkConfig": {
       "description": "Outbound fetch settings (`[network]` in `config.toml`).",
       "properties": {
@@ -1345,6 +1403,10 @@
         }
       ],
       "default": null
+    },
+    "memory": {
+      "$ref": "#/$defs/MemoryConfig",
+      "description": "Cognitive memory maintenance and optional embeddings (`[memory]`)."
     },
     "network": {
       "$ref": "#/$defs/NetworkConfig",

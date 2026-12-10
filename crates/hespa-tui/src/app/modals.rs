@@ -450,6 +450,16 @@ pub enum MemoryModalMode {
         object: String,
         field: usize,
     },
+    /// Contradicting, low-confidence and stale facts (`R`).
+    Review {
+        selected: usize,
+    },
+    /// Confirmation before a permanent delete (`D`): `y` deletes, anything else cancels.
+    ConfirmForget {
+        fact_id: uuid::Uuid,
+        label: String,
+        from_review: bool,
+    },
 }
 
 /// Sub-view inside the Shared Knowledge modal.

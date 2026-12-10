@@ -476,6 +476,18 @@ impl AppState {
                 self.memory_facts = facts;
                 self.memory_stats = stats;
             }
+            ServerFrame::MemoryExported { export } => self.save_memory_export(&export),
+            ServerFrame::MemoryForgotten { fact_ids } => self.forget_memory_facts(&fact_ids),
+            ServerFrame::MemoryReview { report } => {
+                self.status_banner = Some(report.summary_line());
+                self.memory_review = Some(report);
+            }
+            ServerFrame::MemoryCompacted { report } => {
+                self.status_banner = Some(format!(
+                    "Memory access log compacted: {} rows folded",
+                    report.rows_removed
+                ));
+            }
             ServerFrame::MemoryRecalled { query, hits } => {
                 let count = hits.len();
                 self.memory_recalled = hits;

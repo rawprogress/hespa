@@ -92,6 +92,9 @@ pub struct GalleryRecipe {
     pub requires_bins: Vec<String>,
     /// Human-readable schedule label, e.g. `weekdays 08:00`.
     pub schedule_label: String,
+    /// What the routine runs (`bot_prompt` unless the recipe needs no LLM turn).
+    #[serde(default)]
+    pub action: JobAction,
 }
 
 impl GalleryRecipe {
@@ -108,7 +111,7 @@ impl GalleryRecipe {
             idle_only: false,
             pre_check_cmd: self.pre_check_cmd.clone(),
             quota_policy: QuotaPolicy::SkipWhenHigh,
-            action: JobAction::BotPrompt,
+            action: self.action.clone(),
             delivery: self.delivery,
             use_local_tz: true,
             timezone: None,
@@ -385,6 +388,7 @@ pub fn builtin_gallery() -> Vec<GalleryRecipe> {
             delivery: JobDelivery::InboxAlways,
             requires_bins: vec!["git".to_owned()],
             schedule_label: "weekdays 08:00".to_owned(),
+            action: JobAction::BotPrompt,
         },
         GalleryRecipe {
             id: "ci-triage".to_owned(),
@@ -397,6 +401,7 @@ pub fn builtin_gallery() -> Vec<GalleryRecipe> {
             delivery: JobDelivery::InboxOnOutput,
             requires_bins: vec!["gh".to_owned()],
             schedule_label: "every 30 min (only wakes on a red run)".to_owned(),
+            action: JobAction::BotPrompt,
         },
         GalleryRecipe {
             id: "dependency-audit".to_owned(),
@@ -409,6 +414,7 @@ pub fn builtin_gallery() -> Vec<GalleryRecipe> {
             delivery: JobDelivery::InboxOnOutput,
             requires_bins: Vec::new(),
             schedule_label: "Mondays 09:00".to_owned(),
+            action: JobAction::BotPrompt,
         },
         GalleryRecipe {
             id: "pr-review".to_owned(),
@@ -421,6 +427,7 @@ pub fn builtin_gallery() -> Vec<GalleryRecipe> {
             delivery: JobDelivery::InboxAlways,
             requires_bins: vec!["gh".to_owned()],
             schedule_label: "on webhook POST".to_owned(),
+            action: JobAction::BotPrompt,
         },
         GalleryRecipe {
             id: "home-server-checks".to_owned(),
@@ -433,6 +440,20 @@ pub fn builtin_gallery() -> Vec<GalleryRecipe> {
             delivery: JobDelivery::InboxOnOutput,
             requires_bins: vec!["df".to_owned()],
             schedule_label: "every 6 h (only wakes on problems)".to_owned(),
+            action: JobAction::BotPrompt,
+        },
+        GalleryRecipe {
+            id: "memory-review".to_owned(),
+            name: "Weekly memory review".to_owned(),
+            description: "Mondays 09:00: flags contradicting, low-confidence and stale memory facts and posts them to the Inbox, so long-term memory stays correct (no LLM call).".to_owned(),
+            kind: JobKind::Cron,
+            spec: "0 9 * * 1".to_owned(),
+            prompt: String::new(),
+            pre_check_cmd: None,
+            delivery: JobDelivery::InboxOnOutput,
+            requires_bins: Vec::new(),
+            schedule_label: "Mondays 09:00".to_owned(),
+            action: JobAction::MemoryReview,
         },
     ]
 }
@@ -503,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn gallery_recipes_build_valid_bot_prompt_jobs() {
+    fn gallery_recipes_build_valid_jobs() {
         let gallery = builtin_gallery();
         for wanted in [
             "morning-briefing",
@@ -511,6 +532,7 @@ mod tests {
             "dependency-audit",
             "pr-review",
             "home-server-checks",
+            "memory-review",
         ] {
             assert!(find_gallery_recipe(wanted).is_some(), "missing {wanted}");
         }
@@ -519,8 +541,10 @@ mod tests {
             let spec = recipe.job_spec(bot);
             assert_eq!(spec.bot_id, bot);
             assert_eq!(spec.name, recipe.id);
-            assert_eq!(spec.action, JobAction::BotPrompt);
-            assert!(!spec.prompt.trim().is_empty());
+            assert_eq!(spec.action, recipe.action);
+            if spec.action == JobAction::BotPrompt {
+                assert!(!spec.prompt.trim().is_empty());
+            }
             match spec.kind {
                 JobKind::Cron => assert_eq!(spec.spec.split_whitespace().count(), 5),
                 JobKind::Every => assert!(spec.spec.parse::<u64>().is_ok_and(|s| s > 0)),
