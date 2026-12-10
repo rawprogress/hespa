@@ -108,7 +108,8 @@ pub struct TelegramConfig {
     pub allowed_user_ids: Vec<i64>,
     /// Default bot name receiving messages when no `@bot` prefix is given.
     pub default_bot: String,
-    /// Optional local Whisper CLI command for transcribing voice memos (e.g. `"whisper"`).
+    /// Deprecated: custom transcription command; use `[voice] command` instead. Still
+    /// honored when `[voice] command` is unset.
     #[serde(default)]
     pub whisper_cmd: Option<String>,
     /// Push Postfach notifications to allowed Telegram chats automatically.
@@ -475,6 +476,104 @@ pub struct HespaConfig {
     /// Scheduled job behavior (`[jobs]`).
     #[serde(default, skip_serializing_if = "JobsConfig::is_default")]
     pub jobs: JobsConfig,
+    /// Voice transcription for channel voice notes, audio attachments, `hespa transcribe`
+    /// and Playbook audio ingest (`[voice]`).
+    #[serde(default, skip_serializing_if = "VoiceConfig::is_default")]
+    pub voice: VoiceConfig,
+}
+
+/// Which transcription backend `[voice]` uses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VoiceBackend {
+    /// Detect: custom `command`, then local whisper.cpp, then the HTTP endpoint, then
+    /// OpenAI's Python `whisper`. Later candidates are tried when an earlier one fails.
+    #[default]
+    Auto,
+    /// Local `whisper-cli` (whisper.cpp) or Python `whisper` only.
+    Local,
+    /// The OpenAI-compatible `[voice.endpoint]` only.
+    Http,
+    /// Transcription disabled.
+    Off,
+}
+
+/// OpenAI-compatible `/v1/audio/transcriptions` endpoint (`[voice.endpoint]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceEndpointConfig {
+    /// Base URL including the API prefix, e.g. `http://127.0.0.1:8000/v1` or
+    /// `https://api.openai.com/v1`. Empty disables the endpoint.
+    #[serde(default)]
+    pub base_url: String,
+    /// Model name sent with each request (default `whisper-1`).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Environment variable holding the API key (optional; also `secret:<ref>`).
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+}
+
+/// `[voice]` section of `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceConfig {
+    #[serde(default)]
+    pub backend: VoiceBackend,
+    /// Custom command (argv, no shell). `{input}` is replaced by the audio path, otherwise
+    /// the path is appended; the transcript is read from stdout. Replaces the deprecated
+    /// `[telegram] whisper_cmd`.
+    #[serde(default)]
+    pub command: Option<String>,
+    /// whisper.cpp binary (default: `whisper-cli`, then `whisper-cpp` on `PATH`).
+    #[serde(default)]
+    pub whisper_bin: Option<String>,
+    /// ggml model for whisper.cpp. Default: `$HESPA_WHISPER_MODEL`, then the first
+    /// `ggml-*.bin` in `<data_dir>/models/`.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Spoken language (`auto` detects it).
+    #[serde(default = "default_voice_language")]
+    pub language: String,
+    /// `ffmpeg` binary used to convert input to 16 kHz mono WAV (default: `ffmpeg` on `PATH`).
+    #[serde(default)]
+    pub ffmpeg_bin: Option<String>,
+    #[serde(default)]
+    pub endpoint: VoiceEndpointConfig,
+    /// Reply "Heard: …" in the chat before the bot answers a voice note.
+    #[serde(default = "default_true")]
+    pub echo_transcript: bool,
+    /// Upper bound for one transcription, in seconds.
+    #[serde(default = "default_voice_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+fn default_voice_language() -> String {
+    "auto".to_owned()
+}
+
+const fn default_voice_timeout_secs() -> u64 {
+    300
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            backend: VoiceBackend::Auto,
+            command: None,
+            whisper_bin: None,
+            model: None,
+            language: default_voice_language(),
+            ffmpeg_bin: None,
+            endpoint: VoiceEndpointConfig::default(),
+            echo_transcript: true,
+            timeout_secs: default_voice_timeout_secs(),
+        }
+    }
+}
+
+impl VoiceConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// `[engine]` section of `config.toml`.
@@ -614,6 +713,7 @@ impl Default for HespaConfig {
             autopilot: AutopilotConfig::default(),
             routes: Vec::new(),
             jobs: JobsConfig::default(),
+            voice: VoiceConfig::default(),
         }
     }
 }

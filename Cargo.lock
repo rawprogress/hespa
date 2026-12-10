@@ -1084,6 +1084,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hespa-voice"
+version = "0.4.4"
+dependencies = [
+ "hespa-proto",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "hespa-web"
 version = "0.4.4"
 dependencies = [
