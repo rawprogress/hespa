@@ -40,7 +40,7 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa btw`](#hespa-btw) | Ask an ephemeral read-only side question against a session without interrupting it |
 | [`hespa handoff`](#hespa-handoff) | Hand off a session summary directly to Telegram, Discord or Slack |
 | [`hespa audit`](#hespa-audit) | View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes) |
-| [`hespa quota`](#hespa-quota) | View live quota utilization, cache-hit ratio, and per-bot cost stats |
+| [`hespa quota`](#hespa-quota) | View the usage limits of every engine (windows, reset times), cache-hit ratio and per-bot cost stats |
 | [`hespa library`](#hespa-library) | Manage the central Skill and MCP server library |
 | [`hespa host`](#hespa-host) | Manage remote Hespa daemon hosts over Tailscale |
 | [`hespa login`](#hespa-login) | Run the official `claude auth login` flow (Hespa never reads or stores credentials) |
@@ -106,7 +106,7 @@ Commands:
   btw          Ask an ephemeral read-only side question against a session without interrupting it
   handoff      Hand off a session summary directly to Telegram, Discord or Slack
   audit        View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes)
-  quota        View live quota utilization, cache-hit ratio, and per-bot cost stats
+  quota        View the usage limits of every engine (windows, reset times), cache-hit ratio and per-bot cost stats
   library      Manage the central Skill and MCP server library
   host         Manage remote Hespa daemon hosts over Tailscale
   login        Run the official `claude auth login` flow (Hespa never reads or stores credentials)
@@ -3528,11 +3528,14 @@ Options:
 ### `hespa quota`
 
 ```text
-View live quota utilization, cache-hit ratio, and per-bot cost stats
+View the usage limits of every engine (windows, reset times), cache-hit ratio and per-bot cost stats
 
-Usage: hespa quota
+Usage: hespa quota [OPTIONS]
 
 Options:
+      --refresh
+          Fetch fresh limits first from engines that offer an official read call (Codex CLI, Antigravity CLI). Other engines report during turns
+
   -h, --help
           Print help
 ```
