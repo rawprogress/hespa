@@ -1183,7 +1183,7 @@ impl SessionManager {
                 return;
             }
             if task.pr_url.is_some() {
-                match self.push_branch_with_lease(wt).await {
+                match self.push_branch_with_lease(task, wt).await {
                     Ok(head) => {
                         let _ = self.save_ship(task.id, |s| {
                             s.head_sha = head.clone();
@@ -1268,7 +1268,7 @@ impl SessionManager {
         }
         crate::worktree::commit_dirty_worktree(&worktree, &branch).await?;
         // A rebased branch may replace an earlier push of itself (lease-protected).
-        let head = self.push_branch_with_lease(&worktree).await?;
+        let head = self.push_branch_with_lease(task, &worktree).await?;
         let owner_repo = self.resolve_owner_repo(&target).await;
         let rt = &self.ship_runtime;
 
@@ -1863,7 +1863,7 @@ impl SessionManager {
                 crate::dag::SyncOutcome::UpToDate { .. } => {}
                 crate::dag::SyncOutcome::Waiting => return Ok(()),
                 crate::dag::SyncOutcome::Rebased { .. } => {
-                    let head = self.push_branch_with_lease(wt).await?;
+                    let head = self.push_branch_with_lease(task, wt).await?;
                     let _ = self.save_ship(task.id, |s| {
                         s.head_sha = head.clone();
                         s.ci = KanbanCiState::Pending;

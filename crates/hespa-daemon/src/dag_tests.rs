@@ -833,3 +833,45 @@ async fn unresolved_conflicts_escalate_after_max_rounds() {
             .any(|i| i.title == "Needs you: Docs")
     );
 }
+
+#[tokio::test]
+async fn lease_push_never_overwrites_foreign_commits() {
+    let fx = Fx::new("ship = \"pr\"\n").await;
+    let task = fx
+        .mgr
+        .create_kanban_task(&fx.worktree_spec("Docs", Vec::new()))
+        .unwrap();
+    let wt = fx.run(task.id).await;
+    commit_file(&wt, "notes.md", "ours\n", "ours");
+    fx.mgr.approve_kanban_task(task.id, true).await.unwrap();
+    fx.mgr.ship_tick(true).await;
+    let shipped = fx.task(task.id);
+    assert_eq!(shipped.ship.pr_number, Some(1), "{:?}", shipped.ship);
+    let branch = shipped.ship.branch.clone().unwrap();
+
+    // Someone else pushes to the PR branch.
+    let other = fx.repo.parent().unwrap().join("other");
+    git(
+        fx.repo.parent().unwrap(),
+        &[
+            "clone",
+            "-q",
+            fx.remote.to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(&other, &["checkout", "-q", &branch]);
+    commit_file(&other, "theirs.md", "theirs\n", "theirs");
+    git(&other, &["push", "-q", "origin", &branch]);
+    let foreign = git(&other, &["rev-parse", "HEAD"]);
+
+    // A rewritten local branch must not replace it.
+    git(&wt, &["commit", "-q", "--amend", "-m", "ours, amended"]);
+    let err = fx
+        .mgr
+        .push_branch_with_lease(&fx.task(task.id), &wt)
+        .await
+        .unwrap_err();
+    assert!(err.contains("git push failed"), "{err}");
+    assert_eq!(git(&fx.remote, &["rev-parse", &branch]), foreign);
+}

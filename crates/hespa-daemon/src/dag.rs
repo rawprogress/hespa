@@ -1008,6 +1008,7 @@ impl SessionManager {
     /// the last commit Hespa pushed (`--force-with-lease`).
     pub(crate) async fn push_branch_with_lease(
         &self,
+        task: &KanbanTask,
         worktree: &Path,
     ) -> Result<Option<String>, String> {
         let branch = git_line(worktree, &["rev-parse", "--abbrev-ref", "HEAD"])
@@ -1018,7 +1019,15 @@ impl SessionManager {
         let remote_now = git_line(worktree, &["ls-remote", "origin", &remote_ref])
             .await
             .and_then(|l| l.split_whitespace().next().map(str::to_owned));
-        let expected = remote_now.unwrap_or_default();
+        // Lease on the commit Hespa last pushed/observed; a branch that moved since
+        // (someone else pushed) rejects the push instead of being overwritten.
+        let expected = self
+            .store
+            .get_kanban_task(task.id)
+            .ok()
+            .and_then(|t| t.ship.head_sha)
+            .or(remote_now)
+            .unwrap_or_default();
         let lease = format!("--force-with-lease={remote_ref}:{expected}");
         let push = run_git(
             worktree,
@@ -1088,7 +1097,7 @@ impl SessionManager {
             .await?
         {
             SyncOutcome::Rebased { .. } => {
-                let head = self.push_branch_with_lease(worktree).await?;
+                let head = self.push_branch_with_lease(&fresh, worktree).await?;
                 let _ = self.save_ship(task.id, |s| {
                     s.head_sha = head.clone();
                     s.ci = hespa_proto::KanbanCiState::Pending;

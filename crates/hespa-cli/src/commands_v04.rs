@@ -2665,6 +2665,7 @@ mod tests {
             labels: Some(vec!["old".to_owned()]),
             max_review_rounds: Some(5),
             max_ci_fix_rounds: Some(5),
+            ..KanbanBoardSettings::default()
         };
         assert!(BoardSettingsPatch::default().is_empty());
         let patch = BoardSettingsPatch {

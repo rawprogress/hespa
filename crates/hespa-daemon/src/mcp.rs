@@ -5020,6 +5020,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn kanban_create_batch_plans_a_dag_and_is_denied_for_tainted_sessions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        let (architect, main) = mgr
+            .create_bot(&CreateBotSpec {
+                acp: None,
+                name: "architect".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
+                persona: "Test".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::Manual,
+            })
+            .unwrap();
+        let ctx = McpSessionContext {
+            bot_id: architect.id,
+            session_id: main.id,
+        };
+        mgr.begin_kanban_plan("auth", main.id).unwrap();
+        let args = json!({
+            "board": "auth",
+            "tasks": [
+                { "key": "ui", "title": "Login UI", "depends_on": ["api"] },
+                { "key": "api", "title": "OAuth API", "bot_name": "architect" }
+            ]
+        });
+        let out = execute_tool(&mgr, &ctx, "kanban_create_batch", &args)
+            .await
+            .unwrap();
+        assert!(out.contains("Created 2 Kanban tasks"), "{out}");
+        assert!(out.contains("wait as a plan"), "{out}");
+        let tasks = mgr.store.list_kanban_tasks(Some("auth")).unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert!(tasks.iter().all(|t| t.status == KanbanStatus::Planned));
+        let ui = tasks.iter().find(|t| t.title == "Login UI").unwrap();
+        let api = tasks.iter().find(|t| t.title == "OAuth API").unwrap();
+        assert_eq!(ui.parent_ids, vec![api.id]);
+        assert_eq!(api.assignee_bot_id, Some(architect.id));
+
+        // Unknown bots and cycles create nothing.
+        let bad_bot = json!({ "board": "auth", "tasks": [{ "key": "x", "title": "X", "bot_name": "ghost" }] });
+        assert!(
+            execute_tool(&mgr, &ctx, "kanban_create_batch", &bad_bot)
+                .await
+                .is_err()
+        );
+        let cycle = json!({ "board": "auth", "tasks": [
+            { "key": "a", "title": "A", "depends_on": ["b"] },
+            { "key": "b", "title": "B", "depends_on": ["a"] }
+        ] });
+        assert!(
+            execute_tool(&mgr, &ctx, "kanban_create_batch", &cycle)
+                .await
+                .is_err()
+        );
+        assert_eq!(mgr.store.list_kanban_tasks(Some("auth")).unwrap().len(), 2);
+
+        // Tainted sessions can never plan work.
+        assert!(!untrusted_tool_allowed("kanban_create_batch"));
+        mgr.mark_session_untrusted(main.id).await;
+        let err = execute_tool(&mgr, &ctx, "kanban_create_batch", &args)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Blocked"), "{err}");
+    }
+
+    #[tokio::test]
     async fn cross_bot_reads_are_operator_opt_in_and_never_for_tainted_sessions() {
         let tmp = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(tmp.path()).unwrap());
