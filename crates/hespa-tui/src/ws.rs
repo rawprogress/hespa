@@ -225,3 +225,7 @@ async fn sleep_or_shutdown(duration: Duration, shutdown_rx: &mut watch::Receiver
         _ = shutdown_rx.changed() => *shutdown_rx.borrow(),
     }
 }
+
+#[cfg(test)]
+#[path = "ws_tests.rs"]
+mod tests;
