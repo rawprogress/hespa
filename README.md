@@ -28,14 +28,18 @@ everything that happens *between* their sessions.
   opens pull requests, fixes red CI and merges green ones, overnight.
 - **"What needs me?" and Mission Control**: one queue of everything waiting for you,
   answerable in place, and one view of everything running.
-- **Memory**: bi-temporal facts with ACT-R recall, a shared user profile, knowledge notes
-  and full-text history of every session.
-- **Routines**: cron, interval, one-shot, heartbeat, webhook and file-watch jobs with
-  zero-token pre-checks, scratchpads and ready-made recipes; goals and loops.
+- **Memory**: bi-temporal facts with stemmed, indexed ACT-R recall (optional embeddings),
+  export, review and hard delete, a shared user profile, knowledge notes plus a read-only
+  vault (e.g. Obsidian), and full-text history of every session.
+- **Routines**: cron, interval, one-shot, heartbeat, webhook, file, feed and calendar
+  triggers with zero-token pre-checks, scratchpads and ready-made recipes; goals and loops.
 - **Everywhere you are**: a terminal UI, an embedded Web PWA with phone pairing and push
   notifications, Telegram, Discord, Slack, Matrix, Signal and email bridges with approval
-  buttons and voice-note transcription, `ntfy`, an OpenAI-compatible API, an editor ACP
-  server, and remote hosts over Tailscale.
+  buttons, voice-note transcription and spoken replies, `ntfy` with priorities, quiet hours
+  and escalation, an OpenAI-compatible API, an editor ACP server, and remote hosts over
+  Tailscale with `@bot@host` routing.
+- **Safe with outside content**: sessions that read email, webhooks, feeds or GitHub
+  events drop to `manual` approvals and a read-only tool set unless you trust that source.
 - **One static binary**, one daemon that owns all state, no telemetry, signed
   self-updates you can turn off.
 
@@ -55,7 +59,8 @@ hespa
 hespa send main "Summarize what this workspace contains"
 
 # Look around without any engine installed
-hespa --demo
+hespa --demo               # TUI
+hespa daemon run --demo    # Web PWA on http://127.0.0.1:7430/
 ```
 
 You need at least one engine CLI on `PATH` (for example
@@ -68,7 +73,7 @@ building from source) are in [Install](docs/site/src/getting-started/install.md)
 |---|---|
 | [Getting started](docs/site/src/getting-started/install.md) | Install, onboarding, your first bot, the offline demo |
 | [Concepts](docs/site/src/concepts/overview.md) | Daemon, engines, bots, threads, worktrees, permissions, memory, channels, jobs, Kanban, goals, autopilot |
-| [Guides](docs/site/src/guides/switching-from-openclaw-hermes.md) | Switching from OpenClaw or Hermes, phone pairing, notifications, overnight autopilot, routines, chat channels, voice, remote hosts, sandbox, ACP, OpenAI API, hooks, Playbooks, backups and updates |
+| [Guides](docs/site/src/guides/switching-from-openclaw-hermes.md) | Switching from OpenClaw or Hermes, phone pairing, notifications, overnight autopilot, routines, chat channels, voice, remote hosts, hub, sandbox, ACP, OpenAI API, hooks, Playbooks, backups and updates |
 | [Recipes](docs/site/src/recipes/index.md) | End-to-end setups to copy |
 | [Reference](docs/site/src/reference/cli.md) | CLI, `config.toml`, `.hespa.toml`, TUI keys, Web links, MCP tools, wire protocol |
 | [Project](docs/site/src/project/architecture.md) | Architecture, decision records, comparison, security |
