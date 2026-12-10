@@ -4,6 +4,9 @@ mod actions;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod cockpit_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod delivery_tests;
 mod modals_catalog;
 mod modals_cockpit;
 mod modals_core;
@@ -161,6 +164,8 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
             action_idx,
             action_arg,
             active_hours,
+            deliver_to,
+            timezone,
             field,
             ..
         } => match *field {
@@ -168,13 +173,18 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
             2 => spec.push_str(&single_line),
             3 => pre_check_cmd.push_str(&single_line),
             4 => {
-                if *action_idx <= 1 {
+                if crate::app::JOB_ACTION_CHOICES
+                    .get(*action_idx)
+                    .is_some_and(|c| c.uses_prompt())
+                {
                     prompt.push_str(&single_line);
                 } else {
                     action_arg.push_str(&single_line);
                 }
             }
             8 => active_hours.push_str(&single_line),
+            9 => deliver_to.push_str(&single_line),
+            10 => timezone.push_str(&single_line),
             _ => {}
         },
         Modal::Memory {

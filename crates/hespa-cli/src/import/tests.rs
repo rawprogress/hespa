@@ -324,7 +324,7 @@ fn openclaw_cron_jobs_map_schedules_payloads_and_delivery() {
     assert_eq!(morning.spec, "0 8 * * *");
     assert_eq!(morning.delivery, JobDelivery::ChannelPush);
     assert!(morning.use_local_tz);
-    assert!(plan.notes.iter().any(|n| n.contains("Europe/Berlin")));
+    assert_eq!(morning.timezone.as_deref(), Some("Europe/Berlin"));
     let poll = &plan.jobs[1];
     assert_eq!(poll.bot, "research");
     assert_eq!((poll.kind, poll.spec.as_str()), (JobKind::Every, "900"));
@@ -766,6 +766,8 @@ fn handle(state: &mut MockState, frame: &ClientFrame) -> Vec<ServerFrame> {
                 action: spec.action.clone(),
                 delivery: spec.delivery,
                 use_local_tz: spec.use_local_tz,
+                timezone: spec.timezone.clone(),
+                deliver_to: spec.deliver_to.clone(),
                 enabled: true,
                 webhook_secret: None,
                 next_run_at: None,

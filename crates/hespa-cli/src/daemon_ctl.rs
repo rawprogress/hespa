@@ -196,6 +196,7 @@ pub async fn run_daemon(
     manager.set_autopilot_config(cfg.autopilot.clone());
     manager.set_auto_confirm(cfg.auto_confirm_memory, cfg.auto_confirm_evolution);
     manager.set_allow_cross_bot_history(cfg.allow_cross_bot_history);
+    manager.set_jobs_config(&cfg.jobs);
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);
 
     // Self-updater: checks GitHub Releases on a jittered schedule (opt-out via
@@ -228,6 +229,7 @@ pub async fn run_daemon(
         let local_ws = bridge_ws.clone();
         let tg_media_dir = media_dir.clone();
         let sec_cmd = secret_cmd.clone();
+        let routes = hespa_proto::routes_for(&cfg.routes, hespa_proto::ChannelKind::Telegram);
         channel_tasks.push(tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
             info!("starting Telegram channel bridge");
@@ -239,18 +241,27 @@ pub async fn run_daemon(
                         tg_media_dir,
                         token,
                     ) {
-                        Ok(bridge) => bridge.with_debounce(debounce_ms).run().await,
+                        Ok(bridge) => {
+                            bridge
+                                .with_debounce(debounce_ms)
+                                .with_routes(routes)
+                                .run()
+                                .await
+                        }
                         Err(e) => Err(e),
                     }
                 }
                 Ok(None) => {
-                    hespa_channels::run_telegram_bridge_with_debounce(
-                        local_ws,
-                        tg_cfg,
-                        tg_media_dir,
-                        debounce_ms,
-                    )
-                    .await
+                    match hespa_channels::TelegramBridge::new(local_ws, tg_cfg, tg_media_dir) {
+                        Ok(bridge) => {
+                            bridge
+                                .with_debounce(debounce_ms)
+                                .with_routes(routes)
+                                .run()
+                                .await
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 Err(err) => {
                     error!(error = %err, "failed resolving Telegram bot token via secret_cmd");
@@ -266,6 +277,7 @@ pub async fn run_daemon(
         let local_ws = bridge_ws.clone();
         let dc_media_dir = media_dir;
         let sec_cmd = secret_cmd.clone();
+        let routes = hespa_proto::routes_for(&cfg.routes, hespa_proto::ChannelKind::Discord);
         channel_tasks.push(tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
             info!("starting Discord channel bridge");
@@ -277,18 +289,31 @@ pub async fn run_daemon(
                         dc_media_dir,
                         token,
                     ) {
-                        Ok(bridge) => bridge.with_debounce(debounce_ms).run().await,
+                        Ok(bridge) => {
+                            bridge
+                                .with_debounce(debounce_ms)
+                                .with_routes(routes)
+                                .run()
+                                .await
+                        }
                         Err(e) => Err(e),
                     }
                 }
                 Ok(None) => {
-                    hespa_channels::run_discord_bridge_with_options(
+                    match hespa_channels::DiscordBridge::with_media_dir(
                         local_ws,
                         dc_cfg,
                         dc_media_dir,
-                        debounce_ms,
-                    )
-                    .await
+                    ) {
+                        Ok(bridge) => {
+                            bridge
+                                .with_debounce(debounce_ms)
+                                .with_routes(routes)
+                                .run()
+                                .await
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 Err(err) => {
                     error!(error = %err, "failed resolving Discord bot token via secret_cmd");
@@ -304,6 +329,7 @@ pub async fn run_daemon(
         let local_ws = bridge_ws;
         let slack_data_dir = data_dir.to_path_buf();
         let sec_cmd = secret_cmd;
+        let routes = hespa_proto::routes_for(&cfg.routes, hespa_proto::ChannelKind::Slack);
         channel_tasks.push(tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
             info!("starting Slack Socket Mode channel bridge");
@@ -318,18 +344,27 @@ pub async fn run_daemon(
                         bt,
                         at,
                     ) {
-                        Ok(bridge) => bridge.with_debounce(debounce_ms).run().await,
+                        Ok(bridge) => {
+                            bridge
+                                .with_debounce(debounce_ms)
+                                .with_routes(routes)
+                                .run()
+                                .await
+                        }
                         Err(e) => Err(e),
                     }
                 }
                 (Ok(_), Ok(_)) => {
-                    hespa_channels::run_slack_bridge_with_debounce(
-                        local_ws,
-                        slack_cfg,
-                        slack_data_dir,
-                        debounce_ms,
-                    )
-                    .await
+                    match hespa_channels::SlackBridge::new(local_ws, slack_cfg, slack_data_dir) {
+                        Ok(bridge) => {
+                            bridge
+                                .with_debounce(debounce_ms)
+                                .with_routes(routes)
+                                .run()
+                                .await
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
                 (Err(err), _) | (_, Err(err)) => {
                     error!(error = %err, "failed resolving Slack tokens via secret_cmd");

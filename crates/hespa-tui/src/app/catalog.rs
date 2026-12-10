@@ -118,6 +118,8 @@ impl AppState {
             action: spec.action,
             delivery: spec.delivery,
             use_local_tz: spec.use_local_tz,
+            timezone: spec.timezone,
+            deliver_to: spec.deliver_to,
             enabled: true,
             webhook_secret: None,
             next_run_at: None,

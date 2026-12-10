@@ -409,6 +409,7 @@ fn map_job(plan: &mut ImportPlan, job: &Value, bot: &str) {
         enabled,
         delivery,
         use_local_tz: true,
+        timezone: None,
     });
 }
 

@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 pub use autopilot::ParkedJobRunRow;
 pub use bots::persona_filename;
+pub(crate) use jobs::normalize_schedule_spec;
 pub use kanban::{CreateKanbanSpec, UpdateKanbanPatch};
 
 /// Hard maximum size in bytes for `shared/USER.md`.

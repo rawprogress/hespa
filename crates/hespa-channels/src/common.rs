@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hespa_proto::{
-    Attachment, Bot, ChannelKind, DEFAULT_GOAL_MAX_TURNS, DEFAULT_LOOP_MAX_TICKS, DeliverableFile,
-    EventPayload, ExportFormat, GoalActionKind, GoalContract, GoalStatus, HandoffTarget,
-    KanbanStatus, KanbanTask, LoopActionKind, PermissionMode, ReasoningEffort, RecalledFact,
-    SessionGoal, SessionLoop,
+    Attachment, Bot, ChannelKind, ChannelRoute, DEFAULT_GOAL_MAX_TURNS, DEFAULT_LOOP_MAX_TICKS,
+    DeliverableFile, EventPayload, ExportFormat, GoalActionKind, GoalContract, GoalStatus,
+    HandoffTarget, KanbanStatus, KanbanTask, LoopActionKind, PermissionMode, ReasoningEffort,
+    RecalledFact, Session, SessionGoal, SessionKind, SessionLoop, inbox_route_chats, resolve_route,
 };
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -1548,6 +1548,147 @@ pub(crate) fn now_epoch_secs() -> i64 {
 pub(crate) const PAIRING_REQUEST_COOLDOWN: Duration = Duration::from_secs(60);
 
 // ============================================================================
+// Chat Routing (`[[routes]]`) & Inbox Push Targets
+// ============================================================================
+
+/// One bridge's view of the `[[routes]]` table: which bot (and session) answers a chat,
+/// and which chats receive Inbox pushes.
+///
+/// The bridge records the sender of each authorized inbound message so user-specific
+/// routes also apply to work resolved later for the same chat (debounced flushes,
+/// downloaded attachments).
+#[derive(Debug, Clone)]
+pub(crate) struct ChatRouter {
+    kind: ChannelKind,
+    routes: Vec<ChannelRoute>,
+    last_sender: HashMap<String, String>,
+}
+
+impl ChatRouter {
+    /// Keeps only the routes of `kind`.
+    #[must_use]
+    pub(crate) fn new(kind: ChannelKind, routes: Vec<ChannelRoute>) -> Self {
+        Self {
+            kind,
+            routes: routes.into_iter().filter(|r| r.channel == kind).collect(),
+            last_sender: HashMap::new(),
+        }
+    }
+
+    /// Records (or clears) the sender of the latest authorized message in `chat`.
+    pub(crate) fn note_sender(&mut self, chat: &str, sender: Option<&str>) {
+        if self.routes.is_empty() {
+            return;
+        }
+        match sender.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(sender) => {
+                self.last_sender.insert(chat.to_owned(), sender.to_owned());
+            }
+            None => {
+                self.last_sender.remove(chat);
+            }
+        }
+    }
+
+    fn route(&self, chat: &str) -> Option<&ChannelRoute> {
+        let user = self.last_sender.get(chat).map(String::as_str);
+        resolve_route(&self.routes, self.kind, chat, user)
+    }
+
+    /// Bot answering un-prefixed messages in `chat`: the route's bot, else `fallback`.
+    #[must_use]
+    pub(crate) fn default_bot(&self, chat: &str, fallback: &str) -> String {
+        self.route(chat)
+            .and_then(|r| r.bot.as_deref())
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .unwrap_or(fallback)
+            .to_owned()
+    }
+
+    /// Session pin of the route for `chat`, when it applies to `bot_name` (a route
+    /// without a bot pins the session of whichever bot answers).
+    #[must_use]
+    pub(crate) fn session_pin(&self, chat: &str, bot_name: &str) -> Option<String> {
+        let route = self.route(chat)?;
+        let pin = route
+            .session
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let applies = route
+            .bot
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .is_none_or(|b| b.eq_ignore_ascii_case(bot_name));
+        applies.then(|| pin.to_owned())
+    }
+
+    /// Inbox push targets when routes opt chats in (`inbox = true`): those chats that are
+    /// also allowlisted, in config order. `None` = no inbox routes, so the bridge pushes
+    /// to its direct-message chats instead.
+    #[must_use]
+    pub(crate) fn inbox_targets<T: Clone + ToString>(&self, allowlist: &[T]) -> Option<Vec<T>> {
+        let chats = inbox_route_chats(&self.routes, self.kind);
+        if chats.is_empty() {
+            return None;
+        }
+        let mut targets = Vec::with_capacity(chats.len());
+        for chat in chats {
+            match allowlist.iter().find(|id| id.to_string().trim() == chat) {
+                Some(id) => targets.push(id.clone()),
+                None => tracing::warn!(
+                    channel = self.kind.as_str(),
+                    %chat,
+                    "route sets inbox = true for a chat that is not in the allowlist; skipping"
+                ),
+            }
+        }
+        Some(targets)
+    }
+}
+
+/// Session a chat message goes to: the chat's explicitly selected thread, then the route's
+/// session pin, then the bot's Main session, then its first session.
+#[must_use]
+pub(crate) fn pick_session<'a>(
+    sessions: &'a [Session],
+    active: Option<Uuid>,
+    pin: Option<&str>,
+) -> Option<&'a Session> {
+    active
+        .and_then(|sid| sessions.iter().find(|s| s.id == sid))
+        .or_else(|| pin.and_then(|p| find_pinned_session(sessions, p)))
+        .or_else(|| sessions.iter().find(|s| s.kind == SessionKind::Main))
+        .or_else(|| sessions.first())
+}
+
+/// Resolves a route `session` pin: `main`, a session id, or a thread title (case-insensitive,
+/// non-archived threads first).
+#[must_use]
+pub(crate) fn find_pinned_session<'a>(sessions: &'a [Session], pin: &str) -> Option<&'a Session> {
+    let pin = pin.trim();
+    if pin.is_empty() {
+        return None;
+    }
+    if pin.eq_ignore_ascii_case("main") {
+        return sessions.iter().find(|s| s.kind == SessionKind::Main);
+    }
+    if let Ok(id) = Uuid::parse_str(pin)
+        && let Some(found) = sessions.iter().find(|s| s.id == id)
+    {
+        return Some(found);
+    }
+    let by_title = |s: &&Session| s.title.trim().eq_ignore_ascii_case(pin);
+    sessions
+        .iter()
+        .filter(|s| !s.archived)
+        .find(by_title)
+        .or_else(|| sessions.iter().find(by_title))
+}
+
+// ============================================================================
 // Burst Collect Debouncer (`collect_debounce_ms`)
 // ============================================================================
 
@@ -1642,6 +1783,96 @@ impl<K: Eq + Hash + Clone> CollectDebouncer<K> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.pending.is_empty()
+    }
+}
+
+/// Test fixtures shared by the bridge tests for `[[routes]]` and channel delivery.
+#[cfg(test)]
+pub(crate) mod route_fixtures {
+    use hespa_proto::{Bot, ChannelDelivery, ChannelKind, ChannelRoute, Session};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    pub(crate) fn bot(name: &str) -> Bot {
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "name": name,
+            "engine": "claude_code",
+            "model": null,
+            "effort": "default",
+            "auth_mode": { "kind": "subscription" },
+            "workspace_path": "/tmp/hespa-route-test-ws",
+            "persona": "",
+            "permissions": "manual",
+            "created_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("bot json")
+    }
+
+    pub(crate) fn session(bot_id: Uuid, kind: &str, title: &str) -> Session {
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "bot_id": bot_id,
+            "kind": kind,
+            "engine_session_id": Uuid::new_v4(),
+            "title": title,
+            "status": "idle",
+            "parent_id": null,
+            "worktree_path": null,
+            "unread_count": 0,
+            "last_seq": 0,
+            "created_at": "2026-12-06T00:00:00Z",
+            "updated_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("session json")
+    }
+
+    pub(crate) fn route(
+        channel: ChannelKind,
+        chat: &str,
+        user: Option<&str>,
+        bot: Option<&str>,
+        session: Option<&str>,
+        inbox: bool,
+    ) -> ChannelRoute {
+        ChannelRoute {
+            channel,
+            chat: chat.to_owned(),
+            user: user.map(str::to_owned),
+            bot: bot.map(str::to_owned),
+            session: session.map(str::to_owned),
+            inbox,
+        }
+    }
+
+    pub(crate) fn delivery(
+        channel: ChannelKind,
+        chat: Option<&str>,
+        bot_id: Uuid,
+    ) -> ChannelDelivery {
+        ChannelDelivery {
+            id: Uuid::new_v4(),
+            channel,
+            chat: chat.map(str::to_owned),
+            bot_id,
+            session_id: None,
+            title: "Morning briefing".to_owned(),
+            text: "3 PRs need review.".to_owned(),
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    pub(crate) fn postfach_item(bot_id: Uuid) -> hespa_proto::PostfachItem {
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(),
+            "bot_id": bot_id,
+            "session_id": null,
+            "title": "Nightly build green",
+            "summary": "All 48 checks passed.",
+            "read": false,
+            "created_at": "2026-12-06T00:00:00Z"
+        }))
+        .expect("postfach item json")
     }
 }
 
@@ -2241,5 +2472,83 @@ mod tests {
         std::os::unix::fs::symlink(&secret, &report).unwrap();
         let err = read_registered_deliverable(&registered).await.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn chat_router_resolves_bot_session_pin_and_inbox_targets() {
+        use route_fixtures::route;
+        let tg = ChannelKind::Telegram;
+        let mut router = ChatRouter::new(
+            tg,
+            vec![
+                route(tg, "-500", None, Some("research"), Some("Weekly"), false),
+                route(tg, "-500", Some("7"), Some("ops"), Some("main"), false),
+                route(tg, "-600", None, None, Some("main"), true),
+                route(tg, "999", None, None, None, true),
+                route(
+                    ChannelKind::Slack,
+                    "-500",
+                    None,
+                    Some("slackbot"),
+                    None,
+                    true,
+                ),
+            ],
+        );
+        assert_eq!(router.default_bot("-500", "coder"), "research");
+        assert_eq!(
+            router.session_pin("-500", "research").as_deref(),
+            Some("Weekly")
+        );
+        // The pin belongs to the routed bot; an explicit `@other` keeps its own default.
+        assert_eq!(router.session_pin("-500", "coder"), None);
+        router.note_sender("-500", Some("7"));
+        assert_eq!(router.default_bot("-500", "coder"), "ops");
+        assert_eq!(router.session_pin("-500", "ops").as_deref(), Some("main"));
+        router.note_sender("-500", Some("8"));
+        assert_eq!(router.default_bot("-500", "coder"), "research");
+        // Route without a bot: default bot stays, pin applies to whichever bot answers.
+        assert_eq!(router.default_bot("-600", "coder"), "coder");
+        assert_eq!(router.session_pin("-600", "coder").as_deref(), Some("main"));
+        assert_eq!(router.default_bot("42", "coder"), "coder");
+        // Inbox routes: only allowlisted chats, Slack routes ignored.
+        assert_eq!(
+            router.inbox_targets(&[42_i64, -600, -500]),
+            Some(vec![-600])
+        );
+        let none = ChatRouter::new(tg, Vec::new());
+        assert_eq!(none.inbox_targets(&[42_i64]), None);
+    }
+
+    #[test]
+    fn pick_session_prefers_selection_then_pin_then_main() {
+        use route_fixtures::session;
+        let bot_id = Uuid::new_v4();
+        let main = session(bot_id, "main", "Main");
+        let weekly = session(bot_id, "thread", "Weekly Report");
+        let mut archived = session(bot_id, "thread", "Old");
+        archived.archived = true;
+        let other = session(bot_id, "thread", "Other");
+        let sessions = vec![
+            weekly.clone(),
+            main.clone(),
+            archived.clone(),
+            other.clone(),
+        ];
+        let pick = |active: Option<Uuid>, pin: Option<&str>| {
+            pick_session(&sessions, active, pin).map(|s| s.id)
+        };
+        assert_eq!(pick(None, None), Some(main.id));
+        assert_eq!(pick(None, Some("main")), Some(main.id));
+        assert_eq!(pick(None, Some("weekly report")), Some(weekly.id));
+        assert_eq!(pick(None, Some(&other.id.to_string())), Some(other.id));
+        assert_eq!(pick(None, Some("old")), Some(archived.id));
+        assert_eq!(pick(None, Some("missing")), Some(main.id));
+        assert_eq!(pick(Some(other.id), Some("weekly report")), Some(other.id));
+        // A stale selection falls through to the pin.
+        assert_eq!(
+            pick(Some(Uuid::new_v4()), Some("weekly report")),
+            Some(weekly.id)
+        );
     }
 }

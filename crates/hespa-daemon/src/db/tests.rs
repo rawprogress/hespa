@@ -609,6 +609,8 @@ fn jobs_postfach_library_and_hosts_crud() {
             action: hespa_proto::JobAction::default(),
             delivery: hespa_proto::JobDelivery::default(),
             use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
         })
         .unwrap();
     let secret = webhook.webhook_secret.as_deref().unwrap();
@@ -1819,6 +1821,8 @@ fn v9_schema_online_backup_sandbox_auth_pairing_scratch_contracts_and_curation()
             action: hespa_proto::JobAction::default(),
             delivery: hespa_proto::JobDelivery::default(),
             use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
         })
         .unwrap();
     assert_eq!(store.get_job_scratch(job.id).unwrap(), "");
@@ -1989,6 +1993,8 @@ fn v11_migration_is_idempotent_and_supports_job_updates_and_run_pruning() {
             },
             delivery: JobDelivery::Silent,
             use_local_tz: false,
+            timezone: None,
+            deliver_to: Vec::new(),
         })
         .unwrap();
 

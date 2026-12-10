@@ -611,6 +611,7 @@ fn map_cron_job(
         return;
     };
     let schedule = job.get("schedule").cloned().unwrap_or(Value::Null);
+    let mut timezone = None;
     let (kind, spec, use_local_tz) = match schedule.get("kind").and_then(Value::as_str) {
         Some("cron") => {
             let Some(expr) = schedule.get("expr").and_then(Value::as_str) else {
@@ -619,10 +620,8 @@ fn map_cron_job(
             };
             let tz = schedule.get("tz").and_then(Value::as_str).unwrap_or("");
             let utc = common::is_utc(tz);
-            if !tz.is_empty() && !utc {
-                plan.notes.push(format!(
-                    "{what}: time zone `{tz}` is not carried over; Hespa runs it in the daemon host's local time"
-                ));
+            if !tz.trim().is_empty() && !utc {
+                timezone = Some(tz.trim().to_owned());
             }
             (JobKind::Cron, expr.trim().to_owned(), !utc)
         }
@@ -686,6 +685,7 @@ fn map_cron_job(
         enabled: job.get("enabled").and_then(Value::as_bool).unwrap_or(true),
         delivery,
         use_local_tz,
+        timezone,
     });
 }
 

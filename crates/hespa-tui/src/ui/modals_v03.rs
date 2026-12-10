@@ -47,6 +47,8 @@ fn job_action_badge(
         JobAction::Backup { .. } => ("Backup", t.success),
         JobAction::PlaybookQueue { .. } => ("Playbook", t.warning),
         JobAction::EpicReport { .. } => ("Report", t.accent),
+        JobAction::Reminder => ("Remind", t.accent),
+        JobAction::Digest { .. } => ("Digest", t.accent_secondary),
     }
 }
 
@@ -56,6 +58,7 @@ fn job_delivery_badge(delivery: JobDelivery) -> &'static str {
         JobDelivery::InboxOnOutput => "inbox",
         JobDelivery::InboxAlways => "always",
         JobDelivery::ChannelPush => "channel",
+        JobDelivery::Digest => "digest",
     }
 }
 
@@ -65,11 +68,12 @@ fn job_delivery_label(delivery: JobDelivery) -> &'static str {
         JobDelivery::InboxAlways => "Inbox Always",
         JobDelivery::ChannelPush => "Channel Push",
         JobDelivery::Silent => "Silent (Log Only)",
+        JobDelivery::Digest => "Digest (collect quietly)",
     }
 }
 
 fn job_action_subtitle(job: &hespa_proto::Job) -> String {
-    match &job.action {
+    let line = match &job.action {
         JobAction::BotPrompt => job.prompt.clone(),
         JobAction::EvolveLayerA => {
             if job.prompt.trim().is_empty() {
@@ -100,6 +104,27 @@ fn job_action_subtitle(job: &hespa_proto::Job) -> String {
             Some(board) => format!("Epic digest for board `{board}` (0 LLM tokens)"),
             None => "Epic digest for all boards (0 LLM tokens)".to_owned(),
         },
+        JobAction::Reminder => job.prompt.clone(),
+        JobAction::Digest { summarize } => {
+            let base = if *summarize {
+                "Bot-summarized digest of new Inbox items"
+            } else {
+                "Digest of new Inbox items (0 LLM tokens)"
+            };
+            if job.prompt.trim().is_empty() {
+                base.to_owned()
+            } else {
+                format!("{base} · {}", job.prompt.trim())
+            }
+        }
+    };
+    if job.deliver_to.is_empty() {
+        line
+    } else {
+        format!(
+            "{line}  → {}",
+            hespa_proto::DeliveryTarget::join(&job.deliver_to)
+        )
     }
 }
 
@@ -461,7 +486,11 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                                 ("○", t.text_muted, "paused")
                             };
                             let (action_lbl, action_color) = job_action_badge(&job.action, t);
-                            let tz_lbl = if job.use_local_tz { "local" } else { "UTC" };
+                            let tz_lbl = job.timezone.as_deref().unwrap_or(if job.use_local_tz {
+                                "local"
+                            } else {
+                                "UTC"
+                            });
                             let trigger_tz = format!("{} · {}", job.kind.as_str(), tz_lbl);
                             let delivery_lbl = job_delivery_badge(job.delivery);
 
@@ -723,10 +752,12 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
             delivery_idx,
             use_local_tz,
             active_hours,
+            deliver_to,
+            timezone,
             field,
         } => {
             let is_edit = editing_job_id.is_some();
-            let popup_h = if is_edit { 21 } else { 24 };
+            let popup_h = if is_edit { 23 } else { 26 };
             let popup = centered_rect(82, popup_h, area);
             state.last_floating_modal_rect.set(popup);
             frame.render_widget(Clear, popup);
@@ -755,7 +786,7 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                 JobKind::Heartbeat | JobKind::Every => "1800",
                 JobKind::FileWatch => "crates/",
                 JobKind::Webhook => "hook-id",
-                JobKind::At => "2026-01-01T09:00Z",
+                JobKind::At => "+2h · tomorrow 09:00 · fri 18:00 · ISO",
             };
             let spec_display = if spec.is_empty() && *field != 2 {
                 format!("({spec_placeholder})")
@@ -808,6 +839,25 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                         action_arg.clone()
                     },
                 ),
+                JobActionChoice::Reminder => ("Text", prompt.clone()),
+                JobActionChoice::Digest | JobActionChoice::DigestSummary => (
+                    "Extra (opt)",
+                    if prompt.is_empty() && *field != 4 {
+                        "(optional instructions for the summary)".to_owned()
+                    } else {
+                        prompt.clone()
+                    },
+                ),
+            };
+            let deliver_display = if deliver_to.is_empty() && *field != 9 {
+                "(inbox · e.g. inbox, telegram:123, ntfy)".to_owned()
+            } else {
+                deliver_to.clone()
+            };
+            let timezone_display = if timezone.is_empty() && *field != 10 {
+                "(host · IANA, e.g. Europe/Berlin)".to_owned()
+            } else {
+                timezone.clone()
             };
 
             let tz_label = if *use_local_tz { "Local" } else { "UTC" };
@@ -867,13 +917,15 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                 *field == 6,
                 t,
             ));
-            lines.push(modal_selector("Timezone", tz_label, *field == 7, t));
+            lines.push(modal_selector("Clock", tz_label, *field == 7, t));
             lines.push(modal_field(
                 "Active Hrs",
                 &active_hours_display,
                 *field == 8,
                 t,
             ));
+            lines.push(modal_field("Deliver To", &deliver_display, *field == 9, t));
+            lines.push(modal_field("Time Zone", &timezone_display, *field == 10, t));
             lines.push(Line::from(""));
             lines.push(modal_hint(
                 if is_edit {

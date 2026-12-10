@@ -7,6 +7,7 @@ pub mod config_file;
 pub mod context_refs;
 pub mod db;
 pub mod deliverables;
+pub mod delivery;
 pub mod engine_tasks;
 pub mod evolution;
 pub(crate) mod git_cmd;
@@ -34,6 +35,7 @@ pub mod shell_exec;
 pub mod ship;
 pub mod tool_images;
 pub mod update;
+pub mod when;
 pub mod worktree;
 
 #[cfg(test)]
@@ -333,6 +335,8 @@ mod tests {
                     action: hespa_proto::JobAction::default(),
                     delivery: hespa_proto::JobDelivery::default(),
                     use_local_tz: true,
+                    timezone: None,
+                    deliver_to: Vec::new(),
                 },
             },
         )
@@ -1699,6 +1703,8 @@ mod tests {
                 action: hespa_proto::JobAction::default(),
                 delivery: hespa_proto::JobDelivery::default(),
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
         let lib_item = mgr
@@ -2023,7 +2029,7 @@ mod tests {
         )
         .await;
         match recv_until(&mut ws, |f| matches!(f, ServerFrame::PostfachAdded { .. })).await {
-            ServerFrame::PostfachAdded { item } => {
+            ServerFrame::PostfachAdded { item, .. } => {
                 assert_eq!(item.title, "Undelivered Telegram message");
                 assert!(item.summary.contains("`777`"));
                 assert!(item.summary.contains("57 attempts"));

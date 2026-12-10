@@ -1601,6 +1601,9 @@ impl AppState {
                 dest_dir: (!arg_trimmed.is_empty()).then(|| arg_trimmed.to_owned()),
                 keep_last: backup_keep_last.or(Some(7)),
             }),
+            JobActionChoice::Reminder => Ok(JobAction::Reminder),
+            JobActionChoice::Digest => Ok(JobAction::Digest { summarize: false }),
+            JobActionChoice::DigestSummary => Ok(JobAction::Digest { summarize: true }),
             JobActionChoice::PlaybookQueue => {
                 if !arg_trimmed.is_empty() {
                     Ok(JobAction::PlaybookQueue {
@@ -1635,6 +1638,8 @@ impl AppState {
             delivery_idx: 0,
             use_local_tz: true,
             active_hours: String::new(),
+            deliver_to: String::new(),
+            timezone: String::new(),
             field: 0,
         };
         if let Some(p) = preset {
@@ -1651,7 +1656,10 @@ impl AppState {
             .unwrap_or(0);
         let action_idx = JobActionChoice::from_action(&job.action);
         let (action_arg, backup_keep_last) = match &job.action {
-            JobAction::BotPrompt | JobAction::EvolveLayerA => (String::new(), Some(7)),
+            JobAction::BotPrompt
+            | JobAction::EvolveLayerA
+            | JobAction::Reminder
+            | JobAction::Digest { .. } => (String::new(), Some(7)),
             JobAction::EvolveLayerB { campaign_id } => (campaign_id.to_string(), Some(7)),
             JobAction::Backup {
                 dest_dir,
@@ -1677,8 +1685,69 @@ impl AppState {
             delivery_idx,
             use_local_tz: job.use_local_tz,
             active_hours: job.active_hours.clone().unwrap_or_default(),
+            deliver_to: hespa_proto::DeliveryTarget::join(&job.deliver_to),
+            timezone: job.timezone.clone().unwrap_or_default(),
             field: 0,
         }
+    }
+
+    /// A `Modal::CreateJob` prefilled for a one-shot reminder (`/remind`).
+    pub fn open_remind_modal(&self, text: &str) -> Modal {
+        let kind_idx = JOB_KIND_CHOICES
+            .iter()
+            .position(|k| *k == JobKind::At)
+            .unwrap_or(0);
+        let action_idx = JOB_ACTION_CHOICES
+            .iter()
+            .position(|c| *c == JobActionChoice::Reminder)
+            .unwrap_or(0);
+        Modal::CreateJob {
+            editing_job_id: None,
+            name: if text.trim().is_empty() {
+                String::new()
+            } else {
+                reminder_job_name(text)
+            },
+            kind_idx,
+            spec: String::new(),
+            pre_check_cmd: String::new(),
+            prompt: text.trim().to_owned(),
+            action_idx,
+            action_arg: String::new(),
+            backup_keep_last: Some(7),
+            delivery_idx: 0,
+            use_local_tz: true,
+            active_hours: String::new(),
+            deliver_to: String::new(),
+            timezone: String::new(),
+            field: 2,
+        }
+    }
+
+    /// A one-shot reminder job for the active bot (`/remind <when> | <text>`).
+    pub fn build_reminder_spec(&self, when: &str, text: &str) -> Option<CreateJobSpec> {
+        let bot_id = self.active_bot()?.id;
+        let (when, text) = (when.trim(), text.trim());
+        if when.is_empty() || text.is_empty() {
+            return None;
+        }
+        Some(CreateJobSpec {
+            bot_id,
+            name: reminder_job_name(text),
+            kind: JobKind::At,
+            spec: when.to_owned(),
+            prompt: text.to_owned(),
+            target: JobTarget::Thread,
+            active_hours: None,
+            idle_only: false,
+            pre_check_cmd: None,
+            quota_policy: QuotaPolicy::Run,
+            action: JobAction::Reminder,
+            delivery: JobDelivery::InboxOnOutput,
+            use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
+        })
     }
 
     /// Applies one of the 5 domain-agnostic 1-click Routine presets (`1..=5`) to a `Modal::CreateJob`.
@@ -1814,6 +1883,8 @@ impl AppState {
             delivery_idx,
             use_local_tz,
             active_hours,
+            deliver_to,
+            timezone,
             ..
         } = &self.modal
         {
@@ -1825,9 +1896,13 @@ impl AppState {
                 .resolve_modal_job_action(*action_idx, action_arg, *backup_keep_last)
                 .ok()?;
             let prompt_trimmed = prompt.trim();
-            if matches!(action, JobAction::BotPrompt) && prompt_trimmed.is_empty() {
+            if matches!(action, JobAction::BotPrompt | JobAction::Reminder)
+                && prompt_trimmed.is_empty()
+            {
                 return None;
             }
+            let deliver_to = hespa_proto::DeliveryTarget::parse_list(deliver_to).ok()?;
+            let timezone = Some(timezone.trim().to_owned()).filter(|tz| !tz.is_empty());
             let kind = JOB_KIND_CHOICES
                 .get(*kind_idx)
                 .copied()
@@ -1871,6 +1946,8 @@ impl AppState {
                 action,
                 delivery,
                 use_local_tz: *use_local_tz,
+                timezone,
+                deliver_to,
             });
         }
         None
@@ -1891,6 +1968,8 @@ impl AppState {
             delivery_idx,
             use_local_tz,
             active_hours,
+            deliver_to,
+            timezone,
             ..
         } = &self.modal
         {
@@ -1902,9 +1981,13 @@ impl AppState {
                 .resolve_modal_job_action(*action_idx, action_arg, *backup_keep_last)
                 .ok()?;
             let prompt_trimmed = prompt.trim();
-            if matches!(action, JobAction::BotPrompt) && prompt_trimmed.is_empty() {
+            if matches!(action, JobAction::BotPrompt | JobAction::Reminder)
+                && prompt_trimmed.is_empty()
+            {
                 return None;
             }
+            let deliver_to = hespa_proto::DeliveryTarget::parse_list(deliver_to).ok()?;
+            let timezone = Some(timezone.trim().to_owned()).filter(|tz| !tz.is_empty());
             let kind = JOB_KIND_CHOICES
                 .get(*kind_idx)
                 .copied()
@@ -1949,6 +2032,8 @@ impl AppState {
                     action: Some(action),
                     delivery: Some(delivery),
                     use_local_tz: Some(*use_local_tz),
+                    timezone: Some(timezone),
+                    deliver_to: Some(deliver_to),
                     enabled: None,
                 },
             ));
@@ -2938,4 +3023,24 @@ pub fn compare_sessions(a: &Session, b: &Session) -> std::cmp::Ordering {
 /// Sorts a bot's sessions in place using [`compare_sessions`].
 pub fn sort_sessions_in_place(sessions: &mut [Session]) {
     sessions.sort_by(compare_sessions);
+}
+
+/// Default job name for a reminder: the first words of its text.
+pub fn reminder_job_name(text: &str) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut name: String = flat.chars().take(40).collect();
+    if flat.chars().count() > 40 {
+        name.push('…');
+    }
+    if name.is_empty() {
+        "reminder".to_owned()
+    } else {
+        format!("remind: {name}")
+    }
+}
+
+/// Splits `/remind <when> | <text>`; `None` when there is no `|` separator.
+pub fn parse_remind_arg(arg: &str) -> Option<(String, String)> {
+    let (when, text) = arg.split_once('|')?;
+    Some((when.trim().to_owned(), text.trim().to_owned()))
 }

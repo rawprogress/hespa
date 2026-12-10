@@ -53,8 +53,20 @@ export type JobAction =
   | { kind: "evolve_layer_b"; campaign_id: string }
   | { kind: "backup"; dest_dir?: string | null; keep_last?: number | null }
   | { kind: "playbook_queue"; playbook: string }
-  | { kind: "epic_report"; board?: string | null };
-export type JobDelivery = "silent" | "inbox_on_output" | "inbox_always" | "channel_push";
+  | { kind: "epic_report"; board?: string | null }
+  | { kind: "reminder" }
+  | { kind: "digest"; summarize?: boolean };
+export type JobDelivery =
+  | "silent"
+  | "inbox_on_output"
+  | "inbox_always"
+  | "channel_push"
+  | "digest";
+/**
+ * One job delivery target (`hespa_proto::DeliveryTarget`), serialized as a string:
+ * `inbox`, `ntfy`, `telegram[:<chat_id>]`, `discord[:<channel_id>]`, `slack[:<channel_id>]`.
+ */
+export type DeliveryTarget = string;
 export type JobRunOutcome =
   | "running"
   | "succeeded"
@@ -610,6 +622,10 @@ export interface Job {
   action: JobAction;
   delivery: JobDelivery;
   use_local_tz: boolean;
+  /** IANA time zone; overrides `use_local_tz` when set. */
+  timezone?: string | null;
+  /** Where output goes. Empty = Inbox (and, for `channel_push`, each bridge's Inbox targets). */
+  deliver_to?: DeliveryTarget[];
   enabled: boolean;
   webhook_secret: string | null;
   next_run_at: string | null;
@@ -631,6 +647,8 @@ export interface CreateJobSpec {
   action?: JobAction;
   delivery?: JobDelivery;
   use_local_tz?: boolean;
+  timezone?: string | null;
+  deliver_to?: DeliveryTarget[];
 }
 
 export interface UpdateJobSpec {
@@ -646,6 +664,9 @@ export interface UpdateJobSpec {
   action?: JobAction;
   delivery?: JobDelivery;
   use_local_tz?: boolean;
+  /** `null` clears the time zone. */
+  timezone?: string | null;
+  deliver_to?: DeliveryTarget[];
   enabled?: boolean;
 }
 

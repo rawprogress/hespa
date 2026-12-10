@@ -700,6 +700,8 @@ async fn boot_fails_job_runs_left_running_by_a_crashed_daemon() {
             action: JobAction::default(),
             delivery: JobDelivery::default(),
             use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
         })
         .unwrap();
     let run = |outcome, minutes_ago| JobRun {

@@ -19,7 +19,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, Timelike, Utc};
+use chrono::{DateTime, Local, Utc};
 use croner::Cron;
 use hespa_proto::{Job, JobKind, JobRunOutcome, JobTarget, QuotaPolicy};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::manager::SessionManager;
 use crate::shell_exec::ShellExec;
+use crate::when::JobZone;
 
 const SCHEDULER_TICK_SECS: u64 = 15;
 const PRE_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
@@ -174,17 +175,49 @@ pub fn compute_next_run_for_job(
     use_local_tz: bool,
     now: DateTime<Utc>,
 ) -> Result<Option<DateTime<Utc>>, String> {
-    if kind == JobKind::Cron && use_local_tz {
+    let zone = if use_local_tz {
+        JobZone::Local
+    } else {
+        JobZone::Utc
+    };
+    compute_next_run_in_zone(kind, spec, &zone, now)
+}
+
+/// Computes the next scheduled UTC fire time strictly after `now`, evaluating Cron
+/// expressions on the wall clock of `zone`.
+pub fn compute_next_run_in_zone(
+    kind: JobKind,
+    spec: &str,
+    zone: &JobZone,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, String> {
+    if kind == JobKind::Cron {
         let trimmed = spec.trim();
         let cron = Cron::from_str(trimmed)
             .map_err(|err| format!("invalid cron expression `{trimmed}`: {err}"))?;
-        let local_now = now.with_timezone(&Local);
-        let next_local = cron
-            .find_next_occurrence(&local_now, false)
-            .map_err(|err| format!("failed to compute next cron run for `{trimmed}`: {err}"))?;
-        return Ok(Some(next_local.with_timezone(&Utc)));
+        return match zone {
+            JobZone::Utc => compute_next_run(kind, spec, now),
+            JobZone::Local => {
+                let local_now = now.with_timezone(&Local);
+                let next_local = cron
+                    .find_next_occurrence(&local_now, false)
+                    .map_err(|err| {
+                        format!("failed to compute next cron run for `{trimmed}`: {err}")
+                    })?;
+                Ok(Some(next_local.with_timezone(&Utc)))
+            }
+            JobZone::Iana(tz) => crate::when::next_cron_in_zone(&cron, tz, now)
+                .map(Some)
+                .map_err(|err| format!("failed to compute next cron run for `{trimmed}`: {err}")),
+        };
     }
     compute_next_run(kind, spec, now)
+}
+
+/// Next fire time for `job` (its `timezone` wins over `use_local_tz`).
+pub fn next_run_for(job: &Job, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, String> {
+    let zone = JobZone::for_job(job.timezone.as_deref(), job.use_local_tz)?;
+    compute_next_run_in_zone(job.kind, &job.spec, &zone, now)
 }
 
 /// Validates an `"HH:MM-HH:MM"` active-hours window, returning `(start_minutes, end_minutes)`.
@@ -218,6 +251,16 @@ fn parse_hh_mm(part: &str) -> Result<u32, String> {
 /// evaluating in the host's local timezone when `use_local_tz == true` or UTC otherwise.
 /// Supports overnight wrap-around ranges such as `"22:00-06:00"`.
 pub fn is_within_active_hours_tz(window: &str, use_local_tz: bool, now: DateTime<Utc>) -> bool {
+    let zone = if use_local_tz {
+        JobZone::Local
+    } else {
+        JobZone::Utc
+    };
+    is_within_window(window, &zone, now)
+}
+
+/// Checks whether `now` falls inside an `"HH:MM-HH:MM"` window on the wall clock of `zone`.
+pub fn is_within_window(window: &str, zone: &JobZone, now: DateTime<Utc>) -> bool {
     let trimmed = window.trim();
     if trimmed.is_empty() {
         return true;
@@ -226,12 +269,7 @@ pub fn is_within_active_hours_tz(window: &str, use_local_tz: bool, now: DateTime
         warn!(window = trimmed, "ignoring malformed active_hours window");
         return true;
     };
-    let now_min = if use_local_tz {
-        let local_now = now.with_timezone(&Local);
-        local_now.hour() * 60 + local_now.minute()
-    } else {
-        now.hour() * 60 + now.minute()
-    };
+    let now_min = zone.minute_of_day(now);
     if start_min == end_min {
         return true;
     }
@@ -262,6 +300,20 @@ pub fn within_active_hours_for_job(
     is_within_active_hours_tz(raw, use_local_tz, now)
 }
 
+/// Whether `job` may run at `now` given its `active_hours` window and time zone.
+pub fn job_within_active_hours(job: &Job, now: DateTime<Utc>) -> bool {
+    let Some(raw) = job
+        .active_hours
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return true;
+    };
+    let zone = JobZone::for_job_lossy(job.timezone.as_deref(), job.use_local_tz);
+    is_within_window(raw, &zone, now)
+}
+
 /// Builds the prompt text delivered to the engine for a scheduled job firing.
 pub fn build_scheduled_prompt(job: &Job) -> String {
     build_scheduled_prompt_with_scratch(job, "")
@@ -270,9 +322,20 @@ pub fn build_scheduled_prompt(job: &Job) -> String {
 /// Builds the prompt text delivered to the engine for a scheduled job firing,
 /// appending a framed `<job_scratch>` context block when the job has persistent scratch state.
 pub fn build_scheduled_prompt_with_scratch(job: &Job, scratch: &str) -> String {
+    build_scheduled_prompt_at(job, scratch, Utc::now())
+}
+
+/// Builds the scheduled prompt as of `now`. A harness note with the current local time
+/// (in the job's time zone) follows the header so time-sensitive routines need no tool call.
+pub fn build_scheduled_prompt_at(job: &Job, scratch: &str, now: DateTime<Utc>) -> String {
+    let zone = JobZone::for_job_lossy(job.timezone.as_deref(), job.use_local_tz);
+    let time_note = format!(
+        "[Current local time: {}]",
+        crate::when::describe_now(now, &zone)
+    );
     let mut prompt = match job.kind {
         JobKind::Heartbeat => format!(
-            "[Scheduled Heartbeat `{}` (job_id={})]\n\n{}\n\n\
+            "[Scheduled Heartbeat `{}` (job_id={})]\n{time_note}\n\n{}\n\n\
              If nothing requires user attention, call the `nothing_to_do` MCP tool and stop. \
              Otherwise, call the `thread_done` MCP tool with a concise alert summary for the user.",
             job.name, job.id, job.prompt
@@ -280,13 +343,13 @@ pub fn build_scheduled_prompt_with_scratch(job: &Job, scratch: &str) -> String {
         _ => {
             if job.target == JobTarget::Thread {
                 format!(
-                    "[Scheduled Job `{}` (job_id={})]\n\n{}\n\n\
+                    "[Scheduled Job `{}` (job_id={})]\n{time_note}\n\n{}\n\n\
                      When finished, call the `thread_done` MCP tool with a concise summary.",
                     job.name, job.id, job.prompt
                 )
             } else {
                 format!(
-                    "[Scheduled Job `{}` (job_id={})]\n\n{}",
+                    "[Scheduled Job `{}` (job_id={})]\n{time_note}\n\n{}",
                     job.name, job.id, job.prompt
                 )
             }
@@ -335,7 +398,7 @@ pub async fn tick_due_jobs(mgr: &Arc<SessionManager>, now: DateTime<Utc>) {
     };
 
     for job in jobs {
-        if !within_active_hours_for_job(job.active_hours.as_deref(), job.use_local_tz, now) {
+        if !job_within_active_hours(&job, now) {
             debug!(job_id = %job.id, name = %job.name, "skipping job outside active_hours");
             record_deferred_skip_once(
                 mgr,
@@ -360,7 +423,7 @@ pub async fn tick_due_jobs(mgr: &Arc<SessionManager>, now: DateTime<Utc>) {
             continue;
         }
 
-        let next_run = match compute_next_run_for_job(job.kind, &job.spec, job.use_local_tz, now) {
+        let next_run = match next_run_for(&job, now) {
             Ok(next) => next,
             Err(err) => {
                 warn!(job_id = %job.id, name = %job.name, error = %err, "invalid schedule on due job");
@@ -485,7 +548,7 @@ pub async fn dispatch_file_watch_change(
     changed_paths: &[PathBuf],
     now: DateTime<Utc>,
 ) -> bool {
-    if !within_active_hours_for_job(job.active_hours.as_deref(), job.use_local_tz, now) {
+    if !job_within_active_hours(job, now) {
         debug!(job_id = %job.id, name = %job.name, "skipping file_watch outside active_hours");
         let _ = mgr.record_skipped_job_run(
             job,
@@ -766,7 +829,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use chrono::{TimeZone, Timelike};
     use hespa_engine::replay::ReplayEngineFactory;
     use hespa_proto::{
         AuthMode, CreateBotSpec, CreateJobSpec, EngineKind, EventPayload, PermissionMode,
@@ -896,6 +959,8 @@ mod tests {
                 action: hespa_proto::JobAction::default(),
                 delivery: hespa_proto::JobDelivery::default(),
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
 
@@ -925,6 +990,8 @@ mod tests {
                 action: hespa_proto::JobAction::default(),
                 delivery: hespa_proto::JobDelivery::default(),
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
 
@@ -995,6 +1062,8 @@ mod tests {
                 action: hespa_proto::JobAction::default(),
                 delivery: hespa_proto::JobDelivery::default(),
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
 
@@ -1013,6 +1082,8 @@ mod tests {
                 action: hespa_proto::JobAction::default(),
                 delivery: hespa_proto::JobDelivery::default(),
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
 
@@ -1080,6 +1151,8 @@ mod tests {
                 action: hespa_proto::JobAction::default(),
                 delivery: hespa_proto::JobDelivery::default(),
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
 
@@ -1122,6 +1195,8 @@ mod tests {
             action: hespa_proto::JobAction::default(),
             delivery: hespa_proto::JobDelivery::default(),
             use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
             enabled: true,
             webhook_secret: None,
             next_run_at: None,
@@ -1237,6 +1312,8 @@ mod tests {
                 },
                 delivery: JobDelivery::Silent,
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
 
@@ -1391,6 +1468,8 @@ mod tests {
                 action: JobAction::EvolveLayerA,
                 delivery: JobDelivery::InboxOnOutput,
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Bell,
   BookMarked,
   ChevronDown,
   ChevronUp,
@@ -10,6 +11,7 @@ import {
   FileText,
   HardDrive,
   History,
+  Inbox,
   Loader2,
   MessageSquare,
   Pencil,
@@ -35,7 +37,9 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { formatDateTime, formatDuration, uuidv4 } from "@/lib/format";
 import { useHespa } from "@/lib/store";
 import type {
+  ClientFrame,
   CreateJobSpec,
+  DeliveryTarget,
   EvolutionCampaign,
   HookEvent,
   Job,
@@ -136,6 +140,21 @@ const ROUTINE_PRESETS: RoutinePreset[] = [
     backupKeepLast: "7",
   },
   {
+    id: "evening-digest",
+    label: "Evening Digest",
+    scheduleLabel: "cron · 0 18 * * *",
+    name: "evening-digest",
+    kind: "cron",
+    spec: "0 18 * * *",
+    actionKind: "digest",
+    delivery: "inbox_on_output",
+    useLocalTz: true,
+    target: "thread",
+    preCheck: "",
+    prompt: "",
+    backupKeepLast: "7",
+  },
+  {
     id: "morning-brief",
     label: "Morning Brief",
     scheduleLabel: "cron · 0 8 * * 1-5",
@@ -167,6 +186,89 @@ const ROUTINE_PRESETS: RoutinePreset[] = [
     backupKeepLast: "7",
   },
 ];
+
+const AT_SPEC_HELP = "+2h, tomorrow 09:00, fri 18:00 or ISO";
+const DELIVER_TO_PLACEHOLDER = "inbox, telegram:123456";
+const DELIVERY_CHANNELS: Record<string, string> = {
+  telegram: "telegram",
+  tg: "telegram",
+  discord: "discord",
+  dc: "discord",
+  slack: "slack",
+};
+
+/**
+ * Light client-side check of a comma- or whitespace-separated `deliver_to` list, mirroring
+ * `DeliveryTarget::parse_list`. The daemon validates fully and returns its own errors.
+ */
+export function parseDeliverTo(raw: string): { targets: DeliveryTarget[]; error: string | null } {
+  const targets: DeliveryTarget[] = [];
+  for (const part of raw.split(/[\s,]+/).map((p) => p.trim()).filter(Boolean)) {
+    const sep = part.indexOf(":");
+    const head = (sep >= 0 ? part.slice(0, sep) : part).trim().toLowerCase();
+    const chat = sep >= 0 ? part.slice(sep + 1).trim() : null;
+    let target: string;
+    if ((head === "inbox" || head === "ntfy") && chat === null) {
+      target = head;
+    } else if (DELIVERY_CHANNELS[head]) {
+      if (chat === "") {
+        return { targets, error: `Delivery target "${part}" has an empty chat id` };
+      }
+      target = chat === null ? DELIVERY_CHANNELS[head] : `${DELIVERY_CHANNELS[head]}:${chat}`;
+    } else {
+      return {
+        targets,
+        error: `Unknown delivery target "${part}" (use inbox, ntfy, telegram[:chat], discord[:channel] or slack[:channel])`,
+      };
+    }
+    if (!targets.includes(target)) targets.push(target);
+  }
+  return { targets, error: null };
+}
+
+function deliverToLabel(job: Job): string {
+  return job.deliver_to && job.deliver_to.length > 0 ? job.deliver_to.join(", ") : "inbox";
+}
+
+function timezoneLabel(job: Job): string {
+  if (job.timezone) return job.timezone;
+  return effectiveLocalTz(job) ? "Local" : "UTC";
+}
+
+/** Long local date-time with weekday, e.g. "Fri, Dec 12, 18:00". */
+function formatLongDateTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString([], {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+/** "in 2h 5m" style distance from now; empty for past or invalid times. */
+function formatFromNow(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const ms = new Date(iso).getTime() - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const mins = Math.round(ms / 60_000);
+  if (mins < 1) return "in under a minute";
+  if (mins < 60) return `in ${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const restMins = mins % 60;
+  if (hours < 48) return `in ${hours}h${restMins ? ` ${restMins}m` : ""}`;
+  const days = Math.floor(hours / 24);
+  const restHours = hours % 24;
+  return `in ${days}d${restHours ? ` ${restHours}h` : ""}`;
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
 
 function effectiveAction(job: Job): JobAction {
   return job.action ?? { kind: "bot_prompt" };
@@ -205,6 +307,10 @@ function actionBadgeMeta(
         label: action.board ? `Epic Report · ${action.board}` : "Epic Report · all boards",
         variant: "info",
       };
+    case "reminder":
+      return { label: "Reminder", variant: "info" };
+    case "digest":
+      return { label: action.summarize ? "Digest · summarized" : "Digest", variant: "info" };
   }
 }
 
@@ -218,6 +324,8 @@ function deliveryLabel(delivery: JobDelivery): string {
       return "Inbox Always";
     case "channel_push":
       return "Channel Push";
+    case "digest":
+      return "Digest";
   }
 }
 
@@ -245,6 +353,8 @@ function outcomeBadgeMeta(outcome: JobRunOutcome): {
   }
 }
 
+const KIND_EXAMPLES: JobKind[] = ["cron", "every", "heartbeat", "file_watch", "webhook"];
+
 function specPlaceholder(kind: JobKind): string {
   switch (kind) {
     case "cron":
@@ -256,7 +366,7 @@ function specPlaceholder(kind: JobKind): string {
     case "file_watch":
       return "/path/to/watch";
     case "at":
-      return "2026-12-31T09:00:00Z";
+      return "tomorrow 09:00";
     case "webhook":
       return "webhook";
   }
@@ -276,7 +386,8 @@ export function JobsView() {
     updateJobScratch,
     listJobRuns,
     runJobNow,
-    updateJob,
+    submitJob,
+    openRemind,
     selectSession,
     sendFrame,
     confirmAction,
@@ -310,6 +421,11 @@ export function JobsView() {
   const [activeHours, setActiveHours] = useState("");
   const [preCheck, setPreCheck] = useState("");
   const [idleOnly, setIdleOnly] = useState(false);
+  const [timezone, setTimezone] = useState("");
+  const [deliverTo, setDeliverTo] = useState("");
+  const [digestSummarize, setDigestSummarize] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   // Private Job Scratchpad state
   const [openScratches, setOpenScratches] = useState<Record<string, boolean>>({});
@@ -383,6 +499,11 @@ export function JobsView() {
     setActiveHours("");
     setPreCheck("");
     setIdleOnly(false);
+    setTimezone("");
+    setDeliverTo("");
+    setDigestSummarize(false);
+    setFormError(null);
+    setSubmitting(false);
   };
 
   const applyPreset = (preset: RoutinePreset) => {
@@ -411,6 +532,9 @@ export function JobsView() {
     }
     if (preset.actionKind === "epic_report") {
       setEpicReportBoard("");
+    }
+    if (preset.actionKind === "digest") {
+      setDigestSummarize(false);
     }
   };
 
@@ -448,6 +572,11 @@ export function JobsView() {
     setActiveHours(job.active_hours || "");
     setPreCheck(job.pre_check_cmd || "");
     setIdleOnly(Boolean(job.idle_only));
+    setTimezone(job.timezone || "");
+    setDeliverTo((job.deliver_to || []).join(", "));
+    setDigestSummarize(act.kind === "digest" && Boolean(act.summarize));
+    setFormError(null);
+    setSubmitting(false);
     setFormOpen(true);
   };
 
@@ -493,17 +622,33 @@ export function JobsView() {
       }
       case "epic_report":
         return { kind: "epic_report", board: epicReportBoard.trim() || null };
+      case "reminder":
+        return { kind: "reminder" };
+      case "digest":
+        return { kind: "digest", summarize: digestSummarize };
     }
   };
 
   const handleSubmitForm = (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setFormError(null);
     const cleanName = name.trim();
     const cleanSpec = spec.trim() || specPlaceholder(kind);
     if (!cleanName || !cleanSpec) return;
 
     if (actionKind === "bot_prompt" && !prompt.trim()) {
-      showToast("Prompt is required for Bot Prompt routines", false);
+      setFormError("Prompt is required for Bot Prompt routines");
+      return;
+    }
+    if (actionKind === "reminder" && !prompt.trim()) {
+      setFormError("Reminder text is required");
+      return;
+    }
+
+    const parsedTargets = parseDeliverTo(deliverTo);
+    if (parsedTargets.error) {
+      setFormError(parsedTargets.error);
       return;
     }
 
@@ -512,10 +657,20 @@ export function JobsView() {
 
     const cleanActiveHours = activeHours.trim() ? activeHours.trim() : null;
     const cleanPreCheck = preCheck.trim() ? preCheck.trim() : null;
-    const cleanPrompt = actionKind === "bot_prompt" ? prompt.trim() : "";
+    const cleanTimezone = timezone.trim() || null;
+    const cleanPrompt =
+      actionKind === "bot_prompt" || actionKind === "reminder"
+        ? prompt.trim()
+        : actionKind === "digest" && digestSummarize
+          ? prompt.trim()
+          : "";
+
+    let frame: ClientFrame;
+    let match: (job: Job) => boolean;
+    let doneMessage: string;
 
     if (editingJob) {
-      // Explicit null clears active_hours / pre_check_cmd via double-option deserialization
+      // Explicit null clears active_hours / pre_check_cmd / timezone via double-option deserialization
       const patch: UpdateJobSpec = {
         name: cleanName,
         kind,
@@ -529,41 +684,53 @@ export function JobsView() {
         action: builtAction,
         delivery,
         use_local_tz: useLocalTz,
+        timezone: cleanTimezone,
+        deliver_to: parsedTargets.targets,
       };
-      if (updateJob(editingJob.id, patch)) {
+      const jobId = editingJob.id;
+      frame = { type: "update_job", job_id: jobId, spec: patch };
+      match = (j) => j.id === jobId;
+      doneMessage = `Updated routine "${cleanName}"`;
+    } else {
+      const chosenBot = botId || bots[0]?.id;
+      if (!chosenBot) {
+        setFormError("Create a bot first before scheduling a routine");
+        return;
+      }
+      const createSpec: CreateJobSpec = {
+        bot_id: chosenBot,
+        name: cleanName,
+        kind,
+        spec: cleanSpec,
+        prompt: cleanPrompt,
+        target,
+        active_hours: cleanActiveHours,
+        idle_only: idleOnly || kind === "heartbeat",
+        pre_check_cmd: cleanPreCheck,
+        quota_policy: quotaPolicy,
+        action: builtAction,
+        delivery,
+        use_local_tz: useLocalTz,
+        timezone: cleanTimezone,
+        deliver_to: parsedTargets.targets,
+      };
+      const knownIds = new Set(jobs.map((j) => j.id));
+      frame = { type: "create_job", spec: createSpec };
+      match = (j) => !knownIds.has(j.id) && j.bot_id === chosenBot && j.name === cleanName;
+      doneMessage = `Created routine "${cleanName}"`;
+    }
+
+    setSubmitting(true);
+    submitJob(frame, match)
+      .then((job) => {
         setFormOpen(false);
         setEditingJob(null);
-        showToast(`Updated routine "${cleanName}"`, true);
-      }
-      return;
-    }
-
-    const chosenBot = botId || bots[0]?.id;
-    if (!chosenBot) {
-      showToast("Create a bot first before scheduling a routine", false);
-      return;
-    }
-
-    const createSpec: CreateJobSpec = {
-      bot_id: chosenBot,
-      name: cleanName,
-      kind,
-      spec: cleanSpec,
-      prompt: cleanPrompt,
-      target,
-      active_hours: cleanActiveHours,
-      idle_only: idleOnly || kind === "heartbeat",
-      pre_check_cmd: cleanPreCheck,
-      quota_policy: quotaPolicy,
-      action: builtAction,
-      delivery,
-      use_local_tz: useLocalTz,
-    };
-
-    if (sendFrame({ type: "create_job", spec: createSpec })) {
-      setFormOpen(false);
-      showToast(`Created routine "${cleanName}"`, true);
-    }
+        const next =
+          job.kind === "at" && job.next_run_at ? ` · runs ${formatLongDateTime(job.next_run_at)}` : "";
+        showToast(`${doneMessage}${next}`, true);
+      })
+      .catch((err: unknown) => setFormError(errorText(err)))
+      .finally(() => setSubmitting(false));
   };
 
   const handleRefreshAll = () => {
@@ -649,6 +816,10 @@ export function JobsView() {
             <Sparkles className="h-3.5 w-3.5" />
             Recipes
           </Button>
+          <Button variant="outline" size="sm" onClick={() => openRemind()}>
+            <Bell className="h-3.5 w-3.5" />
+            Remind Me
+          </Button>
           <Button variant="default" size="sm" onClick={() => openCreateDialog()}>
             <Plus className="h-3.5 w-3.5" />
             New Routine
@@ -719,7 +890,9 @@ export function JobsView() {
                         <Badge variant="outline">
                           {job.kind} · {job.spec}
                         </Badge>
-                        <Badge variant="secondary">{isLocalTz ? "Local" : "UTC"}</Badge>
+                        <Badge variant="secondary" title="Time zone">
+                          {job.timezone || (isLocalTz ? "Local" : "UTC")}
+                        </Badge>
                         <Badge variant="outline">{deliveryLabel(deliveryPolicy)}</Badge>
                         {bot && <Badge variant="secondary">{bot.name}</Badge>}
                       </div>
@@ -828,11 +1001,26 @@ export function JobsView() {
                         board: {action.board || "all boards"}
                       </p>
                     )}
+                    {action.kind === "reminder" && job.prompt && (
+                      <p className="text-xs text-muted-foreground whitespace-pre-wrap leading-relaxed">
+                        {job.prompt}
+                      </p>
+                    )}
+                    {action.kind === "digest" && (
+                      <p className="text-xs text-muted-foreground whitespace-pre-wrap leading-relaxed">
+                        {action.summarize
+                          ? "Bot summary of new unread Inbox items since the previous digest."
+                          : "List of new unread Inbox items since the previous digest (no LLM call)."}
+                        {action.summarize && job.prompt ? ` Extra instructions: ${job.prompt}` : ""}
+                      </p>
+                    )}
 
                     {/* Metadata & latest run strip */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                       <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
                         {action.kind === "bot_prompt" && <span>target: {job.target}</span>}
+                        {deliveryPolicy !== "silent" && <span>to: {deliverToLabel(job)}</span>}
+                        {job.timezone && <span>tz: {timezoneLabel(job)}</span>}
                         {job.active_hours && <span>hours: {job.active_hours}</span>}
                         {job.idle_only && <span>idle-only</span>}
                         {job.pre_check_cmd && <span>pre-check: {job.pre_check_cmd}</span>}
@@ -1043,7 +1231,10 @@ export function JobsView() {
         open={formOpen}
         onOpenChange={(open) => {
           setFormOpen(open);
-          if (!open) setEditingJob(null);
+          if (!open) {
+            setEditingJob(null);
+            setFormError(null);
+          }
         }}
       >
         <DialogContent className="max-w-2xl">
@@ -1088,6 +1279,10 @@ export function JobsView() {
                           <BookMarked className="h-3 w-3 text-muted-foreground" />
                         ) : preset.actionKind === "epic_report" ? (
                           <ClipboardList className="h-3 w-3 text-muted-foreground" />
+                        ) : preset.actionKind === "digest" ? (
+                          <Inbox className="h-3 w-3 text-muted-foreground" />
+                        ) : preset.actionKind === "reminder" ? (
+                          <Bell className="h-3 w-3 text-muted-foreground" />
                         ) : (
                           <MessageSquare className="h-3 w-3 text-muted-foreground" />
                         )}
@@ -1149,6 +1344,8 @@ export function JobsView() {
                   }}
                 >
                   <option value="bot_prompt">Bot Prompt</option>
+                  <option value="reminder">Reminder (fixed text)</option>
+                  <option value="digest">Inbox Digest</option>
                   <option value="evolve_layer_a">Evolution · Layer A (Skills)</option>
                   <option value="evolve_layer_b">Evolution · Layer B (Code Archive)</option>
                   <option value="backup">Auto Backup</option>
@@ -1165,6 +1362,7 @@ export function JobsView() {
                   <option value="inbox_on_output">Inbox on Output</option>
                   <option value="inbox_always">Inbox Always</option>
                   <option value="channel_push">Inbox + Channel Push</option>
+                  <option value="digest">Digest (collect quietly)</option>
                   <option value="silent">Silent (Log Only)</option>
                 </NativeSelect>
               </div>
@@ -1176,14 +1374,24 @@ export function JobsView() {
                 <label className="text-xs font-medium">Trigger</label>
                 <NativeSelect
                   value={kind}
-                  onChange={(e) => setKind(e.target.value as JobKind)}
+                  onChange={(e) => {
+                    const next = e.target.value as JobKind;
+                    // Swap an untouched example spec for the new trigger's example; a
+                    // one-shot starts empty so "1800" or a cron line is never sent as `at`.
+                    const untouched =
+                      !spec.trim() ||
+                      spec === "1800" ||
+                      KIND_EXAMPLES.some((k) => specPlaceholder(k) === spec);
+                    if (untouched) setSpec(next === "at" ? "" : specPlaceholder(next));
+                    setKind(next);
+                  }}
                 >
                   <option value="cron">Cron</option>
                   <option value="every">Interval (sec)</option>
                   <option value="heartbeat">Heartbeat</option>
                   <option value="webhook">Webhook</option>
                   <option value="file_watch">File Watch</option>
-                  <option value="at">One-Shot (ISO)</option>
+                  <option value="at">One-Shot</option>
                 </NativeSelect>
               </div>
               <div className="space-y-1">
@@ -1195,10 +1403,18 @@ export function JobsView() {
                   className="font-mono"
                   placeholder={specPlaceholder(kind)}
                 />
+                {kind === "at" && (
+                  <p className="text-[11px] text-muted-foreground">{AT_SPEC_HELP}</p>
+                )}
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium">Timezone</label>
-                <div className="grid h-8 grid-cols-2 rounded-md border border-border bg-secondary/50 p-0.5">
+                <label className="text-xs font-medium">Clock</label>
+                <div
+                  title={timezone.trim() ? `Overridden by time zone ${timezone.trim()}` : undefined}
+                  className={`grid h-8 grid-cols-2 rounded-md border border-border bg-secondary/50 p-0.5 ${
+                    timezone.trim() ? "opacity-50" : ""
+                  }`}
+                >
                   <button
                     type="button"
                     onClick={() => setUseLocalTz(true)}
@@ -1225,6 +1441,41 @@ export function JobsView() {
               </div>
             </div>
 
+            {/* Deliver To + Time Zone */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="space-y-1 sm:col-span-2">
+                <label className="text-xs font-medium" htmlFor="job-deliver-to">
+                  Deliver to
+                </label>
+                <Input
+                  id="job-deliver-to"
+                  value={deliverTo}
+                  onChange={(e) => setDeliverTo(e.target.value)}
+                  className="font-mono text-xs"
+                  placeholder={DELIVER_TO_PLACEHOLDER}
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Comma-separated: inbox, ntfy, telegram[:chat], discord[:channel], slack[:channel].
+                  Blank = Inbox.
+                </p>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium" htmlFor="job-timezone">
+                  Time zone
+                </label>
+                <Input
+                  id="job-timezone"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className="font-mono text-xs"
+                  placeholder="Europe/Berlin"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  IANA name. Blank = {useLocalTz ? "host local time" : "UTC"}.
+                </p>
+              </div>
+            </div>
+
             {/* Dynamic Action-Specific Fields */}
             {actionKind === "bot_prompt" && (
               <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3">
@@ -1248,6 +1499,60 @@ export function JobsView() {
                     placeholder="Inspect CI failures and summarize root cause."
                   />
                 </div>
+              </div>
+            )}
+
+            {actionKind === "reminder" && (
+              <div className="space-y-1 rounded-lg border border-border bg-muted/20 p-3">
+                <label className="text-xs font-medium" htmlFor="job-reminder-text">
+                  Reminder text
+                </label>
+                <Textarea
+                  id="job-reminder-text"
+                  required
+                  rows={3}
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder="Call the bank about the transfer."
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  Sent as-is to the delivery targets. No LLM call.
+                </p>
+              </div>
+            )}
+
+            {actionKind === "digest" && (
+              <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-medium text-foreground">
+                      Let the bot summarize
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Off: a plain list of new unread Inbox items since the previous digest (no
+                      LLM call). On: the bot writes a short summary.
+                    </div>
+                  </div>
+                  <Switch
+                    checked={digestSummarize}
+                    onCheckedChange={setDigestSummarize}
+                    aria-label="Let the bot summarize"
+                  />
+                </div>
+                {digestSummarize && (
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium" htmlFor="job-digest-instructions">
+                      Extra instructions (optional)
+                    </label>
+                    <Textarea
+                      id="job-digest-instructions"
+                      rows={2}
+                      value={prompt}
+                      onChange={(e) => setPrompt(e.target.value)}
+                      placeholder="Group by project and lead with anything urgent."
+                    />
+                  </div>
+                )}
               </div>
             )}
 
@@ -1382,7 +1687,7 @@ export function JobsView() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="space-y-1">
                 <label className="text-xs font-medium">
-                  Active Hours ({useLocalTz ? "Local" : "UTC"})
+                  Active Hours ({timezone.trim() || (useLocalTz ? "Local" : "UTC")})
                 </label>
                 <Input
                   value={activeHours}
@@ -1426,6 +1731,15 @@ export function JobsView() {
               />
             </div>
 
+            {formError && (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {formError}
+              </p>
+            )}
+
             <DialogFooter>
               <Button
                 type="button"
@@ -1433,11 +1747,13 @@ export function JobsView() {
                 onClick={() => {
                   setFormOpen(false);
                   setEditingJob(null);
+                  setFormError(null);
                 }}
               >
                 Cancel
               </Button>
-              <Button type="submit" variant="default">
+              <Button type="submit" variant="default" disabled={submitting}>
+                {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {editingJob ? "Save Routine" : "Create Routine"}
               </Button>
             </DialogFooter>
@@ -1445,6 +1761,255 @@ export function JobsView() {
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** Default job name for a reminder (mirrors the CLI): `remind: <first 40 chars>`. */
+function reminderJobName(text: string): string {
+  const flat = text.split(/\s+/).filter(Boolean).join(" ");
+  const chars = Array.from(flat);
+  if (chars.length === 0) return "reminder";
+  return `remind: ${chars.slice(0, 40).join("")}${chars.length > 40 ? "…" : ""}`;
+}
+
+/** Quick "Remind me" dialog: a one-shot `at` job with a fixed-text `reminder` action. */
+/** The browser's IANA time zone (e.g. "Europe/Berlin"), or "" when unavailable. */
+function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {
+    return "";
+  }
+}
+
+export function RemindDialog() {
+  const { remindDraft, closeRemind, bots, jobs, submitJob } = useHespa();
+  const open = remindDraft !== null;
+
+  const [when, setWhen] = useState("");
+  const [text, setText] = useState("");
+  const [deliverTo, setDeliverTo] = useState("");
+  const [timezone, setTimezone] = useState("");
+  const [botId, setBotId] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [created, setCreated] = useState<Job | null>(null);
+
+  // Reset the form each time the dialog opens (with an optional prefill).
+  useEffect(() => {
+    if (!remindDraft) return;
+    setWhen(remindDraft.when);
+    setText(remindDraft.text);
+    setDeliverTo("");
+    setTimezone(browserTimeZone());
+    setError(null);
+    setSubmitting(false);
+    setCreated(null);
+    // Only re-run when the dialog (re)opens, not on bot list updates.
+  }, [remindDraft]);
+
+  useEffect(() => {
+    if (open && (!botId || !bots.some((b) => b.id === botId))) {
+      setBotId(bots[0]?.id || "");
+    }
+  }, [open, botId, bots]);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    setError(null);
+    const cleanWhen = when.trim();
+    const cleanText = text.trim();
+    if (!cleanWhen) {
+      setError("When is required");
+      return;
+    }
+    if (!cleanText) {
+      setError("Text is required");
+      return;
+    }
+    const parsed = parseDeliverTo(deliverTo);
+    if (parsed.error) {
+      setError(parsed.error);
+      return;
+    }
+    const chosenBot = botId || bots[0]?.id;
+    if (!chosenBot) {
+      setError("Create a bot first before scheduling a reminder");
+      return;
+    }
+    const name = reminderJobName(cleanText);
+    const spec: CreateJobSpec = {
+      bot_id: chosenBot,
+      name,
+      kind: "at",
+      spec: cleanWhen,
+      prompt: cleanText,
+      target: "thread",
+      idle_only: false,
+      quota_policy: "run",
+      action: { kind: "reminder" },
+      delivery: "inbox_on_output",
+      use_local_tz: true,
+      timezone: timezone.trim() || null,
+      deliver_to: parsed.targets,
+    };
+    const knownIds = new Set(jobs.map((j) => j.id));
+    setSubmitting(true);
+    submitJob(
+      { type: "create_job", spec },
+      (j) => !knownIds.has(j.id) && j.bot_id === chosenBot && j.name === name
+    )
+      .then((job) => setCreated(job))
+      .catch((err: unknown) => setError(errorText(err)))
+      .finally(() => setSubmitting(false));
+  };
+
+  const resetForAnother = () => {
+    setWhen("");
+    setText("");
+    setError(null);
+    setCreated(null);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(v) => !v && closeRemind()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Remind Me</DialogTitle>
+          <DialogDescription>
+            A one-shot reminder that sends your text as-is. No LLM call.
+          </DialogDescription>
+        </DialogHeader>
+
+        {created ? (
+          <div className="space-y-4">
+            <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                <Bell className="h-3.5 w-3.5 text-muted-foreground" />
+                Reminder scheduled
+              </div>
+              <p className="text-xs text-muted-foreground whitespace-pre-wrap">{created.prompt}</p>
+              <div className="space-y-0.5 font-mono text-[11px] text-muted-foreground">
+                <div>
+                  next:{" "}
+                  <span className="text-foreground">
+                    {formatLongDateTime(created.next_run_at) || "not scheduled"}
+                  </span>
+                  {formatFromNow(created.next_run_at) && (
+                    <span> · {formatFromNow(created.next_run_at)}</span>
+                  )}
+                </div>
+                <div>to: {deliverToLabel(created)}</div>
+              </div>
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={resetForAnother}>
+                Add Another
+              </Button>
+              <Button type="button" variant="default" onClick={closeRemind}>
+                Done
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-3">
+            <div className="space-y-1">
+              <label className="text-xs font-medium" htmlFor="remind-when">
+                When
+              </label>
+              <Input
+                id="remind-when"
+                autoFocus
+                required
+                value={when}
+                onChange={(e) => setWhen(e.target.value)}
+                className="font-mono"
+                placeholder="+2h"
+              />
+              <p className="text-[11px] text-muted-foreground">{AT_SPEC_HELP}</p>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium" htmlFor="remind-text">
+                Text
+              </label>
+              <Textarea
+                id="remind-text"
+                required
+                rows={3}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Stretch and refill water."
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium" htmlFor="remind-deliver-to">
+                Deliver to (optional)
+              </label>
+              <Input
+                id="remind-deliver-to"
+                value={deliverTo}
+                onChange={(e) => setDeliverTo(e.target.value)}
+                className="font-mono text-xs"
+                placeholder={DELIVER_TO_PLACEHOLDER}
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-medium" htmlFor="remind-timezone">
+                  Time zone
+                </label>
+                <Input
+                  id="remind-timezone"
+                  value={timezone}
+                  onChange={(e) => setTimezone(e.target.value)}
+                  className="font-mono text-xs"
+                  placeholder="Europe/Berlin"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  IANA name. Blank = host local time.
+                </p>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium" htmlFor="remind-bot">
+                  Bot
+                </label>
+                <NativeSelect
+                  id="remind-bot"
+                  value={botId}
+                  onChange={(e) => setBotId(e.target.value)}
+                >
+                  {bots.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+
+            {error && (
+              <p
+                role="alert"
+                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {error}
+              </p>
+            )}
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={closeRemind}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="default" disabled={submitting}>
+                {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Schedule Reminder
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 

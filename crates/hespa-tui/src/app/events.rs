@@ -426,14 +426,16 @@ impl AppState {
             ServerFrame::Postfach { items } => {
                 self.postfach = items;
             }
-            ServerFrame::PostfachAdded { item } => {
+            ServerFrame::PostfachAdded { item, push } => {
                 let title = item.title.clone();
                 if let Some(existing) = self.postfach.iter_mut().find(|p| p.id == item.id) {
                     *existing = item;
                 } else {
                     self.postfach.insert(0, item);
                 }
-                self.status_banner = Some(format!("Inbox: {title}"));
+                if push {
+                    self.status_banner = Some(format!("Inbox: {title}"));
+                }
             }
             ServerFrame::Proposals { proposals } => {
                 self.proposals = proposals;
@@ -1061,6 +1063,8 @@ impl AppState {
             ServerFrame::NeedsYou { snapshot } => {
                 self.apply_needs_you_snapshot(snapshot, true);
             }
+            // Targeted job output is for channel bridges only.
+            ServerFrame::ChannelDelivery { .. } => {}
             ServerFrame::NeedsYouUpdated { snapshot } => {
                 self.apply_needs_you_snapshot(snapshot, false);
             }

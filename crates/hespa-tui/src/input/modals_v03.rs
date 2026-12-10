@@ -404,6 +404,7 @@ pub(super) async fn handle_v03_modal_key(
             }
         },
         Modal::CreateJob { .. } => {
+            const CREATE_JOB_FIELDS: usize = 11;
             let mut should_submit = false;
             let mut apply_preset: Option<u8> = None;
             let first_campaign_id = state.evolution_campaigns.first().map(|c| c.id.to_string());
@@ -421,10 +422,15 @@ pub(super) async fn handle_v03_modal_key(
                 delivery_idx,
                 use_local_tz,
                 active_hours,
+                deliver_to,
+                timezone,
                 field,
                 ..
             } = &mut state.modal
             {
+                let uses_prompt = JOB_ACTION_CHOICES
+                    .get(*action_idx)
+                    .is_some_and(|c| c.uses_prompt());
                 let is_create = editing_job_id.is_none();
                 let is_selector = matches!(*field, 1 | 5 | 6 | 7);
                 let name_accepts_preset = *field == 0
@@ -440,10 +446,10 @@ pub(super) async fn handle_v03_modal_key(
                         apply_preset = Some((d as u8) - b'0');
                     }
                     KeyCode::Tab | KeyCode::Down => {
-                        *field = (*field + 1) % 9;
+                        *field = (*field + 1) % CREATE_JOB_FIELDS;
                     }
                     KeyCode::BackTab | KeyCode::Up => {
-                        *field = (*field + 8) % 9;
+                        *field = (*field + CREATE_JOB_FIELDS - 1) % CREATE_JOB_FIELDS;
                     }
                     KeyCode::Left if *field == 1 => {
                         *kind_idx =
@@ -505,7 +511,7 @@ pub(super) async fn handle_v03_modal_key(
                             pre_check_cmd.pop();
                         }
                         4 => {
-                            if *action_idx <= 1 {
+                            if uses_prompt {
                                 prompt.pop();
                             } else {
                                 action_arg.pop();
@@ -513,6 +519,12 @@ pub(super) async fn handle_v03_modal_key(
                         }
                         8 => {
                             active_hours.pop();
+                        }
+                        9 => {
+                            deliver_to.pop();
+                        }
+                        10 => {
+                            timezone.pop();
                         }
                         _ => {}
                     },
@@ -522,13 +534,15 @@ pub(super) async fn handle_v03_modal_key(
                             2 => spec.push(c),
                             3 => pre_check_cmd.push(c),
                             4 => {
-                                if *action_idx <= 1 {
+                                if uses_prompt {
                                     prompt.push(c);
                                 } else {
                                     action_arg.push(c);
                                 }
                             }
                             8 => active_hours.push(c),
+                            9 => deliver_to.push(c),
+                            10 => timezone.push(c),
                             _ => {}
                         }
                     }
@@ -582,6 +596,12 @@ pub(super) async fn handle_v03_modal_key(
                                 if let Some(tz) = update_spec.use_local_tz {
                                     existing.use_local_tz = tz;
                                 }
+                                if let Some(zone) = update_spec.timezone {
+                                    existing.timezone = zone;
+                                }
+                                if let Some(targets) = update_spec.deliver_to {
+                                    existing.deliver_to = targets;
+                                }
                             }
                             state.status_banner = Some(format!("Updated routine `{job_name}`"));
                         } else if let Some(tx) = client_tx {
@@ -627,6 +647,8 @@ pub(super) async fn handle_v03_modal_key(
                             action: job_spec.action,
                             delivery: job_spec.delivery,
                             use_local_tz: job_spec.use_local_tz,
+                            timezone: job_spec.timezone,
+                            deliver_to: job_spec.deliver_to,
                             enabled: true,
                             webhook_secret: None,
                             next_run_at: Some(now),
@@ -644,7 +666,9 @@ pub(super) async fn handle_v03_modal_key(
                     };
                 } else {
                     state.status_banner = Some(
-                        "Routine name required (and prompt/target for selected action)".to_owned(),
+                        "Routine name required (and prompt/target for selected action; \
+                         deliver-to like `inbox, telegram:123`)"
+                            .to_owned(),
                     );
                 }
             }

@@ -613,6 +613,10 @@ pub enum Modal {
         delivery_idx: usize,
         use_local_tz: bool,
         active_hours: String,
+        /// Delivery targets (`inbox, telegram:123`); blank = Inbox.
+        deliver_to: String,
+        /// IANA time zone; blank = host / UTC per `use_local_tz`.
+        timezone: String,
         field: usize,
     },
     Memory {

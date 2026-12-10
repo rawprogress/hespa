@@ -11,10 +11,11 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, plan_markdown};
 use hespa_proto::{
-    Attachment, Bot, ChannelKind, ClientFrame, DeliverableFile, DeliverableKind,
-    EngineAvailability, EventPayload, FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode,
-    PROTOCOL_VERSION, PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent,
-    SessionKind, TelegramConfig, UpdateBotSpec,
+    Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
+    DeliverableKind, EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY,
+    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
+    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind,
+    TelegramConfig, UpdateBotSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,18 +26,18 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::common::{
-    BotUpdateKind, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS,
-    MEMORY_RECALL_LIMIT, MultipartBuilder, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
-    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE, TELEGRAM_MAX_UPLOAD_BYTES,
-    build_attachment_from_download, check_upload_size, clamp_retry_after_secs, connect_daemon_ws,
-    export_mime_type, format_bot_updated, format_btw_reply, format_deliverable_fallback,
-    format_export_caption, format_goal_status_changed, format_goal_updated, format_handoff_result,
-    format_kanban_board, format_kanban_task_updated, format_loop_tick, format_loop_updated,
-    format_pairing_reply, format_permission_prompt, format_recalled_memory, format_task_event,
-    inbound_attachment_dest, now_epoch_secs, parse_effort_arg, parse_export_format_arg,
-    parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg, parse_permission_mode_arg,
-    prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo,
-    truncate_chars,
+    BotUpdateKind, ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES,
+    MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, MultipartBuilder, PAIRING_REQUEST_COOLDOWN,
+    PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE,
+    TELEGRAM_MAX_UPLOAD_BYTES, build_attachment_from_download, check_upload_size,
+    clamp_retry_after_secs, connect_daemon_ws, export_mime_type, format_bot_updated,
+    format_btw_reply, format_deliverable_fallback, format_export_caption,
+    format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
+    format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
+    format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
+    now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
+    parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
+    prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo, truncate_chars,
 };
 use crate::interactive::{
     PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
@@ -377,6 +378,25 @@ fn format_postfach_digest(item: &PostfachItem, bot_name: Option<&str>) -> String
         format!("{header}\n{}", item.title)
     } else {
         format!("{header}\n{}\n\n{summary}", item.title)
+    }
+}
+
+/// Formats targeted job output (`ChannelDelivery`) for Telegram (plain text; long
+/// bodies are chunked by the sender).
+#[must_use]
+fn format_channel_delivery(delivery: &ChannelDelivery, bot_name: Option<&str>) -> String {
+    let title = delivery.title.trim();
+    let header = match (title.is_empty(), bot_name) {
+        (false, Some(name)) => format!("{title} — @{name}"),
+        (false, None) => title.to_owned(),
+        (true, Some(name)) => format!("@{name}"),
+        (true, None) => "Hespa".to_owned(),
+    };
+    let body = delivery.text.trim();
+    if body.is_empty() {
+        header
+    } else {
+        format!("{header}\n\n{body}")
     }
 }
 
@@ -1211,6 +1231,7 @@ pub struct TelegramBridge {
     config: TelegramConfig,
     media_dir: PathBuf,
     collect_debounce_ms: u64,
+    routes: Vec<ChannelRoute>,
     api: TelegramApi,
 }
 
@@ -1221,6 +1242,7 @@ impl fmt::Debug for TelegramBridge {
             .field("config", &self.config)
             .field("media_dir", &self.media_dir)
             .field("collect_debounce_ms", &self.collect_debounce_ms)
+            .field("routes", &self.routes)
             .field("api", &self.api)
             .finish()
     }
@@ -1248,6 +1270,7 @@ impl TelegramBridge {
             config,
             media_dir,
             collect_debounce_ms: 0,
+            routes: Vec::new(),
             api,
         })
     }
@@ -1271,6 +1294,7 @@ impl TelegramBridge {
             config,
             media_dir,
             collect_debounce_ms: 0,
+            routes: Vec::new(),
             api,
         })
     }
@@ -1279,6 +1303,17 @@ impl TelegramBridge {
     #[must_use]
     pub fn with_debounce(mut self, collect_debounce_ms: u64) -> Self {
         self.collect_debounce_ms = collect_debounce_ms;
+        self
+    }
+
+    /// Configures `[[routes]]` (only Telegram routes are kept): per-chat default bot,
+    /// session pin and Inbox push targets.
+    #[must_use]
+    pub fn with_routes(mut self, routes: Vec<ChannelRoute>) -> Self {
+        self.routes = routes
+            .into_iter()
+            .filter(|r| r.channel == ChannelKind::Telegram)
+            .collect();
         self
     }
 
@@ -1344,7 +1379,8 @@ impl TelegramBridge {
             tg_out_tx,
             internal_tx,
         )
-        .with_debounce(self.collect_debounce_ms);
+        .with_debounce(self.collect_debounce_ms)
+        .with_routes(self.routes);
 
         loop {
             let debounce_sleep = async {
@@ -1411,6 +1447,7 @@ struct BridgeState {
     session_origin_chat: HashMap<Uuid, i64>,
     chat_active_thread: HashMap<(i64, Uuid), Uuid>,
     sent_text_in_turn: HashSet<Uuid>,
+    router: ChatRouter,
 
     pending_bot_dispatches: Vec<(Instant, PendingDispatch)>,
     pending_session_dispatches: HashMap<Uuid, Vec<(Instant, PendingDispatch)>>,
@@ -1472,6 +1509,7 @@ impl BridgeState {
             session_origin_chat: HashMap::new(),
             chat_active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
+            router: ChatRouter::new(ChannelKind::Telegram, Vec::new()),
             pending_bot_dispatches: Vec::new(),
             pending_session_dispatches: HashMap::new(),
             pending_bots_cmd: Vec::new(),
@@ -1504,6 +1542,78 @@ impl BridgeState {
     fn with_debounce(mut self, debounce_ms: u64) -> Self {
         self.debouncer = CollectDebouncer::new(debounce_ms);
         self
+    }
+
+    fn with_routes(mut self, routes: Vec<ChannelRoute>) -> Self {
+        self.router = ChatRouter::new(ChannelKind::Telegram, routes);
+        self
+    }
+
+    /// Bot answering un-prefixed messages in `chat_id` (`[[routes]]`, else `default_bot`).
+    fn default_bot_for(&self, chat_id: i64) -> String {
+        self.router
+            .default_bot(&chat_id.to_string(), &self.config.default_bot)
+    }
+
+    /// Session pin of the chat's route for `bot_name`, if any.
+    fn session_pin_for(&self, chat_id: i64, bot_name: &str) -> Option<String> {
+        self.router.session_pin(&chat_id.to_string(), bot_name)
+    }
+
+    /// Inbox push targets: chats routed with `inbox = true`, else private chats only.
+    fn inbox_push_targets(&self) -> Vec<i64> {
+        self.router
+            .inbox_targets(&self.config.allowed_chat_ids)
+            .unwrap_or_else(|| {
+                self.config
+                    .allowed_chat_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| *id > 0)
+                    .collect()
+            })
+    }
+
+    async fn send_inbox_digest(&self, chat_id: i64, text: String) {
+        let _ = self
+            .tg_out_tx
+            .send(TgOutbound::InboxDigest { chat_id, text })
+            .await;
+    }
+
+    /// Targeted job output: an explicit chat must be allowlisted (fail closed); no chat
+    /// means the Inbox push targets.
+    async fn handle_channel_delivery(&self, delivery: ChannelDelivery) {
+        if delivery.channel != ChannelKind::Telegram {
+            return;
+        }
+        let targets = match delivery.chat.as_deref().map(str::trim) {
+            Some(raw) => match raw.parse::<i64>() {
+                Ok(chat_id) if is_chat_authorized(&self.config.allowed_chat_ids, chat_id) => {
+                    vec![chat_id]
+                }
+                _ => {
+                    warn!(
+                        delivery_id = %delivery.id,
+                        chat = %raw,
+                        "dropping Telegram delivery to a chat that is not in allowed_chat_ids"
+                    );
+                    return;
+                }
+            },
+            None => self.inbox_push_targets(),
+        };
+        if targets.is_empty() {
+            warn!(
+                delivery_id = %delivery.id,
+                "Telegram delivery has no target: no private chat in allowed_chat_ids and no route with inbox = true"
+            );
+            return;
+        }
+        let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
+        for chat_id in targets {
+            self.send_inbox_digest(chat_id, text.clone()).await;
+        }
     }
 
     async fn flush_debounced(&mut self, now: Instant) {
@@ -1539,7 +1649,8 @@ impl BridgeState {
         text: &str,
         attachments: Vec<Attachment>,
     ) {
-        let (target_bot, body) = parse_bot_routing(text, &self.config.default_bot);
+        let default_bot = self.default_bot_for(chat_id);
+        let (target_bot, body) = parse_bot_routing(text, &default_bot);
         if body.is_empty() && attachments.is_empty() {
             self.reply(
                 chat_id,
@@ -1732,15 +1843,34 @@ impl BridgeState {
             .get(&bot.id)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let active = self
-            .chat_active_thread
-            .get(&(chat_id, bot.id))
-            .and_then(|sid| sessions.iter().find(|s| s.id == *sid))
-            .or_else(|| sessions.iter().find(|s| s.kind == SessionKind::Main))
-            .or_else(|| sessions.first())
-            .cloned()
-            .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
+        let pin = self.session_pin_for(chat_id, &bot.name);
+        let active = pick_session(
+            sessions,
+            self.chat_active_thread.get(&(chat_id, bot.id)).copied(),
+            pin.as_deref(),
+        )
+        .cloned()
+        .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
         Ok((bot, active))
+    }
+
+    /// `/main`: back to the bot's Main session. A route session pin would otherwise win
+    /// over a cleared selection, so the Main session is selected explicitly then.
+    fn select_main_session(&mut self, chat_id: i64, bot: &Bot) {
+        let main_id = self.session_pin_for(chat_id, &bot.name).and_then(|_| {
+            self.sessions_by_bot
+                .get(&bot.id)
+                .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
+                .map(|s| s.id)
+        });
+        match main_id {
+            Some(sid) => {
+                self.chat_active_thread.insert((chat_id, bot.id), sid);
+            }
+            None => {
+                self.chat_active_thread.remove(&(chat_id, bot.id));
+            }
+        }
     }
 
     fn find_bot_by_name(&self, name: &str) -> Option<&Bot> {
@@ -2229,21 +2359,17 @@ impl BridgeState {
                     .await;
                 }
             }
-            ServerFrame::PostfachAdded { item } => {
-                if self.config.push_postfach && !self.config.allowed_chat_ids.is_empty() {
+            ServerFrame::PostfachAdded { item, push } => {
+                if push && self.config.push_postfach {
                     let bot_name = self.bot_name_by_id(item.bot_id);
                     let digest = format_postfach_digest(&item, bot_name);
-                    let targets = self.config.allowed_chat_ids.clone();
-                    for chat_id in targets {
-                        let _ = self
-                            .tg_out_tx
-                            .send(TgOutbound::InboxDigest {
-                                chat_id,
-                                text: digest.clone(),
-                            })
-                            .await;
+                    for chat_id in self.inbox_push_targets() {
+                        self.send_inbox_digest(chat_id, digest.clone()).await;
                     }
                 }
+            }
+            ServerFrame::ChannelDelivery { delivery } => {
+                self.handle_channel_delivery(delivery).await;
             }
             ServerFrame::PairingCodes { codes } => {
                 for item in codes {
@@ -2908,6 +3034,9 @@ impl BridgeState {
         ) {
             return;
         }
+        let sender = msg.from.as_ref().map(|u| u.id.to_string());
+        self.router
+            .note_sender(&chat_id.to_string(), sender.as_deref());
 
         // Photo message
         if let Some(photos) = msg.photo
@@ -3015,7 +3144,7 @@ impl BridgeState {
 
         let api = self.api.clone();
         let media_dir = self.media_dir.clone();
-        let default_bot = self.config.default_bot.clone();
+        let default_bot = self.default_bot_for(chat_id);
         let internal_tx = self.internal_tx.clone();
 
         tokio::spawn(async move {
@@ -3067,7 +3196,7 @@ impl BridgeState {
 
         let api = self.api.clone();
         let media_dir = self.media_dir.clone();
-        let default_bot = self.config.default_bot.clone();
+        let default_bot = self.default_bot_for(chat_id);
         let internal_tx = self.internal_tx.clone();
 
         tokio::spawn(async move {
@@ -3146,7 +3275,7 @@ impl BridgeState {
 
         let api = self.api.clone();
         let media_dir = self.media_dir.clone();
-        let default_bot = self.config.default_bot.clone();
+        let default_bot = self.default_bot_for(chat_id);
         let internal_tx = self.internal_tx.clone();
 
         tokio::spawn(async move {
@@ -3240,9 +3369,11 @@ impl BridgeState {
                     reason = %dead.reason,
                     "Telegram message undeliverable; reporting to the Inbox"
                 );
-                if let Some(frame) =
-                    dead.inbox_report(ChannelKind::Telegram, Some(&self.config.default_bot))
-                {
+                let bot = dead.entry.target.trim().parse::<i64>().map_or_else(
+                    |_| self.config.default_bot.clone(),
+                    |c| self.default_bot_for(c),
+                );
+                if let Some(frame) = dead.inbox_report(ChannelKind::Telegram, Some(&bot)) {
                     self.send_ws(frame).await;
                 }
             }
@@ -3252,6 +3383,7 @@ impl BridgeState {
     async fn handle_command(&mut self, chat_id: i64, cmd: TelegramCommand) {
         self.prune_stale_waiters();
         let now = Instant::now();
+        let default_bot = self.default_bot_for(chat_id);
         match cmd {
             TelegramCommand::Help => {
                 self.reply(
@@ -3266,7 +3398,7 @@ impl BridgeState {
                          /kanban [list|create <title>|dispatch]\n\
                          /needs [<action> <id>] · /memory <query> · /status\n\n\
                          Prefix with @bot to target another bot.",
-                        self.config.default_bot
+                        default_bot
                     ),
                 )
                 .await;
@@ -3291,7 +3423,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let target = bot_name.as_deref().unwrap_or(&self.config.default_bot);
+                let target = bot_name.as_deref().unwrap_or(&default_bot);
                 let Some(bot) = self.find_bot_by_name(target).cloned() else {
                     self.reply(chat_id, self.unknown_bot_hint(target)).await;
                     return;
@@ -3310,8 +3442,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let (target_name, clean_title) =
-                    parse_bot_routing(&title, &self.config.default_bot);
+                let (target_name, clean_title) = parse_bot_routing(&title, &default_bot);
                 if clean_title.is_empty() {
                     self.reply(chat_id, "Usage: /thread <title>").await;
                     return;
@@ -3335,9 +3466,8 @@ impl BridgeState {
                 .await;
             }
             TelegramCommand::Main => {
-                let default_bot = self.config.default_bot.clone();
                 if let Some(bot) = self.find_bot_by_name(&default_bot).cloned() {
-                    self.chat_active_thread.remove(&(chat_id, bot.id));
+                    self.select_main_session(chat_id, &bot);
                     self.reply(
                         chat_id,
                         format!("Switched back to main session for @{}.", bot.name),
@@ -3354,7 +3484,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let target_name = target_bot.as_deref().unwrap_or(&self.config.default_bot);
+                let target_name = target_bot.as_deref().unwrap_or(&default_bot);
                 let (bot, session) = match self.resolve_active_session(chat_id, target_name) {
                     Ok(pair) => pair,
                     Err(hint) => {
@@ -3379,7 +3509,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let (target_name, value) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, value) = parse_bot_routing(&arg, &default_bot);
                 let Some(model_opt) = parse_model_arg(value) else {
                     self.reply(chat_id, "Usage: /model <name|default>").await;
                     return;
@@ -3409,7 +3539,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let (target_name, value) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, value) = parse_bot_routing(&arg, &default_bot);
                 let Some(effort) = parse_effort_arg(value) else {
                     self.reply(
                         chat_id,
@@ -3443,7 +3573,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let (target_name, value) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, value) = parse_bot_routing(&arg, &default_bot);
                 let Some(permissions) = parse_permission_mode_arg(value) else {
                     self.reply(chat_id, "Usage: /mode <bypass|acceptEdits|plan|manual>")
                         .await;
@@ -3480,7 +3610,7 @@ impl BridgeState {
                     return;
                 }
                 let (bot_id, clean_query) = if trimmed.starts_with('@') {
-                    let (maybe_bot, rest) = parse_bot_routing(trimmed, &self.config.default_bot);
+                    let (maybe_bot, rest) = parse_bot_routing(trimmed, &default_bot);
                     if !rest.is_empty()
                         && let Some(bot) = self.find_bot_by_name(maybe_bot)
                     {
@@ -3510,7 +3640,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let (target_name, rest) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, rest) = parse_bot_routing(&arg, &default_bot);
                 let parsed = match parse_goal_arg(rest) {
                     Ok(cmd) => cmd,
                     Err(usage) => {
@@ -3563,7 +3693,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let (target_name, rest) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, rest) = parse_bot_routing(&arg, &default_bot);
                 let parsed = match parse_loop_arg(rest) {
                     Ok(cmd) => cmd,
                     Err(usage) => {
@@ -3614,7 +3744,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let (target_name, clean_q) = parse_bot_routing(&question, &self.config.default_bot);
+                let (target_name, clean_q) = parse_bot_routing(&question, &default_bot);
                 if clean_q.is_empty() {
                     self.reply(chat_id, "Usage: /btw <question>").await;
                     return;
@@ -3645,8 +3775,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let (target_name, clean_prompt) =
-                    parse_bot_routing(&prompt, &self.config.default_bot);
+                let (target_name, clean_prompt) = parse_bot_routing(&prompt, &default_bot);
                 if clean_prompt.is_empty() {
                     self.reply(chat_id, "Usage: /bg <prompt>").await;
                     return;
@@ -3753,7 +3882,7 @@ impl BridgeState {
                         .await;
                     return;
                 }
-                let (target_name, fmt_arg) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, fmt_arg) = parse_bot_routing(&arg, &default_bot);
                 let Some(format) = parse_export_format_arg(fmt_arg) else {
                     self.reply(chat_id, SAVE_USAGE).await;
                     return;
@@ -3838,13 +3967,13 @@ impl BridgeState {
             return;
         };
 
-        let active_session = self
-            .chat_active_thread
-            .get(&(chat_id, bot.id))
-            .and_then(|sid| sessions.iter().find(|s| s.id == *sid))
-            .or_else(|| sessions.iter().find(|s| s.kind == SessionKind::Main))
-            .or_else(|| sessions.first())
-            .cloned();
+        let pin = self.session_pin_for(chat_id, &bot.name);
+        let active_session = pick_session(
+            sessions,
+            self.chat_active_thread.get(&(chat_id, bot.id)).copied(),
+            pin.as_deref(),
+        )
+        .cloned();
 
         let Some(session) = active_session else {
             self.reply(
@@ -4005,12 +4134,12 @@ impl BridgeState {
                 ));
             }
         }
+        let default_bot = self.default_bot_for(chat_id);
         lines.push(format!(
-            "Bots: {} (default: @{})",
+            "Bots: {} (default: @{default_bot})",
             self.bots.len(),
-            self.config.default_bot
         ));
-        if let Some(bot) = self.find_bot_by_name(&self.config.default_bot)
+        if let Some(bot) = self.find_bot_by_name(&default_bot)
             && let Some(active_sid) = self.chat_active_thread.get(&(chat_id, bot.id))
             && let Some(title) = self
                 .sessions_by_bot
@@ -4088,7 +4217,10 @@ fn spawn_ws_supervisor(
                     protocol_version: PROTOCOL_VERSION,
                     client_name: "hespa-telegram".to_owned(),
                     client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                    features: vec![FEATURE_INTERACTIVE_PROMPTS.to_owned()],
+                    features: vec![
+                        FEATURE_INTERACTIVE_PROMPTS.to_owned(),
+                        FEATURE_CHANNEL_DELIVERY.to_owned(),
+                    ],
                 },
                 ClientFrame::ListBots,
             ];
@@ -6523,7 +6655,7 @@ mod tests {
         }))
         .expect("postfach item");
         state
-            .handle_server_frame(ServerFrame::PostfachAdded { item })
+            .handle_server_frame(ServerFrame::PostfachAdded { item, push: true })
             .await;
         assert!(matches!(
             tg_out_rx.try_recv().ok(),
@@ -7061,5 +7193,246 @@ mod tests {
             Some(TgOutbound::SendMessage { chat_id: 42, ref text, reply_markup: None, .. })
                 if text == "Nothing needs you right now."
         ));
+    }
+
+    fn tg_route_state(
+        allowed_chat_ids: Vec<i64>,
+        push_postfach: bool,
+    ) -> (
+        BridgeState,
+        mpsc::Receiver<ClientFrame>,
+        mpsc::Receiver<TgOutbound>,
+    ) {
+        let (ws_out_tx, ws_out_rx) = mpsc::channel(64);
+        let (tg_out_tx, tg_out_rx) = mpsc::channel(64);
+        let (internal_tx, _internal_rx) = mpsc::channel(16);
+        let cfg = TelegramConfig {
+            bot_token_env: "TELEGRAM_TOKEN".to_owned(),
+            allowed_chat_ids,
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            whisper_cmd: None,
+            push_postfach,
+        };
+        let api = TelegramApi::new("tok".to_owned()).expect("api");
+        let state = BridgeState::new(
+            cfg,
+            PathBuf::from("/tmp/hespa-tg-test"),
+            api,
+            ws_out_tx,
+            tg_out_tx,
+            internal_tx,
+        );
+        (state, ws_out_rx, tg_out_rx)
+    }
+
+    fn tg_text(chat_id: i64, sender: i64, text: &str) -> TgMessage {
+        TgMessage {
+            message_id: Some(1),
+            chat: TgChat {
+                id: chat_id,
+                chat_type: Some(if chat_id < 0 { "group" } else { "private" }.to_owned()),
+                username: None,
+                first_name: None,
+            },
+            from: Some(TgUser { id: sender }),
+            text: Some(text.to_owned()),
+            caption: None,
+            photo: None,
+            voice: None,
+            document: None,
+            audio: None,
+            video: None,
+            reply_to_message: None,
+        }
+    }
+
+    /// Session id of the next `SendMessage` frame (skipping subscribes).
+    fn next_sent_session(ws_out_rx: &mut mpsc::Receiver<ClientFrame>) -> Option<Uuid> {
+        while let Ok(frame) = ws_out_rx.try_recv() {
+            if let ClientFrame::SendMessage { session_id, .. } = frame {
+                return Some(session_id);
+            }
+        }
+        None
+    }
+
+    fn drain_digests(tg_out_rx: &mut mpsc::Receiver<TgOutbound>) -> Vec<(i64, String)> {
+        let mut out = Vec::new();
+        while let Ok(item) = tg_out_rx.try_recv() {
+            if let TgOutbound::InboxDigest { chat_id, text } = item {
+                out.push((chat_id, text));
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn telegram_routes_pick_bot_per_chat_user_and_pin_sessions() {
+        use crate::common::route_fixtures::{bot, route, session};
+        let tg = ChannelKind::Telegram;
+        let (state, mut ws_out_rx, _tg_out_rx) = tg_route_state(vec![42, -500], false);
+        let mut state = state.with_routes(vec![
+            route(
+                tg,
+                "-500",
+                None,
+                Some("research"),
+                Some("weekly report"),
+                false,
+            ),
+            route(tg, "-500", Some("7"), Some("ops"), Some("main"), false),
+            route(ChannelKind::Slack, "42", None, Some("ops"), None, false),
+        ]);
+        state.handle_ws_event(WsBridgeEvent::Connected).await;
+        let mut mains = HashMap::new();
+        let mut weekly_id = Uuid::nil();
+        for name in ["coder", "research", "ops"] {
+            let b = bot(name);
+            let main = session(b.id, "main", "Main");
+            mains.insert(name, main.id);
+            let mut sessions = vec![main.clone()];
+            if name == "research" {
+                let weekly = session(b.id, "thread", "Weekly Report");
+                weekly_id = weekly.id;
+                sessions.insert(0, weekly);
+            }
+            let bot_id = b.id;
+            state
+                .handle_server_frame(ServerFrame::BotCreated {
+                    bot: b,
+                    main_session: main,
+                })
+                .await;
+            state
+                .handle_server_frame(ServerFrame::Sessions { bot_id, sessions })
+                .await;
+        }
+        state.bots_loaded = true;
+        while ws_out_rx.try_recv().is_ok() {}
+
+        // Chat-wide route: bot `research`, pinned to its "Weekly Report" thread.
+        state.handle_message(tg_text(-500, 8, "status?")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(weekly_id));
+        // A user-specific route wins over the chat-wide one.
+        state.handle_message(tg_text(-500, 7, "deploy")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(mains["ops"]));
+        // An explicit `@bot` prefix still wins; the pin belongs to the routed bot.
+        state.handle_message(tg_text(-500, 8, "@coder hi")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(mains["coder"]));
+        // Unrouted chats (and other channels' routes) keep `default_bot`.
+        state.handle_message(tg_text(42, 42, "hello")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(mains["coder"]));
+        // `/main` overrides the pin for this chat.
+        state.handle_message(tg_text(-500, 8, "/main")).await;
+        state.handle_message(tg_text(-500, 8, "back to main")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(mains["research"]));
+    }
+
+    #[tokio::test]
+    async fn telegram_channel_delivery_is_fail_closed_and_defaults_to_private_chats() {
+        use crate::common::route_fixtures::delivery;
+        let tg = ChannelKind::Telegram;
+        // push_postfach = false: targeted deliveries are sent anyway.
+        let (mut state, _ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42, -500, 77], false);
+        let bot_id = Uuid::new_v4();
+
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(tg, Some("-500"), bot_id),
+            })
+            .await;
+        let sent = drain_digests(&mut tg_out_rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, -500);
+        assert!(sent[0].1.contains("Morning briefing"));
+        assert!(sent[0].1.contains("3 PRs need review."));
+
+        // Not allowlisted / not a chat id / another channel: dropped.
+        for chat in [Some("999"), Some("not-a-number")] {
+            state
+                .handle_server_frame(ServerFrame::ChannelDelivery {
+                    delivery: delivery(tg, chat, bot_id),
+                })
+                .await;
+        }
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(ChannelKind::Slack, Some("42"), bot_id),
+            })
+            .await;
+        assert!(drain_digests(&mut tg_out_rx).is_empty());
+
+        // No chat: the Inbox targets (private chats only).
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(tg, None, bot_id),
+            })
+            .await;
+        let chats: Vec<i64> = drain_digests(&mut tg_out_rx)
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(chats, vec![42, 77]);
+    }
+
+    #[tokio::test]
+    async fn telegram_inbox_push_goes_to_private_chats_or_inbox_routes_only() {
+        use crate::common::route_fixtures::{postfach_item, route};
+        let tg = ChannelKind::Telegram;
+        let (mut state, _ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42, -500, 77], true);
+        let bot_id = Uuid::new_v4();
+
+        // Default: private chats only, never groups.
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: true,
+            })
+            .await;
+        let sent = drain_digests(&mut tg_out_rx);
+        assert_eq!(
+            sent.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
+            vec![42, 77]
+        );
+        assert!(sent[0].1.contains("Nightly build green"));
+
+        // push = false: record only.
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: false,
+            })
+            .await;
+        assert!(drain_digests(&mut tg_out_rx).is_empty());
+
+        // An `inbox = true` route: exactly the routed (allowlisted) chats.
+        let mut state = state.with_routes(vec![
+            route(tg, "-500", None, None, None, true),
+            route(tg, "555", None, None, None, true),
+        ]);
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: true,
+            })
+            .await;
+        assert_eq!(
+            drain_digests(&mut tg_out_rx)
+                .iter()
+                .map(|(c, _)| *c)
+                .collect::<Vec<_>>(),
+            vec![-500]
+        );
+
+        // push_postfach = false disables Inbox pushes entirely.
+        state.config.push_postfach = false;
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: true,
+            })
+            .await;
+        assert!(drain_digests(&mut tg_out_rx).is_empty());
     }
 }

@@ -12,6 +12,7 @@ pub mod acp;
 pub mod autopilot;
 pub mod catalog;
 pub mod cockpit;
+pub mod delivery;
 pub mod evolution;
 pub mod goals;
 pub mod hooks;
@@ -36,6 +37,10 @@ pub use cockpit::{
     MissionLoop, MissionParked, MissionShipping, MissionSnapshot, MissionTurn, NeedsYouAction,
     NeedsYouActionKind, NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot,
     NeedsYouUrgency, ParkAction, compact_age, compact_duration, sort_needs_you,
+};
+pub use delivery::{
+    ChannelDelivery, ChannelRoute, DeliveryTarget, FEATURE_CHANNEL_DELIVERY, JobsConfig,
+    inbox_route_chats, resolve_route, routes_for,
 };
 pub use evolution::{
     CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,
@@ -362,7 +367,7 @@ const fn is_default_long_turn_secs(secs: &u64) -> bool {
     *secs == remote::DEFAULT_LONG_TURN_SECS
 }
 
-const fn default_true() -> bool {
+pub(crate) const fn default_true() -> bool {
     true
 }
 
@@ -463,6 +468,13 @@ pub struct HespaConfig {
     /// sit-out, turn watchdog and per-worktree resources.
     #[serde(default)]
     pub autopilot: AutopilotConfig,
+    /// Channel routes (`[[routes]]`): which bot answers which chat, and where Inbox items
+    /// are pushed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<ChannelRoute>,
+    /// Scheduled job behavior (`[jobs]`).
+    #[serde(default, skip_serializing_if = "JobsConfig::is_default")]
+    pub jobs: JobsConfig,
 }
 
 /// `[engine]` section of `config.toml`.
@@ -600,6 +612,8 @@ impl Default for HespaConfig {
             engine: EngineSettings::default(),
             remote: RemoteConfig::default(),
             autopilot: AutopilotConfig::default(),
+            routes: Vec::new(),
+            jobs: JobsConfig::default(),
         }
     }
 }
@@ -1846,6 +1860,14 @@ pub enum JobAction {
         #[serde(default)]
         board: Option<String>,
     },
+    /// Sends `job.prompt` as a fixed reminder text to the job's delivery targets (0 LLM tokens).
+    Reminder,
+    /// Collects Inbox items since the previous digest into one summary. LLM-free list by
+    /// default; `summarize = true` asks the job's bot for a short summary instead.
+    Digest {
+        #[serde(default)]
+        summarize: bool,
+    },
 }
 
 impl JobAction {
@@ -1857,6 +1879,8 @@ impl JobAction {
             Self::Backup { .. } => "backup",
             Self::PlaybookQueue { .. } => "playbook_queue",
             Self::EpicReport { .. } => "epic_report",
+            Self::Reminder => "reminder",
+            Self::Digest { .. } => "digest",
         }
     }
 
@@ -1872,6 +1896,9 @@ impl JobAction {
             Self::PlaybookQueue { playbook } => format!("Playbook Queue ({playbook})"),
             Self::EpicReport { board: Some(board) } => format!("Epic Report ({board})"),
             Self::EpicReport { board: None } => "Epic Report (all boards)".to_owned(),
+            Self::Reminder => "Reminder".to_owned(),
+            Self::Digest { summarize: false } => "Digest".to_owned(),
+            Self::Digest { summarize: true } => "Digest (LLM summary)".to_owned(),
         }
     }
 }
@@ -1887,8 +1914,12 @@ pub enum JobDelivery {
     InboxOnOutput,
     /// Always post a summary to Inbox (including quiet runs).
     InboxAlways,
-    /// Post to Inbox and push actionable output to configured Telegram/Discord/Slack channels.
+    /// Push actionable output straight to messaging channels (`deliver_to`, or each
+    /// bridge's Inbox targets) and record it quietly in the Inbox.
     ChannelPush,
+    /// Record actionable output quietly in the Inbox (no push); a `digest` job sends it
+    /// later as one summary.
+    Digest,
 }
 
 impl JobDelivery {
@@ -1898,6 +1929,7 @@ impl JobDelivery {
             Self::InboxOnOutput => "inbox_on_output",
             Self::InboxAlways => "inbox_always",
             Self::ChannelPush => "channel_push",
+            Self::Digest => "digest",
         }
     }
 
@@ -1906,6 +1938,7 @@ impl JobDelivery {
             "silent" => Self::Silent,
             "inbox_always" | "always" => Self::InboxAlways,
             "channel_push" | "channel" | "push" => Self::ChannelPush,
+            "digest" => Self::Digest,
             _ => Self::InboxOnOutput,
         }
     }
@@ -1994,6 +2027,12 @@ pub struct Job {
     /// Evaluate Cron expressions and `active_hours` in the host's local timezone (default `true`).
     #[serde(default = "default_true")]
     pub use_local_tz: bool,
+    /// IANA time zone for Cron, `active_hours` and `at` expressions (overrides `use_local_tz`).
+    #[serde(default)]
+    pub timezone: Option<String>,
+    /// Where output goes. Empty = Inbox (and, for `channel_push`, each bridge's Inbox targets).
+    #[serde(default)]
+    pub deliver_to: Vec<DeliveryTarget>,
     pub enabled: bool,
     pub webhook_secret: Option<String>,
     pub next_run_at: Option<DateTime<Utc>>,
@@ -2024,6 +2063,10 @@ pub struct CreateJobSpec {
     pub delivery: JobDelivery,
     #[serde(default = "default_true")]
     pub use_local_tz: bool,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub deliver_to: Vec<DeliveryTarget>,
 }
 
 /// Editable fields for updating an existing Job / Routine in place.
@@ -2061,6 +2104,14 @@ pub struct UpdateJobSpec {
     pub delivery: Option<JobDelivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_local_tz: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub timezone: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_to: Option<Vec<DeliveryTarget>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
 }
@@ -3067,6 +3118,14 @@ pub enum ServerFrame {
     },
     PostfachAdded {
         item: PostfachItem,
+        /// `false` = record only: channel bridges do not push this item.
+        #[serde(default = "default_true", skip_serializing_if = "is_true")]
+        push: bool,
+    },
+    /// Targeted job output for one messaging channel (only for clients announcing
+    /// [`FEATURE_CHANNEL_DELIVERY`]).
+    ChannelDelivery {
+        delivery: ChannelDelivery,
     },
     Proposals {
         proposals: Vec<UserCoreProposal>,

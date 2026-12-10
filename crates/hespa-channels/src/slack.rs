@@ -23,10 +23,10 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, plan_markdown};
 use hespa_proto::{
-    Attachment, Bot, ChannelKind, ClientFrame, DeliverableFile, EngineAvailability, EventPayload,
-    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
-    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind, SlackConfig,
-    UpdateBotSpec,
+    Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
+    EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY, FEATURE_INTERACTIVE_PROMPTS,
+    InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION, PermissionBehavior, PostfachItem,
+    ServerFrame, Session, SessionEvent, SessionKind, SlackConfig, UpdateBotSpec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,7 +36,7 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::common::{
-    BotUpdateKind, CollectDebouncer, MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT,
+    BotUpdateKind, ChatRouter, CollectDebouncer, MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT,
     PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd,
     SAVE_USAGE, check_upload_size, clamp_retry_after_secs, connect_daemon_ws, export_mime_type,
     format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
@@ -44,7 +44,7 @@ use crate::common::{
     format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
     format_permission_prompt, format_recalled_memory, format_task_event, now_epoch_secs,
     parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg, parse_loop_arg,
-    parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
+    parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map, prune_waiter_vec,
     resolve_daemon_auth_token, sanitize_filename,
 };
 use crate::interactive::{
@@ -530,6 +530,38 @@ pub fn format_postfach_digest(item: &PostfachItem, bot_name: Option<&str>) -> St
     } else {
         format!("*Inbox{source}:* {}\n{summary}", item.title)
     }
+}
+
+/// Escapes Slack's control characters (`&`, `<`, `>`) so job output cannot trigger
+/// `<!channel>`-style mentions or links.
+fn slack_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Formats targeted job output (`ChannelDelivery`) for Slack (mrkdwn, escaped; long
+/// bodies are chunked by the sender).
+#[must_use]
+pub fn format_channel_delivery(delivery: &ChannelDelivery, bot_name: Option<&str>) -> String {
+    let source = bot_name.map(|n| format!(" [@{n}]")).unwrap_or_default();
+    let title = slack_escape(delivery.title.trim());
+    let header = if title.is_empty() {
+        format!("*Hespa{source}*")
+    } else {
+        format!("*{title}*{source}")
+    };
+    let body = slack_escape(delivery.text.trim());
+    if body.is_empty() {
+        header
+    } else {
+        format!("{header}\n{body}")
+    }
+}
+
+/// Slack direct-message channel ids start with `D`.
+fn is_slack_dm_channel(channel_id: &str) -> bool {
+    channel_id.trim().starts_with('D')
 }
 
 // ============================================================================
@@ -1121,6 +1153,7 @@ pub struct SlackBridge {
     config: SlackConfig,
     data_dir: PathBuf,
     collect_debounce_ms: u64,
+    routes: Vec<ChannelRoute>,
     api: SlackApi,
 }
 
@@ -1131,6 +1164,7 @@ impl fmt::Debug for SlackBridge {
             .field("config", &self.config)
             .field("data_dir", &self.data_dir)
             .field("collect_debounce_ms", &self.collect_debounce_ms)
+            .field("routes", &self.routes)
             .field("api", &self.api)
             .finish()
     }
@@ -1165,6 +1199,7 @@ impl SlackBridge {
             config,
             data_dir,
             collect_debounce_ms: 0,
+            routes: Vec::new(),
             api,
         })
     }
@@ -1195,6 +1230,7 @@ impl SlackBridge {
             config,
             data_dir,
             collect_debounce_ms: 0,
+            routes: Vec::new(),
             api,
         })
     }
@@ -1203,6 +1239,17 @@ impl SlackBridge {
     #[must_use]
     pub fn with_debounce(mut self, collect_debounce_ms: u64) -> Self {
         self.collect_debounce_ms = collect_debounce_ms;
+        self
+    }
+
+    /// Configures `[[routes]]` (only Slack routes are kept): per-channel default bot,
+    /// session pin and Inbox push targets.
+    #[must_use]
+    pub fn with_routes(mut self, routes: Vec<ChannelRoute>) -> Self {
+        self.routes = routes
+            .into_iter()
+            .filter(|r| r.channel == ChannelKind::Slack)
+            .collect();
         self
     }
 
@@ -1265,7 +1312,8 @@ impl SlackBridge {
         );
 
         let mut state = SlackBridgeState::new(self.config, ws_out_tx, slack_out_tx)
-            .with_debounce(self.collect_debounce_ms);
+            .with_debounce(self.collect_debounce_ms)
+            .with_routes(self.routes);
 
         loop {
             let debounce_sleep = async {
@@ -1338,6 +1386,7 @@ struct SlackBridgeState {
     session_origin_target: HashMap<Uuid, SlackTarget>,
     channel_active_thread: HashMap<(String, Uuid), Uuid>,
     sent_text_in_turn: HashSet<Uuid>,
+    router: ChatRouter,
 
     pending_bot_dispatches: Vec<(Instant, PendingDispatch)>,
     pending_session_dispatches: HashMap<Uuid, Vec<(Instant, PendingDispatch)>>,
@@ -1391,6 +1440,7 @@ impl SlackBridgeState {
             session_origin_target: HashMap::new(),
             channel_active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
+            router: ChatRouter::new(ChannelKind::Slack, Vec::new()),
             pending_bot_dispatches: Vec::new(),
             pending_session_dispatches: HashMap::new(),
             pending_bots_cmd: Vec::new(),
@@ -1422,6 +1472,104 @@ impl SlackBridgeState {
     fn with_debounce(mut self, debounce_ms: u64) -> Self {
         self.debouncer = CollectDebouncer::new(debounce_ms);
         self
+    }
+
+    fn with_routes(mut self, routes: Vec<ChannelRoute>) -> Self {
+        self.router = ChatRouter::new(ChannelKind::Slack, routes);
+        self
+    }
+
+    /// Bot answering un-prefixed messages in `channel_id` (`[[routes]]`, else `default_bot`).
+    fn default_bot_for(&self, channel_id: &str) -> String {
+        self.router
+            .default_bot(channel_id.trim(), &self.config.default_bot)
+    }
+
+    /// Session pin of the channel's route for `bot_name`, if any.
+    fn session_pin_for(&self, channel_id: &str, bot_name: &str) -> Option<String> {
+        self.router.session_pin(channel_id.trim(), bot_name)
+    }
+
+    /// Inbox push targets: channels routed with `inbox = true`, else allowlisted DMs only.
+    fn inbox_push_targets(&self) -> Vec<String> {
+        let targets = self
+            .router
+            .inbox_targets(&self.config.allowed_channel_ids)
+            .unwrap_or_else(|| {
+                self.config
+                    .allowed_channel_ids
+                    .iter()
+                    .filter(|c| is_slack_dm_channel(c))
+                    .cloned()
+                    .collect()
+            });
+        let mut unique: Vec<String> = Vec::with_capacity(targets.len());
+        for channel_id in targets.into_iter().map(|c| c.trim().to_owned()) {
+            if !channel_id.is_empty() && !unique.contains(&channel_id) {
+                unique.push(channel_id);
+            }
+        }
+        unique
+    }
+
+    async fn send_inbox_digest(&self, channel_id: String, text: String) {
+        let _ = self
+            .slack_out_tx
+            .send(SlackOutbound::InboxDigest { channel_id, text })
+            .await;
+    }
+
+    /// Targeted job output: an explicit channel must be allowlisted (fail closed); no
+    /// channel means the Inbox push targets.
+    async fn handle_channel_delivery(&self, delivery: ChannelDelivery) {
+        if delivery.channel != ChannelKind::Slack {
+            return;
+        }
+        let targets = match delivery.chat.as_deref().map(str::trim) {
+            Some(raw) if is_channel_authorized(&self.config.allowed_channel_ids, raw) => {
+                vec![raw.to_owned()]
+            }
+            Some(raw) => {
+                warn!(
+                    delivery_id = %delivery.id,
+                    channel_id = %raw,
+                    "dropping Slack delivery to a channel that is not in allowed_channel_ids"
+                );
+                return;
+            }
+            None => self.inbox_push_targets(),
+        };
+        if targets.is_empty() {
+            warn!(
+                delivery_id = %delivery.id,
+                "Slack delivery has no target: no DM channel in allowed_channel_ids and no route with inbox = true"
+            );
+            return;
+        }
+        let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
+        for channel_id in targets {
+            self.send_inbox_digest(channel_id, text.clone()).await;
+        }
+    }
+
+    /// `/main`: back to the bot's Main session. A route session pin would otherwise win
+    /// over a cleared selection, so the Main session is selected explicitly then.
+    fn select_main_session(&mut self, channel_id: &str, bot: &Bot) {
+        let main_id = self.session_pin_for(channel_id, &bot.name).and_then(|_| {
+            self.sessions_by_bot
+                .get(&bot.id)
+                .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
+                .map(|s| s.id)
+        });
+        let key = (channel_id.to_owned(), bot.id);
+        match main_id {
+            Some(sid) => {
+                self.channel_active_thread.insert(key, sid);
+            }
+            None => {
+                self.channel_active_thread.remove(&key);
+            }
+        }
     }
 
     fn note_request_target(&mut self, target: &SlackTarget) {
@@ -1518,14 +1666,16 @@ impl SlackBridgeState {
         let Some(sessions) = self.sessions_by_bot.get(&bot.id) else {
             return Err(format!("Sessions for @{} are still loading.", bot.name));
         };
-        let active = self
-            .channel_active_thread
-            .get(&(channel_id.to_owned(), bot.id))
-            .and_then(|sid| sessions.iter().find(|s| s.id == *sid))
-            .or_else(|| sessions.iter().find(|s| s.kind == SessionKind::Main))
-            .or_else(|| sessions.first())
-            .cloned()
-            .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
+        let pin = self.session_pin_for(channel_id, &bot.name);
+        let active = pick_session(
+            sessions,
+            self.channel_active_thread
+                .get(&(channel_id.to_owned(), bot.id))
+                .copied(),
+            pin.as_deref(),
+        )
+        .cloned()
+        .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
         Ok((bot, active))
     }
 
@@ -1618,9 +1768,8 @@ impl SlackBridgeState {
                     reason = %dead.reason,
                     "Slack message undeliverable; reporting to the Inbox"
                 );
-                if let Some(frame) =
-                    dead.inbox_report(ChannelKind::Slack, Some(&self.config.default_bot))
-                {
+                let bot = self.default_bot_for(&dead.entry.target);
+                if let Some(frame) = dead.inbox_report(ChannelKind::Slack, Some(&bot)) {
                     self.send_ws(frame).await;
                 }
             }
@@ -2029,25 +2178,16 @@ impl SlackBridgeState {
                     }
                 }
             }
-            ServerFrame::PostfachAdded { item } => {
-                if self.config.push_postfach
-                    && let Some(first_channel) = self
-                        .config
-                        .allowed_channel_ids
-                        .first()
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                {
-                    let bot_name = self.bot_name_by_id(item.bot_id);
-                    let digest = format_postfach_digest(&item, bot_name);
-                    let _ = self
-                        .slack_out_tx
-                        .send(SlackOutbound::InboxDigest {
-                            channel_id: first_channel,
-                            text: digest,
-                        })
-                        .await;
+            ServerFrame::PostfachAdded { item, push } => {
+                if push && self.config.push_postfach {
+                    let digest = format_postfach_digest(&item, self.bot_name_by_id(item.bot_id));
+                    for channel_id in self.inbox_push_targets() {
+                        self.send_inbox_digest(channel_id, digest.clone()).await;
+                    }
                 }
+            }
+            ServerFrame::ChannelDelivery { delivery } => {
+                self.handle_channel_delivery(delivery).await;
             }
             ServerFrame::PairingCodes { codes } => {
                 for item in codes {
@@ -2633,6 +2773,8 @@ impl SlackBridgeState {
             warn!(channel_id = %msg.channel_id, "rejected Slack message from a user not in allowed_user_ids");
             return;
         }
+        self.router
+            .note_sender(msg.channel_id.trim(), Some(&msg.user_id));
 
         let target = SlackTarget::new(msg.channel_id.clone(), msg.reply_thread_ts());
         let cleaned = strip_slack_mentions(&msg.text);
@@ -2668,7 +2810,8 @@ impl SlackBridgeState {
         text: &str,
         attachments: Vec<Attachment>,
     ) {
-        let (target_bot, body) = parse_bot_routing(text, &self.config.default_bot);
+        let default_bot = self.default_bot_for(&target.channel_id);
+        let (target_bot, body) = parse_bot_routing(text, &default_bot);
         if body.is_empty() && attachments.is_empty() {
             self.reply(
                 target,
@@ -2730,14 +2873,15 @@ impl SlackBridgeState {
                 .await;
             return;
         };
-        let Some(session) = self
-            .channel_active_thread
-            .get(&(target.channel_id.clone(), bot.id))
-            .and_then(|sid| sessions.iter().find(|s| s.id == *sid))
-            .or_else(|| sessions.iter().find(|s| s.kind == SessionKind::Main))
-            .or_else(|| sessions.first())
-            .cloned()
-        else {
+        let pin = self.session_pin_for(&target.channel_id, &bot.name);
+        let Some(session) = pick_session(
+            sessions,
+            self.channel_active_thread
+                .get(&(target.channel_id.clone(), bot.id))
+                .copied(),
+            pin.as_deref(),
+        )
+        .cloned() else {
             self.reply(target, format!("Bot @{} has no active session.", bot.name))
                 .await;
             return;
@@ -2767,6 +2911,7 @@ impl SlackBridgeState {
     async fn handle_command(&mut self, target: &SlackTarget, cmd: SlackCommand) {
         self.prune_stale_waiters();
         let now = Instant::now();
+        let default_bot = self.default_bot_for(&target.channel_id);
         match cmd {
             SlackCommand::Help => {
                 self.reply(
@@ -2781,13 +2926,13 @@ impl SlackBridgeState {
                          `/kanban [list|create <title>|dispatch]`\n\
                          `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\n\
                          Prefix with `@bot` to target another bot.",
-                        self.config.default_bot
+                        default_bot
                     ),
                 )
                 .await;
             }
             SlackCommand::Status => {
-                let text = self.format_status();
+                let text = self.format_status(&target.channel_id);
                 self.reply(target, text).await;
             }
             SlackCommand::Bots => {
@@ -2806,7 +2951,7 @@ impl SlackBridgeState {
                         .await;
                     return;
                 }
-                let bot_target = bot_name.as_deref().unwrap_or(&self.config.default_bot);
+                let bot_target = bot_name.as_deref().unwrap_or(&default_bot);
                 let Some(bot) = self.find_bot_by_name(bot_target).cloned() else {
                     self.reply(target, self.unknown_bot_hint(bot_target)).await;
                     return;
@@ -2825,7 +2970,7 @@ impl SlackBridgeState {
                         .await;
                     return;
                 }
-                let (bot_name, clean_title) = parse_bot_routing(&title, &self.config.default_bot);
+                let (bot_name, clean_title) = parse_bot_routing(&title, &default_bot);
                 let clean_title = clean_title.to_owned();
                 if clean_title.is_empty() {
                     self.reply(target, "Usage: `/thread <title>`").await;
@@ -2849,14 +2994,12 @@ impl SlackBridgeState {
                 .await;
             }
             SlackCommand::Main => {
-                let default_name = self.config.default_bot.clone();
-                if let Some(bot) = self.find_bot_by_name(&default_name) {
-                    self.channel_active_thread
-                        .remove(&(target.channel_id.clone(), bot.id));
+                if let Some(bot) = self.find_bot_by_name(&default_bot).cloned() {
+                    self.select_main_session(&target.channel_id, &bot);
                 }
                 self.reply(
                     target,
-                    format!("Switched back to @{default_name} Main session."),
+                    format!("Switched back to @{default_bot} Main session."),
                 )
                 .await;
             }
@@ -2866,10 +3009,7 @@ impl SlackBridgeState {
                         .await;
                     return;
                 }
-                let name = target_bot
-                    .as_deref()
-                    .unwrap_or(&self.config.default_bot)
-                    .to_owned();
+                let name = target_bot.as_deref().unwrap_or(&default_bot).to_owned();
                 match self.resolve_target_session(&target.channel_id, &name) {
                     Ok((bot, session)) => {
                         self.note_request_target(target);
@@ -2909,9 +3049,7 @@ impl SlackBridgeState {
                     self.reply(target, "Usage: `/memory <query>`").await;
                     return;
                 }
-                let bot_id = self
-                    .find_bot_by_name(&self.config.default_bot)
-                    .map(|b| b.id);
+                let bot_id = self.find_bot_by_name(&default_bot).map(|b| b.id);
                 self.note_request_target(target);
                 self.pending_memory_recalls
                     .entry(trimmed.to_owned())
@@ -2931,7 +3069,7 @@ impl SlackBridgeState {
                         .await;
                     return;
                 }
-                let (bot_name, rest) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (bot_name, rest) = parse_bot_routing(&arg, &default_bot);
                 let parsed = match parse_goal_arg(rest) {
                     Ok(p) => p,
                     Err(usage) => {
@@ -2982,7 +3120,7 @@ impl SlackBridgeState {
                         .await;
                     return;
                 }
-                let (bot_name, rest) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (bot_name, rest) = parse_bot_routing(&arg, &default_bot);
                 let parsed = match parse_loop_arg(rest) {
                     Ok(p) => p,
                     Err(usage) => {
@@ -3031,7 +3169,7 @@ impl SlackBridgeState {
                         .await;
                     return;
                 }
-                let (bot_name, rest) = parse_bot_routing(&question, &self.config.default_bot);
+                let (bot_name, rest) = parse_bot_routing(&question, &default_bot);
                 let rest = rest.to_owned();
                 if rest.is_empty() {
                     self.reply(target, "Usage: `/btw <question>`").await;
@@ -3059,7 +3197,7 @@ impl SlackBridgeState {
                         .await;
                     return;
                 }
-                let (bot_name, rest) = parse_bot_routing(&prompt, &self.config.default_bot);
+                let (bot_name, rest) = parse_bot_routing(&prompt, &default_bot);
                 let rest = rest.to_owned();
                 if rest.is_empty() {
                     self.reply(target, "Usage: `/bg [@bot] <prompt>`").await;
@@ -3138,9 +3276,7 @@ impl SlackBridgeState {
                                     return;
                                 }
                             },
-                            None => self
-                                .find_bot_by_name(&self.config.default_bot)
-                                .map(|b| b.id),
+                            None => self.find_bot_by_name(&default_bot).map(|b| b.id),
                         };
                         self.pending_kanban_create.push((now, target.clone()));
                         self.send_ws(ClientFrame::CreateKanbanTask {
@@ -3168,7 +3304,7 @@ impl SlackBridgeState {
                         .await;
                     return;
                 }
-                let (bot_name, fmt_str) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (bot_name, fmt_str) = parse_bot_routing(&arg, &default_bot);
                 let Some(format) = parse_export_format_arg(fmt_str) else {
                     self.reply(target, SAVE_USAGE).await;
                     return;
@@ -3204,7 +3340,8 @@ impl SlackBridgeState {
                 .await;
             return;
         }
-        let (bot_name, value) = parse_bot_routing(raw_arg, &self.config.default_bot);
+        let default_bot = self.default_bot_for(&target.channel_id);
+        let (bot_name, value) = parse_bot_routing(raw_arg, &default_bot);
         let Some(bot) = self.find_bot_by_name(bot_name).cloned() else {
             self.reply(target, self.unknown_bot_hint(bot_name)).await;
             return;
@@ -3278,7 +3415,7 @@ impl SlackBridgeState {
         lines.join("\n")
     }
 
-    fn format_status(&self) -> String {
+    fn format_status(&self, channel_id: &str) -> String {
         let mut lines = vec![format!(
             "*Hespa Slack Bridge* · {}",
             if self.connected {
@@ -3311,7 +3448,7 @@ impl SlackBridgeState {
         }
         lines.push(format!(
             "Default bot: `@{}` · Bots: {}",
-            self.config.default_bot,
+            self.default_bot_for(channel_id),
             self.bots.len()
         ));
         lines.join("\n")
@@ -3365,7 +3502,10 @@ fn spawn_ws_supervisor(
                         protocol_version: PROTOCOL_VERSION,
                         client_name: "hespa-slack".to_owned(),
                         client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                        features: vec![FEATURE_INTERACTIVE_PROMPTS.to_owned()],
+                        features: vec![
+                            FEATURE_INTERACTIVE_PROMPTS.to_owned(),
+                            FEATURE_CHANNEL_DELIVERY.to_owned(),
+                        ],
                     };
                     if let Ok(txt) = serde_json::to_string(&hello)
                         && ws.send(Message::Text(txt.into())).await.is_err()
@@ -4288,7 +4428,7 @@ mod tests {
             .await;
 
         assert!(state.format_bots_list().contains("Antigravity CLI"));
-        assert!(state.format_status().contains("Antigravity CLI"));
+        assert!(state.format_status("C1").contains("Antigravity CLI"));
     }
 
     #[tokio::test]
@@ -4748,5 +4888,212 @@ mod tests {
             Some(SlackOutbound::Message { ref channel_id, ref text, .. })
                 if channel_id == "C123" && text.ends_with("Acknowledged.")
         ));
+    }
+
+    fn sl_text(channel_id: &str, user: &str, text: &str, ts: &str) -> SlackInboundMessage {
+        SlackInboundMessage {
+            channel_id: channel_id.to_owned(),
+            channel_type: Some(
+                if channel_id.starts_with('D') {
+                    "im"
+                } else {
+                    "channel"
+                }
+                .to_owned(),
+            ),
+            user_id: user.to_owned(),
+            text: text.to_owned(),
+            ts: ts.to_owned(),
+            thread_ts: None,
+        }
+    }
+
+    fn sl_next_sent_session(ws_out_rx: &mut mpsc::Receiver<ClientFrame>) -> Option<Uuid> {
+        while let Ok(frame) = ws_out_rx.try_recv() {
+            if let ClientFrame::SendMessage { session_id, .. } = frame {
+                return Some(session_id);
+            }
+        }
+        None
+    }
+
+    fn sl_digests(slack_out_rx: &mut mpsc::Receiver<SlackOutbound>) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        while let Ok(item) = slack_out_rx.try_recv() {
+            if let SlackOutbound::InboxDigest { channel_id, text } = item {
+                out.push((channel_id, text));
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn slack_routes_pick_bot_per_channel_user_and_pin_sessions() {
+        use crate::common::route_fixtures::{bot, route, session};
+        let sl = ChannelKind::Slack;
+        let (ws_out_tx, mut ws_out_rx) = mpsc::channel(64);
+        let (slack_out_tx, _slack_out_rx) = mpsc::channel(64);
+        let mut state =
+            SlackBridgeState::new(test_config(vec!["C100", "D200"]), ws_out_tx, slack_out_tx)
+                .with_routes(vec![
+                    route(
+                        sl,
+                        "C100",
+                        None,
+                        Some("research"),
+                        Some("weekly report"),
+                        false,
+                    ),
+                    route(sl, "C100", Some("U7"), Some("ops"), Some("main"), false),
+                ]);
+        state.connected = true;
+        let mut mains = HashMap::new();
+        let mut weekly_id = Uuid::nil();
+        for name in ["coder", "research", "ops"] {
+            let b = bot(name);
+            let main = session(b.id, "main", "Main");
+            mains.insert(name, main.id);
+            let mut sessions = vec![main.clone()];
+            if name == "research" {
+                let weekly = session(b.id, "thread", "Weekly Report");
+                weekly_id = weekly.id;
+                sessions.insert(0, weekly);
+            }
+            let bot_id = b.id;
+            state
+                .handle_server_frame(ServerFrame::BotCreated {
+                    bot: b,
+                    main_session: main,
+                })
+                .await;
+            state
+                .handle_server_frame(ServerFrame::Sessions { bot_id, sessions })
+                .await;
+        }
+        state.bots_loaded = true;
+        while ws_out_rx.try_recv().is_ok() {}
+
+        state
+            .handle_slack_message(sl_text("C100", "U8", "status?", "1.1"))
+            .await;
+        assert_eq!(sl_next_sent_session(&mut ws_out_rx), Some(weekly_id));
+        state
+            .handle_slack_message(sl_text("C100", "U7", "deploy", "1.2"))
+            .await;
+        assert_eq!(sl_next_sent_session(&mut ws_out_rx), Some(mains["ops"]));
+        state
+            .handle_slack_message(sl_text("C100", "U8", "@coder hi", "1.3"))
+            .await;
+        assert_eq!(sl_next_sent_session(&mut ws_out_rx), Some(mains["coder"]));
+        state
+            .handle_slack_message(sl_text("D200", "U8", "hello", "1.4"))
+            .await;
+        assert_eq!(sl_next_sent_session(&mut ws_out_rx), Some(mains["coder"]));
+        state
+            .handle_slack_message(sl_text("C100", "U8", "/main", "1.5"))
+            .await;
+        state
+            .handle_slack_message(sl_text("C100", "U8", "back to main", "1.6"))
+            .await;
+        assert_eq!(
+            sl_next_sent_session(&mut ws_out_rx),
+            Some(mains["research"])
+        );
+    }
+
+    #[tokio::test]
+    async fn slack_channel_delivery_is_fail_closed_and_inbox_push_respects_routes() {
+        use crate::common::route_fixtures::{delivery, postfach_item, route};
+        let sl = ChannelKind::Slack;
+        let (ws_out_tx, _ws_out_rx) = mpsc::channel(16);
+        let (slack_out_tx, mut out_rx) = mpsc::channel(16);
+        let mut cfg = test_config(vec!["C100", "D200", "D300"]);
+        cfg.push_postfach = false;
+        let mut state = SlackBridgeState::new(cfg, ws_out_tx, slack_out_tx);
+        let bot_id = Uuid::new_v4();
+
+        // Allowlisted channel: delivered even with push_postfach = false (escaped mrkdwn).
+        let mut targeted = delivery(sl, Some("C100"), bot_id);
+        targeted.text = "ping <!channel> & done".to_owned();
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery { delivery: targeted })
+            .await;
+        let sent = sl_digests(&mut out_rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "C100");
+        assert!(sent[0].1.starts_with("*Morning briefing*"));
+        assert!(sent[0].1.contains("ping &lt;!channel&gt; &amp; done"));
+
+        // Not allowlisted or another channel kind: dropped.
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(sl, Some("C999"), bot_id),
+            })
+            .await;
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(ChannelKind::Discord, Some("C100"), bot_id),
+            })
+            .await;
+        assert!(sl_digests(&mut out_rx).is_empty());
+
+        // No channel: the Inbox targets (DM channels `D...`).
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(sl, None, bot_id),
+            })
+            .await;
+        let targets: Vec<String> = sl_digests(&mut out_rx)
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(targets, vec!["D200".to_owned(), "D300".to_owned()]);
+
+        // Inbox pushes: none when push_postfach = false or push = false.
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: true,
+            })
+            .await;
+        state.config.push_postfach = true;
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: false,
+            })
+            .await;
+        assert!(sl_digests(&mut out_rx).is_empty());
+
+        // Default: DMs only, never the shared channel.
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: true,
+            })
+            .await;
+        let sent = sl_digests(&mut out_rx);
+        assert_eq!(
+            sent.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>(),
+            vec!["D200", "D300"]
+        );
+        assert!(sent[0].1.contains("Nightly build green"));
+
+        // `inbox = true` routes replace the DM default (non-allowlisted ones are skipped).
+        let mut state = state.with_routes(vec![
+            route(sl, "C100", None, None, None, true),
+            route(sl, "C555", None, None, None, true),
+        ]);
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: true,
+            })
+            .await;
+        let targets: Vec<String> = sl_digests(&mut out_rx)
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(targets, vec!["C100".to_owned()]);
     }
 }

@@ -3,6 +3,7 @@ import {
   Keyboard,
   Activity,
   BarChart3,
+  Bell,
   BellDot,
   BookMarked,
   BookOpen,
@@ -55,6 +56,7 @@ export function CommandPalette() {
     setSearchOpen,
     setGoalModalOpen,
     setLoopModalOpen,
+    openRemind,
     confirmAction,
     openThreadModal,
     setCreateRoomOpen,
@@ -294,6 +296,14 @@ export function CommandPalette() {
               >
                 <Repeat className="h-4 w-4 text-muted-foreground" />
                 Configure Recurring /loop
+              </Command.Item>
+              <Command.Item
+                value="remind me reminder schedule one-shot at alarm later"
+                onSelect={() => run(() => openRemind())}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Bell className="h-4 w-4 text-muted-foreground" />
+                Remind Me…
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setCreateBotOpen(true))}

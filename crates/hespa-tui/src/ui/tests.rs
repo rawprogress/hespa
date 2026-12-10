@@ -554,12 +554,17 @@ fn renders_v03_memory_audit_rooms_rewind_diff_create_job_and_library_modals_clea
         delivery_idx: 0,
         use_local_tz: true,
         active_hours: String::new(),
+        deliver_to: "inbox, telegram:42".to_owned(),
+        timezone: "Europe/Berlin".to_owned(),
         field: 1,
     };
     let create_job_out = render_to_string(120, 34, &state);
     assert!(create_job_out.contains("New Job"));
     assert!(create_job_out.contains("◀ heartbeat ▶"));
     assert!(create_job_out.contains("git status --porcelain"));
+    assert!(create_job_out.contains("Deliver To"));
+    assert!(create_job_out.contains("telegram:42"));
+    assert!(create_job_out.contains("Europe/Berlin"));
 
     state.modal = Modal::Library {
         selected: 0,

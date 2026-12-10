@@ -22,7 +22,7 @@ import {
 } from "@/components/UpdateUI";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { HooksView, JobsView } from "@/components/views/AutomationViews";
+import { HooksView, JobsView, RemindDialog } from "@/components/views/AutomationViews";
 import { MissionControlView, NeedsYouView } from "@/components/views/CockpitViews";
 import { KanbanView } from "@/components/views/KanbanView";
 import { MemoryView } from "@/components/views/MemoryView";
@@ -139,6 +139,7 @@ function WorkspaceShell() {
       <DevicesDialog />
       <ShortcutsDialog />
       <WorkspaceModals />
+      <RemindDialog />
       <UpdatesDialog />
       <WhatsNewDialog />
     </div>

@@ -914,6 +914,8 @@ async fn epic_report_job_delivers_the_digest_to_the_inbox() {
             },
             delivery: hespa_proto::JobDelivery::InboxAlways,
             use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
         })
         .unwrap();
     let run = fx.mgr.run_job_now(job.id).await.unwrap();

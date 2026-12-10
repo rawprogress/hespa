@@ -112,6 +112,10 @@ pub enum DaemonBroadcast {
     JobDeleted(Uuid),
     JobRunUpdated(JobRun),
     PostfachAdded(PostfachItem),
+    /// An Inbox item recorded without pushing it to channels or notifications.
+    PostfachRecorded(PostfachItem),
+    /// Targeted job output for one messaging channel (forwarded to channel bridges).
+    ChannelDelivery(Box<hespa_proto::ChannelDelivery>),
     ProposalUpdated(UserCoreProposal),
     MemoryUpdated(MemoryFact),
     RoomUpdated(Room),
@@ -184,6 +188,7 @@ struct ActiveRoomTurn {
 
 pub(crate) struct ActiveJobRun {
     run_id: Uuid,
+    job_id: Option<Uuid>,
     job_name: String,
     bot_id: Uuid,
     delivery: JobDelivery,
@@ -193,13 +198,45 @@ pub(crate) struct ActiveJobRun {
     thread_done_summary: Option<String>,
 }
 
+/// Which job a delivered output belongs to.
+pub(crate) struct JobOutputCtx<'a> {
+    pub job_id: Option<Uuid>,
+    pub bot_id: Uuid,
+    pub session_id: Option<Uuid>,
+    pub job_name: &'a str,
+    pub delivery: JobDelivery,
+}
+
+impl<'a> JobOutputCtx<'a> {
+    pub fn for_job(job: &'a Job, session_id: Option<Uuid>) -> Self {
+        Self {
+            job_id: Some(job.id),
+            bot_id: job.bot_id,
+            session_id,
+            job_name: &job.name,
+            delivery: job.delivery,
+        }
+    }
+}
+
 impl ActiveJobRun {
+    pub(crate) fn output_ctx(&self, session_id: Option<Uuid>) -> JobOutputCtx<'_> {
+        JobOutputCtx {
+            job_id: self.job_id,
+            bot_id: self.bot_id,
+            session_id,
+            job_name: &self.job_name,
+            delivery: self.delivery,
+        }
+    }
+
     /// Durable form of a job run parked on a rate limit (survives a daemon restart).
     pub(crate) fn to_parked_row(&self, session_id: Uuid) -> crate::db::ParkedJobRunRow {
         let elapsed = chrono::Duration::from_std(self.started_at.elapsed()).unwrap_or_default();
         crate::db::ParkedJobRunRow {
             session_id,
             run_id: self.run_id,
+            job_id: self.job_id,
             job_name: self.job_name.clone(),
             bot_id: self.bot_id,
             delivery: self.delivery,
@@ -228,6 +265,7 @@ impl ActiveJobRun {
         let elapsed = (Utc::now() - row.started_at).to_std().unwrap_or_default();
         Self {
             run_id: row.run_id,
+            job_id: row.job_id,
             job_name: row.job_name,
             bot_id: row.bot_id,
             delivery: row.delivery,
@@ -354,6 +392,8 @@ pub struct SessionManager {
     auto_confirm_memory: Arc<AtomicBool>,
     auto_confirm_evolution: Arc<AtomicBool>,
     allow_cross_bot_history: Arc<AtomicBool>,
+    /// `[jobs] archive_nothing_to_do`: archive quiet job threads (default `true`).
+    archive_nothing_to_do: Arc<AtomicBool>,
     update_status: std::sync::RwLock<UpdateStatus>,
     update_tx: std::sync::OnceLock<mpsc::Sender<crate::update::UpdateCommand>>,
     /// `config.toml` the daemon was started with; approved DM pairings are persisted here.
@@ -506,6 +546,7 @@ impl SessionManager {
             auto_confirm_memory: Arc::new(AtomicBool::new(true)),
             auto_confirm_evolution: Arc::new(AtomicBool::new(true)),
             allow_cross_bot_history: Arc::new(AtomicBool::new(false)),
+            archive_nothing_to_do: Arc::new(AtomicBool::new(true)),
             update_status: std::sync::RwLock::new(UpdateStatus {
                 current_version: env!("CARGO_PKG_VERSION").to_owned(),
                 phase: UpdatePhase::Disabled,
@@ -1561,18 +1602,28 @@ impl SessionManager {
             crate::scheduler::parse_active_hours(ah)
                 .map_err(|e| ManagerError::Db(DbError::InvalidSchedule(e)))?;
         }
+        let now = Utc::now();
         let eff_kind = spec.kind.unwrap_or(existing.kind);
-        let eff_spec = spec.spec.as_deref().unwrap_or(&existing.spec);
         let eff_use_local_tz = spec.use_local_tz.unwrap_or(existing.use_local_tz);
-        let next_run_at = crate::scheduler::compute_next_run_for_job(
-            eff_kind,
-            eff_spec,
-            eff_use_local_tz,
-            Utc::now(),
-        )
-        .map_err(|e| ManagerError::Db(DbError::InvalidSchedule(e)))?;
+        let eff_timezone = match &spec.timezone {
+            Some(inner) => crate::when::normalize_timezone(inner.as_deref())
+                .map_err(|e| ManagerError::Db(DbError::InvalidInput(e)))?,
+            None => existing.timezone.clone(),
+        };
+        let zone = crate::when::JobZone::for_job(eff_timezone.as_deref(), eff_use_local_tz)
+            .map_err(|e| ManagerError::Db(DbError::InvalidInput(e)))?;
+        let mut spec = spec.clone();
+        if let Some(raw) = spec.spec.as_deref() {
+            spec.spec = Some(crate::db::normalize_schedule_spec(
+                eff_kind, raw, now, &zone,
+            )?);
+        }
+        let eff_spec = spec.spec.as_deref().unwrap_or(&existing.spec);
+        let next_run_at =
+            crate::scheduler::compute_next_run_in_zone(eff_kind, eff_spec, &zone, now)
+                .map_err(|e| ManagerError::Db(DbError::InvalidSchedule(e)))?;
 
-        let job = self.store.update_job(job_id, spec, next_run_at)?;
+        let job = self.store.update_job(job_id, &spec, next_run_at)?;
         let _ = self.tx.send(DaemonBroadcast::JobUpdated(job.clone()));
         Ok(job)
     }
@@ -1648,51 +1699,92 @@ impl SessionManager {
         Ok(run)
     }
 
-    /// Delivers a finished routine's output according to its `JobDelivery` policy:
-    /// - `Silent`: run history only (no Postfach / Inbox item).
-    /// - `InboxOnOutput`: posts to Postfach only when actionable (`Succeeded` / `Failed`).
-    /// - `InboxAlways`: always posts a summary to Postfach, including `NothingToDo`.
-    /// - `ChannelPush`: posts actionable output to Postfach (which channel bridges forward)
-    ///   with a clear `[ChannelPush]` marker.
+    /// Delivers a finished routine's output: the `delivery` policy decides whether, the
+    /// job's `deliver_to` decides where (see [`crate::delivery::plan_delivery`]).
     pub(crate) fn deliver_job_run_output(
         &self,
-        bot_id: Uuid,
-        session_id: Option<Uuid>,
-        job_name: &str,
-        delivery: JobDelivery,
+        ctx: &JobOutputCtx<'_>,
         outcome: JobRunOutcome,
         summary: &str,
     ) {
+        let job = ctx.job_id.and_then(|id| self.store.get_job(id).ok());
+        let deliver_to = job
+            .as_ref()
+            .map(|j| j.deliver_to.clone())
+            .unwrap_or_default();
         let trimmed = summary.trim();
-        let title = format!("Routine: {job_name}");
-        match delivery {
-            JobDelivery::Silent => {}
-            JobDelivery::InboxOnOutput => {
-                if matches!(outcome, JobRunOutcome::Succeeded | JobRunOutcome::Failed)
-                    && !trimmed.is_empty()
-                {
-                    let _ = self.add_postfach(bot_id, session_id, &title, trimmed);
-                }
-            }
-            JobDelivery::InboxAlways => {
-                let body = if trimmed.is_empty() {
-                    format!("Completed with outcome: {}", outcome.as_str())
-                } else {
-                    trimmed.to_owned()
-                };
-                let _ = self.add_postfach(bot_id, session_id, &title, &body);
-            }
-            JobDelivery::ChannelPush => {
-                if matches!(outcome, JobRunOutcome::Succeeded | JobRunOutcome::Failed) {
-                    let body = if trimmed.is_empty() {
-                        format!("[ChannelPush] {}", outcome.as_str())
-                    } else {
-                        format!("[ChannelPush] {trimmed}")
-                    };
-                    let _ = self.add_postfach(bot_id, session_id, &title, &body);
-                }
-            }
+        let plan = crate::delivery::plan_delivery(ctx.delivery, &deliver_to, outcome, trimmed);
+        if plan.is_empty() {
+            return;
         }
+        let title = if job
+            .as_ref()
+            .is_some_and(|j| matches!(j.action, JobAction::Reminder))
+        {
+            "Reminder".to_owned()
+        } else {
+            format!("Routine: {}", ctx.job_name)
+        };
+        let body = if trimmed.is_empty() {
+            format!("Completed with outcome: {}", outcome.as_str())
+        } else {
+            trimmed.to_owned()
+        };
+        match plan.inbox {
+            Some(true) => {
+                let _ = self.add_postfach(ctx.bot_id, ctx.session_id, &title, &body);
+            }
+            Some(false) => {
+                let _ = self.record_postfach_quietly(ctx.bot_id, ctx.session_id, &title, &body);
+            }
+            None => {}
+        }
+        if plan.ntfy {
+            let mut notification =
+                Notification::new(hespa_proto::NotifyKind::Inbox, title.clone(), body.clone());
+            if let Some(sid) = ctx.session_id {
+                notification = notification.session(sid);
+            }
+            self.notifier.send_ntfy_only(notification);
+        }
+        for (channel, chat) in plan.channels {
+            let _ = self.tx.send(DaemonBroadcast::ChannelDelivery(Box::new(
+                hespa_proto::ChannelDelivery {
+                    id: Uuid::new_v4(),
+                    channel,
+                    chat,
+                    bot_id: ctx.bot_id,
+                    session_id: ctx.session_id,
+                    title: title.clone(),
+                    text: body.clone(),
+                    created_at: Utc::now(),
+                },
+            )));
+        }
+    }
+
+    /// Archives the fresh thread of a job run that ended with `nothing_to_do`
+    /// (`[jobs] archive_nothing_to_do`, default on). Main sessions are never archived.
+    pub(crate) fn archive_quiet_job_thread(&self, session_id: Uuid) {
+        if !self.archive_nothing_to_do.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(session) = self.store.get_session(session_id) else {
+            return;
+        };
+        if session.kind != SessionKind::Thread || session.archived {
+            return;
+        }
+        match self.archive_session(session_id, true) {
+            Ok(_) => debug!(%session_id, "archived quiet job thread (nothing_to_do)"),
+            Err(err) => warn!(%session_id, error = %err, "failed archiving quiet job thread"),
+        }
+    }
+
+    /// Applies the `[jobs]` config section.
+    pub fn set_jobs_config(&self, cfg: &hespa_proto::JobsConfig) {
+        self.archive_nothing_to_do
+            .store(cfg.archive_nothing_to_do, Ordering::SeqCst);
     }
 
     /// Marks the active `BotPrompt` routine turn on `session_id` as `NothingToDo`
@@ -1721,16 +1813,17 @@ impl SessionManager {
     }
 
     /// Records a `thread_done` summary on an active `BotPrompt` routine turn and returns
-    /// its configured `JobDelivery` policy (`None` if `session_id` is not running a routine).
+    /// `(job_id, job_name, delivery)` of that run (`None` if `session_id` is not running a
+    /// routine).
     pub async fn on_active_job_run_thread_done(
         &self,
         session_id: Uuid,
         summary: &str,
-    ) -> Option<JobDelivery> {
+    ) -> Option<(Option<Uuid>, String, JobDelivery)> {
         let mut guard = self.active_job_runs.lock().await;
         guard.get_mut(&session_id).map(|active| {
             active.thread_done_summary = Some(summary.to_owned());
-            active.delivery
+            (active.job_id, active.job_name.clone(), active.delivery)
         })
     }
 
@@ -1889,10 +1982,7 @@ impl SessionManager {
                 let finished = self.finish_job_run(run.id, outcome, None, &summary, duration_ms)?;
                 if !skip_duplicate_inbox {
                     self.deliver_job_run_output(
-                        job.bot_id,
-                        None,
-                        &job.name,
-                        job.delivery,
+                        &JobOutputCtx::for_job(job, None),
                         outcome,
                         &summary,
                     );
@@ -1934,14 +2024,7 @@ impl SessionManager {
                 };
                 let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let finished = self.finish_job_run(run.id, outcome, None, &summary, duration_ms)?;
-                self.deliver_job_run_output(
-                    job.bot_id,
-                    None,
-                    &job.name,
-                    job.delivery,
-                    outcome,
-                    &summary,
-                );
+                self.deliver_job_run_output(&JobOutputCtx::for_job(job, None), outcome, &summary);
                 self.record_audit(
                     Some(job.bot_id),
                     None,
@@ -1986,14 +2069,7 @@ impl SessionManager {
                 };
                 let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let finished = self.finish_job_run(run.id, outcome, None, &summary, duration_ms)?;
-                self.deliver_job_run_output(
-                    job.bot_id,
-                    None,
-                    &job.name,
-                    job.delivery,
-                    outcome,
-                    &summary,
-                );
+                self.deliver_job_run_output(&JobOutputCtx::for_job(job, None), outcome, &summary);
                 self.record_audit(
                     Some(job.bot_id),
                     None,
@@ -2015,14 +2091,7 @@ impl SessionManager {
                 };
                 let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let finished = self.finish_job_run(run.id, outcome, None, &summary, duration_ms)?;
-                self.deliver_job_run_output(
-                    job.bot_id,
-                    None,
-                    &job.name,
-                    job.delivery,
-                    outcome,
-                    &summary,
-                );
+                self.deliver_job_run_output(&JobOutputCtx::for_job(job, None), outcome, &summary);
                 self.record_audit(
                     Some(job.bot_id),
                     None,
@@ -2056,14 +2125,7 @@ impl SessionManager {
                 };
                 let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 let finished = self.finish_job_run(run.id, outcome, None, &summary, duration_ms)?;
-                self.deliver_job_run_output(
-                    job.bot_id,
-                    None,
-                    &job.name,
-                    job.delivery,
-                    outcome,
-                    &summary,
-                );
+                self.deliver_job_run_output(&JobOutputCtx::for_job(job, None), outcome, &summary);
                 self.record_audit(
                     Some(job.bot_id),
                     None,
@@ -2072,7 +2134,127 @@ impl SessionManager {
                 );
                 Ok(finished)
             }
+            JobAction::Reminder => {
+                let run = self.start_job_run(job, trigger, None)?;
+                let text = job.prompt.trim();
+                let (outcome, summary) = if text.is_empty() {
+                    (JobRunOutcome::Failed, "reminder has no text".to_owned())
+                } else {
+                    (JobRunOutcome::Succeeded, text.to_owned())
+                };
+                let finished = self.finish_job_run(run.id, outcome, None, &summary, 0)?;
+                self.deliver_job_run_output(&JobOutputCtx::for_job(job, None), outcome, &summary);
+                self.record_audit(
+                    Some(job.bot_id),
+                    None,
+                    "job_fired",
+                    &format!("reminder `{}` sent (0 LLM tokens)", job.name),
+                );
+                Ok(finished)
+            }
+            JobAction::Digest { summarize } => {
+                let now = Utc::now();
+                let since = self.digest_window_start(job, now);
+                let items = self.collect_digest_items(job, since)?;
+                if items.is_empty() {
+                    let run = self.start_job_run(job, trigger, None)?;
+                    let summary = format!(
+                        "No new Inbox items since {}",
+                        since.format("%Y-%m-%d %H:%M UTC")
+                    );
+                    let finished =
+                        self.finish_job_run(run.id, JobRunOutcome::NothingToDo, None, &summary, 0)?;
+                    self.deliver_job_run_output(
+                        &JobOutputCtx::for_job(job, None),
+                        JobRunOutcome::NothingToDo,
+                        &summary,
+                    );
+                    return Ok(finished);
+                }
+                let list = crate::delivery::format_digest(&items, since);
+                if *summarize {
+                    let extra = job.prompt.trim();
+                    let mut prompt = format!(
+                        "[Scheduled Digest `{}` (job_id={})]\n\n\
+                         Summarize these Inbox items for the user in a few short bullet \
+                         points. Group related items and lead with anything that needs \
+                         action. Reply with the summary only.",
+                        job.name, job.id
+                    );
+                    if !extra.is_empty() {
+                        prompt.push_str(&format!("\n\nAdditional instructions: {extra}"));
+                    }
+                    if job.target == JobTarget::Thread {
+                        prompt.push_str(
+                            "\nWhen finished, call the `thread_done` MCP tool with the summary.",
+                        );
+                    }
+                    prompt.push_str(&format!("\n\n<inbox_digest>\n{list}\n</inbox_digest>"));
+                    return self
+                        .dispatch_bot_prompt_run(job, trigger, prompt, false)
+                        .await;
+                }
+                let run = self.start_job_run(job, trigger, None)?;
+                let finished =
+                    self.finish_job_run(run.id, JobRunOutcome::Succeeded, None, &list, 0)?;
+                self.deliver_job_run_output(
+                    &JobOutputCtx::for_job(job, None),
+                    JobRunOutcome::Succeeded,
+                    &list,
+                );
+                self.record_audit(
+                    Some(job.bot_id),
+                    None,
+                    "job_fired",
+                    &format!("digest `{}`: {} item(s)", job.name, items.len()),
+                );
+                Ok(finished)
+            }
         }
+    }
+
+    /// Start of a digest window: the previous digest run that was not skipped, else 24 h ago.
+    fn digest_window_start(&self, job: &Job, now: DateTime<Utc>) -> DateTime<Utc> {
+        self.store
+            .list_job_runs(Some(job.id), 50)
+            .ok()
+            .and_then(|runs| {
+                runs.into_iter()
+                    .find(|r| {
+                        matches!(
+                            r.outcome,
+                            JobRunOutcome::Succeeded | JobRunOutcome::NothingToDo
+                        )
+                    })
+                    .map(|r| r.started_at)
+            })
+            .unwrap_or_else(|| now - chrono::Duration::hours(24))
+    }
+
+    /// Unread Inbox items created after `since` (oldest first) with their bot names,
+    /// excluding the digest job's own output.
+    fn collect_digest_items(
+        &self,
+        job: &Job,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<(PostfachItem, Option<String>)>, ManagerError> {
+        let own_titles = [format!("Routine: {}", job.name), job.name.clone()];
+        let bots = self.store.list_bots().unwrap_or_default();
+        let mut items: Vec<(PostfachItem, Option<String>)> = self
+            .store
+            .list_postfach(true)?
+            .into_iter()
+            .filter(|item| item.created_at > since && !own_titles.contains(&item.title))
+            .map(|item| {
+                let bot = bots
+                    .iter()
+                    .find(|b| b.id == item.bot_id)
+                    .map(|b| b.name.clone());
+                (item, bot)
+            })
+            .collect();
+        items.sort_by_key(|(item, _)| item.created_at);
+        Ok(items)
     }
 
     async fn dispatch_bot_prompt_run(
@@ -2088,6 +2270,7 @@ impl SessionManager {
         let delivery_id = Uuid::new_v4();
         let active = ActiveJobRun {
             run_id: run.id,
+            job_id: Some(job.id),
             job_name: job.name.clone(),
             bot_id: job.bot_id,
             delivery: job.delivery,
@@ -2132,10 +2315,7 @@ impl SessionManager {
                 0,
             );
             self.deliver_job_run_output(
-                job.bot_id,
-                Some(target_session_id),
-                &job.name,
-                job.delivery,
+                &JobOutputCtx::for_job(job, Some(target_session_id)),
                 JobRunOutcome::Failed,
                 &err_msg,
             );
@@ -2290,6 +2470,24 @@ impl SessionManager {
             notification = notification.session(sid);
         }
         self.notifier.send(notification);
+        Ok(item)
+    }
+
+    /// Records an Inbox item without pushing it to channels or notifications (digest
+    /// input, or output already delivered to explicit targets).
+    pub(crate) fn record_postfach_quietly(
+        &self,
+        bot_id: Uuid,
+        session_id: Option<Uuid>,
+        title: &str,
+        summary: &str,
+    ) -> Result<PostfachItem, ManagerError> {
+        let item = self
+            .store
+            .add_postfach(bot_id, session_id, title, summary)?;
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::PostfachRecorded(item.clone()));
         Ok(item)
     }
 
@@ -3570,10 +3768,7 @@ impl SessionManager {
                         duration_ms,
                     );
                     self.deliver_job_run_output(
-                        active_run.bot_id,
-                        Some(session_id),
-                        &active_run.job_name,
-                        active_run.delivery,
+                        &active_run.output_ctx(Some(session_id)),
                         JobRunOutcome::Failed,
                         &err_msg,
                     );
@@ -3679,10 +3874,7 @@ impl SessionManager {
                     duration_ms,
                 );
                 self.deliver_job_run_output(
-                    active_run.bot_id,
-                    Some(session_id),
-                    &active_run.job_name,
-                    active_run.delivery,
+                    &active_run.output_ctx(Some(session_id)),
                     JobRunOutcome::Failed,
                     &err_msg,
                 );
@@ -3972,10 +4164,7 @@ impl SessionManager {
                     duration_ms,
                 );
                 mgr.deliver_job_run_output(
-                    active_run.bot_id,
-                    Some(session_id),
-                    &active_run.job_name,
-                    active_run.delivery,
+                    &active_run.output_ctx(Some(session_id)),
                     JobRunOutcome::Failed,
                     msg,
                 );
@@ -4586,13 +4775,13 @@ impl SessionManager {
                     && active_run.delivery != JobDelivery::Silent;
                 if !already_delivered {
                     self.deliver_job_run_output(
-                        active_run.bot_id,
-                        Some(session_id),
-                        &active_run.job_name,
-                        active_run.delivery,
+                        &active_run.output_ctx(Some(session_id)),
                         outcome,
                         &summary,
                     );
+                }
+                if outcome == JobRunOutcome::NothingToDo {
+                    self.archive_quiet_job_thread(session_id);
                 }
             }
 
@@ -7267,4 +7456,7 @@ mod engine_control_tests;
 
 #[cfg(test)]
 mod autopilot_tests;
+
 mod cockpit;
+#[cfg(test)]
+mod delivery_tests;

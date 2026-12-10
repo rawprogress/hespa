@@ -2756,6 +2756,110 @@ mod tests {
     }
 
     #[test]
+    fn parses_reminders_delivery_targets_and_time_zones() -> Result<()> {
+        let remind = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "remind",
+            "tomorrow 09:00",
+            "Call the bank",
+            "--to",
+            "telegram:123",
+            "--to",
+            "inbox,ntfy",
+            "--timezone",
+            "Europe/Berlin",
+        ])?;
+        match remind.command {
+            Some(Commands::Job {
+                action:
+                    JobAction::Remind {
+                        when,
+                        text,
+                        deliver_to,
+                        bot,
+                        timezone,
+                        name,
+                    },
+            }) => {
+                assert_eq!(when, "tomorrow 09:00");
+                assert_eq!(text, "Call the bank");
+                assert_eq!(bot, None);
+                assert_eq!(name, None);
+                assert_eq!(timezone.as_deref(), Some("Europe/Berlin"));
+                let targets = commands::parse_deliver_to(&deliver_to)?;
+                assert_eq!(
+                    hespa_proto::DeliveryTarget::join(&targets),
+                    "telegram:123, inbox, ntfy"
+                );
+            }
+            other => panic!("unexpected parse: {other:?}"),
+        }
+        assert!(commands::parse_deliver_to(&["pager:1".to_owned()]).is_err());
+        assert_eq!(
+            commands::reminder_job_name("  Call   the bank  "),
+            "remind: Call the bank"
+        );
+
+        let digest = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "create",
+            "--bot",
+            "coder",
+            "--name",
+            "briefing",
+            "--kind",
+            "cron",
+            "--spec",
+            "0 8 * * 1-5",
+            "--action",
+            "digest",
+            "--summarize",
+            "--delivery",
+            "inbox-on-output",
+            "--to",
+            "slack:D123",
+            "--timezone",
+            "America/New_York",
+        ])?;
+        assert!(matches!(
+            digest.command,
+            Some(Commands::Job {
+                action: JobAction::Create {
+                    action: commands::CliJobAction::Digest,
+                    summarize: true,
+                    ref timezone,
+                    ref deliver_to,
+                    ..
+                }
+            }) if timezone.as_deref() == Some("America/New_York") && deliver_to == &["slack:D123".to_owned()]
+        ));
+        let quiet = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "update",
+            &Uuid::new_v4().to_string(),
+            "--delivery",
+            "digest",
+            "--clear-to",
+            "--clear-timezone",
+        ])?;
+        assert!(matches!(
+            quiet.command,
+            Some(Commands::Job {
+                action: JobAction::Update {
+                    delivery: Some(commands::CliJobDelivery::Digest),
+                    clear_to: true,
+                    clear_timezone: true,
+                    ..
+                }
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn parses_routine_job_subcommands_and_system_actions() -> Result<()> {
         let jid = Uuid::new_v4();
         let jid_str = jid.to_string();
