@@ -34,6 +34,7 @@ import {
   Server,
   Settings2,
   Smartphone,
+  Link2,
   Sparkles,
   Sun,
   Target,
@@ -84,6 +85,7 @@ export function CommandPalette() {
     setConfigIssuesOpen,
     recheckConfig,
     setChannelsOpen,
+    setIdentityOpen,
     remote,
     openKanbanShipDialog,
     setRecipesOpen,
@@ -340,6 +342,14 @@ export function CommandPalette() {
               >
                 <RadioTower className="h-4 w-4 text-muted-foreground" />
                 Channels
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => setIdentityOpen(true))}
+                keywords={["identity", "link", "telegram", "discord", "slack", "same person", "handoff"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Link2 className="h-4 w-4 text-muted-foreground" />
+                Linked Chat Identities
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setShortcutsOpen(true))}

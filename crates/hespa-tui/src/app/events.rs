@@ -955,6 +955,18 @@ impl AppState {
             ServerFrame::PairingCodes { codes } => {
                 self.pairing_codes = codes;
             }
+            ServerFrame::IdentityLinks { groups } => {
+                self.identity_groups = groups;
+                self.clamp_identity_selection();
+            }
+            ServerFrame::ChatRetargeted {
+                channel, chat_id, ..
+            } => {
+                self.status_banner = Some(format!(
+                    "Handed off: {} chat {chat_id} now continues the session",
+                    channel.as_str()
+                ));
+            }
             ServerFrame::PairingResolved {
                 code,
                 approved,

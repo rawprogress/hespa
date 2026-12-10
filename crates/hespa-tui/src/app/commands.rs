@@ -317,6 +317,7 @@ pub enum CommandAction {
     PairDevice,
     OpenDevices,
     OpenChannels,
+    OpenIdentities,
     ShowShortcuts,
     Quit,
 }
@@ -483,6 +484,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Channels",
         shortcut: "/channels",
         keywords: "channels bridges status telegram discord slack matrix signal email mail chat",
+    },
+    PaletteCommand {
+        category: MenuCategory::Network,
+        action: CommandAction::OpenIdentities,
+        label: "Linked chat identities",
+        shortcut: "/identity",
+        keywords: "identity link telegram discord slack same person continuity handoff",
     },
     // Automation (Right Column)
     PaletteCommand {
@@ -841,7 +849,7 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/handoff",
-        tooltip: "Send recap to Telegram/Discord",
+        tooltip: "Send recap to Telegram/Discord/Slack",
         takes_arg: true,
     },
     SlashCommandDef {
@@ -988,6 +996,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         name: "/channels",
         tooltip: "Channel bridges: Telegram, Discord, Slack, Matrix, Signal, Email",
         takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/identity",
+        tooltip: "Link chat identities (link tg:1 slack:U2 | unlink tg:1)",
+        takes_arg: true,
     },
     SlashCommandDef {
         name: "/sandbox",
@@ -1267,6 +1280,7 @@ pub enum SlashCommand {
     PairDevice,
     Devices,
     Channels,
+    Identity(String),
     Menu,
     Clear,
     Help,
@@ -1328,6 +1342,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/pair" => Some(SlashCommand::PairDevice),
         "/devices" | "/phone" => Some(SlashCommand::Devices),
         "/channels" | "/channel" => Some(SlashCommand::Channels),
+        "/identity" | "/identities" => Some(SlashCommand::Identity(arg)),
         "/sandbox" => Some(SlashCommand::Sandbox(arg)),
         "/jobs" | "/routines" | "/routine" => Some(SlashCommand::Jobs),
         "/remind" | "/reminder" => Some(SlashCommand::Remind(arg)),

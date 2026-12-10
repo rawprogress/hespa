@@ -8,6 +8,7 @@
 
 pub mod chat_core;
 pub(crate) mod common;
+mod continuity;
 pub mod discord;
 pub mod email;
 pub(crate) mod interactive;
@@ -17,6 +18,8 @@ pub mod outbound;
 pub mod signal;
 pub mod slack;
 pub mod telegram;
+mod tg_format;
+mod voice_reply;
 
 use std::path::PathBuf;
 

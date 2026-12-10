@@ -16,9 +16,9 @@ use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, pl
 use hespa_proto::{
     Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
     DiscordConfig, EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY,
-    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
-    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind,
-    UpdateBotSpec,
+    FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode,
+    PROTOCOL_VERSION, PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent,
+    SessionKind, UpdateBotSpec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -42,6 +42,7 @@ use crate::common::{
     pick_session, prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename,
     spawn_status_reporter, transcribe_inbound_audio,
 };
+use crate::continuity::{self, ChatContinuity};
 use crate::interactive::{
     ButtonStyle, PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
     always_allow_label, compose_message, decode_prompt_action, is_answer_candidate,
@@ -56,6 +57,7 @@ use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
     RetryOutcome,
 };
+use crate::voice_reply::{self, VoiceTurnBuffer};
 use crate::{ChannelError, is_sender_authorized};
 
 /// Discord Gateway v10 WebSocket endpoint.
@@ -215,13 +217,14 @@ pub enum DiscordCommand {
     Kanban { arg: String },
     Save { arg: String },
     Needs { arg: String },
+    Voice { arg: String },
     Status,
     Help,
 }
 
 /// Parses a built-in bridge command (`/bots`, `/threads`, `/thread <title>`,
 /// `/main`, `/stop`, `/cancel`, `/model`, `/effort`, `/mode`, `/memory`, `/goal`,
-/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/status`, `/help`).
+/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/voice`, `/status`, `/help`).
 ///
 /// Returns `None` for normal text and unrecognized slash commands so engine
 /// slash commands can pass through to the bot.
@@ -289,6 +292,9 @@ pub fn parse_command(text: &str) -> Option<DiscordCommand> {
             arg: arg.to_owned(),
         }),
         "/needs" => Some(DiscordCommand::Needs {
+            arg: arg.to_owned(),
+        }),
+        "/voice" => Some(DiscordCommand::Voice {
             arg: arg.to_owned(),
         }),
         "/status" => Some(DiscordCommand::Status),
@@ -1602,6 +1608,10 @@ struct DiscordBridgeState {
     platform_status: PlatformStatus,
     config: DiscordConfig,
     media_dir: PathBuf,
+    /// Assistant text of running turns in channels with spoken replies on.
+    voice_turns: VoiceTurnBuffer,
+    /// Identity links and most-recent-surface delivery shared with the other bridges.
+    continuity: ChatContinuity,
     api: DiscordApi,
     ws_out_tx: mpsc::Sender<ClientFrame>,
     discord_out_tx: mpsc::Sender<DiscordOutbound>,
@@ -1668,6 +1678,8 @@ impl DiscordBridgeState {
             platform_status: PlatformStatus::new(ChannelKind::Discord),
             config,
             media_dir,
+            voice_turns: VoiceTurnBuffer::default(),
+            continuity: ChatContinuity::new(ChannelKind::Discord),
             api,
             ws_out_tx,
             discord_out_tx,
@@ -1968,6 +1980,95 @@ impl DiscordBridgeState {
             .await;
     }
 
+    fn data_dir(&self) -> PathBuf {
+        self.media_dir
+            .parent()
+            .map_or_else(|| self.media_dir.clone(), Path::to_path_buf)
+    }
+
+    /// Thread selected for `bot_id` in `channel_id`: the linked identities' shared choice,
+    /// else this channel's own.
+    fn chat_thread(&self, channel_id: &str, bot_id: Uuid) -> Option<Uuid> {
+        self.continuity.thread(
+            channel_id,
+            bot_id,
+            self.channel_active_thread
+                .get(&(channel_id.to_owned(), bot_id))
+                .copied(),
+        )
+    }
+
+    /// Selects a thread for `bot_id` in `channel_id` (`None` = back to main) and shares
+    /// the choice with linked identities.
+    fn set_chat_thread(&mut self, channel_id: &str, bot_id: Uuid, session: Option<Uuid>) {
+        let key = (channel_id.to_owned(), bot_id);
+        match session {
+            Some(sid) => {
+                self.channel_active_thread.insert(key, sid);
+            }
+            None => {
+                self.channel_active_thread.remove(&key);
+            }
+        }
+        let main_id = self
+            .sessions_by_bot
+            .get(&bot_id)
+            .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
+            .map(|s| s.id);
+        self.continuity
+            .share_thread(channel_id, bot_id, session, main_id);
+    }
+
+    /// `/handoff` moved a session to `channel_id`: route the channel there and deliver
+    /// replies.
+    async fn retarget_chat(&mut self, channel_id: &str, bot_id: Uuid, session_id: Uuid) {
+        if !self.check_authorized(channel_id) {
+            return;
+        }
+        self.set_chat_thread(channel_id, bot_id, Some(session_id));
+        self.session_origin_channel
+            .insert(session_id, channel_id.to_owned());
+        self.continuity.note_sent(session_id, channel_id);
+        let fallback_seq = self
+            .sessions_by_bot
+            .get(&bot_id)
+            .and_then(|list| list.iter().find(|s| s.id == session_id))
+            .map_or(0, |s| s.last_seq);
+        self.ensure_subscribed(session_id, fallback_seq).await;
+    }
+
+    fn voice_on(&self, channel_id: &str) -> bool {
+        voice_reply::voice_enabled(
+            &self.data_dir(),
+            &voice_reply::chat_key("discord", channel_id),
+        )
+    }
+
+    /// Speaks a finished reply in the background and uploads it as an audio file.
+    fn spawn_voice_reply(&self, channel_id: &str, text: String) {
+        let tx = self.discord_out_tx.clone();
+        let channel_id = channel_id.to_owned();
+        tokio::spawn(async move {
+            let Some(audio) = voice_reply::speak_reply(&text).await else {
+                return;
+            };
+            match tokio::fs::read(&audio.path).await {
+                Ok(bytes) => {
+                    let _ = tx
+                        .send(DiscordOutbound::File {
+                            channel_id,
+                            filename: audio.file_name(),
+                            mime_type: audio.mime.to_owned(),
+                            bytes,
+                            content: None,
+                        })
+                        .await;
+                }
+                Err(err) => warn!(error = %err, "could not read synthesized speech"),
+            }
+        });
+    }
+
     async fn send_file(
         &self,
         channel_id: &str,
@@ -2018,9 +2119,7 @@ impl DiscordBridgeState {
         let pin = self.session_pin_for(channel_id, &bot.name);
         let active = pick_session(
             sessions,
-            self.channel_active_thread
-                .get(&(channel_id.to_owned(), bot.id))
-                .copied(),
+            self.chat_thread(channel_id, bot.id),
             pin.as_deref(),
         )
         .cloned()
@@ -2037,15 +2136,7 @@ impl DiscordBridgeState {
                 .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
                 .map(|s| s.id)
         });
-        let key = (channel_id.to_owned(), bot.id);
-        match main_id {
-            Some(sid) => {
-                self.channel_active_thread.insert(key, sid);
-            }
-            None => {
-                self.channel_active_thread.remove(&key);
-            }
-        }
+        self.set_chat_thread(channel_id, bot.id, main_id);
     }
 
     fn find_bot_by_name(&self, name: &str) -> Option<&Bot> {
@@ -2244,8 +2335,7 @@ impl DiscordBridgeState {
                         .unwrap_or(&self.config.default_bot)
                         .to_owned();
                     for (_, channel_id) in waiters {
-                        self.channel_active_thread
-                            .insert((channel_id.clone(), session.bot_id), session.id);
+                        self.set_chat_thread(&channel_id, session.bot_id, Some(session.id));
                         self.session_origin_channel
                             .insert(session.id, channel_id.clone());
                         self.ensure_subscribed(session.id, session.last_seq).await;
@@ -2536,6 +2626,15 @@ impl DiscordBridgeState {
                     }
                 }
             }
+            ServerFrame::IdentityLinks { groups } => continuity::set_groups(&groups),
+            ServerFrame::ChatRetargeted {
+                channel: ChannelKind::Discord,
+                chat_id,
+                bot_id,
+                session_id,
+            } => {
+                self.retarget_chat(chat_id.trim(), bot_id, session_id).await;
+            }
             ServerFrame::ChannelDelivery { delivery } => {
                 self.handle_channel_delivery(delivery).await;
             }
@@ -2601,14 +2700,26 @@ impl DiscordBridgeState {
         let Some(channel_id) = self.session_origin_channel.get(&event.session_id).cloned() else {
             return;
         };
+        // A linked identity (or another chat) wrote to this session more recently: its
+        // replies go there.
+        if !self
+            .continuity
+            .should_deliver(event.session_id, &channel_id)
+        {
+            return;
+        }
 
         match event.payload {
             EventPayload::UserMessage { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
+                self.voice_turns.clear(event.session_id);
             }
             EventPayload::AssistantText { text, .. } => {
                 if !text.trim().is_empty() {
                     self.sent_text_in_turn.insert(event.session_id);
+                    if self.voice_on(&channel_id) {
+                        self.voice_turns.push(event.session_id, &text);
+                    }
                     self.reply(&channel_id, text).await;
                 }
             }
@@ -2651,11 +2762,14 @@ impl DiscordBridgeState {
                 ..
             } => {
                 let already_sent = self.sent_text_in_turn.remove(&event.session_id);
+                let spoken = self.voice_turns.take(event.session_id);
                 if is_error
                     && !already_sent
                     && let Some(text) = result_text.filter(|t| !t.trim().is_empty())
                 {
                     self.reply(&channel_id, format!("Turn error: {text}")).await;
+                } else if !is_error && let Some(text) = spoken {
+                    self.spawn_voice_reply(&channel_id, text);
                 }
             }
             EventPayload::GoalStatusChanged {
@@ -3276,6 +3390,10 @@ impl DiscordBridgeState {
         self.router
             .note_sender(msg.channel_id.trim(), Some(&msg.author.id));
         self.platform_status.note_inbound();
+        if msg.guild_id.is_none() {
+            self.continuity
+                .note_dm_user(msg.channel_id.trim(), &msg.author.id);
+        }
 
         let trimmed = msg.content.trim();
 
@@ -3476,7 +3594,8 @@ impl DiscordBridgeState {
                          `/loop [interval] <prompt> [--times N|--forever]` | `status|pause|resume|stop`\n\
                          `/btw <question>` · `/bg <prompt>` · `/save [md|json|html]`\n\
                          `/kanban [list|create <title>|dispatch]`\n\
-                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\n\
+                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\
+                         `/voice on|off|status` (spoken replies)\n\n\
                          Prefix with `@bot` to target another bot.",
                         default_bot
                     ),
@@ -3485,6 +3604,11 @@ impl DiscordBridgeState {
             }
             DiscordCommand::Status => {
                 let text = self.format_status(channel_id);
+                self.reply(channel_id, text).await;
+            }
+            DiscordCommand::Voice { arg } => {
+                let key = voice_reply::chat_key("discord", channel_id);
+                let text = voice_reply::handle_voice_command(&self.data_dir(), &key, &arg);
                 self.reply(channel_id, text).await;
             }
             DiscordCommand::Bots => {
@@ -4060,9 +4184,7 @@ impl DiscordBridgeState {
         let pin = self.session_pin_for(channel_id, &bot.name);
         let active_session = pick_session(
             sessions,
-            self.channel_active_thread
-                .get(&(channel_id.to_owned(), bot.id))
-                .copied(),
+            self.chat_thread(channel_id, bot.id),
             pin.as_deref(),
         )
         .cloned();
@@ -4079,6 +4201,7 @@ impl DiscordBridgeState {
         self.note_request_channel(channel_id);
         self.session_origin_channel
             .insert(session.id, channel_id.to_owned());
+        self.continuity.note_sent(session.id, channel_id);
         self.ensure_subscribed(session.id, session.last_seq).await;
         self.sent_text_in_turn.remove(&session.id);
         self.send_typing(channel_id).await;
@@ -4152,10 +4275,7 @@ impl DiscordBridgeState {
         let bot_name = self
             .bot_name_by_id(bot_id)
             .unwrap_or(&self.config.default_bot);
-        let active_id = self
-            .channel_active_thread
-            .get(&(channel_id.to_owned(), bot_id))
-            .copied();
+        let active_id = self.chat_thread(channel_id, bot_id);
         let sessions = self
             .sessions_by_bot
             .get(&bot_id)
@@ -4239,13 +4359,11 @@ impl DiscordBridgeState {
             self.bots.len(),
         ));
         if let Some(bot) = self.find_bot_by_name(&default_bot)
-            && let Some(active_sid) = self
-                .channel_active_thread
-                .get(&(channel_id.to_owned(), bot.id))
+            && let Some(active_sid) = self.chat_thread(channel_id, bot.id)
             && let Some(title) = self
                 .sessions_by_bot
                 .get(&bot.id)
-                .and_then(|list| list.iter().find(|s| s.id == *active_sid))
+                .and_then(|list| list.iter().find(|s| s.id == active_sid))
                 .map(|s| s.title.as_str())
         {
             lines.push(format!("Active thread: {title}"));
@@ -4321,6 +4439,7 @@ fn spawn_ws_supervisor(
                     features: vec![
                         FEATURE_INTERACTIVE_PROMPTS.to_owned(),
                         FEATURE_CHANNEL_DELIVERY.to_owned(),
+                        FEATURE_IDENTITY_LINKS.to_owned(),
                     ],
                 },
                 ClientFrame::ListBots,

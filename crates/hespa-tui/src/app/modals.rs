@@ -727,6 +727,11 @@ pub enum Modal {
     Channels {
         selected: usize,
     },
+    /// Cross-channel identity links: who is the same person on Telegram, Discord and
+    /// Slack (`/identity`).
+    Identities {
+        selected: usize,
+    },
     /// One-time "Hespa updated vX → vY" notice; dismissing sends `AckUpdateNotes`.
     WhatsNew {
         scroll: u16,

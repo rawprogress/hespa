@@ -24,9 +24,10 @@ use futures_util::{SinkExt, StreamExt};
 use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, plan_markdown};
 use hespa_proto::{
     Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
-    EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY, FEATURE_INTERACTIVE_PROMPTS,
-    InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION, PermissionBehavior, PostfachItem,
-    ServerFrame, Session, SessionEvent, SessionKind, SlackConfig, UpdateBotSpec,
+    EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY, FEATURE_IDENTITY_LINKS,
+    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
+    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind, SlackConfig,
+    UpdateBotSpec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -49,6 +50,7 @@ use crate::common::{
     pick_session, prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename,
     spawn_status_reporter, transcribe_inbound_audio,
 };
+use crate::continuity::{self, ChatContinuity};
 use crate::interactive::{
     ButtonStyle, PendingPrompt, PromptAction, PromptBody, PromptButton, PromptTracker,
     PromptUpdate, TextStyle, always_allow_label, compose_message, decode_prompt_action,
@@ -63,6 +65,7 @@ use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
     RetryOutcome,
 };
+use crate::voice_reply::{self, VoiceTurnBuffer};
 use crate::{ChannelError, is_sender_authorized};
 
 /// Slack Web API base URL.
@@ -445,6 +448,7 @@ pub enum SlackCommand {
     Kanban { arg: String },
     Save { arg: String },
     Needs { arg: String },
+    Voice { arg: String },
     Status,
     Help,
 }
@@ -514,6 +518,9 @@ pub fn parse_command(text: &str) -> Option<SlackCommand> {
             arg: arg.to_owned(),
         }),
         "/needs" => Some(SlackCommand::Needs {
+            arg: arg.to_owned(),
+        }),
+        "/voice" => Some(SlackCommand::Voice {
             arg: arg.to_owned(),
         }),
         "/status" => Some(SlackCommand::Status),
@@ -1521,6 +1528,12 @@ struct SlackBridgeState {
     /// Platform status for the channel status view (`hespa channels`).
     platform_status: PlatformStatus,
     config: SlackConfig,
+    /// Where per-channel `/voice` choices are stored (`None` in unit tests).
+    voice_data_dir: Option<PathBuf>,
+    /// Assistant text of running turns in channels with spoken replies on.
+    voice_turns: VoiceTurnBuffer,
+    /// Identity links and most-recent-surface delivery shared with the other bridges.
+    continuity: ChatContinuity,
     ws_out_tx: mpsc::Sender<ClientFrame>,
     slack_out_tx: mpsc::Sender<SlackOutbound>,
 
@@ -1579,6 +1592,9 @@ impl SlackBridgeState {
         Self {
             platform_status: PlatformStatus::new(ChannelKind::Slack),
             config,
+            voice_data_dir: None,
+            voice_turns: VoiceTurnBuffer::default(),
+            continuity: ChatContinuity::new(ChannelKind::Slack),
             ws_out_tx,
             slack_out_tx,
             connected: false,
@@ -1621,12 +1637,107 @@ impl SlackBridgeState {
         }
     }
 
+    /// Thread selected for `bot_id` in `channel_id`: the linked identities' shared choice,
+    /// else this channel's own.
+    fn chat_thread(&self, channel_id: &str, bot_id: Uuid) -> Option<Uuid> {
+        self.continuity.thread(
+            channel_id,
+            bot_id,
+            self.channel_active_thread
+                .get(&(channel_id.to_owned(), bot_id))
+                .copied(),
+        )
+    }
+
+    /// Selects a thread for `bot_id` in `channel_id` (`None` = back to main) and shares
+    /// the choice with linked identities.
+    fn set_chat_thread(&mut self, channel_id: &str, bot_id: Uuid, session: Option<Uuid>) {
+        let key = (channel_id.to_owned(), bot_id);
+        match session {
+            Some(sid) => {
+                self.channel_active_thread.insert(key, sid);
+            }
+            None => {
+                self.channel_active_thread.remove(&key);
+            }
+        }
+        let main_id = self
+            .sessions_by_bot
+            .get(&bot_id)
+            .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
+            .map(|s| s.id);
+        self.continuity
+            .share_thread(channel_id, bot_id, session, main_id);
+    }
+
+    /// `/handoff slack` moved a session to `channel_id`: route the channel there and
+    /// deliver replies.
+    async fn retarget_chat(&mut self, channel_id: &str, bot_id: Uuid, session_id: Uuid) {
+        if !self.check_authorized(channel_id) {
+            return;
+        }
+        self.set_chat_thread(channel_id, bot_id, Some(session_id));
+        self.session_origin_target
+            .insert(session_id, SlackTarget::new(channel_id.to_owned(), None));
+        self.continuity.note_sent(session_id, channel_id);
+        if self.subscribed_sessions.insert(session_id) {
+            let fallback_seq = self
+                .sessions_by_bot
+                .get(&bot_id)
+                .and_then(|list| list.iter().find(|s| s.id == session_id))
+                .map_or(0, |s| s.last_seq);
+            let after_seq = self
+                .session_last_seq
+                .get(&session_id)
+                .copied()
+                .unwrap_or(fallback_seq);
+            self.send_ws(ClientFrame::Subscribe {
+                session_id,
+                after_seq,
+            })
+            .await;
+        }
+    }
+
+    fn voice_on(&self, target: &SlackTarget) -> bool {
+        self.voice_data_dir.as_ref().is_some_and(|dir| {
+            voice_reply::voice_enabled(dir, &voice_reply::chat_key("slack", &target.channel_id))
+        })
+    }
+
+    /// Speaks a finished reply in the background and uploads it into the thread.
+    fn spawn_voice_reply(&self, target: &SlackTarget, text: String) {
+        let tx = self.slack_out_tx.clone();
+        let target = target.clone();
+        tokio::spawn(async move {
+            let Some(audio) = voice_reply::speak_reply(&text).await else {
+                return;
+            };
+            match tokio::fs::read(&audio.path).await {
+                Ok(bytes) => {
+                    let _ = tx
+                        .send(SlackOutbound::File {
+                            channel_id: target.channel_id,
+                            thread_ts: target.thread_ts,
+                            filename: audio.file_name(),
+                            mime_type: audio.mime.to_owned(),
+                            bytes,
+                            caption: None,
+                        })
+                        .await;
+                }
+                Err(err) => warn!(error = %err, "could not read synthesized speech"),
+            }
+        });
+    }
+
     fn with_inbound_media(
         mut self,
         api: SlackApi,
         media_dir: PathBuf,
         internal_tx: mpsc::Sender<SlackInternal>,
     ) -> Self {
+        self.voice_data_dir = media_dir.parent().map(Path::to_path_buf);
         self.inbound_media = Some(SlackInboundMedia {
             api,
             media_dir,
@@ -1796,15 +1907,7 @@ impl SlackBridgeState {
                 .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
                 .map(|s| s.id)
         });
-        let key = (channel_id.to_owned(), bot.id);
-        match main_id {
-            Some(sid) => {
-                self.channel_active_thread.insert(key, sid);
-            }
-            None => {
-                self.channel_active_thread.remove(&key);
-            }
-        }
+        self.set_chat_thread(channel_id, bot.id, main_id);
     }
 
     fn note_request_target(&mut self, target: &SlackTarget) {
@@ -1904,9 +2007,7 @@ impl SlackBridgeState {
         let pin = self.session_pin_for(channel_id, &bot.name);
         let active = pick_session(
             sessions,
-            self.channel_active_thread
-                .get(&(channel_id.to_owned(), bot.id))
-                .copied(),
+            self.chat_thread(channel_id, bot.id),
             pin.as_deref(),
         )
         .cloned()
@@ -2159,8 +2260,7 @@ impl SlackBridgeState {
                 let key = (bot_id, session.title.clone());
                 if let Some(waiters) = self.pending_thread_creates.remove(&key) {
                     for (_, target) in waiters {
-                        self.channel_active_thread
-                            .insert((target.channel_id.clone(), bot_id), session.id);
+                        self.set_chat_thread(&target.channel_id, bot_id, Some(session.id));
                         self.reply(
                             &target,
                             format!("Switched to thread *{}* (`{}`).", session.title, session.id),
@@ -2433,6 +2533,15 @@ impl SlackBridgeState {
                     }
                 }
             }
+            ServerFrame::IdentityLinks { groups } => continuity::set_groups(&groups),
+            ServerFrame::ChatRetargeted {
+                channel: ChannelKind::Slack,
+                chat_id,
+                bot_id,
+                session_id,
+            } => {
+                self.retarget_chat(chat_id.trim(), bot_id, session_id).await;
+            }
             ServerFrame::ChannelDelivery { delivery } => {
                 self.handle_channel_delivery(delivery).await;
             }
@@ -2500,14 +2609,26 @@ impl SlackBridgeState {
         let Some(target) = self.session_origin_target.get(&event.session_id).cloned() else {
             return;
         };
+        // A linked identity (or another chat) wrote to this session more recently: its
+        // replies go there.
+        if !self
+            .continuity
+            .should_deliver(event.session_id, &target.channel_id)
+        {
+            return;
+        }
 
         match event.payload {
             EventPayload::UserMessage { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
+                self.voice_turns.clear(event.session_id);
             }
             EventPayload::AssistantText { text, .. } => {
                 if !text.trim().is_empty() {
                     self.sent_text_in_turn.insert(event.session_id);
+                    if self.voice_on(&target) {
+                        self.voice_turns.push(event.session_id, &text);
+                    }
                     self.reply(&target, text).await;
                 }
             }
@@ -2598,6 +2719,10 @@ impl SlackBridgeState {
                 ..
             } => {
                 let already_sent = self.sent_text_in_turn.remove(&event.session_id);
+                let spoken = self.voice_turns.take(event.session_id);
+                if !is_error && let Some(text) = spoken {
+                    self.spawn_voice_reply(&target, text);
+                }
                 if let Some(text) = result_text
                     && !text.trim().is_empty()
                     && !already_sent
@@ -3023,6 +3148,10 @@ impl SlackBridgeState {
         self.router
             .note_sender(msg.channel_id.trim(), Some(&msg.user_id));
         self.platform_status.note_inbound();
+        if msg.is_dm() {
+            self.continuity
+                .note_dm_user(msg.channel_id.trim(), &msg.user_id);
+        }
 
         let target = SlackTarget::new(msg.channel_id.clone(), msg.reply_thread_ts());
         let cleaned = strip_slack_mentions(&msg.text);
@@ -3132,9 +3261,7 @@ impl SlackBridgeState {
         let pin = self.session_pin_for(&target.channel_id, &bot.name);
         let Some(session) = pick_session(
             sessions,
-            self.channel_active_thread
-                .get(&(target.channel_id.clone(), bot.id))
-                .copied(),
+            self.chat_thread(&target.channel_id, bot.id),
             pin.as_deref(),
         )
         .cloned() else {
@@ -3146,6 +3273,7 @@ impl SlackBridgeState {
         self.note_request_target(target);
         self.session_origin_target
             .insert(session.id, target.clone());
+        self.continuity.note_sent(session.id, &target.channel_id);
         if self.subscribed_sessions.insert(session.id) {
             let after_seq = self.session_last_seq.get(&session.id).copied().unwrap_or(0);
             self.send_ws(ClientFrame::Subscribe {
@@ -3181,7 +3309,8 @@ impl SlackBridgeState {
                          `/loop [interval] <prompt> [--times N|--forever] | status|pause|resume|stop`\n\
                          `/btw <question>` · `/bg <prompt>` · `/save [md|json|html]`\n\
                          `/kanban [list|create <title>|dispatch]`\n\
-                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\n\
+                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\
+                         `/voice on|off|status` (spoken replies)\n\n\
                          Prefix with `@bot` to target another bot.",
                         default_bot
                     ),
@@ -3190,6 +3319,17 @@ impl SlackBridgeState {
             }
             SlackCommand::Status => {
                 let text = self.format_status(&target.channel_id);
+                self.reply(target, text).await;
+            }
+            SlackCommand::Voice { arg } => {
+                let text = match &self.voice_data_dir {
+                    Some(dir) => voice_reply::handle_voice_command(
+                        dir,
+                        &voice_reply::chat_key("slack", &target.channel_id),
+                        &arg,
+                    ),
+                    None => "Spoken replies are not available in this bridge.".to_owned(),
+                };
                 self.reply(target, text).await;
             }
             SlackCommand::Bots => {
@@ -3764,6 +3904,7 @@ fn spawn_ws_supervisor(
                         features: vec![
                             FEATURE_INTERACTIVE_PROMPTS.to_owned(),
                             FEATURE_CHANNEL_DELIVERY.to_owned(),
+                            FEATURE_IDENTITY_LINKS.to_owned(),
                         ],
                     };
                     if let Ok(txt) = serde_json::to_string(&hello)

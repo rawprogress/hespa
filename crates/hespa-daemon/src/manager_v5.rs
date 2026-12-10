@@ -1534,29 +1534,43 @@ impl SessionManager {
         let events = self.store.replay_events(session_id, 0)?;
         let recap = crate::session_ops::build_handoff_recap(&bot, &session, &events);
 
-        let (explicit_tg, explicit_dc) = self.channel_configs.read().await.clone();
-        let (tg, dc) = if explicit_tg.is_some() || explicit_dc.is_some() {
-            (explicit_tg, explicit_dc)
-        } else {
-            let cfg = match self.config_path() {
-                Some(path) => crate::session_ops::load_hespa_config(path)
-                    .map_err(|e| ManagerError::Handoff(format!("cannot read config: {e}")))?,
-                None => hespa_proto::HespaConfig::default(),
+        let (explicit_tg, explicit_dc, explicit_sl) = self.channel_configs.read().await.clone();
+        let (tg, dc, sl) =
+            if explicit_tg.is_some() || explicit_dc.is_some() || explicit_sl.is_some() {
+                (explicit_tg, explicit_dc, explicit_sl)
+            } else {
+                let cfg = match self.config_path() {
+                    Some(path) => crate::session_ops::load_hespa_config(path)
+                        .map_err(|e| ManagerError::Handoff(format!("cannot read config: {e}")))?,
+                    None => hespa_proto::HespaConfig::default(),
+                };
+                (cfg.telegram, cfg.discord, cfg.slack)
             };
-            (cfg.telegram, cfg.discord)
-        };
 
-        let detail = crate::session_ops::deliver_handoff(
+        let (detail, chat_id) = crate::session_ops::deliver_handoff(
             &self.http_client,
             target,
             chat_id,
             &recap,
             tg.as_ref(),
             dc.as_ref(),
+            sl.as_ref(),
         )
         .await
         .map_err(ManagerError::Handoff)?;
 
+        // The chat now continues this session (bridges re-route it and send replies there).
+        let channel = match target {
+            HandoffTarget::Telegram => hespa_proto::ChannelKind::Telegram,
+            HandoffTarget::Discord => hespa_proto::ChannelKind::Discord,
+            HandoffTarget::Slack => hespa_proto::ChannelKind::Slack,
+        };
+        let _ = self.tx.send(DaemonBroadcast::ChatRetargeted {
+            channel,
+            chat_id,
+            bot_id: bot.id,
+            session_id,
+        });
         self.record_audit(
             Some(bot.id),
             Some(session_id),
@@ -1568,6 +1582,40 @@ impl SessionManager {
             ),
         );
         Ok(detail)
+    }
+
+    /// Every identity link group.
+    pub fn list_identity_links(&self) -> Result<Vec<hespa_proto::IdentityGroup>, ManagerError> {
+        Ok(self.store.list_identity_groups()?)
+    }
+
+    /// Links identities into one group and broadcasts the new link list.
+    pub fn link_identities(
+        &self,
+        identities: &[hespa_proto::IdentityRef],
+    ) -> Result<hespa_proto::IdentityGroup, ManagerError> {
+        let group = self.store.link_identities(identities)?;
+        let names: Vec<String> = group.identities.iter().map(ToString::to_string).collect();
+        self.record_audit(None, None, "identity_linked", &names.join(" "));
+        let _ = self.tx.send(DaemonBroadcast::IdentityLinks(
+            self.store.list_identity_groups()?,
+        ));
+        Ok(group)
+    }
+
+    /// Unlinks one identity and broadcasts the new link list.
+    pub fn unlink_identity(
+        &self,
+        identity: &hespa_proto::IdentityRef,
+    ) -> Result<bool, ManagerError> {
+        let removed = self.store.unlink_identity(identity)?;
+        if removed {
+            self.record_audit(None, None, "identity_unlinked", &identity.to_string());
+        }
+        let _ = self.tx.send(DaemonBroadcast::IdentityLinks(
+            self.store.list_identity_groups()?,
+        ));
+        Ok(removed)
     }
 
     pub fn export_session(

@@ -3639,3 +3639,21 @@ fn renders_plan_epic_auto_approve_and_board_plan_settings() {
     let edit = render_to_string(160, 30, &state);
     assert!(edit.contains("planned (unchanged)"));
 }
+
+#[test]
+fn identities_modal_lists_demo_links_and_hints() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.modal = Modal::Identities { selected: 1 };
+    let rendered = render_to_string(110, 30, &state);
+    assert!(rendered.contains("Linked identities"));
+    assert!(rendered.contains("Person 1"));
+    assert!(rendered.contains("123456789"));
+    assert!(rendered.contains("U0123ABCD"));
+    assert!(rendered.contains("u unlink"));
+    assert_clean_macos_ui(&rendered);
+
+    state.identity_groups.clear();
+    state.modal = Modal::Identities { selected: 0 };
+    let empty = render_to_string(110, 30, &state);
+    assert!(empty.contains("No linked identities yet."));
+}

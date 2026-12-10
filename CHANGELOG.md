@@ -80,7 +80,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - Backends, auto-detected in this order (a failing one falls through to the next): custom `command`, whisper.cpp (`whisper-cli` + `ffmpeg` to 16 kHz mono WAV, `-l auto`, model from `[voice] model`, `$HESPA_WHISPER_MODEL` or `<data_dir>/models/ggml-*.bin`), an OpenAI-compatible `/v1/audio/transcriptions` endpoint (`[voice.endpoint] base_url`, `model`, `api_key_env` incl. `secret:` refs), Python `whisper`. `backend = "local" | "http" | "off"` narrows the choice.
   - `hespa transcribe <file> [--json]` runs locally; `hespa doctor` (text and `--json`) lists each backend's readiness, ffmpeg and the echo setting.
   - Playbook audio and video ingest use the same transcriber (endpoint and custom command included); the Playbooks capability badge is now labeled `voice` in the TUI, Web PWA and doctor.
+- **Spoken replies (`/voice on|off|status`, `[voice.speak]`)**: per chat in Telegram, Discord and Slack, the bot's answer is also sent as audio after the turn.
+  - Backends, auto-detected: an OpenAI-compatible `/v1/audio/speech` endpoint (`[voice.speak.endpoint]`: `base_url`, `model`, `voice`, `api_key_env`; OpenAI, Kokoro-FastAPI, LocalAI, speaches), `piper` (model from `piper_model`, `$HESPA_PIPER_MODEL` or `<data_dir>/models/*.onnx`), macOS `say`, `espeak-ng` / `espeak`.
+  - `ffmpeg` turns the audio into OGG/Opus: Telegram gets a native voice note, Discord and Slack an audio attachment. Without ffmpeg the raw file is sent (Telegram as audio).
+  - Markdown, code blocks, tables and URLs are stripped before speaking. Replies longer than `max_chars` (default 600) are cut at a sentence (`long_reply = "excerpt"`), summarized by an OpenAI-compatible model (`"summary"`, `[voice.speak.summary]`, falling back to `[playbooks.llm]`, then to the excerpt) or not spoken (`"text_only"`). The text reply is always sent.
+  - The per-chat choice is stored in `<data_dir>/chat-voice.json`; `default_on = true` speaks in every chat that did not opt out.
+  - `hespa speak "<text>" [-o file] [--json]` synthesizes locally; `hespa doctor` lists the speech backends.
+- **Telegram formatting**: agent Markdown is sent as Telegram HTML (code blocks with language, inline code, bold, italic, strikethrough, links, headings, quotes, lists; tables as preformatted text). If Telegram rejects the markup the message is resent as plain text.
+- Telegram replies to a message include the quoted message as context, and shared locations and venues reach the bot as text (name, address, coordinates and an OpenStreetMap link).
+- **Identity linking and continuity**: `hespa identity link telegram:123 slack:U0123 discord:456` (also `list`, `unlink`; TUI `/identity` dialog, Web "Linked identities" dialog and `/identity`) marks chat identities as one person.
+  - Linked identities share the routed session per bot: switching threads (`/thread`, `/main`) in one chat switches the others.
+  - Ids are user ids (a DM matches its user) or chat/channel ids.
+- **Replies follow the most recently active chat**: a session's replies, prompts and spoken replies go to the chat that last wrote to it, so a conversation started in Telegram and continued in Slack answers in Slack only.
+- `/handoff telegram|discord|slack [chat]` (Slack is new; posts via `chat.postMessage`) now also re-targets that chat to the session: it continues the session and receives its replies.
 - Schema version 23: the `kanban_plans` table (epic plan approval).
+- Schema version 24: `identity_links` table.
 
 ### Changed
 - An active goal without a Kanban card that already used `max_restart_resumes` restart resumes is paused (and shows as Restart loop in Needs-You) instead of staying active without a turn.

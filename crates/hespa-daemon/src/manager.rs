@@ -186,6 +186,13 @@ pub enum DaemonBroadcast {
         auth_token_env: Option<String>,
     },
     PairingCodes(Vec<ChannelPairingCode>),
+    IdentityLinks(Vec<hespa_proto::IdentityGroup>),
+    ChatRetargeted {
+        channel: hespa_proto::ChannelKind,
+        chat_id: String,
+        bot_id: Uuid,
+        session_id: Uuid,
+    },
     PairingResolved {
         code: String,
         approved: bool,
@@ -394,6 +401,13 @@ impl ToolHookRegistration {
     }
 }
 
+/// Bridge configs `/handoff` delivers through (Telegram, Discord, Slack).
+pub(crate) type ChannelConfigs = (
+    Option<TelegramConfig>,
+    Option<DiscordConfig>,
+    Option<hespa_proto::SlackConfig>,
+);
+
 /// Coordinates bots, sessions, durable inboxes, and warm engine processes.
 pub struct SessionManager {
     pub(crate) store: Arc<Store>,
@@ -445,7 +459,7 @@ pub struct SessionManager {
     /// Web PWA device sessions, pairing codes, Web Push and notification actions.
     remote: Arc<RemoteAccess>,
     pub(crate) http_client: reqwest::Client,
-    pub(crate) channel_configs: Arc<RwLock<(Option<TelegramConfig>, Option<DiscordConfig>)>>,
+    pub(crate) channel_configs: Arc<RwLock<ChannelConfigs>>,
     pub(crate) playbooks_config: Arc<RwLock<hespa_proto::PlaybookConfig>>,
     pub(crate) default_sandbox_image: Arc<RwLock<Option<String>>>,
     openai_idempotency: Arc<crate::openai_api::IdempotencyStore>,
@@ -601,7 +615,7 @@ impl SessionManager {
             notifier: Notifier::new(default_notify).with_remote(Arc::clone(&remote)),
             remote,
             http_client,
-            channel_configs: Arc::new(RwLock::new((None, None))),
+            channel_configs: Arc::new(RwLock::new((None, None, None))),
             playbooks_config: Arc::new(RwLock::new(hespa_proto::PlaybookConfig::default())),
             default_sandbox_image: Arc::new(RwLock::new(None)),
             openai_idempotency: Arc::new(crate::openai_api::IdempotencyStore::new()),
@@ -1045,8 +1059,9 @@ impl SessionManager {
         &self,
         telegram: Option<TelegramConfig>,
         discord: Option<DiscordConfig>,
+        slack: Option<hespa_proto::SlackConfig>,
     ) {
-        *self.channel_configs.write().await = (telegram, discord);
+        *self.channel_configs.write().await = (telegram, discord, slack);
     }
 
     pub fn claude_version(&self) -> Option<&str> {

@@ -12,6 +12,7 @@ pub mod config_issues;
 mod demo;
 pub mod devices;
 mod events;
+pub mod identity;
 pub mod kanban_ship;
 pub(crate) use events::steer_outcome_toast;
 pub mod modals;
@@ -310,6 +311,8 @@ pub struct AppState {
     pub host_auth_envs: HashMap<Uuid, String>,
     pub pending_host_auth: Option<(String, String)>,
     pub pairing_codes: Vec<ChannelPairingCode>,
+    /// Cross-channel identity links (`/identity`).
+    pub identity_groups: Vec<hespa_proto::IdentityGroup>,
     pub library_meta: HashMap<Uuid, LibraryItemMeta>,
     pub job_scratches: HashMap<Uuid, String>,
     pub kanban_contracts: HashMap<Uuid, String>,
@@ -572,6 +575,7 @@ impl AppState {
             host_auth_envs: HashMap::new(),
             pending_host_auth: None,
             pairing_codes: Vec::new(),
+            identity_groups: Vec::new(),
             library_meta: HashMap::new(),
             job_scratches: HashMap::new(),
             kanban_contracts: HashMap::new(),

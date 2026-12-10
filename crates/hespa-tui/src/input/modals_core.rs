@@ -978,6 +978,9 @@ pub(super) async fn handle_modal_key(
         Modal::Channels { .. } => {
             super::modals_channels::handle_channels_modal_key(key, state, client_tx).await;
         }
+        Modal::Identities { .. } => {
+            super::modals_identity::handle_identities_modal_key(key, state, client_tx).await;
+        }
         Modal::RecipeGallery { .. } => {
             super::modals_catalog::handle_recipe_gallery_key(key, state, client_tx).await;
         }

@@ -9,6 +9,7 @@ mod cockpit;
 mod evolution;
 mod goals;
 mod hooks;
+mod identity;
 mod jobs;
 mod kanban;
 mod migrations;

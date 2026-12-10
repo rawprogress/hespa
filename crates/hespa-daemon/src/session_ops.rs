@@ -1,13 +1,13 @@
 //! Power-User Session Operations: `/btw` snapshot prompt formatting, `/save`
 //! transcript export (Markdown / JSON / standalone HTML) with secret redaction,
-//! and `/handoff` delivery to configured Telegram or Discord channels.
+//! and `/handoff` delivery to configured Telegram, Discord or Slack channels.
 
 use std::collections::{HashMap, HashSet};
 
 use chrono::Utc;
 use hespa_proto::{
     Bot, DiscordConfig, EventPayload, ExportFormat, HandoffTarget, HespaConfig, Session,
-    SessionEvent, TelegramConfig,
+    SessionEvent, SlackConfig, TelegramConfig,
 };
 use serde_json::json;
 
@@ -227,7 +227,7 @@ pub fn build_btw_prompt(
     )
 }
 
-/// Formats a concise transcript recap suitable for Telegram or Discord `/handoff`.
+/// Formats a concise transcript recap suitable for a Telegram, Discord or Slack `/handoff`.
 pub fn build_handoff_recap(bot: &Bot, session: &Session, events: &[SessionEvent]) -> String {
     let header = format!(
         "Hespa Handoff — {} / {} ({} events)\n\n",
@@ -249,7 +249,8 @@ pub fn load_hespa_config(path: &std::path::Path) -> Result<HespaConfig, String> 
         .map_err(|issue| issue.display_line())
 }
 
-/// Delivers a `/handoff` recap via Telegram or Discord HTTP API.
+/// Delivers a `/handoff` recap via the Telegram, Discord or Slack HTTP API.
+/// Returns the detail message and the chat id the session was handed to.
 pub async fn deliver_handoff(
     client: &reqwest::Client,
     target: HandoffTarget,
@@ -257,18 +258,87 @@ pub async fn deliver_handoff(
     recap: &str,
     telegram: Option<&TelegramConfig>,
     discord: Option<&DiscordConfig>,
-) -> Result<String, String> {
+    slack: Option<&SlackConfig>,
+) -> Result<(String, String), String> {
     deliver_handoff_with_bases(
         client,
         target,
         chat_id_override,
         recap,
-        telegram,
-        discord,
-        "https://api.telegram.org",
-        "https://discord.com/api/v10",
+        (telegram, discord, slack),
+        (
+            "https://api.telegram.org",
+            "https://discord.com/api/v10",
+            "https://slack.com/api",
+        ),
     )
     .await
+}
+
+/// Posts a `/handoff` recap to a Slack channel (`chat.postMessage`).
+async fn deliver_slack_handoff(
+    client: &reqwest::Client,
+    chat_id_override: Option<&str>,
+    recap: &str,
+    slack: Option<&SlackConfig>,
+    slack_base: &str,
+) -> Result<(String, String), String> {
+    let cfg = slack.ok_or_else(|| {
+        "Slack is not configured in ~/.config/hespa/config.toml ([slack])".to_owned()
+    })?;
+    let token = std::env::var(&cfg.bot_token_env)
+        .map_err(|_| format!("Slack bot token env var `{}` is not set", cfg.bot_token_env))?;
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(format!(
+            "Slack bot token env var `{}` is empty",
+            cfg.bot_token_env
+        ));
+    }
+    let channel_id = chat_id_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| cfg.allowed_channel_ids.first().cloned())
+        .ok_or_else(|| {
+            "No Slack channel_id supplied and slack.allowed_channel_ids is empty".to_owned()
+        })?;
+    let url = format!("{}/chat.postMessage", slack_base.trim_end_matches('/'));
+    let resp = client
+        .post(&url)
+        .bearer_auth(token)
+        .json(&json!({
+            "channel": channel_id,
+            "text": truncate_chars(recap, 3900),
+        }))
+        .send()
+        .await
+        .map_err(|err| format!("Slack HTTP request failed: {err}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Slack API returned HTTP {}",
+            resp.status().as_u16()
+        ));
+    }
+    // Slack reports errors with HTTP 200 and `ok: false`.
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|err| format!("Slack API returned an unreadable body: {err}"))?;
+    if body.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        Ok((
+            format!(
+                "Handed off recap to Slack channel `{channel_id}`; the channel now continues this session."
+            ),
+            channel_id,
+        ))
+    } else {
+        let error = body
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown error");
+        Err(format!("Slack API error: {error}"))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -277,12 +347,17 @@ pub async fn deliver_handoff_with_bases(
     target: HandoffTarget,
     chat_id_override: Option<&str>,
     recap: &str,
-    telegram: Option<&TelegramConfig>,
-    discord: Option<&DiscordConfig>,
-    telegram_base: &str,
-    discord_base: &str,
-) -> Result<String, String> {
+    (telegram, discord, slack): (
+        Option<&TelegramConfig>,
+        Option<&DiscordConfig>,
+        Option<&SlackConfig>,
+    ),
+    (telegram_base, discord_base, slack_base): (&str, &str, &str),
+) -> Result<(String, String), String> {
     match target {
+        HandoffTarget::Slack => {
+            deliver_slack_handoff(client, chat_id_override, recap, slack, slack_base).await
+        }
         HandoffTarget::Telegram => {
             let cfg = telegram.ok_or_else(|| {
                 "Telegram is not configured in ~/.config/hespa/config.toml ([telegram])".to_owned()
@@ -324,7 +399,12 @@ pub async fn deliver_handoff_with_bases(
                 .await
                 .map_err(|err| format!("Telegram HTTP request failed: {err}"))?;
             if resp.status().is_success() {
-                Ok(format!("Handed off recap to Telegram chat `{chat_id}`."))
+                Ok((
+                    format!(
+                        "Handed off recap to Telegram chat `{chat_id}`; the chat now continues this session."
+                    ),
+                    chat_id,
+                ))
             } else {
                 Err(format!(
                     "Telegram API returned HTTP {}",
@@ -374,8 +454,11 @@ pub async fn deliver_handoff_with_bases(
                 .await
                 .map_err(|err| format!("Discord HTTP request failed: {err}"))?;
             if resp.status().is_success() {
-                Ok(format!(
-                    "Handed off recap to Discord channel `{channel_id}`."
+                Ok((
+                    format!(
+                        "Handed off recap to Discord channel `{channel_id}`; the channel now continues this session."
+                    ),
+                    channel_id,
                 ))
             } else {
                 Err(format!(
@@ -944,6 +1027,91 @@ pub(crate) fn truncate_chars(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn slack_handoff_posts_recap_and_reports_api_errors() {
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+        let seen_srv = Arc::clone(&seen);
+        let app = axum::Router::new().route(
+            "/api/chat.postMessage",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let seen = Arc::clone(&seen_srv);
+                async move {
+                    let bad = body["channel"] == "C_BAD";
+                    seen.lock().await.push(body);
+                    if bad {
+                        axum::Json(json!({"ok": false, "error": "channel_not_found"}))
+                    } else {
+                        axum::Json(json!({"ok": true}))
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        let addr = listener.local_addr().unwrap_or_else(|e| panic!("{e}"));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let base = format!("http://{addr}/api");
+        // Any variable that is always set stands in for the bot token (no env mutation).
+        let cfg = SlackConfig {
+            bot_token_env: "PATH".to_owned(),
+            app_token_env: "UNUSED".to_owned(),
+            allowed_channel_ids: vec!["C123".to_owned()],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            push_postfach: false,
+        };
+        let bases = ("http://unused", "http://unused", base.as_str());
+
+        let (detail, chat) = deliver_handoff_with_bases(
+            &client,
+            HandoffTarget::Slack,
+            None,
+            "recap text",
+            (None, None, Some(&cfg)),
+            bases,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(chat, "C123");
+        assert!(detail.contains("Slack channel `C123`"));
+        assert_eq!(seen.lock().await[0]["text"], "recap text");
+
+        let err = deliver_handoff_with_bases(
+            &client,
+            HandoffTarget::Slack,
+            Some("C_BAD"),
+            "recap",
+            (None, None, Some(&cfg)),
+            bases,
+        )
+        .await
+        .err()
+        .unwrap_or_default();
+        assert_eq!(err, "Slack API error: channel_not_found");
+
+        let missing = deliver_handoff_with_bases(
+            &client,
+            HandoffTarget::Slack,
+            None,
+            "recap",
+            (None, None, None),
+            bases,
+        )
+        .await;
+        assert!(missing.is_err_and(|e| e.contains("[slack]")));
+        server.abort();
+    }
     use hespa_proto::{
         AuthMode, EngineKind, PermissionMode, ReasoningEffort, SessionKind, SessionStatus,
     };

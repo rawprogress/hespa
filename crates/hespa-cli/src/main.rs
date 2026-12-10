@@ -17,6 +17,7 @@ mod commands_v04;
 mod config;
 mod config_check;
 mod daemon_ctl;
+mod identity_cmd;
 mod import;
 mod ops;
 mod prompts_cli;
@@ -443,7 +444,7 @@ enum Commands {
         question: String,
     },
 
-    /// Hand off a session summary directly to Telegram or Discord.
+    /// Hand off a session summary directly to Telegram, Discord or Slack.
     Handoff {
         #[arg(help = SESSION_REF_HELP)]
         session: String,
@@ -523,6 +524,13 @@ enum Commands {
         action: ops::PairingAction,
     },
 
+    /// Link one person's chat identities across Telegram, Discord and Slack: linked
+    /// identities share the routed session and replies go to the chat used last.
+    Identity {
+        #[command(subcommand)]
+        action: identity_cmd::IdentityAction,
+    },
+
     /// Pair a phone or another browser with the Web PWA: prints a QR code with a
     /// one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN).
     Pair {
@@ -589,6 +597,16 @@ enum Commands {
         file: PathBuf,
     },
 
+    /// Speak text with the `[voice.speak]` text-to-speech backends (what `/voice on` chats
+    /// hear) and write the audio file (OGG/Opus when `ffmpeg` is available).
+    Speak {
+        /// Text or Markdown to speak (long text follows `[voice.speak] long_reply`).
+        text: String,
+        /// Output file (default `./hespa-speech.<ext>`).
+        #[arg(long, short = 'o')]
+        output: Option<PathBuf>,
+    },
+
     /// Check for, install, or roll back a Hespa release (signed GitHub Releases).
     ///
     /// With a running daemon the update is applied once no turn is running and the
@@ -630,7 +648,8 @@ fn is_readonly_command(cli: &Cli) -> bool {
             | Commands::Config { .. }
             | Commands::Backup { .. }
             | Commands::Update { .. }
-            | Commands::Transcribe { .. },
+            | Commands::Transcribe { .. }
+            | Commands::Speak { .. },
         ) => true,
         Some(Commands::Tui { demo, .. }) => *demo,
         // Replay / demo daemons never create or modify the user's config.toml.
@@ -1101,6 +1120,9 @@ async fn main() -> Result<()> {
         Some(Commands::Pairing { action }) => {
             ops::run_pairing_command(&ws_url, &config_path, action, json_output).await
         }
+        Some(Commands::Identity { action }) => {
+            identity_cmd::run(&ws_url, action, json_output).await
+        }
         Some(Commands::Pair { ttl, no_wait }) => {
             remote_cmd::run_pair(&ws_url, ttl, no_wait, json_output).await
         }
@@ -1133,6 +1155,9 @@ async fn main() -> Result<()> {
         }
         Some(Commands::Transcribe { file }) => {
             voice_cmd::run_transcribe(&cfg, &data_dir, &file, json_output).await
+        }
+        Some(Commands::Speak { text, output }) => {
+            voice_cmd::run_speak(&cfg, &data_dir, &text, output.as_deref(), json_output).await
         }
         Some(Commands::Doctor) => {
             daemon_ctl::run_doctor(&data_dir, &config_path, &cfg, &claude_bin, json_output).await

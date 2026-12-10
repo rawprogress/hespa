@@ -13,9 +13,9 @@ use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, pl
 use hespa_proto::{
     Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
     DeliverableKind, EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY,
-    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
-    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind,
-    TelegramConfig, UpdateBotSpec,
+    FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode,
+    PROTOCOL_VERSION, PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent,
+    SessionKind, TelegramConfig, UpdateBotSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,6 +39,7 @@ use crate::common::{
     prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo,
     spawn_status_reporter, transcribe_inbound_audio, truncate_chars,
 };
+use crate::continuity::{self, ChatContinuity};
 use crate::interactive::{
     PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
     always_allow_label, compose_message, decode_prompt_action, is_answer_candidate, plan_buttons,
@@ -52,6 +53,8 @@ use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
     RetryOutcome,
 };
+use crate::tg_format::{is_entity_parse_error, markdown_to_telegram_html};
+use crate::voice_reply::{self, VoiceTurnBuffer};
 use crate::{ChannelError, is_sender_authorized};
 
 /// Telegram Bot API base URL.
@@ -279,13 +282,14 @@ pub enum TelegramCommand {
     Kanban { arg: String },
     Save { arg: String },
     Needs { arg: String },
+    Voice { arg: String },
     Status,
     Help,
 }
 
 /// Parses a built-in bridge command (`/bots`, `/threads`, `/thread <title>`,
 /// `/main`, `/stop`, `/cancel`, `/model`, `/effort`, `/mode`, `/memory`, `/goal`,
-/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/status`, `/help`, `/start`).
+/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/voice`, `/status`, `/help`, `/start`).
 ///
 /// Handles Telegram's optional `@botusername` suffix (e.g. `/bots@hespa_bot`).
 /// Returns `None` for normal text and unrecognized slash commands so engine
@@ -355,6 +359,9 @@ pub fn parse_command(text: &str) -> Option<TelegramCommand> {
             arg: arg.to_owned(),
         }),
         "/needs" => Some(TelegramCommand::Needs {
+            arg: arg.to_owned(),
+        }),
+        "/voice" => Some(TelegramCommand::Voice {
             arg: arg.to_owned(),
         }),
         "/status" => Some(TelegramCommand::Status),
@@ -445,14 +452,90 @@ struct TgMessage {
     audio: Option<TgAudio>,
     #[serde(default)]
     video: Option<TgVideo>,
-    /// The message this one replies to (only its id is needed).
+    /// The message this one replies to (prompt answers use its id; its text is quoted).
     #[serde(default)]
     reply_to_message: Option<TgReplyRef>,
+    #[serde(default)]
+    location: Option<TgLocation>,
+    #[serde(default)]
+    venue: Option<TgVenue>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TgReplyRef {
+    message_id: i64,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    caption: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct TgReplyRef {
-    message_id: i64,
+struct TgLocation {
+    latitude: f64,
+    longitude: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TgVenue {
+    location: TgLocation,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    address: Option<String>,
+}
+
+/// Longest quote of a replied-to message passed to the agent.
+const MAX_REPLY_QUOTE_CHARS: usize = 400;
+
+/// `> quoted` context for a reply to an earlier message (`None` without text).
+fn reply_context(reply: Option<&TgReplyRef>) -> Option<String> {
+    let quoted = reply?.text.as_deref().or(reply?.caption.as_deref())?.trim();
+    if quoted.is_empty() {
+        return None;
+    }
+    let mut short: String = quoted.chars().take(MAX_REPLY_QUOTE_CHARS).collect();
+    if quoted.chars().count() > MAX_REPLY_QUOTE_CHARS {
+        short.push('…');
+    }
+    Some(
+        short
+            .lines()
+            .map(|l| format!("> {l}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Prefixes `text` with the quoted message it replies to.
+fn with_reply_context(text: &str, reply: Option<&TgReplyRef>) -> String {
+    match reply_context(reply) {
+        Some(quote) => format!("In reply to:\n{quote}\n\n{text}"),
+        None => text.to_owned(),
+    }
+}
+
+/// A shared location or venue as text for the agent.
+fn location_text(location: Option<&TgLocation>, venue: Option<&TgVenue>) -> Option<String> {
+    let (loc, name) = match (venue, location) {
+        (Some(v), _) => {
+            let name = [v.title.as_deref(), v.address.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            (&v.location, Some(name).filter(|n| !n.is_empty()))
+        }
+        (None, Some(l)) => (l, None),
+        (None, None) => return None,
+    };
+    let (lat, lon) = (loc.latitude, loc.longitude);
+    let place = name.map(|n| format!("{n} ")).unwrap_or_default();
+    Some(format!(
+        "Shared location: {place}({lat:.6}, {lon:.6}) https://www.openstreetmap.org/?mlat={lat:.6}&mlon={lon:.6}#map=17/{lat:.6}/{lon:.6}"
+    ))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -731,9 +814,12 @@ impl TelegramApi {
             if trimmed.is_empty() {
                 continue;
             }
+            // Agent Markdown is rendered as Telegram HTML; if Telegram rejects the
+            // entities, the chunk is resent as plain text.
             let mut body = json!({
                 "chat_id": chat_id,
-                "text": trimmed,
+                "text": markdown_to_telegram_html(trimmed),
+                "parse_mode": "HTML",
             });
             if idx == last_idx
                 && let Some(markup) = reply_markup
@@ -742,10 +828,21 @@ impl TelegramApi {
                 obj.insert("reply_markup".to_owned(), markup.clone());
             }
 
-            let res: Option<Value> = self
-                .post_json_with_retry("sendMessage", &body)
-                .await
-                .map_err(|error| ChunkSendError::new(idx, error))?;
+            let res: Option<Value> = match self.post_json_with_retry("sendMessage", &body).await {
+                Err(ChannelError::TelegramApi { description })
+                    if is_entity_parse_error(&description) =>
+                {
+                    warn!(chat_id, error = %description, "Telegram rejected HTML; resending as plain text");
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("text".to_owned(), json!(trimmed));
+                        obj.remove("parse_mode");
+                    }
+                    self.post_json_with_retry("sendMessage", &body)
+                        .await
+                        .map_err(|error| ChunkSendError::new(idx, error))?
+                }
+                other => other.map_err(|error| ChunkSendError::new(idx, error))?,
+            };
             if idx == last_idx {
                 last_msg_id = res
                     .as_ref()
@@ -774,13 +871,30 @@ impl TelegramApi {
         text: &str,
         reply_markup: Option<&Value>,
     ) -> Result<(), ChannelError> {
-        let body = json!({
+        let mut body = json!({
             "chat_id": chat_id,
             "message_id": message_id,
-            "text": text,
+            "text": markdown_to_telegram_html(text),
+            "parse_mode": "HTML",
             "reply_markup": reply_markup.cloned().unwrap_or_else(|| json!({ "inline_keyboard": [] })),
         });
-        let _: Option<Value> = self.post_json_with_retry("editMessageText", &body).await?;
+        match self
+            .post_json_with_retry::<Value>("editMessageText", &body)
+            .await
+        {
+            Err(ChannelError::TelegramApi { description })
+                if is_entity_parse_error(&description) =>
+            {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("text".to_owned(), json!(text));
+                    obj.remove("parse_mode");
+                }
+                let _: Option<Value> = self.post_json_with_retry("editMessageText", &body).await?;
+            }
+            other => {
+                other?;
+            }
+        }
         Ok(())
     }
 
@@ -1044,6 +1158,14 @@ enum TgOutbound {
     SendDeliverables {
         chat_id: i64,
         files: Vec<DeliverableFile>,
+    },
+    /// Spoken reply: OGG/Opus goes out as a voice note, other audio as an audio file.
+    SendVoice {
+        chat_id: i64,
+        filename: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+        is_opus: bool,
     },
     AnswerCallback {
         callback_query_id: String,
@@ -1329,6 +1451,10 @@ struct BridgeState {
     platform_status: PlatformStatus,
     config: TelegramConfig,
     media_dir: PathBuf,
+    /// Assistant text of running turns in chats with spoken replies on.
+    voice_turns: VoiceTurnBuffer,
+    /// Identity links and most-recent-surface delivery shared with the other bridges.
+    continuity: ChatContinuity,
     api: TelegramApi,
     ws_out_tx: mpsc::Sender<ClientFrame>,
     tg_out_tx: mpsc::Sender<TgOutbound>,
@@ -1393,6 +1519,8 @@ impl BridgeState {
             platform_status: PlatformStatus::new(ChannelKind::Telegram),
             config,
             media_dir,
+            voice_turns: VoiceTurnBuffer::default(),
+            continuity: ChatContinuity::new(ChannelKind::Telegram),
             api,
             ws_out_tx,
             tg_out_tx,
@@ -1732,6 +1860,93 @@ impl BridgeState {
             .await;
     }
 
+    fn data_dir(&self) -> PathBuf {
+        self.media_dir
+            .parent()
+            .map_or_else(|| self.media_dir.clone(), Path::to_path_buf)
+    }
+
+    /// Thread selected for `bot_id` in `chat_id`: the linked identities' shared choice,
+    /// else this chat's own.
+    fn chat_thread(&self, chat_id: i64, bot_id: Uuid) -> Option<Uuid> {
+        self.continuity.thread(
+            &chat_id.to_string(),
+            bot_id,
+            self.chat_active_thread.get(&(chat_id, bot_id)).copied(),
+        )
+    }
+
+    /// Selects a thread for `bot_id` in `chat_id` (`None` = back to main) and shares the
+    /// choice with linked identities.
+    fn set_chat_thread(&mut self, chat_id: i64, bot_id: Uuid, session: Option<Uuid>) {
+        match session {
+            Some(sid) => {
+                self.chat_active_thread.insert((chat_id, bot_id), sid);
+            }
+            None => {
+                self.chat_active_thread.remove(&(chat_id, bot_id));
+            }
+        }
+        let main_id = self.main_session_id(bot_id);
+        self.continuity
+            .share_thread(&chat_id.to_string(), bot_id, session, main_id);
+    }
+
+    fn main_session_id(&self, bot_id: Uuid) -> Option<Uuid> {
+        self.sessions_by_bot
+            .get(&bot_id)
+            .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
+            .map(|s| s.id)
+    }
+
+    /// `/handoff` moved a session to `chat_id`: route the chat there and deliver replies.
+    async fn retarget_chat(&mut self, chat_id: i64, bot_id: Uuid, session_id: Uuid) {
+        if !self.check_authorized(chat_id) {
+            return;
+        }
+        self.set_chat_thread(chat_id, bot_id, Some(session_id));
+        self.session_origin_chat.insert(session_id, chat_id);
+        self.continuity.note_sent(session_id, &chat_id.to_string());
+        let fallback_seq = self
+            .sessions_by_bot
+            .get(&bot_id)
+            .and_then(|list| list.iter().find(|s| s.id == session_id))
+            .map_or(0, |s| s.last_seq);
+        self.ensure_subscribed(session_id, fallback_seq).await;
+    }
+
+    fn voice_on(&self, chat_id: i64) -> bool {
+        voice_reply::voice_enabled(
+            &self.data_dir(),
+            &voice_reply::chat_key("telegram", &chat_id.to_string()),
+        )
+    }
+
+    /// Speaks a finished reply in the background and sends it as a voice note.
+    fn spawn_voice_reply(&self, chat_id: i64, text: String) {
+        let tx = self.tg_out_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(TgOutbound::SendTyping { chat_id }).await;
+            let Some(audio) = voice_reply::speak_reply(&text).await else {
+                return;
+            };
+            match tokio::fs::read(&audio.path).await {
+                Ok(bytes) => {
+                    let _ = tx
+                        .send(TgOutbound::SendVoice {
+                            chat_id,
+                            filename: audio.file_name(),
+                            mime_type: audio.mime.to_owned(),
+                            bytes,
+                            is_opus: audio.is_opus,
+                        })
+                        .await;
+                }
+                Err(err) => warn!(chat_id, error = %err, "could not read synthesized speech"),
+            }
+        });
+    }
+
     fn resolve_active_session(
         &self,
         chat_id: i64,
@@ -1747,13 +1962,9 @@ impl BridgeState {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let pin = self.session_pin_for(chat_id, &bot.name);
-        let active = pick_session(
-            sessions,
-            self.chat_active_thread.get(&(chat_id, bot.id)).copied(),
-            pin.as_deref(),
-        )
-        .cloned()
-        .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
+        let active = pick_session(sessions, self.chat_thread(chat_id, bot.id), pin.as_deref())
+            .cloned()
+            .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
         Ok((bot, active))
     }
 
@@ -1766,14 +1977,7 @@ impl BridgeState {
                 .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
                 .map(|s| s.id)
         });
-        match main_id {
-            Some(sid) => {
-                self.chat_active_thread.insert((chat_id, bot.id), sid);
-            }
-            None => {
-                self.chat_active_thread.remove(&(chat_id, bot.id));
-            }
-        }
+        self.set_chat_thread(chat_id, bot.id, main_id);
     }
 
     fn find_bot_by_name(&self, name: &str) -> Option<&Bot> {
@@ -1985,8 +2189,7 @@ impl BridgeState {
                         .unwrap_or(&self.config.default_bot)
                         .to_owned();
                     for (_, chat_id) in waiters {
-                        self.chat_active_thread
-                            .insert((chat_id, session.bot_id), session.id);
+                        self.set_chat_thread(chat_id, session.bot_id, Some(session.id));
                         self.session_origin_chat.insert(session.id, chat_id);
                         self.ensure_subscribed(session.id, session.last_seq).await;
                         self.reply(
@@ -2276,6 +2479,17 @@ impl BridgeState {
             ServerFrame::ChannelDelivery { delivery } => {
                 self.handle_channel_delivery(delivery).await;
             }
+            ServerFrame::IdentityLinks { groups } => continuity::set_groups(&groups),
+            ServerFrame::ChatRetargeted {
+                channel: ChannelKind::Telegram,
+                chat_id,
+                bot_id,
+                session_id,
+            } => {
+                if let Ok(chat_id) = chat_id.trim().parse::<i64>() {
+                    self.retarget_chat(chat_id, bot_id, session_id).await;
+                }
+            }
             ServerFrame::PairingCodes { codes } => {
                 for item in codes {
                     if item.channel != ChannelKind::Telegram {
@@ -2337,14 +2551,26 @@ impl BridgeState {
         let Some(&chat_id) = self.session_origin_chat.get(&event.session_id) else {
             return;
         };
+        // A linked identity (or another chat) wrote to this session more recently: its
+        // replies go there.
+        if !self
+            .continuity
+            .should_deliver(event.session_id, &chat_id.to_string())
+        {
+            return;
+        }
 
         match event.payload {
             EventPayload::UserMessage { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
+                self.voice_turns.clear(event.session_id);
             }
             EventPayload::AssistantText { text, .. } => {
                 if !text.trim().is_empty() {
                     self.sent_text_in_turn.insert(event.session_id);
+                    if self.voice_on(chat_id) {
+                        self.voice_turns.push(event.session_id, &text);
+                    }
                     self.reply(chat_id, text).await;
                 }
             }
@@ -2387,11 +2613,14 @@ impl BridgeState {
                 ..
             } => {
                 let already_sent = self.sent_text_in_turn.remove(&event.session_id);
+                let spoken = self.voice_turns.take(event.session_id);
                 if is_error
                     && !already_sent
                     && let Some(text) = result_text.filter(|t| !t.trim().is_empty())
                 {
                     self.reply(chat_id, format!("Turn error: {text}")).await;
+                } else if !is_error && let Some(text) = spoken {
+                    self.spawn_voice_reply(chat_id, text);
                 }
             }
             EventPayload::GoalStatusChanged {
@@ -3007,6 +3236,13 @@ impl BridgeState {
             return;
         }
 
+        // Location / venue: forwarded as text.
+        if let Some(loc_text) = location_text(msg.location.as_ref(), msg.venue.as_ref()) {
+            let text = with_reply_context(&loc_text, msg.reply_to_message.as_ref());
+            self.dispatch_plain_text(chat_id, &text, Vec::new()).await;
+            return;
+        }
+
         // Plain text message
         let Some(text) = msg.text else {
             return;
@@ -3025,6 +3261,8 @@ impl BridgeState {
         if self.try_answer_prompt(chat_id, reply_to, &text).await {
             return;
         }
+        // Replying to an earlier message quotes it, so the agent knows what is meant.
+        let text = with_reply_context(&text, msg.reply_to_message.as_ref());
 
         if self.debouncer.is_enabled() {
             self.debouncer
@@ -3258,7 +3496,8 @@ impl BridgeState {
                          /loop [interval] <prompt> [--times N|--forever] | status|pause|resume|stop\n\
                          /btw <question> · /bg <prompt> · /save [md|json|html]\n\
                          /kanban [list|create <title>|dispatch]\n\
-                         /needs [<action> <id>] · /memory <query> · /status\n\n\
+                         /needs [<action> <id>] · /memory <query> · /status\n\
+                         /voice on|off|status (spoken replies)\n\n\
                          Prefix with @bot to target another bot.",
                         default_bot
                     ),
@@ -3267,6 +3506,11 @@ impl BridgeState {
             }
             TelegramCommand::Status => {
                 let text = self.format_status(chat_id);
+                self.reply(chat_id, text).await;
+            }
+            TelegramCommand::Voice { arg } => {
+                let key = voice_reply::chat_key("telegram", &chat_id.to_string());
+                let text = voice_reply::handle_voice_command(&self.data_dir(), &key, &arg);
                 self.reply(chat_id, text).await;
             }
             TelegramCommand::Bots => {
@@ -3832,12 +4076,8 @@ impl BridgeState {
         };
 
         let pin = self.session_pin_for(chat_id, &bot.name);
-        let active_session = pick_session(
-            sessions,
-            self.chat_active_thread.get(&(chat_id, bot.id)).copied(),
-            pin.as_deref(),
-        )
-        .cloned();
+        let active_session =
+            pick_session(sessions, self.chat_thread(chat_id, bot.id), pin.as_deref()).cloned();
 
         let Some(session) = active_session else {
             self.reply(
@@ -3850,6 +4090,7 @@ impl BridgeState {
 
         self.note_request_chat(chat_id);
         self.session_origin_chat.insert(session.id, chat_id);
+        self.continuity.note_sent(session.id, &chat_id.to_string());
         self.ensure_subscribed(session.id, session.last_seq).await;
         self.sent_text_in_turn.remove(&session.id);
         self.send_typing(chat_id).await;
@@ -3923,7 +4164,7 @@ impl BridgeState {
         let bot_name = self
             .bot_name_by_id(bot_id)
             .unwrap_or(&self.config.default_bot);
-        let active_id = self.chat_active_thread.get(&(chat_id, bot_id)).copied();
+        let active_id = self.chat_thread(chat_id, bot_id);
         let sessions = self
             .sessions_by_bot
             .get(&bot_id)
@@ -4005,11 +4246,11 @@ impl BridgeState {
             self.bots.len(),
         ));
         if let Some(bot) = self.find_bot_by_name(&default_bot)
-            && let Some(active_sid) = self.chat_active_thread.get(&(chat_id, bot.id))
+            && let Some(active_sid) = self.chat_thread(chat_id, bot.id)
             && let Some(title) = self
                 .sessions_by_bot
                 .get(&bot.id)
-                .and_then(|list| list.iter().find(|s| s.id == *active_sid))
+                .and_then(|list| list.iter().find(|s| s.id == active_sid))
                 .map(|s| s.title.as_str())
         {
             lines.push(format!("Active thread: {title}"));
@@ -4085,6 +4326,7 @@ fn spawn_ws_supervisor(
                     features: vec![
                         FEATURE_INTERACTIVE_PROMPTS.to_owned(),
                         FEATURE_CHANNEL_DELIVERY.to_owned(),
+                        FEATURE_IDENTITY_LINKS.to_owned(),
                     ],
                 },
                 ClientFrame::ListBots,
@@ -4453,6 +4695,27 @@ fn spawn_telegram_sender(
                 TgOutbound::SendTyping { chat_id } => {
                     if let Err(err) = api.send_chat_action(chat_id, "typing").await {
                         debug!(chat_id, error = %err, "failed to send Telegram typing action");
+                    }
+                }
+                TgOutbound::SendVoice {
+                    chat_id,
+                    filename,
+                    mime_type,
+                    bytes,
+                    is_opus,
+                } => {
+                    let (method, field) = if is_opus {
+                        ("sendVoice", "voice")
+                    } else {
+                        ("sendAudio", "audio")
+                    };
+                    if let Err(err) = api
+                        .send_multipart_file(
+                            method, field, chat_id, &filename, &mime_type, &bytes, None,
+                        )
+                        .await
+                    {
+                        warn!(chat_id, error = %err, "failed to send spoken reply");
                     }
                 }
                 TgOutbound::SendFile {
@@ -4941,6 +5204,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
         // Messages from chats outside the allowlist do not count as inbound activity.
         state.handle_message(text(7)).await;
@@ -5040,6 +5305,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
 
         // Unauthorized group chat is silently blocked on all new commands.
@@ -5249,6 +5516,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
 
         // 1. `/goal` with inline clauses -> Subscribe + SetGoal, reply on GoalUpdated.
@@ -5809,6 +6078,215 @@ mod tests {
         server.await.expect("server task");
     }
 
+    #[test]
+    fn reply_context_and_location_become_text() {
+        let msg: TgMessage = serde_json::from_value(json!({
+            "message_id": 5,
+            "chat": { "id": 42, "type": "private" },
+            "text": "do the second one",
+            "reply_to_message": {
+                "message_id": 3,
+                "text": "Options:\n1. rebase\n2. merge"
+            }
+        }))
+        .expect("reply message");
+        assert_eq!(
+            with_reply_context(
+                msg.text.as_deref().unwrap_or_default(),
+                msg.reply_to_message.as_ref()
+            ),
+            "In reply to:\n> Options:\n> 1. rebase\n> 2. merge\n\ndo the second one"
+        );
+        assert_eq!(with_reply_context("hi", None), "hi");
+
+        let venue: TgMessage = serde_json::from_value(json!({
+            "chat": { "id": 42 },
+            "location": { "latitude": 52.52, "longitude": 13.405 },
+            "venue": {
+                "location": { "latitude": 52.52, "longitude": 13.405 },
+                "title": "Office",
+                "address": "Main St 1"
+            }
+        }))
+        .expect("venue message");
+        let text = location_text(venue.location.as_ref(), venue.venue.as_ref()).expect("text");
+        assert!(
+            text.starts_with("Shared location: Office, Main St 1 (52.520000, 13.405000)"),
+            "{text}"
+        );
+        assert!(text.contains("openstreetmap.org/?mlat=52.520000&mlon=13.405000"));
+        assert!(location_text(None, None).is_none());
+    }
+
+    #[tokio::test]
+    async fn telegram_sends_markdown_as_html_and_falls_back_to_plain_text() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for attempt in 0..2usize {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let body = raw.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned();
+                bodies.push(serde_json::from_str::<Value>(&body).expect("json body"));
+                let (status_line, reply) = if attempt == 0 {
+                    (
+                        "HTTP/1.1 400 Bad Request",
+                        r#"{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: Unsupported start tag"}"#,
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 200 OK",
+                        r#"{"ok":true,"result":{"message_id":7}}"#,
+                    )
+                };
+                let resp = format!(
+                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+            bodies
+        });
+
+        let api = TelegramApi::with_base_url("test-token".to_owned(), format!("http://{addr}"))
+            .expect("telegram api");
+        let md = "**Done.** Run:\n```sh\ncargo test\n```";
+        let msg_id = api.send_message(42, md, None).await.expect("send");
+        assert_eq!(msg_id, Some(7));
+        let bodies = server.await.expect("server task");
+        assert_eq!(bodies[0]["parse_mode"], "HTML");
+        assert_eq!(
+            bodies[0]["text"],
+            "<b>Done.</b> Run:\n<pre><code class=\"language-sh\">cargo test</code></pre>"
+        );
+        assert!(bodies[1].get("parse_mode").is_none());
+        assert_eq!(bodies[1]["text"], md);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn telegram_voice_command_and_spoken_reply_after_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        // Fake `say` writes the spoken text; no ffmpeg on the search path -> raw AIFF.
+        let say = bin.join("say");
+        std::fs::write(
+            &say,
+            "#!/bin/sh\nout=''; in=''\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\";; -f) in=\"$2\";; esac; shift; done\ncat \"$in\" > \"$out\"\n",
+        )
+        .expect("say");
+        std::fs::set_permissions(&say, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        hespa_voice::install_speaker(
+            hespa_voice::Speaker::new(hespa_proto::SpeakConfig {
+                backend: hespa_proto::SpeakBackend::Say,
+                ..hespa_proto::SpeakConfig::default()
+            })
+            .with_search_path(bin.as_os_str()),
+        );
+
+        let (ws_out_tx, _ws_out_rx) = mpsc::channel(16);
+        let (tg_out_tx, mut tg_out_rx) = mpsc::channel(16);
+        let (internal_tx, _internal_rx) = mpsc::channel(16);
+        let cfg = TelegramConfig {
+            bot_token_env: "TELEGRAM_TOKEN".to_owned(),
+            allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            whisper_cmd: None,
+            push_postfach: false,
+        };
+        let api = TelegramApi::new("tok".to_owned()).expect("api");
+        let mut state = BridgeState::new(
+            cfg,
+            tmp.path().join("media"),
+            api,
+            ws_out_tx,
+            tg_out_tx,
+            internal_tx,
+        );
+        assert_eq!(
+            parse_command("/voice on"),
+            Some(TelegramCommand::Voice {
+                arg: "on".to_owned()
+            })
+        );
+        state
+            .handle_command(
+                42,
+                TelegramCommand::Voice {
+                    arg: "on".to_owned(),
+                },
+            )
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { ref text, .. }) if text.starts_with("Spoken replies are on")
+        ));
+
+        let sid = Uuid::new_v4();
+        state.session_origin_chat.insert(sid, 42);
+        let event = |seq: i64, payload: Value| -> SessionEvent {
+            serde_json::from_value(json!({
+                "seq": seq,
+                "session_id": sid,
+                "ts": "2026-12-06T00:00:02Z",
+                "payload": payload
+            }))
+            .expect("event")
+        };
+        state
+            .handle_session_event(event(
+                1,
+                json!({ "kind": "assistant_text", "text": "**Done.** All tests pass." }),
+            ))
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { .. })
+        ));
+        state
+            .handle_session_event(SessionEvent {
+                seq: 2,
+                session_id: sid,
+                ts: chrono::Utc::now(),
+                payload: EventPayload::TurnComplete {
+                    usage: hespa_proto::TurnUsage::default(),
+                    is_error: false,
+                    result_text: None,
+                },
+            })
+            .await;
+        let mut voice = None;
+        for _ in 0..50 {
+            match tokio::time::timeout(Duration::from_millis(100), tg_out_rx.recv()).await {
+                Ok(Some(TgOutbound::SendVoice {
+                    bytes,
+                    is_opus,
+                    filename,
+                    ..
+                })) => {
+                    voice = Some((bytes, is_opus, filename));
+                    break;
+                }
+                Ok(Some(_)) | Err(_) => {}
+                Ok(None) => break,
+            }
+        }
+        hespa_voice::install_speaker(hespa_voice::Speaker::default());
+        let (bytes, is_opus, filename) = voice.expect("spoken reply");
+        assert_eq!(String::from_utf8_lossy(&bytes), "Done. All tests pass.");
+        assert!(!is_opus);
+        assert_eq!(filename, "reply.aiff");
+    }
+
     #[tokio::test]
     async fn telegram_replay_stop_error_and_permission_markup_clear() {
         let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
@@ -5912,6 +6390,8 @@ mod tests {
                 audio: None,
                 video: None,
                 reply_to_message: None,
+                location: None,
+                venue: None,
             }),
             data: Some(encode_perm_callback(PermAction::Once, sid, "req-7")),
         };
@@ -6044,6 +6524,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
 
         // Unauthorized DM emits CreatePairingCode and does NOT dispatch SendMessage.
@@ -6190,6 +6672,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
 
         // Group member not in allowed_user_ids, and an anonymous sender: blocked.
@@ -6634,7 +7118,12 @@ mod tests {
             document: None,
             audio: None,
             video: None,
-            reply_to_message: reply_to.map(|message_id| TgReplyRef { message_id }),
+            reply_to_message: reply_to.map(|message_id| TgReplyRef {
+                message_id,
+                ..TgReplyRef::default()
+            }),
+            location: None,
+            venue: None,
         }
     }
 
@@ -7162,6 +7651,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         }
     }
 
@@ -7245,6 +7736,103 @@ mod tests {
         state.handle_message(tg_text(-500, 8, "/main")).await;
         state.handle_message(tg_text(-500, 8, "back to main")).await;
         assert_eq!(next_sent_session(&mut ws_out_rx), Some(mains["research"]));
+    }
+
+    #[tokio::test]
+    async fn telegram_linked_identities_share_threads_and_latest_surface_gets_replies() {
+        use crate::common::route_fixtures::{bot, session};
+        use crate::continuity::{self, ChatContinuity, TEST_LINKS_LOCK};
+        use hespa_proto::{IdentityGroup, IdentityRef};
+        let _links = TEST_LINKS_LOCK.lock().await;
+        let (mut state, mut ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42, 43], false);
+        state.handle_ws_event(WsBridgeEvent::Connected).await;
+        let b = bot("coder");
+        let bot_id = b.id;
+        let main = session(bot_id, "main", "Main");
+        let thread = session(bot_id, "thread", "Research");
+        let (main_id, thread_id) = (main.id, thread.id);
+        state
+            .handle_server_frame(ServerFrame::BotCreated {
+                bot: b,
+                main_session: main.clone(),
+            })
+            .await;
+        state
+            .handle_server_frame(ServerFrame::Sessions {
+                bot_id,
+                sessions: vec![main, thread],
+            })
+            .await;
+        state.bots_loaded = true;
+        state
+            .handle_server_frame(ServerFrame::IdentityLinks {
+                groups: vec![IdentityGroup {
+                    id: Uuid::new_v4(),
+                    identities: vec![
+                        IdentityRef::new(ChannelKind::Telegram, "42"),
+                        IdentityRef::new(ChannelKind::Slack, "U9"),
+                    ],
+                }],
+            })
+            .await;
+        while ws_out_rx.try_recv().is_ok() {}
+
+        // The same person picked the "Research" thread in a Slack DM.
+        let mut slack = ChatContinuity::new(ChannelKind::Slack);
+        slack.note_dm_user("D9", "U9");
+        slack.share_thread("D9", bot_id, Some(thread_id), Some(main_id));
+        state.handle_message(tg_text(42, 42, "and now?")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(thread_id));
+        // An unlinked chat keeps its own (main) session.
+        state.handle_message(tg_text(43, 43, "hi")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(main_id));
+        while tg_out_rx.try_recv().is_ok() {}
+
+        let reply = |seq: i64| SessionEvent {
+            seq,
+            session_id: thread_id,
+            ts: chrono::Utc::now(),
+            payload: EventPayload::AssistantText {
+                text: "Found it.".to_owned(),
+                thinking_duration_ms: None,
+            },
+        };
+        state.handle_session_event(reply(5)).await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { chat_id: 42, ref text, .. }) if text == "Found it."
+        ));
+        // The person wrote from Slack last: replies go there, not to Telegram.
+        slack.note_sent(thread_id, "D9");
+        state.handle_session_event(reply(6)).await;
+        assert!(tg_out_rx.try_recv().is_err());
+
+        // `/handoff` to chat 43 re-targets it to the thread and delivers replies there.
+        state
+            .handle_server_frame(ServerFrame::ChatRetargeted {
+                channel: ChannelKind::Telegram,
+                chat_id: "43".to_owned(),
+                bot_id,
+                session_id: thread_id,
+            })
+            .await;
+        state.handle_session_event(reply(7)).await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { chat_id: 43, .. })
+        ));
+        state.handle_message(tg_text(43, 43, "next")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(thread_id));
+        // Other channels' re-targets are ignored.
+        state
+            .handle_server_frame(ServerFrame::ChatRetargeted {
+                channel: ChannelKind::Discord,
+                chat_id: "42".to_owned(),
+                bot_id,
+                session_id: main_id,
+            })
+            .await;
+        continuity::set_groups(&[]);
     }
 
     #[tokio::test]
