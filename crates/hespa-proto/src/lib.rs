@@ -20,6 +20,7 @@ pub mod goals;
 pub mod hooks;
 pub mod identity;
 pub mod kanban;
+pub mod memory;
 pub mod playbooks;
 pub mod prompts;
 pub mod remote;
@@ -67,6 +68,10 @@ pub use kanban::{
     KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState, KanbanPlan,
     KanbanPlanStatus, KanbanReviewVerdict, KanbanShipMode, KanbanShipState, KanbanStatus,
     KanbanTask, KanbanWorkspaceMode,
+};
+pub use memory::{
+    MemoryCompaction, MemoryConfig, MemoryEmbeddingStatus, MemoryEmbeddingsConfig, MemoryExport,
+    MemoryExportFormat, MemoryReviewItem, MemoryReviewReason, MemoryReviewReport,
 };
 pub use playbooks::{
     DEFAULT_PLAYBOOK_FRAME_WIDTH, DEFAULT_PLAYBOOK_MAX_FRAMES, PlaybookCapabilities,
@@ -623,6 +628,9 @@ pub struct HespaConfig {
     /// Shared knowledge settings (`[knowledge]`): an optional read-only external vault.
     #[serde(default, skip_serializing_if = "KnowledgeConfig::is_default")]
     pub knowledge: KnowledgeConfig,
+    /// Cognitive memory maintenance and optional embeddings (`[memory]`).
+    #[serde(default, skip_serializing_if = "MemoryConfig::is_default")]
+    pub memory: MemoryConfig,
 }
 
 /// `[knowledge]` in `config.toml`.
@@ -1074,6 +1082,7 @@ impl Default for HespaConfig {
             github: SourceTrustConfig::default(),
             voice: VoiceConfig::default(),
             knowledge: KnowledgeConfig::default(),
+            memory: MemoryConfig::default(),
         }
     }
 }
@@ -2292,7 +2301,14 @@ pub struct MemoryStats {
     pub invalidated_facts: u64,
     pub confirmed_facts: u64,
     pub inferred_facts: u64,
+    /// Recalls and reinforcements, including those folded into compacted summaries.
     pub total_recalls: u64,
+    /// Rows currently held in the access log (bounded by compaction).
+    #[serde(default)]
+    pub access_log_rows: u64,
+    /// Embedding index state (`None` when the daemon did not report it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embeddings: Option<MemoryEmbeddingStatus>,
 }
 
 // ============================================================================
@@ -2553,6 +2569,9 @@ pub enum JobAction {
         #[serde(default)]
         summarize: bool,
     },
+    /// Memory review: flags contradicting, low-confidence and stale facts and posts the
+    /// digest to the Inbox (and Needs-You) when anything needs a look (0 LLM tokens).
+    MemoryReview,
 }
 
 impl JobAction {
@@ -2566,6 +2585,7 @@ impl JobAction {
             Self::EpicReport { .. } => "epic_report",
             Self::Reminder => "reminder",
             Self::Digest { .. } => "digest",
+            Self::MemoryReview => "memory_review",
         }
     }
 
@@ -2584,6 +2604,7 @@ impl JobAction {
             Self::Reminder => "Reminder".to_owned(),
             Self::Digest { summarize: false } => "Digest".to_owned(),
             Self::Digest { summarize: true } => "Digest (LLM summary)".to_owned(),
+            Self::MemoryReview => "Memory Review".to_owned(),
         }
     }
 }
@@ -3307,6 +3328,30 @@ pub enum ClientFrame {
         #[serde(default)]
         predicate: Option<String>,
     },
+    /// Renders every fact (optionally one bot's scope plus global facts) as JSON or
+    /// Markdown; answered with `MemoryExported`.
+    ExportMemory {
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+        #[serde(default)]
+        include_invalidated: bool,
+        #[serde(default)]
+        format: MemoryExportFormat,
+    },
+    /// Permanently deletes a fact and its whole supersession history (indexes, access
+    /// log, embeddings, audit mentions). Requires `confirm: true`.
+    ForgetMemory {
+        fact_id: Uuid,
+        #[serde(default)]
+        confirm: bool,
+    },
+    /// Runs the memory review now; answered with `MemoryReview`.
+    ReviewMemory {
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+    },
+    /// Compacts the access log now; answered with `MemoryCompacted`.
+    CompactMemory,
     // War-Rooms
     ListRooms,
     CreateRoom {
@@ -4080,6 +4125,19 @@ pub enum ServerFrame {
     MemoryHistoryResult {
         subject: String,
         facts: Vec<MemoryFact>,
+    },
+    MemoryExported {
+        export: MemoryExport,
+    },
+    /// Facts that were permanently deleted (broadcast to every client).
+    MemoryForgotten {
+        fact_ids: Vec<Uuid>,
+    },
+    MemoryReview {
+        report: MemoryReviewReport,
+    },
+    MemoryCompacted {
+        report: MemoryCompaction,
     },
     // War-Rooms
     Rooms {

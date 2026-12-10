@@ -32,13 +32,21 @@
 //! `<data_dir>/backups/pre-migrate-memory-v<from>-<timestamp>/memory.db`; if that
 //! snapshot fails, the store refuses to open instead of migrating unprotected data.
 
+pub mod export;
+mod review;
+pub mod text;
+mod vector;
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
-use hespa_proto::{EpistemicState, MemoryFact, MemoryStats, RecalledFact, RememberFactSpec};
+use hespa_proto::{
+    EpistemicState, MemoryCompaction, MemoryFact, MemoryReviewReport, MemoryStats, RecalledFact,
+    RememberFactSpec,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 use uuid::Uuid;
@@ -80,7 +88,9 @@ pub enum MemoryError {
 ///
 /// - `1`: facts, FTS5 index, and access log (all pre-versioning databases).
 /// - `2`: `memory_predicates` per-predicate cardinality overrides.
-pub const MEMORY_SCHEMA_VERSION: i64 = 2;
+/// - `3`: Unicode-folded keys, stemmed-term and trigram FTS5 indexes, compacted
+///   access-log summaries, and the optional `memory_embeddings` table.
+pub const MEMORY_SCHEMA_VERSION: i64 = 3;
 
 /// How many objects a predicate may hold at the same time for one subject and scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -180,12 +190,12 @@ pub fn normalize_predicate(predicate: &str) -> String {
         let mapped = if ch.is_whitespace() || ch == '-' {
             '_'
         } else {
-            ch.to_ascii_lowercase()
+            ch
         };
         if mapped == '_' && out.ends_with('_') {
             continue;
         }
-        out.push(mapped);
+        out.extend(mapped.to_lowercase());
     }
     out
 }
@@ -220,6 +230,13 @@ pub struct RecallQuery {
     pub limit: usize,
 }
 
+/// A recall query's embedding from the configured `/v1/embeddings` model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueryEmbedding {
+    pub model: String,
+    pub vector: Vec<f32>,
+}
+
 /// Outcome of recording a new fact (reports superseded contradictions for audit).
 #[derive(Debug, Clone)]
 pub struct RememberOutcome {
@@ -243,12 +260,15 @@ impl MemoryStore {
         let db_path = data_dir.join("memory.db");
         let conn = Connection::open(&db_path)?;
 
+        // `secure_delete` zeroes freed pages so `forget_hard` and access-log compaction
+        // leave no recoverable fact text behind in the database file.
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = FULL;
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
+            PRAGMA secure_delete = ON;
             ",
         )?;
         migrate(&conn, &db_path)?;
@@ -278,6 +298,7 @@ impl MemoryStore {
     ///
     /// - Identical active triple `(bot_id, subject, predicate, object)` -> reinforces
     ///   activation & optionally promotes `Inferred` → `Confirmed` without duplicating.
+    ///   Comparison is Unicode case-insensitive (`Müller` = `MÜLLER`).
     /// - Conflicting active triple with same `(bot_id, subject, predicate)` and different
     ///   `object` -> non-destructively sets `valid_until = valid_from`, `superseded_by = new_id`,
     ///   but only for single-valued predicates (see [`Cardinality`]); multi-valued
@@ -301,6 +322,9 @@ impl MemoryStore {
                 "subject, predicate, and object must all be non-empty".to_owned(),
             ));
         }
+        let subject_key = text::fold_key(subject);
+        let predicate_key = predicate_key(predicate);
+        let object_key = text::fold_key(object);
 
         let now = Utc::now();
         let valid_from = spec.valid_from.unwrap_or(now);
@@ -318,13 +342,17 @@ impl MemoryStore {
         };
 
         // Check active facts with same (bot_id, subject, predicate).
-        let active_matches =
-            find_active_by_subject_predicate(&tx, bot_str.as_deref(), subject, predicate)?;
+        let active_matches = find_active_by_subject_predicate(
+            &tx,
+            bot_str.as_deref(),
+            &subject_key,
+            &predicate_key,
+        )?;
 
-        // 1. Exact deduplication (case-insensitive object match) -> reinforce instead of duplicate.
+        // 1. Exact deduplication (Unicode case-insensitive object match) -> reinforce.
         if let Some(existing) = active_matches
             .iter()
-            .find(|f| f.object.eq_ignore_ascii_case(object))
+            .find(|f| text::fold_key(&f.object) == object_key)
         {
             tx.execute(
                 "INSERT INTO memory_access_log (fact_id, accessed_at) VALUES (?1, ?2)",
@@ -351,14 +379,16 @@ impl MemoryStore {
             });
         }
 
-        // 2. Insert new bi-temporal fact.
+        // 2. Insert new bi-temporal fact and index it.
         let new_id = Uuid::new_v4();
+        let doc_id = next_doc_id(&tx)?;
         let base_salience = spec.base_salience.unwrap_or(0.0).clamp(-2.0, 5.0);
         tx.execute(
             "INSERT INTO memory_facts
                 (id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                 source_session_id, source_seq, epistemic, base_salience, access_count)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, 1)",
+                 source_session_id, source_seq, epistemic, base_salience, access_count,
+                 doc_id, subject_key, predicate_key, object_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?10, ?11, 1, ?12, ?13, ?14, ?15)",
             params![
                 new_id.to_string(),
                 bot_str,
@@ -371,19 +401,21 @@ impl MemoryStore {
                 spec.source_seq,
                 spec.epistemic.as_str(),
                 base_salience,
+                doc_id,
+                subject_key,
+                predicate_key,
+                object_key,
             ],
         )?;
-        tx.execute(
-            "INSERT INTO memory_facts_fts (fact_id, subject, predicate, object) VALUES (?1, ?2, ?3, ?4)",
-            params![new_id.to_string(), subject, predicate, object],
-        )?;
+        index_fact(&tx, doc_id, subject, predicate, object)?;
         tx.execute(
             "INSERT INTO memory_access_log (fact_id, accessed_at) VALUES (?1, ?2)",
             params![new_id.to_string(), now.to_rfc3339()],
         )?;
 
         // 3. Single-valued predicates: non-destructively invalidate conflicting active
-        //    edges and prune them from FTS5. Multi-valued predicates keep them active.
+        //    edges. Multi-valued predicates keep them active. Invalidated facts stay in
+        //    the search index so `as_of` recall finds them; validity is filtered in SQL.
         let mut superseded_ids = Vec::new();
         let conflicting = match cardinality {
             Cardinality::One => active_matches,
@@ -401,10 +433,6 @@ impl MemoryStore {
                     old.id.to_string(),
                 ],
             )?;
-            tx.execute(
-                "DELETE FROM memory_facts_fts WHERE fact_id = ?1",
-                params![old.id.to_string()],
-            )?;
             superseded_ids.push(old.id);
         }
 
@@ -418,91 +446,94 @@ impl MemoryStore {
         })
     }
 
-    /// Pull-based hybrid cognitive recall combining BM25 lexical matching,
-    /// bi-temporal validity filtering, exact ACT-R activation, epistemic weighting,
-    /// and 1-hop entity spreading activation.
+    /// Pull-based hybrid cognitive recall combining indexed lexical matching (BM25 over
+    /// Unicode-folded, stemmed terms plus trigram substring matches), bi-temporal
+    /// validity filtering, exact ACT-R activation, epistemic weighting, and 1-hop entity
+    /// spreading activation. Every step is an index lookup: no full scan of the facts.
     pub fn recall(&self, query: &RecallQuery) -> Result<Vec<RecalledFact>, MemoryError> {
+        self.recall_hybrid(query, None)
+    }
+
+    /// [`Self::recall`] with optional semantic ranking: when `embedding` is given, facts
+    /// embedded with the same model add their cosine similarity to the lexical relevance
+    /// (probabilistic OR), so paraphrases without shared words are recalled too.
+    pub fn recall_hybrid(
+        &self,
+        query: &RecallQuery,
+        embedding: Option<&QueryEmbedding>,
+    ) -> Result<Vec<RecalledFact>, MemoryError> {
         let now = Utc::now();
         let ref_time = query.as_of.unwrap_or(now);
         let limit = query.limit.clamp(1, 50);
 
-        let tokens = tokenize_query(&query.query);
+        let tokens = text::query_tokens(&query.query);
         if tokens.is_empty() {
             return Ok(Vec::new());
         }
 
         let conn = self.lock_conn();
+        let scope = Scope {
+            ts: ref_time.to_rfc3339(),
+            bot: query.bot_id.map(|u| u.to_string()),
+        };
 
-        // Step 1: Collect direct lexical candidates via FTS5 OR-query + exact entity match.
-        let fts_expr = tokens
+        // Step 1: lexical relevance. Coverage = share of query words a fact matches
+        // (word, stem or prefix = 1.0, substring only = SUBSTRING_WEIGHT); BM25 over all
+        // terms catches strong partial matches. The higher of both wins.
+        let mut relevance: HashMap<Uuid, f64> = HashMap::new();
+        let mut coverage: HashMap<Uuid, f64> = HashMap::new();
+        for token in &tokens {
+            let mut hits: HashMap<Uuid, f64> = HashMap::new();
+            for id in search_ids(&conn, &token.fts_expr(), &scope)? {
+                hits.insert(id, 1.0);
+            }
+            if token.allows_substring() {
+                for id in trigram_ids(&conn, &token.word, &scope)? {
+                    hits.entry(id).or_insert(SUBSTRING_WEIGHT);
+                }
+            }
+            for (id, weight) in hits {
+                *coverage.entry(id).or_insert(0.0) += weight;
+            }
+        }
+        let token_count = tokens.len() as f64;
+        for (id, covered) in coverage {
+            relevance.insert(id, covered / token_count);
+        }
+        let all_terms = tokens
             .iter()
-            .map(|t| format!("\"{}\"*", t.replace('"', "")))
+            .map(text::QueryToken::fts_expr)
             .collect::<Vec<_>>()
             .join(" OR ");
-
-        let mut direct_scores: HashMap<Uuid, f64> = HashMap::new();
-        let mut fts_stmt = conn.prepare(
-            "SELECT fact_id, bm25(memory_facts_fts) FROM memory_facts_fts
-             WHERE memory_facts_fts MATCH ?1
-             ORDER BY bm25(memory_facts_fts) ASC
-             LIMIT 64",
-        )?;
-        if let Ok(rows) = fts_stmt.query_map(params![fts_expr], |row| {
-            let id_str: String = row.get(0)?;
-            let bm25: f64 = row.get(1)?;
-            Ok((id_str, bm25))
-        }) {
-            for row in rows.flatten() {
-                if let Ok(fid) = Uuid::parse_str(&row.0) {
-                    // SQLite bm25() returns negative scores (more negative = better match).
-                    let relevance = (-row.1).max(0.0);
-                    let normalized = 1.0 - (-relevance / 4.0).exp();
-                    if normalized > 0.0 {
-                        direct_scores.insert(fid, normalized);
-                    }
-                }
+        for (id, bm25) in bm25_ids(&conn, &all_terms, &scope)? {
+            // SQLite bm25() returns negative scores (more negative = better match).
+            let normalized = 1.0 - (-(-bm25).max(0.0) / 4.0).exp();
+            let entry = relevance.entry(id).or_insert(0.0);
+            if normalized > *entry {
+                *entry = normalized;
             }
         }
 
-        // Also match word-boundary-aware entity tokens so short tokens never substring-match
-        // unrelated words (e.g. "is" must not match "redis") and historical as_of recall works
-        // even after invalidated facts are pruned from FTS5.
-        let all_valid = list_valid_at(&conn, query.bot_id, ref_time)?;
-        let valid_by_id: HashMap<Uuid, MemoryFact> =
-            all_valid.iter().cloned().map(|f| (f.id, f)).collect();
-
-        for fact in &all_valid {
-            let fact_tokens = extract_fact_tokens(fact);
-            let hits = tokens
-                .iter()
-                .filter(|t| fact_matches_token(&fact_tokens, t))
-                .count();
-            if hits > 0 {
-                let ratio = (hits as f64) / (tokens.len() as f64);
-                let entry = direct_scores.entry(fact.id).or_insert(0.0);
-                if ratio > *entry {
-                    *entry = ratio;
-                }
+        // Step 2: optional semantic relevance from stored embeddings.
+        if let Some(embedding) = embedding {
+            for (id, similarity) in semantic_scores(&conn, embedding, &scope)? {
+                let lexical = relevance.get(&id).copied().unwrap_or(0.0);
+                let blended = 1.0 - (1.0 - lexical) * (1.0 - SEMANTIC_WEIGHT * similarity);
+                relevance.insert(id, blended);
             }
         }
 
-        // Batch-load memory_access_log for all valid candidates in one query (zero N+1 queries).
-        let valid_ids: Vec<Uuid> = all_valid.iter().map(|f| f.id).collect();
-        let access_logs = batch_load_access_logs(&conn, &valid_ids);
-
-        // Step 2: Score direct matches with ACT-R activation + epistemic governance.
+        // Step 3: score direct matches with ACT-R activation + epistemic governance.
+        let candidate_ids: Vec<Uuid> = relevance.keys().copied().collect();
+        let candidates = load_facts(&conn, &candidate_ids)?;
+        let histories = batch_load_access_history(&conn, &candidate_ids);
         let mut scored: HashMap<Uuid, RecalledFact> = HashMap::new();
         let mut seed_entities: HashSet<String> = HashSet::new();
-
-        for (fid, lex_score) in &direct_scores {
-            let Some(fact) = valid_by_id.get(fid) else {
+        for (fid, lex_score) in &relevance {
+            let Some(fact) = candidates.get(fid) else {
                 continue;
             };
-            let activation = compute_act_r_activation_from_logs(
-                fact,
-                access_logs.get(&fact.id).map(Vec::as_slice),
-                ref_time,
-            );
+            let activation = activation_from_history(fact, histories.get(fid), ref_time);
             let act_norm = act_r_activation_weight(activation);
             let epistemic_boost = match fact.epistemic {
                 EpistemicState::Confirmed => 0.25,
@@ -510,8 +541,8 @@ impl MemoryStore {
             };
             let total = lex_score * act_norm + epistemic_boost;
             if total >= MIN_RECALL_SCORE {
-                seed_entities.insert(fact.subject.to_ascii_lowercase());
-                seed_entities.insert(fact.object.to_ascii_lowercase());
+                seed_entities.insert(text::fold_key(&fact.subject));
+                seed_entities.insert(text::fold_key(&fact.object));
                 scored.insert(
                     fact.id,
                     RecalledFact {
@@ -524,37 +555,35 @@ impl MemoryStore {
             }
         }
 
-        // Step 3: 1-hop entity spreading activation over currently valid neighbors.
+        // Step 4: 1-hop entity spreading activation over currently valid neighbors
+        // (indexed lookup on the folded subject/object keys).
         if !seed_entities.is_empty() {
-            for fact in &all_valid {
-                if scored.contains_key(&fact.id) {
-                    continue;
-                }
-                let s_low = fact.subject.to_ascii_lowercase();
-                let o_low = fact.object.to_ascii_lowercase();
-                if seed_entities.contains(&s_low) || seed_entities.contains(&o_low) {
-                    let activation = compute_act_r_activation_from_logs(
-                        fact,
-                        access_logs.get(&fact.id).map(Vec::as_slice),
-                        ref_time,
+            let seeds: Vec<String> = seed_entities.into_iter().collect();
+            let neighbors: Vec<MemoryFact> = neighbor_facts(&conn, &seeds, &scope)?
+                .into_iter()
+                .filter(|f| !scored.contains_key(&f.id))
+                .collect();
+            let neighbor_ids: Vec<Uuid> = neighbors.iter().map(|f| f.id).collect();
+            let neighbor_histories = batch_load_access_history(&conn, &neighbor_ids);
+            for fact in neighbors {
+                let activation =
+                    activation_from_history(&fact, neighbor_histories.get(&fact.id), ref_time);
+                let act_norm = act_r_activation_weight(activation);
+                let epistemic_boost = match fact.epistemic {
+                    EpistemicState::Confirmed => 0.15,
+                    EpistemicState::Inferred => 0.0,
+                };
+                let spread_score = SPREADING_DAMPING * act_norm + epistemic_boost;
+                if spread_score >= MIN_RECALL_SCORE {
+                    scored.insert(
+                        fact.id,
+                        RecalledFact {
+                            fact,
+                            score: spread_score,
+                            activation,
+                            hop_distance: 1,
+                        },
                     );
-                    let act_norm = act_r_activation_weight(activation);
-                    let epistemic_boost = match fact.epistemic {
-                        EpistemicState::Confirmed => 0.15,
-                        EpistemicState::Inferred => 0.0,
-                    };
-                    let spread_score = SPREADING_DAMPING * act_norm + epistemic_boost;
-                    if spread_score >= MIN_RECALL_SCORE {
-                        scored.insert(
-                            fact.id,
-                            RecalledFact {
-                                fact: fact.clone(),
-                                score: spread_score,
-                                activation,
-                                hop_distance: 1,
-                            },
-                        );
-                    }
                 }
             }
         }
@@ -568,7 +597,7 @@ impl MemoryStore {
         });
         results.truncate(limit);
 
-        // Step 4: ACT-R usage reinforcement on actually recalled facts (live recall only).
+        // Step 5: ACT-R usage reinforcement on actually recalled facts (live recall only).
         if query.as_of.is_none()
             && !results.is_empty()
             && let Ok(tx) = conn.unchecked_transaction()
@@ -616,8 +645,9 @@ impl MemoryStore {
         get_fact_inner(&conn, fact_id)
     }
 
-    /// Non-destructively invalidates an active fact (`valid_until = now`) and prunes it from FTS5.
-    /// Preserves the original `valid_until` if the fact was already invalidated.
+    /// Non-destructively invalidates an active fact (`valid_until = now`). It stays
+    /// searchable for `as_of` recall only. Preserves the original `valid_until` if the
+    /// fact was already invalidated.
     pub fn invalidate(
         &self,
         fact_id: Uuid,
@@ -625,8 +655,7 @@ impl MemoryStore {
     ) -> Result<MemoryFact, MemoryError> {
         let now = Utc::now().to_rfc3339();
         let conn = self.lock_conn();
-        let tx = conn.unchecked_transaction()?;
-        let affected = tx.execute(
+        let affected = conn.execute(
             "UPDATE memory_facts
              SET valid_until = COALESCE(valid_until, ?1),
                  invalidation_reason = COALESCE(invalidation_reason, ?2)
@@ -636,13 +665,83 @@ impl MemoryStore {
         if affected == 0 {
             return Err(MemoryError::NotFound(fact_id));
         }
-        tx.execute(
-            "DELETE FROM memory_facts_fts WHERE fact_id = ?1",
-            params![fact_id.to_string()],
-        )?;
-        let fact = get_fact_inner(&tx, fact_id)?;
+        get_fact_inner(&conn, fact_id)
+    }
+
+    /// Permanently deletes a fact together with its whole supersession history (every
+    /// fact it superseded or was superseded by, transitively): rows, search indexes,
+    /// access log and embeddings. FTS segments are rewritten and the WAL is truncated so
+    /// the text does not linger on disk. Returns the deleted ids (requested id first).
+    pub fn forget_hard(&self, fact_id: Uuid) -> Result<Vec<Uuid>, MemoryError> {
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        get_fact_inner(&tx, fact_id)?;
+
+        let mut chain: Vec<Uuid> = vec![fact_id];
+        let mut seen: HashSet<Uuid> = HashSet::from([fact_id]);
+        let mut cursor = 0;
+        while cursor < chain.len() {
+            let id = chain[cursor].to_string();
+            cursor += 1;
+            let mut linked: Vec<String> = Vec::new();
+            let successor: Option<String> = tx
+                .query_row(
+                    "SELECT superseded_by FROM memory_facts WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            linked.extend(successor);
+            let mut stmt = tx.prepare("SELECT id FROM memory_facts WHERE superseded_by = ?1")?;
+            for row in stmt.query_map(params![id], |r| r.get::<_, String>(0))? {
+                linked.push(row?);
+            }
+            for raw in linked {
+                if let Ok(uuid) = Uuid::parse_str(&raw)
+                    && seen.insert(uuid)
+                {
+                    chain.push(uuid);
+                }
+            }
+        }
+
+        for id in &chain {
+            let id_str = id.to_string();
+            let doc_id: Option<i64> = tx
+                .query_row(
+                    "SELECT doc_id FROM memory_facts WHERE id = ?1",
+                    params![id_str],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            if let Some(doc_id) = doc_id {
+                unindex_fact(&tx, doc_id)?;
+            }
+            tx.execute(
+                "DELETE FROM memory_embeddings WHERE fact_id = ?1",
+                params![id_str],
+            )?;
+            tx.execute(
+                "DELETE FROM memory_access_log WHERE fact_id = ?1",
+                params![id_str],
+            )?;
+            tx.execute("DELETE FROM memory_facts WHERE id = ?1", params![id_str])?;
+        }
         tx.commit()?;
-        Ok(fact)
+
+        // Merge FTS segments so deleted terms are physically dropped, then fold the WAL
+        // back into the (secure_delete) main file and truncate it.
+        conn.execute_batch(
+            "INSERT INTO memory_search(memory_search) VALUES ('optimize');
+             INSERT INTO memory_trigram(memory_trigram) VALUES ('optimize');",
+        )?;
+        let _: rusqlite::Result<(i64, i64, i64)> =
+            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            });
+        Ok(chain)
     }
 
     /// Returns the full bi-temporal evolution timeline for a subject (and optional predicate).
@@ -652,30 +751,25 @@ impl MemoryStore {
         predicate: Option<&str>,
     ) -> Result<Vec<MemoryFact>, MemoryError> {
         let conn = self.lock_conn();
+        let subject_key = text::fold_key(subject);
         let mut facts = Vec::new();
         if let Some(pred) = predicate {
-            let mut stmt = conn.prepare(
-                "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                        source_session_id, source_seq, epistemic, base_salience, access_count,
-                        superseded_by, invalidation_reason
-                 FROM memory_facts
-                 WHERE lower(subject) = lower(?1) AND lower(predicate) = lower(?2)
-                 ORDER BY valid_from ASC, observed_at ASC",
-            )?;
-            let rows = stmt.query_map(params![subject.trim(), pred.trim()], row_to_fact)?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {FACT_COLUMNS} FROM memory_facts
+                 WHERE subject_key = ?1 AND predicate_key = ?2
+                 ORDER BY valid_from ASC, observed_at ASC"
+            ))?;
+            let rows = stmt.query_map(params![subject_key, predicate_key(pred)], row_to_fact)?;
             for r in rows {
                 facts.push(r?);
             }
         } else {
-            let mut stmt = conn.prepare(
-                "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                        source_session_id, source_seq, epistemic, base_salience, access_count,
-                        superseded_by, invalidation_reason
-                 FROM memory_facts
-                 WHERE lower(subject) = lower(?1)
-                 ORDER BY valid_from ASC, observed_at ASC",
-            )?;
-            let rows = stmt.query_map(params![subject.trim()], row_to_fact)?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {FACT_COLUMNS} FROM memory_facts
+                 WHERE subject_key = ?1
+                 ORDER BY valid_from ASC, observed_at ASC"
+            ))?;
+            let rows = stmt.query_map(params![subject_key], row_to_fact)?;
             for r in rows {
                 facts.push(r?);
             }
@@ -695,16 +789,13 @@ impl MemoryStore {
         }
         let conn = self.lock_conn();
         let lim = i64::try_from(limit.min(200)).unwrap_or(200);
-        let mut stmt = conn.prepare(
-            "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                    source_session_id, source_seq, epistemic, base_salience, access_count,
-                    superseded_by, invalidation_reason
-             FROM memory_facts
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {FACT_COLUMNS} FROM memory_facts
              WHERE (bot_id IS NULL OR bot_id = ?1)
                AND valid_until IS NULL
              ORDER BY base_salience DESC, access_count DESC, observed_at DESC
-             LIMIT ?2",
-        )?;
+             LIMIT ?2"
+        ))?;
         let rows = stmt.query_map(params![bot_id.to_string(), lim], row_to_fact)?;
         let mut facts = Vec::new();
         for r in rows {
@@ -720,59 +811,59 @@ impl MemoryStore {
         include_invalidated: bool,
         limit: u32,
     ) -> Result<Vec<MemoryFact>, MemoryError> {
-        let conn = self.lock_conn();
         let lim = i64::from(limit.clamp(1, 200));
-        let mut facts = Vec::new();
+        self.select_facts(bot_id, include_invalidated, "observed_at DESC", Some(lim))
+    }
 
-        let sql = match (bot_id.is_some(), include_invalidated) {
-            (true, true) => {
-                "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                        source_session_id, source_seq, epistemic, base_salience, access_count,
-                        superseded_by, invalidation_reason
-                 FROM memory_facts WHERE bot_id IS NULL OR bot_id = ?1
-                 ORDER BY observed_at DESC LIMIT ?2"
-            }
-            (true, false) => {
-                "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                        source_session_id, source_seq, epistemic, base_salience, access_count,
-                        superseded_by, invalidation_reason
-                 FROM memory_facts WHERE (bot_id IS NULL OR bot_id = ?1) AND valid_until IS NULL
-                 ORDER BY observed_at DESC LIMIT ?2"
-            }
-            (false, true) => {
-                "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                        source_session_id, source_seq, epistemic, base_salience, access_count,
-                        superseded_by, invalidation_reason
-                 FROM memory_facts
-                 ORDER BY observed_at DESC LIMIT ?1"
-            }
-            (false, false) => {
-                "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                        source_session_id, source_seq, epistemic, base_salience, access_count,
-                        superseded_by, invalidation_reason
-                 FROM memory_facts WHERE valid_until IS NULL
-                 ORDER BY observed_at DESC LIMIT ?1"
-            }
-        };
+    /// Every fact visible to `bot_id` (`None` = all scopes), grouped by subject and
+    /// predicate in timeline order: the input of `hespa memory export`.
+    pub fn export_facts(
+        &self,
+        bot_id: Option<Uuid>,
+        include_invalidated: bool,
+    ) -> Result<Vec<MemoryFact>, MemoryError> {
+        self.select_facts(
+            bot_id,
+            include_invalidated,
+            "subject_key ASC, predicate_key ASC, valid_from ASC, observed_at ASC",
+            None,
+        )
+    }
 
-        let mut stmt = conn.prepare(sql)?;
-        if let Some(bid) = bot_id {
-            let rows = stmt.query_map(params![bid.to_string(), lim], row_to_fact)?;
-            for r in rows {
-                facts.push(r?);
-            }
+    fn select_facts(
+        &self,
+        bot_id: Option<Uuid>,
+        include_invalidated: bool,
+        order_by: &str,
+        limit: Option<i64>,
+    ) -> Result<Vec<MemoryFact>, MemoryError> {
+        let conn = self.lock_conn();
+        let validity = if include_invalidated {
+            ""
         } else {
-            let rows = stmt.query_map(params![lim], row_to_fact)?;
-            for r in rows {
-                facts.push(r?);
-            }
+            "AND valid_until IS NULL"
+        };
+        let sql = format!(
+            "SELECT {FACT_COLUMNS} FROM memory_facts
+             WHERE (?1 IS NULL OR bot_id IS NULL OR bot_id = ?1) {validity}
+             ORDER BY {order_by} LIMIT ?2"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            params![bot_id.map(|u| u.to_string()), limit.unwrap_or(-1)],
+            row_to_fact,
+        )?;
+        let mut facts = Vec::new();
+        for r in rows {
+            facts.push(r?);
         }
         Ok(facts)
     }
 
     pub fn stats(&self) -> Result<MemoryStats, MemoryError> {
         let conn = self.lock_conn();
-        let (active_facts, invalidated_facts, confirmed_facts, inferred_facts): (
+        let (active_facts, invalidated_facts, confirmed_facts, inferred_facts, compacted): (
+            i64,
             i64,
             i64,
             i64,
@@ -782,21 +873,196 @@ impl MemoryStore {
                  COALESCE(SUM(CASE WHEN valid_until IS NULL THEN 1 ELSE 0 END), 0),
                  COALESCE(SUM(CASE WHEN valid_until IS NOT NULL THEN 1 ELSE 0 END), 0),
                  COALESCE(SUM(CASE WHEN valid_until IS NULL AND epistemic = 'confirmed' THEN 1 ELSE 0 END), 0),
-                 COALESCE(SUM(CASE WHEN valid_until IS NULL AND epistemic = 'inferred' THEN 1 ELSE 0 END), 0)
+                 COALESCE(SUM(CASE WHEN valid_until IS NULL AND epistemic = 'inferred' THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(compacted_accesses), 0)
              FROM memory_facts",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )?;
-        let total_recalls: i64 =
+        let log_rows: i64 =
             conn.query_row("SELECT COUNT(*) FROM memory_access_log", [], |r| r.get(0))?;
+        let as_u64 = |v: i64| u64::try_from(v.max(0)).unwrap_or(0);
 
         Ok(MemoryStats {
-            active_facts: u64::try_from(active_facts.max(0)).unwrap_or(0),
-            invalidated_facts: u64::try_from(invalidated_facts.max(0)).unwrap_or(0),
-            confirmed_facts: u64::try_from(confirmed_facts.max(0)).unwrap_or(0),
-            inferred_facts: u64::try_from(inferred_facts.max(0)).unwrap_or(0),
-            total_recalls: u64::try_from(total_recalls.max(0)).unwrap_or(0),
+            active_facts: as_u64(active_facts),
+            invalidated_facts: as_u64(invalidated_facts),
+            confirmed_facts: as_u64(confirmed_facts),
+            inferred_facts: as_u64(inferred_facts),
+            total_recalls: as_u64(log_rows.saturating_add(compacted)),
+            access_log_rows: as_u64(log_rows),
+            embeddings: None,
         })
+    }
+
+    /// Bounds the access log: per fact, only the `keep_per_fact` most recent accesses stay
+    /// as rows; older ones are folded into `compacted_accesses` + `first_access_at`, from
+    /// which recall reconstructs their ACT-R contribution with Petrov's (2006) closed-form
+    /// approximation of base-level learning.
+    pub fn compact_access_log(
+        &self,
+        keep_per_fact: usize,
+    ) -> Result<MemoryCompaction, MemoryError> {
+        let keep = i64::try_from(keep_per_fact.max(1)).unwrap_or(i64::MAX);
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS memory_compaction_drop (id INTEGER PRIMARY KEY);
+             DELETE FROM memory_compaction_drop;",
+        )?;
+        tx.execute(
+            "INSERT INTO memory_compaction_drop (id)
+             SELECT id FROM (
+                 SELECT id, ROW_NUMBER() OVER (
+                     PARTITION BY fact_id ORDER BY accessed_at DESC, id DESC
+                 ) AS rn
+                 FROM memory_access_log
+             ) WHERE rn > ?1",
+            params![keep],
+        )?;
+        let facts_compacted = tx.execute(
+            "UPDATE memory_facts
+             SET compacted_accesses = compacted_accesses + agg.n,
+                 first_access_at = CASE
+                     WHEN first_access_at IS NULL OR agg.first < first_access_at THEN agg.first
+                     ELSE first_access_at
+                 END
+             FROM (
+                 SELECT l.fact_id AS fact_id, COUNT(*) AS n, MIN(l.accessed_at) AS first
+                 FROM memory_access_log l
+                 JOIN memory_compaction_drop d ON d.id = l.id
+                 GROUP BY l.fact_id
+             ) AS agg
+             WHERE memory_facts.id = agg.fact_id",
+            [],
+        )?;
+        let rows_removed = tx.execute(
+            "DELETE FROM memory_access_log WHERE id IN (SELECT id FROM memory_compaction_drop)",
+            [],
+        )?;
+        tx.execute_batch("DELETE FROM memory_compaction_drop;")?;
+        tx.commit()?;
+        Ok(MemoryCompaction {
+            facts_compacted: u64::try_from(facts_compacted).unwrap_or(0),
+            rows_removed: u64::try_from(rows_removed).unwrap_or(0),
+        })
+    }
+
+    /// Flags current facts that deserve a human look: contradictions (same subject and
+    /// single-valued predicate with different objects across scopes, or opposite
+    /// predicates such as `likes`/`dislikes`), low-confidence inferences that were never
+    /// confirmed or recalled within a week, and facts not recalled for
+    /// `stale_after_days`. Each fact is reported once (in that priority) and every
+    /// category is capped at `max_per_reason` items.
+    pub fn review(
+        &self,
+        bot_id: Option<Uuid>,
+        now: DateTime<Utc>,
+        stale_after_days: u32,
+        max_per_reason: usize,
+    ) -> Result<MemoryReviewReport, MemoryError> {
+        let facts = self.select_facts(bot_id, false, "observed_at ASC", None)?;
+        let conn = self.lock_conn();
+        let mut cardinalities: HashMap<String, Cardinality> = HashMap::new();
+        for fact in &facts {
+            let key = predicate_key(&fact.predicate);
+            if !cardinalities.contains_key(&key) {
+                cardinalities.insert(key, resolve_cardinality(&conn, &fact.predicate)?);
+            }
+        }
+        let last_access = last_access_by_fact(&conn)?;
+        drop(conn);
+        Ok(review::build_report(
+            &facts,
+            &cardinalities,
+            &last_access,
+            now,
+            stale_after_days,
+            max_per_reason,
+        ))
+    }
+
+    /// Current facts without a vector for `model` (newest first), with the text to embed.
+    pub fn pending_embeddings(
+        &self,
+        model: &str,
+        limit: usize,
+    ) -> Result<Vec<(Uuid, String)>, MemoryError> {
+        let conn = self.lock_conn();
+        let lim = i64::try_from(limit.max(1)).unwrap_or(i64::MAX);
+        let mut stmt = conn.prepare(
+            "SELECT f.id, f.subject, f.predicate, f.object
+             FROM memory_facts f
+             LEFT JOIN memory_embeddings e ON e.fact_id = f.id AND e.model = ?1
+             WHERE f.valid_until IS NULL AND e.fact_id IS NULL
+             ORDER BY f.observed_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![model, lim], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, subject, predicate, object) = row?;
+            if let Ok(uuid) = Uuid::parse_str(&id) {
+                out.push((uuid, embedding_text(&subject, &predicate, &object)));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Stores vectors for `model` (replacing vectors of another model). Facts deleted in
+    /// the meantime are skipped.
+    pub fn store_embeddings(
+        &self,
+        model: &str,
+        vectors: &[(Uuid, Vec<f32>)],
+    ) -> Result<usize, MemoryError> {
+        let conn = self.lock_conn();
+        let tx = conn.unchecked_transaction()?;
+        let now = Utc::now().to_rfc3339();
+        let mut stored = 0;
+        for (id, vector) in vectors {
+            if vector.is_empty() {
+                continue;
+            }
+            stored += tx.execute(
+                "INSERT OR REPLACE INTO memory_embeddings (fact_id, model, dims, vector, created_at)
+                 SELECT ?1, ?2, ?3, ?4, ?5
+                 WHERE EXISTS (SELECT 1 FROM memory_facts WHERE id = ?1)",
+                params![
+                    id.to_string(),
+                    model,
+                    i64::try_from(vector.len()).unwrap_or(0),
+                    vector::encode(vector),
+                    now
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(stored)
+    }
+
+    /// `(embedded, pending)` current facts for `model`.
+    pub fn embedding_counts(&self, model: &str) -> Result<(u64, u64), MemoryError> {
+        let conn = self.lock_conn();
+        let (embedded, total): (i64, i64) = conn.query_row(
+            "SELECT
+                 COALESCE(SUM(CASE WHEN e.fact_id IS NOT NULL THEN 1 ELSE 0 END), 0),
+                 COUNT(*)
+             FROM memory_facts f
+             LEFT JOIN memory_embeddings e ON e.fact_id = f.id AND e.model = ?1
+             WHERE f.valid_until IS NULL",
+            params![model],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let embedded = u64::try_from(embedded.max(0)).unwrap_or(0);
+        let total = u64::try_from(total.max(0)).unwrap_or(0);
+        Ok((embedded, total.saturating_sub(embedded)))
     }
 
     fn lock_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
@@ -805,6 +1071,16 @@ impl MemoryStore {
             Err(poisoned) => poisoned.into_inner(),
         }
     }
+}
+
+/// Text sent to the embeddings endpoint for a fact (`user prefers editor neovim`).
+pub fn embedding_text(subject: &str, predicate: &str, object: &str) -> String {
+    format!("{subject} {} {object}", predicate.replace('_', " "))
+}
+
+/// Folded predicate key (`Prefers-Editor` → `prefers_editor`).
+fn predicate_key(predicate: &str) -> String {
+    normalize_predicate(&text::fold(predicate))
 }
 
 /// Computes exact ACT-R base-level activation `A_i = ln(sum(max(t_j, 1.0)^(-d))) + B_i`.
@@ -817,25 +1093,39 @@ pub fn act_r_activation(access_ages_secs: &[f64], base_salience: f64) -> f64 {
     safe_sum.ln() + base_salience
 }
 
-fn batch_load_access_logs(
-    conn: &Connection,
-    fact_ids: &[Uuid],
-) -> HashMap<Uuid, Vec<DateTime<Utc>>> {
-    let mut map: HashMap<Uuid, Vec<DateTime<Utc>>> = HashMap::new();
-    if fact_ids.is_empty() {
-        return map;
+/// Petrov's (2006) approximation of `sum(t_j^-d)` over `count` accesses spread evenly
+/// between the ages `t_k` (most recent of them) and `t_n` (first access).
+pub fn compacted_activation_sum(count: u64, t_k: f64, t_n: f64) -> f64 {
+    if count == 0 {
+        return 0.0;
     }
+    let n = count as f64;
+    let t_n = t_n.max(1.0);
+    let t_k = t_k.clamp(1.0, t_n);
+    let d = ACT_R_DECAY;
+    if t_n - t_k < 1.0 {
+        return n * t_n.powf(-d);
+    }
+    n * (t_n.powf(1.0 - d) - t_k.powf(1.0 - d)) / ((1.0 - d) * (t_n - t_k))
+}
 
+/// Access history of one fact: recent log rows plus the compacted summary.
+#[derive(Debug, Default)]
+struct AccessHistory {
+    recent: Vec<DateTime<Utc>>,
+    compacted: u64,
+    first_access: Option<DateTime<Utc>>,
+}
+
+fn batch_load_access_history(conn: &Connection, fact_ids: &[Uuid]) -> HashMap<Uuid, AccessHistory> {
+    let mut map: HashMap<Uuid, AccessHistory> = HashMap::new();
     for chunk in fact_ids.chunks(400) {
-        let placeholders = (1..=chunk.len())
-            .map(|i| format!("?{i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
+        let placeholders = placeholders(chunk.len(), 1);
+        let id_strings: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+        let logs_sql = format!(
             "SELECT fact_id, accessed_at FROM memory_access_log WHERE fact_id IN ({placeholders})"
         );
-        let id_strings: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
-        if let Ok(mut stmt) = conn.prepare(&sql)
+        if let Ok(mut stmt) = conn.prepare(&logs_sql)
             && let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(id_strings.iter()), |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
@@ -845,7 +1135,31 @@ fn batch_load_access_logs(
                     Uuid::parse_str(&fid_str),
                     DateTime::parse_from_rfc3339(&ts_str),
                 ) {
-                    map.entry(fid).or_default().push(dt.with_timezone(&Utc));
+                    map.entry(fid)
+                        .or_default()
+                        .recent
+                        .push(dt.with_timezone(&Utc));
+                }
+            }
+        }
+        let summary_sql = format!(
+            "SELECT id, compacted_accesses, first_access_at FROM memory_facts
+             WHERE compacted_accesses > 0 AND id IN ({placeholders})"
+        );
+        if let Ok(mut stmt) = conn.prepare(&summary_sql)
+            && let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(id_strings.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })
+        {
+            for (fid_str, compacted, first) in rows.flatten() {
+                if let Ok(fid) = Uuid::parse_str(&fid_str) {
+                    let entry = map.entry(fid).or_default();
+                    entry.compacted = u64::try_from(compacted.max(0)).unwrap_or(0);
+                    entry.first_access = first.as_deref().map(parse_ts);
                 }
             }
         }
@@ -853,23 +1167,29 @@ fn batch_load_access_logs(
     map
 }
 
-fn compute_act_r_activation_from_logs(
+fn activation_from_history(
     fact: &MemoryFact,
-    logs: Option<&[DateTime<Utc>]>,
+    history: Option<&AccessHistory>,
     ref_time: DateTime<Utc>,
 ) -> f64 {
+    let age_of = |dt: DateTime<Utc>| (ref_time - dt).num_seconds().max(1) as f64;
     let mut ages: Vec<f64> = Vec::new();
-    if let Some(entries) = logs {
-        for dt in entries {
-            let secs = (ref_time - *dt).num_seconds().max(1) as f64;
-            ages.push(secs);
+    let mut tail = 0.0;
+    if let Some(history) = history {
+        ages.extend(history.recent.iter().map(|dt| age_of(*dt)));
+        if history.compacted > 0 {
+            let t_n = history
+                .first_access
+                .map_or_else(|| age_of(fact.observed_at), age_of);
+            let t_k = ages.iter().copied().fold(1.0_f64, f64::max);
+            tail = compacted_activation_sum(history.compacted, t_k, t_n);
         }
     }
-    if ages.is_empty() {
-        let secs = (ref_time - fact.observed_at).num_seconds().max(1) as f64;
-        ages.push(secs);
+    if ages.is_empty() && tail == 0.0 {
+        ages.push(age_of(fact.observed_at));
     }
-    act_r_activation(&ages, fact.base_salience)
+    let sum: f64 = ages.iter().map(|a| a.powf(-ACT_R_DECAY)).sum::<f64>() + tail;
+    sum.max(1e-9).ln() + fact.base_salience
 }
 
 fn act_r_activation_weight(activation: f64) -> f64 {
@@ -880,41 +1200,257 @@ fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
 
-fn tokenize_query(q: &str) -> Vec<String> {
-    q.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-        .map(str::trim)
-        .filter(|t| t.len() >= 2 && t.chars().any(char::is_alphanumeric))
-        .map(str::to_ascii_lowercase)
-        .collect()
+/// Weight of a query word that only matches as a substring (trigram), e.g. `maschine`
+/// inside `Kaffeemaschine`.
+const SUBSTRING_WEIGHT: f64 = 0.6;
+
+/// Upper bound on index hits fetched per query word.
+const CANDIDATES_PER_TOKEN: i64 = 256;
+
+/// Upper bound on 1-hop neighbors considered for spreading activation.
+const NEIGHBOR_LIMIT: i64 = 256;
+
+/// Weight of semantic similarity in hybrid ranking (`1 - (1-lex)(1-w*sim)`).
+const SEMANTIC_WEIGHT: f64 = 0.85;
+
+/// Cosine similarity mapped to `0` (cosine ≤ floor) … `1` (cosine = 1).
+const SEMANTIC_COSINE_FLOOR: f64 = 0.3;
+
+/// Normalized similarity a fact needs to become a semantic candidate.
+const SEMANTIC_MIN_SIMILARITY: f64 = 0.2;
+
+/// Semantic candidates kept per recall.
+const SEMANTIC_CANDIDATES: usize = 32;
+
+/// Point in time and scope of a recall, bound as `?1` (timestamp) and `?2` (bot id).
+struct Scope {
+    ts: String,
+    bot: Option<String>,
 }
 
-fn extract_fact_tokens(fact: &MemoryFact) -> HashSet<String> {
-    let mut tokens = HashSet::new();
-    for field in [&fact.subject, &fact.predicate, &fact.object] {
-        for raw in field.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
-            let low = raw.trim().to_ascii_lowercase();
-            if !low.is_empty() {
-                tokens.insert(low);
-            }
-        }
-        for part in field.split(|c: char| !c.is_alphanumeric()) {
-            let low = part.trim().to_ascii_lowercase();
-            if !low.is_empty() {
-                tokens.insert(low);
-            }
+/// SQL predicate over `f` for facts valid at `?1` and visible to bot `?2`.
+const SCOPE_SQL: &str = "f.valid_from <= ?1
+    AND (f.valid_until IS NULL OR f.valid_until > ?1)
+    AND (?2 IS NULL OR f.bot_id IS NULL OR f.bot_id = ?2)";
+
+fn collect_ids(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: impl rusqlite::Params,
+) -> Result<Vec<Uuid>, MemoryError> {
+    let rows = stmt.query_map(params, |r| r.get::<_, String>(0))?;
+    let mut out = Vec::new();
+    for row in rows {
+        if let Ok(id) = Uuid::parse_str(&row?) {
+            out.push(id);
         }
     }
-    tokens
+    Ok(out)
 }
 
-fn fact_matches_token(fact_tokens: &HashSet<String>, query_token: &str) -> bool {
-    if fact_tokens.contains(query_token) {
-        return true;
+/// Facts in scope whose stemmed terms match `expr` (FTS5 `memory_search`).
+fn search_ids(conn: &Connection, expr: &str, scope: &Scope) -> Result<Vec<Uuid>, MemoryError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT f.id FROM memory_search s JOIN memory_facts f ON f.doc_id = s.rowid
+         WHERE memory_search MATCH ?3 AND {SCOPE_SQL}
+         LIMIT ?4"
+    ))?;
+    collect_ids(
+        &mut stmt,
+        params![scope.ts, scope.bot, expr, CANDIDATES_PER_TOKEN],
+    )
+}
+
+/// Facts in scope containing `word` as a substring (FTS5 trigram `memory_trigram`).
+fn trigram_ids(conn: &Connection, word: &str, scope: &Scope) -> Result<Vec<Uuid>, MemoryError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT f.id FROM memory_trigram t JOIN memory_facts f ON f.doc_id = t.rowid
+         WHERE memory_trigram MATCH ?3 AND {SCOPE_SQL}
+         LIMIT ?4"
+    ))?;
+    collect_ids(
+        &mut stmt,
+        params![
+            scope.ts,
+            scope.bot,
+            format!("\"{}\"", word.replace('"', "")),
+            CANDIDATES_PER_TOKEN
+        ],
+    )
+}
+
+/// Best BM25 matches in scope for the OR of every query term.
+fn bm25_ids(conn: &Connection, expr: &str, scope: &Scope) -> Result<Vec<(Uuid, f64)>, MemoryError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT f.id, bm25(memory_search) AS rank
+         FROM memory_search s JOIN memory_facts f ON f.doc_id = s.rowid
+         WHERE memory_search MATCH ?3 AND {SCOPE_SQL}
+         ORDER BY rank ASC
+         LIMIT 64"
+    ))?;
+    let rows = stmt.query_map(params![scope.ts, scope.bot, expr], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, rank) = row?;
+        if let Ok(id) = Uuid::parse_str(&id) {
+            out.push((id, rank));
+        }
     }
-    if query_token.len() >= 4 {
-        return fact_tokens.iter().any(|w| w.starts_with(query_token));
+    Ok(out)
+}
+
+/// Normalized cosine similarity of every embedded fact in scope (top candidates only).
+fn semantic_scores(
+    conn: &Connection,
+    embedding: &QueryEmbedding,
+    scope: &Scope,
+) -> Result<Vec<(Uuid, f64)>, MemoryError> {
+    if embedding.vector.is_empty() {
+        return Ok(Vec::new());
     }
-    false
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT f.id, e.vector FROM memory_embeddings e
+         JOIN memory_facts f ON f.id = e.fact_id
+         WHERE e.model = ?3 AND {SCOPE_SQL}"
+    ))?;
+    let rows = stmt.query_map(params![scope.ts, scope.bot, embedding.model], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut out: Vec<(Uuid, f64)> = Vec::new();
+    for row in rows {
+        let (id, blob) = row?;
+        let (Ok(id), Some(vec)) = (Uuid::parse_str(&id), vector::decode(&blob)) else {
+            continue;
+        };
+        let Some(cosine) = vector::cosine(&embedding.vector, &vec) else {
+            continue;
+        };
+        let similarity =
+            ((cosine - SEMANTIC_COSINE_FLOOR) / (1.0 - SEMANTIC_COSINE_FLOOR)).clamp(0.0, 1.0);
+        if similarity >= SEMANTIC_MIN_SIMILARITY {
+            out.push((id, similarity));
+        }
+    }
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out.truncate(SEMANTIC_CANDIDATES);
+    Ok(out)
+}
+
+/// Facts in scope whose subject or object key equals one of `keys`.
+fn neighbor_facts(
+    conn: &Connection,
+    keys: &[String],
+    scope: &Scope,
+) -> Result<Vec<MemoryFact>, MemoryError> {
+    let mut out: Vec<MemoryFact> = Vec::new();
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    for chunk in keys.chunks(200) {
+        let list = placeholders(chunk.len(), 3);
+        let sql = format!(
+            "SELECT {FACT_COLUMNS_F} FROM memory_facts f
+             WHERE (f.subject_key IN ({list}) OR f.object_key IN ({list})) AND {SCOPE_SQL}
+             LIMIT {NEIGHBOR_LIMIT}"
+        );
+        let mut values: Vec<Option<String>> = vec![Some(scope.ts.clone()), scope.bot.clone()];
+        values.extend(chunk.iter().cloned().map(Some));
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), row_to_fact)?;
+        for row in rows {
+            let fact = row?;
+            if seen.insert(fact.id) {
+                out.push(fact);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Loads facts by id (chunked `IN` lookups on the primary key).
+fn load_facts(conn: &Connection, ids: &[Uuid]) -> Result<HashMap<Uuid, MemoryFact>, MemoryError> {
+    let mut out = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(400) {
+        let sql = format!(
+            "SELECT {FACT_COLUMNS} FROM memory_facts WHERE id IN ({})",
+            placeholders(chunk.len(), 1)
+        );
+        let id_strings: Vec<String> = chunk.iter().map(Uuid::to_string).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(id_strings.iter()), row_to_fact)?;
+        for row in rows {
+            let fact = row?;
+            out.insert(fact.id, fact);
+        }
+    }
+    Ok(out)
+}
+
+/// Most recent access (log row, compacted first access, or observation) per fact.
+fn last_access_by_fact(conn: &Connection) -> Result<HashMap<Uuid, DateTime<Utc>>, MemoryError> {
+    let mut out = HashMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT f.id, COALESCE(MAX(l.accessed_at), f.first_access_at, f.observed_at)
+         FROM memory_facts f
+         LEFT JOIN memory_access_log l ON l.fact_id = f.id
+         WHERE f.valid_until IS NULL
+         GROUP BY f.id",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (id, ts) = row?;
+        if let Ok(id) = Uuid::parse_str(&id) {
+            out.insert(id, parse_ts(&ts));
+        }
+    }
+    Ok(out)
+}
+
+/// `?{start}, ?{start+1}, …` for `n` positional parameters.
+fn placeholders(n: usize, start: usize) -> String {
+    (start..start + n)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Next free search-index document id (`memory_facts.doc_id`, also the FTS rowid).
+fn next_doc_id(conn: &Connection) -> Result<i64, MemoryError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(MAX(doc_id), 0) + 1 FROM memory_facts",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Writes the stemmed-term and trigram index rows of one fact.
+fn index_fact(
+    conn: &Connection,
+    doc_id: i64,
+    subject: &str,
+    predicate: &str,
+    object: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO memory_search (rowid, terms) VALUES (?1, ?2)",
+        params![doc_id, text::fact_terms(subject, predicate, object)],
+    )?;
+    conn.execute(
+        "INSERT INTO memory_trigram (rowid, body) VALUES (?1, ?2)",
+        params![doc_id, text::fact_body(subject, predicate, object)],
+    )?;
+    Ok(())
+}
+
+fn unindex_fact(conn: &Connection, doc_id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM memory_search WHERE rowid = ?1",
+        params![doc_id],
+    )?;
+    conn.execute(
+        "DELETE FROM memory_trigram WHERE rowid = ?1",
+        params![doc_id],
+    )?;
+    Ok(())
 }
 
 /// Schema of version 1 (identical to the pre-versioning schema, hence idempotent).
@@ -970,6 +1506,74 @@ const MEMORY_SCHEMA_V2: &str = "
     );
 ";
 
+/// Version 3: Unicode-folded keys, stemmed-term + trigram FTS5 indexes over every fact
+/// (current and historical), compacted access-log summaries and optional embeddings.
+const MEMORY_SCHEMA_V3: &str = "
+    ALTER TABLE memory_facts ADD COLUMN doc_id INTEGER;
+    ALTER TABLE memory_facts ADD COLUMN subject_key TEXT NOT NULL DEFAULT '';
+    ALTER TABLE memory_facts ADD COLUMN predicate_key TEXT NOT NULL DEFAULT '';
+    ALTER TABLE memory_facts ADD COLUMN object_key TEXT NOT NULL DEFAULT '';
+    ALTER TABLE memory_facts ADD COLUMN compacted_accesses INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE memory_facts ADD COLUMN first_access_at TEXT;
+
+    DROP INDEX IF EXISTS idx_mem_subj_pred;
+    DROP TABLE IF EXISTS memory_facts_fts;
+
+    CREATE VIRTUAL TABLE memory_search USING fts5(
+        terms,
+        tokenize = 'unicode61 remove_diacritics 0'
+    );
+    CREATE VIRTUAL TABLE memory_trigram USING fts5(
+        body,
+        tokenize = 'trigram'
+    );
+
+    CREATE TABLE memory_embeddings (
+        fact_id TEXT PRIMARY KEY REFERENCES memory_facts(id) ON DELETE CASCADE,
+        model TEXT NOT NULL,
+        dims INTEGER NOT NULL,
+        vector BLOB NOT NULL,
+        created_at TEXT NOT NULL
+    );
+";
+
+const MEMORY_SCHEMA_V3_INDEXES: &str = "
+    CREATE UNIQUE INDEX idx_mem_doc ON memory_facts(doc_id);
+    CREATE INDEX idx_mem_keys ON memory_facts(subject_key, predicate_key);
+    CREATE INDEX idx_mem_object_key ON memory_facts(object_key);
+    CREATE INDEX idx_mem_superseded ON memory_facts(superseded_by);
+";
+
+/// Adds the v3 columns and indexes, then backfills keys and search rows in Rust
+/// (Unicode folding and stemming are not available in SQL).
+fn migrate_v3(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(MEMORY_SCHEMA_V3)?;
+    let rows: Vec<(String, String, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, subject, predicate, object FROM memory_facts
+             ORDER BY observed_at ASC, id ASC",
+        )?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    for (doc_id, (id, subject, predicate, object)) in (1_i64..).zip(rows) {
+        conn.execute(
+            "UPDATE memory_facts
+             SET doc_id = ?1, subject_key = ?2, predicate_key = ?3, object_key = ?4
+             WHERE id = ?5",
+            params![
+                doc_id,
+                text::fold_key(&subject),
+                predicate_key(&predicate),
+                text::fold_key(&object),
+                id
+            ],
+        )?;
+        index_fact(conn, doc_id, &subject, &predicate, &object)?;
+    }
+    conn.execute_batch(MEMORY_SCHEMA_V3_INDEXES)
+}
+
 /// Brings `memory.db` to [`MEMORY_SCHEMA_VERSION`], one transactional step at a time.
 fn migrate(conn: &Connection, db_path: &Path) -> Result<(), MemoryError> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -995,15 +1599,26 @@ fn migrate(conn: &Connection, db_path: &Path) -> Result<(), MemoryError> {
     if version < 2 {
         apply_step(conn, 2, MEMORY_SCHEMA_V2)?;
     }
+    if version < 3 {
+        apply_step_with(conn, 3, migrate_v3)?;
+    }
     Ok(())
 }
 
 /// Applies one migration step atomically together with its `user_version` bump.
 fn apply_step(conn: &Connection, version: i64, sql: &str) -> Result<(), MemoryError> {
+    apply_step_with(conn, version, |c| c.execute_batch(sql))
+}
+
+/// Like [`apply_step`] for steps that need Rust code (backfills).
+fn apply_step_with(
+    conn: &Connection,
+    version: i64,
+    step: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+) -> Result<(), MemoryError> {
     conn.execute_batch("BEGIN IMMEDIATE;")
         .map_err(|source| MemoryError::Migration { version, source })?;
-    let result = conn
-        .execute_batch(sql)
+    let result = step(conn)
         .and_then(|()| conn.execute_batch(&format!("PRAGMA user_version = {version};")))
         .and_then(|()| conn.execute_batch("COMMIT;"));
     if let Err(source) = result {
@@ -1089,93 +1704,42 @@ fn store_cardinality(
     Ok(())
 }
 
+/// Columns read by [`row_to_fact`].
+const FACT_COLUMNS: &str = "id, bot_id, subject, predicate, object, valid_from, valid_until, \
+    observed_at, source_session_id, source_seq, epistemic, base_salience, access_count, \
+    superseded_by, invalidation_reason";
+
+/// [`FACT_COLUMNS`] qualified with the `f` alias.
+const FACT_COLUMNS_F: &str = "f.id, f.bot_id, f.subject, f.predicate, f.object, f.valid_from, \
+    f.valid_until, f.observed_at, f.source_session_id, f.source_seq, f.epistemic, \
+    f.base_salience, f.access_count, f.superseded_by, f.invalidation_reason";
+
+/// Active facts of exactly one scope (`bot_id`, or global when `None`) with the given
+/// folded subject and predicate keys. Scoped bot writes never touch global facts or
+/// other bots' private facts, and global writes never touch bot-scoped facts.
 fn find_active_by_subject_predicate(
     conn: &Connection,
     bot_id: Option<&str>,
-    subject: &str,
-    predicate: &str,
+    subject_key: &str,
+    predicate_key: &str,
 ) -> Result<Vec<MemoryFact>, MemoryError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {FACT_COLUMNS} FROM memory_facts
+         WHERE bot_id IS ?1
+           AND subject_key = ?2 AND predicate_key = ?3
+           AND valid_until IS NULL"
+    ))?;
+    let rows = stmt.query_map(params![bot_id, subject_key, predicate_key], row_to_fact)?;
     let mut out = Vec::new();
-    if let Some(bid) = bot_id {
-        // Strictly scoped to this bot: scoped bot writes NEVER invalidate global facts
-        // or other bots' private facts.
-        let mut stmt = conn.prepare(
-            "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                    source_session_id, source_seq, epistemic, base_salience, access_count,
-                    superseded_by, invalidation_reason
-             FROM memory_facts
-             WHERE bot_id = ?1
-               AND lower(subject) = lower(?2) AND lower(predicate) = lower(?3)
-               AND valid_until IS NULL",
-        )?;
-        let rows = stmt.query_map(params![bid, subject, predicate], row_to_fact)?;
-        for r in rows {
-            out.push(r?);
-        }
-    } else {
-        // Strictly scoped to global facts (bot_id IS NULL): global writes do NOT wipe
-        // private bot-scoped facts.
-        let mut stmt = conn.prepare(
-            "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                    source_session_id, source_seq, epistemic, base_salience, access_count,
-                    superseded_by, invalidation_reason
-             FROM memory_facts
-             WHERE bot_id IS NULL
-               AND lower(subject) = lower(?1) AND lower(predicate) = lower(?2)
-               AND valid_until IS NULL",
-        )?;
-        let rows = stmt.query_map(params![subject, predicate], row_to_fact)?;
-        for r in rows {
-            out.push(r?);
-        }
-    }
-    Ok(out)
-}
-
-fn list_valid_at(
-    conn: &Connection,
-    bot_id: Option<Uuid>,
-    as_of: DateTime<Utc>,
-) -> Result<Vec<MemoryFact>, MemoryError> {
-    let mut out = Vec::new();
-    let ts = as_of.to_rfc3339();
-    if let Some(bid) = bot_id {
-        let mut stmt = conn.prepare(
-            "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                    source_session_id, source_seq, epistemic, base_salience, access_count,
-                    superseded_by, invalidation_reason
-             FROM memory_facts
-             WHERE (bot_id IS NULL OR bot_id = ?1)
-               AND valid_from <= ?2
-               AND (valid_until IS NULL OR valid_until > ?2)",
-        )?;
-        let rows = stmt.query_map(params![bid.to_string(), ts], row_to_fact)?;
-        for r in rows {
-            out.push(r?);
-        }
-    } else {
-        let mut stmt = conn.prepare(
-            "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                    source_session_id, source_seq, epistemic, base_salience, access_count,
-                    superseded_by, invalidation_reason
-             FROM memory_facts
-             WHERE valid_from <= ?1
-               AND (valid_until IS NULL OR valid_until > ?1)",
-        )?;
-        let rows = stmt.query_map(params![ts], row_to_fact)?;
-        for r in rows {
-            out.push(r?);
-        }
+    for r in rows {
+        out.push(r?);
     }
     Ok(out)
 }
 
 fn get_fact_inner(conn: &Connection, fact_id: Uuid) -> Result<MemoryFact, MemoryError> {
     conn.query_row(
-        "SELECT id, bot_id, subject, predicate, object, valid_from, valid_until, observed_at,
-                source_session_id, source_seq, epistemic, base_salience, access_count,
-                superseded_by, invalidation_reason
-         FROM memory_facts WHERE id = ?1",
+        &format!("SELECT {FACT_COLUMNS} FROM memory_facts WHERE id = ?1"),
         params![fact_id.to_string()],
         row_to_fact,
     )
@@ -1224,6 +1788,9 @@ fn parse_ts(s: &str) -> DateTime<Utc> {
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now())
 }
+
+#[cfg(test)]
+mod quality_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1688,7 +2255,7 @@ mod tests {
     }
 
     #[test]
-    fn word_boundary_matching_and_fts5_pruning_on_invalidation() {
+    fn word_boundary_matching_and_validity_filtering_on_invalidation() {
         let tmp = tempfile::tempdir().unwrap();
         let mem = MemoryStore::open(tmp.path()).unwrap();
 
@@ -1731,18 +2298,36 @@ mod tests {
             .unwrap();
         assert_eq!(true_hits.len(), 1);
 
-        // Invalidating the fact prunes it from memory_facts_fts.
+        // Invalidated facts stay indexed for `as_of` recall but are filtered from live recall.
+        let before = Utc::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
         mem.invalidate(redis_fact.fact.id, Some("migrated"))
             .unwrap();
-        let fts_count: i64 = mem
-            .lock_conn()
-            .query_row(
-                "SELECT COUNT(*) FROM memory_facts_fts WHERE fact_id = ?1",
-                params![redis_fact.fact.id.to_string()],
-                |r| r.get(0),
-            )
+        let live = mem
+            .recall(&RecallQuery {
+                query: "redis".to_owned(),
+                bot_id: None,
+                as_of: None,
+                limit: 5,
+            })
             .unwrap();
-        assert_eq!(fts_count, 0, "invalidated fact must be pruned from FTS5");
+        assert!(
+            live.is_empty(),
+            "invalidated fact must not be recalled live"
+        );
+        let historical = mem
+            .recall(&RecallQuery {
+                query: "redis".to_owned(),
+                bot_id: None,
+                as_of: Some(before),
+                limit: 5,
+            })
+            .unwrap();
+        assert_eq!(
+            historical.len(),
+            1,
+            "as_of recall finds the invalidated fact"
+        );
     }
 
     #[test]
