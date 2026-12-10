@@ -437,8 +437,18 @@ impl Transcriber {
         msg
     }
 
-    /// Transcribes `path`, trying each ready backend in order.
+    /// Transcribes `path`, trying each ready backend in order (`[voice] timeout_secs` each).
     pub async fn transcribe(&self, path: &Path) -> Result<Transcript, VoiceError> {
+        self.transcribe_with_timeout(path, self.timeout()).await
+    }
+
+    /// Like [`Self::transcribe`] with an explicit per-backend timeout (long recordings such
+    /// as podcasts and videos ingested into Playbooks).
+    pub async fn transcribe_with_timeout(
+        &self,
+        path: &Path,
+        timeout: Duration,
+    ) -> Result<Transcript, VoiceError> {
         if self.cfg.backend == VoiceBackend::Off {
             return Err(VoiceError::Disabled);
         }
@@ -455,14 +465,9 @@ impl Transcriber {
         let mut errors = Vec::new();
         for plan in plans {
             let kind = plan.kind();
-            let result = tokio::time::timeout(self.timeout(), self.run(&plan, path))
+            let result = tokio::time::timeout(timeout, self.run(&plan, path))
                 .await
-                .unwrap_or_else(|_| {
-                    Err(format!(
-                        "timed out after {}s ([voice] timeout_secs)",
-                        self.timeout().as_secs()
-                    ))
-                });
+                .unwrap_or_else(|_| Err(format!("timed out after {}s", timeout.as_secs())));
             match result.map(|t| clean_transcript(&t)) {
                 Ok(text) if !text.is_empty() => {
                     return Ok(Transcript {
@@ -508,6 +513,43 @@ impl Transcriber {
             Plan::OpenaiWhisper(bin) => local::openai_whisper(bin, &self.cfg.language, path).await,
         }
     }
+}
+
+/// Maps the deprecated `[telegram] whisper_cmd` onto `[voice]` when `[voice] command` is
+/// unset. A whisper.cpp command (`whisper-cli -m <model> …`) becomes the whisper.cpp
+/// backend, so the audio is converted with ffmpeg first (whisper.cpp cannot decode
+/// Telegram's Opus voice notes) and timestamps are suppressed; anything else becomes the
+/// custom `command`.
+pub fn apply_legacy_whisper_cmd(cfg: &mut VoiceConfig, whisper_cmd: Option<&str>) {
+    let Some(cmd) = whisper_cmd.map(str::trim).filter(|c| !c.is_empty()) else {
+        return;
+    };
+    if cfg.command.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+        return;
+    }
+    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    let program = tokens.first().copied().unwrap_or_default();
+    let base = Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let model = tokens
+        .windows(2)
+        .find(|w| w[0] == "-m" || w[0] == "--model")
+        .map(|w| w[1]);
+    if matches!(base, "whisper-cli" | "whisper-cpp")
+        && !cmd.contains("{input}")
+        && let Some(model) = model
+    {
+        if cfg.whisper_bin.is_none() {
+            cfg.whisper_bin = Some(program.to_owned());
+        }
+        if cfg.model.is_none() {
+            cfg.model = Some(model.to_owned());
+        }
+        return;
+    }
+    cfg.command = Some(cmd.to_owned());
 }
 
 // ── Process-wide transcriber ─────────────────────────────────────────────────

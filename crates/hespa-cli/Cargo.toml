@@ -17,6 +17,7 @@ workspace = true
 hespa-proto.workspace = true
 hespa-engine.workspace = true
 hespa-channels.workspace = true
+hespa-voice.workspace = true
 hespa-web.workspace = true
 hespa-daemon.workspace = true
 hespa-tui.workspace = true

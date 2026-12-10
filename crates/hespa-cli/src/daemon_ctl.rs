@@ -199,6 +199,11 @@ pub async fn run_daemon(
     manager.set_jobs_config(&cfg.jobs);
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);
 
+    // Shared voice transcriber for channels, composer audio attachments and Playbook ingest.
+    let voice = crate::voice_cmd::build_transcriber(&cfg, &data_dir);
+    tracing::info!(status = %voice.status().summary(), "voice transcription");
+    hespa_voice::install(voice);
+
     // Self-updater: checks GitHub Releases on a jittered schedule (opt-out via
     // `[update]` or HESPA_DISABLE_UPDATE_CHECK / HESPA_DISABLE_AUTOUPDATE).
     let update_source = Arc::new(update_opts.github_source());
@@ -759,6 +764,7 @@ pub async fn run_doctor(
                 })
             })
             .collect();
+        let voice_status = crate::voice_cmd::build_transcriber(cfg, data_dir).status();
         let report = json!({
             "version": env!("CARGO_PKG_VERSION"),
             "config_path": config_path.display().to_string(),
@@ -786,6 +792,11 @@ pub async fn run_doctor(
                 "pdftotext": pb_caps.pdftotext,
                 "pdftoppm": pb_caps.pdftoppm,
                 "unzip": pb_caps.unzip,
+            },
+            "voice": {
+                "available": voice_status.available(),
+                "summary": voice_status.summary(),
+                "status": voice_status,
             },
             "tailscale_installed": ts_ok,
             "sandbox": {
@@ -894,6 +905,13 @@ pub async fn run_doctor(
         tool_status(pb_caps.pdftoppm),
         tool_status(pb_caps.unzip),
     );
+
+    println!();
+    for line in
+        crate::voice_cmd::doctor_lines(&crate::voice_cmd::build_transcriber(cfg, data_dir).status())
+    {
+        println!("{line}");
+    }
 
     println!(
         "\nSandbox CLIs   : docker={} | podman={} | image={}",

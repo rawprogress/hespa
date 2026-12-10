@@ -4,7 +4,7 @@
 //! - Web articles, documentation pages, GitHub issues/PRs/blobs/gists, RSS/Atom feeds
 //! - PDF documents & slide decks (`pdftotext`, optional `pdftoppm` visual page renders)
 //! - DOCX & EPUB documents (`unzip`)
-//! - Audio & podcasts (`.mp3`/`.wav`/`.m4a`/`.ogg`/`.flac`/`.opus` via `ffmpeg` + `whisper-cli`)
+//! - Audio & podcasts (`.mp3`/`.wav`/`.m4a`/`.ogg`/`.flac`/`.opus` via the shared `[voice]` transcriber)
 //! - Video (YouTube/Vimeo/Twitch/Loom/direct URLs via `yt-dlp`, or local `.mp4`/`.mkv`/`.mov`/`.webm` via `ffmpeg`)
 //! - Images & visual diagrams (`.png`/`.jpg`/`.jpeg`/`.webp` single file or image directory)
 //! - Local codebases & project folders (respecting Hespa's sensitive-path blocklist)
@@ -188,7 +188,7 @@ pub async fn normalize_source(
             normalize_local_video(&path, cache_root, opts).await
         }
         "mp3" | "wav" | "m4a" | "ogg" | "flac" | "opus" | "aac" => {
-            normalize_local_audio(&path, cache_root).await
+            normalize_local_audio(&path).await
         }
         "pdf" => normalize_local_pdf(&path, cache_root, opts).await,
         "docx" => normalize_docx(&path).await,
@@ -1141,7 +1141,7 @@ async fn normalize_remote_audio(
         .unwrap_or("mp3");
     let audio_path = scratch.path().join(format!("audio.{ext}"));
     fs::write(&audio_path, &bytes).map_err(|e| format!("failed saving temp audio: {e}"))?;
-    let mut src = normalize_local_audio(&audio_path, cache_root).await?;
+    let mut src = normalize_local_audio(&audio_path).await?;
     src.title = title_from_url(url);
     src.slug_hint = slugify(&src.title, 52);
     src.source_url = url.to_owned();
@@ -1152,19 +1152,16 @@ async fn normalize_remote_audio(
     Ok(src)
 }
 
-async fn normalize_local_audio(path: &Path, cache_root: &Path) -> Result<NormalizedSource, String> {
-    let whisper_bin = if binary_in_path("whisper-cli") {
-        "whisper-cli"
-    } else if binary_in_path("whisper") {
-        "whisper"
-    } else {
-        return Err(
-            "Audio transcription requires optional `whisper-cli` (whisper.cpp) or `whisper` on PATH."
-                .to_owned(),
-        );
-    };
-    let scratch = ScratchGuard::new(cache_root, "audio")?;
-    let transcript = transcribe_with_whisper(whisper_bin, path, scratch.path()).await?;
+async fn normalize_local_audio(path: &Path) -> Result<NormalizedSource, String> {
+    let voice = hespa_voice::shared();
+    if !voice.available() {
+        return Err(voice.unavailable_message());
+    }
+    let heard = voice
+        .transcribe_with_timeout(path, MEDIA_CMD_TIMEOUT)
+        .await
+        .map_err(|e| e.to_string())?;
+    let transcript = heard.text;
     let title = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -1185,87 +1182,30 @@ async fn normalize_local_audio(path: &Path, cache_root: &Path) -> Result<Normali
         published: String::new(),
         duration_label: String::new(),
         description: String::new(),
-        transcript_source: whisper_bin.to_owned(),
+        transcript_source: heard.backend.label().to_owned(),
         full_text: truncate_chars(&transcript, MAX_TEXT_CHARS),
         segments: Vec::new(),
-        scratch_dirs: scratch.into_path().into_iter().collect(),
+        scratch_dirs: Vec::new(),
     })
 }
 
-async fn transcribe_with_whisper(
-    whisper_bin: &str,
-    media_path: &Path,
-    scratch: &Path,
-) -> Result<String, String> {
-    // Transcode to 16 kHz mono WAV if ffmpeg is available (required by whisper-cli).
-    let input_for_whisper = if binary_in_path("ffmpeg") {
-        let wav = scratch.join("audio_16k.wav");
-        let conv = timeout(
-            MEDIA_CMD_TIMEOUT,
-            Command::new("ffmpeg")
-                .args(["-y", "-i"])
-                .arg(media_path)
-                .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
-                .arg(&wav)
-                .kill_on_drop(true)
-                .output(),
-        )
+/// Transcribes an audio or video file with the shared voice module (whisper.cpp + ffmpeg,
+/// an OpenAI-compatible endpoint, or a custom command). Returns `(text, backend label)`.
+async fn transcribe_media(media_path: &Path) -> Option<(String, String)> {
+    let voice = hespa_voice::shared();
+    if !voice.available() {
+        return None;
+    }
+    match voice
+        .transcribe_with_timeout(media_path, MEDIA_CMD_TIMEOUT)
         .await
-        .map_err(|_| "ffmpeg audio transcode timed out".to_owned())?
-        .map_err(|e| format!("ffmpeg failed: {e}"))?;
-        if conv.status.success() && wav.is_file() {
-            wav
-        } else {
-            media_path.to_path_buf()
-        }
-    } else {
-        media_path.to_path_buf()
-    };
-
-    let mut cmd = Command::new(whisper_bin);
-    if whisper_bin == "whisper-cli" {
-        if let Ok(model) = std::env::var("HESPA_WHISPER_MODEL")
-            && !model.trim().is_empty()
-        {
-            cmd.args(["-m", model.trim()]);
-        }
-        cmd.arg("-f").arg(&input_for_whisper);
-    } else {
-        cmd.arg(&input_for_whisper)
-            .args(["--output_format", "txt", "--output_dir"])
-            .arg(scratch);
-    }
-    cmd.kill_on_drop(true);
-
-    let out = timeout(MEDIA_CMD_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| format!("{whisper_bin} timed out"))?
-        .map_err(|e| format!("failed running {whisper_bin}: {e}"))?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("{whisper_bin} failed: {}", stderr.trim()));
-    }
-
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    if !stdout.is_empty() {
-        return Ok(stdout);
-    }
-    // Check generated `.txt` file for openai-whisper CLI
-    if let Ok(entries) = fs::read_dir(scratch) {
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.extension()
-                .and_then(|x| x.to_str())
-                .is_some_and(|x| x.eq_ignore_ascii_case("txt"))
-                && let Ok(txt) = fs::read_to_string(&p)
-                && !txt.trim().is_empty()
-            {
-                return Ok(txt);
-            }
+    {
+        Ok(t) => Some((t.text, t.backend.label().to_owned())),
+        Err(err) => {
+            tracing::warn!(file = %media_path.display(), error = %err, "media transcription failed");
+            None
         }
     }
-    Err(format!("{whisper_bin} produced empty transcript"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1356,7 +1296,7 @@ async fn normalize_online_video(
 
     // 3. Download video only if Vision keyframes are requested or we need Whisper fallback
     let need_video = (opts.vision_enabled && !opts.text_only && binary_in_path("ffmpeg"))
-        || (transcript.is_empty() && (binary_in_path("whisper-cli") || binary_in_path("whisper")));
+        || (transcript.is_empty() && hespa_voice::shared().available());
 
     let mut video_file: Option<PathBuf> = None;
     if need_video {
@@ -1389,18 +1329,9 @@ async fn normalize_online_video(
     if transcript.is_empty()
         && let Some(ref vf) = video_file
     {
-        let wb = if binary_in_path("whisper-cli") {
-            Some("whisper-cli")
-        } else if binary_in_path("whisper") {
-            Some("whisper")
-        } else {
-            None
-        };
-        if let Some(bin) = wb
-            && let Ok(tx) = transcribe_with_whisper(bin, vf, scratch.path()).await
-        {
+        if let Some((tx, backend)) = transcribe_media(vf).await {
             transcript = tx;
-            transcript_source = bin.to_owned();
+            transcript_source = backend;
         }
     }
 
@@ -1468,18 +1399,9 @@ async fn normalize_local_video(
 
     let mut transcript = String::new();
     let mut transcript_source = "none".to_owned();
-    let wb = if binary_in_path("whisper-cli") {
-        Some("whisper-cli")
-    } else if binary_in_path("whisper") {
-        Some("whisper")
-    } else {
-        None
-    };
-    if let Some(bin) = wb
-        && let Ok(tx) = transcribe_with_whisper(bin, path, scratch.path()).await
-    {
+    if let Some((tx, backend)) = transcribe_media(path).await {
         transcript = tx;
-        transcript_source = bin.to_owned();
+        transcript_source = backend;
     }
 
     let duration_sec = probe_media_duration(path).await.unwrap_or(600.0);

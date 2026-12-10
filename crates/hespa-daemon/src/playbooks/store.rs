@@ -157,7 +157,7 @@ pub fn detect_capabilities(playbooks_root: &Path, cfg: &PlaybookConfig) -> Playb
         playbooks_dir: playbooks_root.to_string_lossy().into_owned(),
         yt_dlp: binary_in_path("yt-dlp"),
         ffmpeg: binary_in_path("ffmpeg"),
-        whisper_cli: binary_in_path("whisper-cli") || binary_in_path("whisper"),
+        whisper_cli: hespa_voice::shared().available(),
         pdftotext: binary_in_path("pdftotext"),
         pdftoppm: binary_in_path("pdftoppm"),
         unzip: binary_in_path("unzip"),

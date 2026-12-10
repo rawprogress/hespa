@@ -102,6 +102,11 @@ impl SessionManager {
             )));
         }
 
+        // Audio attachments from the TUI / Web / CLI composer become text (shared voice module).
+        let (text, attachments) = self
+            .transcribe_composer_audio(session_id, text, attachments)
+            .await;
+
         // Preempt active goal on real user intervention.
         if let Ok(Some(mut goal)) = self.store.get_session_goal(session_id)
             && goal.status == GoalStatus::Active
@@ -161,6 +166,81 @@ impl SessionManager {
             }
         }
         result
+    }
+
+    /// Transcribes audio attachments sent from a composer (TUI `/attach`, Web upload, CLI)
+    /// and appends the transcript to the message text; transcribed audio files are dropped.
+    /// Files under `<data_dir>/media/` come from channel bridges, which transcribe (and echo)
+    /// themselves. Failures and a missing backend are recorded as session notices and the
+    /// file is forwarded unchanged.
+    pub(crate) async fn transcribe_composer_audio(
+        &self,
+        session_id: Uuid,
+        text: String,
+        attachments: Vec<Attachment>,
+    ) -> (String, Vec<Attachment>) {
+        let channel_media = self.store.data_dir().join("media");
+        let is_composer_audio = |a: &Attachment| match a {
+            Attachment::File {
+                path, media_type, ..
+            } => {
+                hespa_voice::is_audio(path, Some(media_type))
+                    && !std::path::Path::new(path).starts_with(&channel_media)
+            }
+            Attachment::Image { .. } => false,
+        };
+        if !attachments.iter().any(is_composer_audio) {
+            return (text, attachments);
+        }
+        let voice = hespa_voice::shared();
+        if !voice.status().enabled {
+            return (text, attachments);
+        }
+        let notice = |message: String| {
+            if let Ok(sess) = self.store.get_session(session_id) {
+                let _ = self.record_event_quiet(
+                    session_id,
+                    sess.bot_id,
+                    EventPayload::SystemNotice { message },
+                );
+            }
+        };
+        if !voice.available() {
+            notice(voice.unavailable_message());
+            return (text, attachments);
+        }
+        let mut kept = Vec::with_capacity(attachments.len());
+        let mut transcripts = Vec::new();
+        for attachment in attachments {
+            if !is_composer_audio(&attachment) {
+                kept.push(attachment);
+                continue;
+            }
+            let path = std::path::PathBuf::from(attachment.path());
+            match voice.transcribe(&path).await {
+                Ok(t) => transcripts.push(t.text),
+                Err(err) => {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("audio")
+                        .to_owned();
+                    warn!(%session_id, file = %name, error = %err, "voice transcription failed");
+                    notice(format!("Could not transcribe `{name}`: {err}"));
+                    kept.push(attachment);
+                }
+            }
+        }
+        if transcripts.is_empty() {
+            return (text, kept);
+        }
+        let joined = transcripts.join("\n");
+        let text = if text.trim().is_empty() {
+            joined
+        } else {
+            format!("{}\n\n{joined}", text.trim_end())
+        };
+        (text, kept)
     }
 
     /// Internal turn dispatch (goal continuation, Kanban dispatch) that does NOT

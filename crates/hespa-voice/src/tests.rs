@@ -323,3 +323,24 @@ async fn mock_endpoint(status: u16, body: &'static str) -> (String, Arc<Mutex<Ve
     });
     (format!("http://{addr}/v1/"), requests)
 }
+
+#[test]
+fn legacy_whisper_cmd_maps_whisper_cpp_to_the_native_backend() {
+    let mut cfg = VoiceConfig::default();
+    apply_legacy_whisper_cmd(&mut cfg, Some("whisper-cli -m /models/ggml-base.bin -l de"));
+    assert_eq!(cfg.whisper_bin.as_deref(), Some("whisper-cli"));
+    assert_eq!(cfg.model.as_deref(), Some("/models/ggml-base.bin"));
+    assert!(cfg.command.is_none());
+
+    let mut cfg = VoiceConfig::default();
+    apply_legacy_whisper_cmd(&mut cfg, Some("whisper --model small"));
+    assert_eq!(cfg.command.as_deref(), Some("whisper --model small"));
+
+    let mut cfg = VoiceConfig {
+        command: Some("my-stt".to_owned()),
+        ..VoiceConfig::default()
+    };
+    apply_legacy_whisper_cmd(&mut cfg, Some("whisper-cli -m x.bin"));
+    assert_eq!(cfg.command.as_deref(), Some("my-stt"));
+    assert!(cfg.model.is_none());
+}
