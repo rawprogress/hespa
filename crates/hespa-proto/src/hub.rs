@@ -23,6 +23,11 @@ use crate::{ChannelKind, DeliveryTarget, PostfachItem};
 /// What a peer token may do. Shell commands, permission and question answers,
 /// configuration and bot management are never grantable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PeerScope {
     /// List bots and sessions, follow session streams, read Needs-You, the Inbox and
@@ -94,6 +99,11 @@ impl FromStr for PeerScope {
 
 /// A peer token as listed (the secret is shown once, on creation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct PeerTokenInfo {
     /// Short public id used to revoke the token.
     pub id: String,
@@ -142,6 +152,11 @@ impl fmt::Display for HubTarget {
 
 /// Lifecycle of an `@bot@host` request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 #[serde(rename_all = "snake_case")]
 pub enum HubRequestStatus {
     /// Accepted by the peer, waiting in the bot's queue.
@@ -182,6 +197,11 @@ impl HubRequestStatus {
 
 /// An `@bot@host` request sent from this daemon (the hub side).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct HubRequest {
     pub correlation_id: Uuid,
     pub host: String,
@@ -218,6 +238,11 @@ impl HubRequest {
 
 /// A message one daemon submits to a peer (`hub_submit`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct HubSubmission {
     pub correlation_id: Uuid,
     pub bot: String,
@@ -228,6 +253,11 @@ pub struct HubSubmission {
 
 /// State of a submitted message on the peer that runs it (`hub_poll` reply).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct HubReply {
     pub correlation_id: Uuid,
     pub status: HubRequestStatus,
@@ -240,6 +270,11 @@ pub struct HubReply {
 
 /// Whether this host runs a channel bridge or leaves it to a peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 #[serde(rename_all = "snake_case")]
 pub enum BridgeState {
     /// This host runs the bridge.
@@ -253,6 +288,11 @@ pub enum BridgeState {
 /// A channel bridge's claim on its bot token. `fingerprint` is a truncated SHA-256 of
 /// the token; the token itself never leaves the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct BridgeClaim {
     pub channel: ChannelKind,
     pub fingerprint: String,
@@ -268,6 +308,11 @@ pub struct BridgeClaim {
 
 /// One registered peer as seen from the hub.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct HubHostStatus {
     pub name: String,
     pub connected: bool,
@@ -281,6 +326,11 @@ pub struct HubHostStatus {
 
 /// An unread Inbox item that lives on a peer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct HubInboxItem {
     pub host: String,
     pub item: PostfachItem,
@@ -288,6 +338,11 @@ pub struct HubInboxItem {
 
 /// Everything the hub view shows (`hub_overview` reply).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct HubOverview {
     pub host_name: String,
     #[serde(default)]

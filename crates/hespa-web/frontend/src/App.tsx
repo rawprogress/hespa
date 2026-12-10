@@ -6,6 +6,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { CommandPalette } from "@/components/CommandPalette";
 import { Composer } from "@/components/Composer";
 import { DevicesDialog } from "@/components/DevicesDialog";
+import { HubDialog } from "@/components/HubDialog";
 import { IdentityDialog } from "@/components/IdentityDialog";
 import { DiffReviewDialog } from "@/components/DiffReviewDialog";
 import { EvolutionModal } from "@/components/EvolutionModal";
@@ -146,6 +147,7 @@ function WorkspaceShell() {
       <DevicesDialog />
       <ChannelsDialog />
       <IdentityDialog />
+      <HubDialog />
       <ShortcutsDialog />
       <ConfigIssuesDialog />
       <WorkspaceModals />
