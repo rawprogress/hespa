@@ -52,7 +52,7 @@ Claude Code.
 | `/rewind` / `hespa rewind` | Restore files to an earlier turn checkpoint |
 | `/output`, `[` / `]` | Open a tool call's full output in a pager (TUI) |
 | `hespa follow <session>` | Tail a session live in the terminal |
-| `hespa history <session> [--before SEQ]` | Print one page of older history |
+| `hespa history <session> [--before\|--after\|--around SEQ]` | Print one page of history |
 | `hespa copy <session>` | Copy the last reply to the clipboard |
 
 Inline **context references** expand into the prompt before it is sent:
@@ -73,9 +73,15 @@ their own bot's history with the `history_search` MCP tool.
 Long threads open on their newest messages (about 400 events, from the start of that
 turn). Scroll to the top for older ones: the Web PWA loads the next page automatically
 (or click **Load older messages**), the TUI when you scroll past the top with the wheel,
-`↑` or `PageUp`. A search hit outside the loaded part loads the page that contains it. In
-the terminal, `hespa history <session>` prints the newest page and the `--before` value
-for the one before it.
+`↑` or `PageUp`. A search hit shortly before the loaded part loads down to it; one further
+back opens a window around it instead, and newer messages load as you scroll down
+(**Load newer messages** in the Web PWA, the wheel, `↓` or `PageDown` in the TUI) until
+you are back at the live conversation. **Latest** (Web) or `End` (TUI) jumps there
+directly; new messages that arrive meanwhile appear once you are back. Remote sessions on
+a peer page the same way when the peer runs a Hespa version that pages its history. In the
+terminal, `hespa history <session>` prints the newest page; `--before`, `--after` and
+`--around SEQ` print the page before, after or around a seq, with the values for the
+neighbouring pages.
 
 ## Deliverables
 

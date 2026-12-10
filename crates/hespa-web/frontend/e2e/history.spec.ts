@@ -28,6 +28,55 @@ async function seedLongThread(
 }
 
 async function openSearchHit(page: Page) {
+  const box = composer(page, BOT);
+  await box.fill("/search first message");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Search Transcript History" });
+  // Search hits mark the matched words: `Replay reply to: [first] [message]`.
+  const hit = dialog.getByRole("button").filter({ hasText: /Replay reply to:/ });
+  await expect(hit).toBeVisible();
+  await hit.click();
+  await expect(dialog).toBeHidden();
+}
+
+test("a long thread opens on its newest messages and loads older ones at the top", async ({
+  page,
+  hespa,
+}) => {
+  await seedLongThread(page, hespa);
+  const scroller = page.getByTestId("timeline-scroll");
+  const list = page.getByTestId("timeline-virtual");
+  await expect(list).toBeVisible();
+  // ~300 rows are loaded, only the ones near the viewport are mounted.
+  expect(await list.locator("[data-tl-id]").count()).toBeLessThan(80);
+  // The first turn is outside the window.
+  await expect(page.getByText(FIRST_REPLY)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Load older messages" })).toBeAttached();
+
+  // Scroll to the top: the older page loads and the rows on screen stay in place.
+  await scroller.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  const anchor = page.getByText("long history please", { exact: true });
+  await expect(anchor).toBeVisible();
+  await expect(page.getByText(FIRST_REPLY)).toHaveCount(1);
+  await expect(anchor).toBeInViewport();
+  await expect(page.getByRole("button", { name: /Load older messages|Loading older messages/ })).toHaveCount(0);
+
+  // Everything is loaded now: the first turn is just above.
+  await scroller.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect(page.getByText(FIRST_REPLY)).toBeVisible();
+});
+
+test("a search hit older than the loaded window loads its page and is highlighted", async ({
+  page,
+  hespa,
+}) => {
+  await seedLongThread(page, hespa);
+  await expect(page.getByText(FIRST_REPLY)).toHaveCount(0);
+
   await openSearchHit(page);
   await expect(page.getByText(FIRST_REPLY)).toBeInViewport();
   await expect(page.locator(".hespa-jump-highlight")).toHaveCount(1);
@@ -47,9 +96,17 @@ test("a search hit far back loads a window around it, then pages forward to the 
   await expect(page.locator(".hespa-jump-highlight")).toHaveCount(1);
   await expect(page.getByText(done)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Load newer messages" })).toBeAttached();
-  await expect(page.getByTestId("timeline-latest")).toBeVisible();
 
-  // Scrolling down loads newer pages until the window reaches the live tail.
+  // "Latest" goes straight back to the newest messages.
+  await page.getByTestId("timeline-latest").click();
+  await expect(page.getByText(done)).toBeInViewport();
+  await expect(page.getByRole("button", { name: "Load newer messages" })).toHaveCount(0);
+
+  // Jump far back again, then scroll down: newer pages load until the window reaches
+  // the live tail.
+  await openSearchHit(page);
+  await expect(page.getByText(FIRST_REPLY)).toBeInViewport();
+  await expect(page.getByText(done)).toHaveCount(0);
   const scroller = page.getByTestId("timeline-scroll");
   await expect
     .poll(
@@ -63,14 +120,6 @@ test("a search hit far back loads a window around it, then pages forward to the 
     )
     .toBe(1);
   await expect(page.getByRole("button", { name: /Load newer messages|Loading newer/ })).toHaveCount(0);
-
-  // Jump back far, then straight to the newest messages with "Latest".
-  await openSearchHit(page);
-  await expect(page.getByText(FIRST_REPLY)).toBeInViewport();
-  await expect(page.getByText(done)).toHaveCount(0);
-  await page.getByTestId("timeline-latest").click();
-  await expect(page.getByText(done)).toBeInViewport();
-  await expect(page.getByRole("button", { name: "Load newer messages" })).toHaveCount(0);
 
   // Live again: a new turn shows up at the bottom.
   await sendPrompt(page, BOT, "after the jump");

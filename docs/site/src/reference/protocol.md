@@ -108,8 +108,45 @@ Older pages load on request, ascending by `seq`:
 
 `down_to_seq` extends a page down to that seq (to reach a search hit outside the loaded
 window). `tail` and `limit` are capped at 5000. Clients without the feature, and
-subscribes without `tail`, get the full replay as before; `load_older_events` needs no
-subscription and is allowed for peer tokens with the `read` scope.
+subscribes without `tail`, get the full replay as before; the page requests below need no
+subscription and are allowed for peer tokens with the `read` scope.
+
+A jump to a message far before the window loads a window around it instead of every page
+in between; it replaces what the client loaded of the session:
+
+```json
+{ "type": "load_events_around", "session_id": "…", "seq": 812, "radius": 200 }
+{ "type": "events_around", "session_id": "…", "seq": 812, "events": [ … ],
+  "start_seq": 612, "has_older": true, "has_newer": true, "context": [ … ] }
+```
+
+`radius` events before `seq` and `radius` from it on (capped at 2500). While `has_newer`
+is set the loaded events do not reach the live tail: the bundled clients hold live
+`event`s back and page forward until a page reports no newer events, then apply them
+(duplicates by `seq` are dropped):
+
+```json
+{ "type": "load_newer_events", "session_id": "…", "after_seq": 1011, "limit": 400 }
+{ "type": "newer_events", "session_id": "…", "after_seq": 1011, "events": [ … ], "has_newer": false }
+```
+
+A window around `seq` = 2⁵³ − 1 (the largest seq JSON clients represent exactly) is the
+newest `radius` events: the "jump to latest" of the bundled clients.
+
+**Remote sessions.** `remote_subscribe` takes the same optional `tail`. The daemon
+forwards it to the peer (and advertises `paged_history` there); a peer that pages answers
+with a `window`, relayed in `remote_replay.window`, and older pages travel through the
+open stream:
+
+```json
+{ "type": "remote_load_older_events", "host_name": "box", "session_id": "…", "before_seq": 1601 }
+{ "type": "remote_older_events", "host_name": "box", "session_id": "…", "before_seq": 1601,
+  "events": [ … ], "has_older": true }
+```
+
+An older peer ignores `tail` and replays everything (`window` absent): clients then treat
+the history as complete. The `tail` only reaches the peer for clients that advertise
+`paged_history` themselves.
 
 Messages are sent with a client-chosen `delivery_id`, so a resend after a reconnect is
 not delivered twice:

@@ -1158,11 +1158,16 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
       loadLatestHistory();
       return;
     }
+    if (virtual && renderable.length > 0) {
+      // Rows below are only estimated: let the virtualizer measure its way down.
+      virtualizer.scrollToIndex(renderable.length - 1, { align: "end" });
+      return;
+    }
     scrollerRef.current?.scrollTo({
       top: scrollerRef.current.scrollHeight,
       behavior: "smooth",
     });
-  }, [pagedWindow, loadLatestHistory]);
+  }, [pagedWindow, loadLatestHistory, virtual, renderable.length, virtualizer]);
 
   useEffect(() => {
     needsInitialScrollRef.current = true;
