@@ -47,6 +47,22 @@ Every 6 hours, a pre-check looks for disks at 90 % or more, failed `systemd` uni
 hespa job from-recipe home-server-checks --bot ops
 ```
 
+## Reminders and one evening digest in Telegram
+
+Goal: quick reminders from any client, and the output of all routines as one message per
+evening instead of many.
+
+```bash
+hespa job remind "+45m" "Take the laundry out" --to telegram
+hespa job update <job-id> --delivery digest            # for each chatty routine
+hespa job create --bot coder --name evening-digest --kind cron --spec "0 19 * * *" \
+  --action digest --to telegram --timezone Europe/Berlin
+```
+
+`--to telegram` without an id goes to the bridge's Inbox chats (direct messages by
+default, or chats marked with a route). Guide:
+[Reminders and routines](../guides/reminders-and-routines.md#digests).
+
 ## Claude codes, Codex reviews
 
 Two bots on different engines; every Kanban task is reviewed by the other engine before it counts as done. Guide: [Overnight autopilot](../guides/overnight-autopilot.md).

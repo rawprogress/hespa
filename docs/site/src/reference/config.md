@@ -72,6 +72,15 @@ desktop = true
 # app_token_env = "HESPA_SLACK_APP_TOKEN"
 # allowed_channel_ids = ["C0123456789"]
 
+# [[routes]]                     # which bot answers a chat; which chats get Inbox pushes
+# channel = "telegram"
+# chat = "-1001234567890"
+# bot = "research"
+# inbox = true
+
+# [jobs]
+# archive_nothing_to_do = true    # archive job threads that ended with nothing_to_do
+
 [playbooks]
 default_lang = "en"
 # [playbooks.llm]                 # any OpenAI-compatible endpoint
