@@ -11,6 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use hespa_proto::ws_close::{CLOSE_WAIT, close_handshake, drain_until_closed};
 use hespa_proto::{
     ClientFrame, HostNode, InboxMode, PROTOCOL_VERSION, RemoteHostState, ServerFrame, Session,
     SessionKind,
@@ -228,7 +229,7 @@ async fn fetch_host_bots(
         matches!(frame, ServerFrame::Bots { .. } | ServerFrame::Error { .. })
     })
     .await?;
-    let _ = ws.close(None).await;
+    close(&mut ws).await;
 
     match reply {
         ServerFrame::Bots { bots } => Ok(bots),
@@ -315,7 +316,7 @@ pub async fn send_remote_message_with_auth(
         matches!(frame, ServerFrame::Pong | ServerFrame::Error { .. })
     })
     .await?;
-    let _ = ws.close(None).await;
+    close(&mut ws).await;
 
     match confirm {
         ServerFrame::Pong => Ok(delivery_id),
@@ -341,7 +342,7 @@ pub async fn list_remote_sessions_with_auth(
         )
     })
     .await?;
-    let _ = ws.close(None).await;
+    close(&mut ws).await;
 
     match reply {
         ServerFrame::Sessions { sessions, .. } => Ok(sessions),
@@ -373,7 +374,7 @@ pub async fn fetch_needs_you_with_auth(
         )
     })
     .await?;
-    let _ = ws.close(None).await;
+    close(&mut ws).await;
     match reply {
         ServerFrame::NeedsYou { snapshot } => Ok(snapshot),
         ServerFrame::Error { code, .. } if code == "invalid_frame" => {
@@ -408,7 +409,7 @@ pub async fn hub_submit_with_auth(
         matches!(f, ServerFrame::HubSubmitted { .. })
     })
     .await;
-    let _ = ws.close(None).await;
+    close(&mut ws).await;
     match reply? {
         ServerFrame::HubSubmitted { .. } => Ok(()),
         ServerFrame::Error { code, .. } if code == "invalid_frame" => {
@@ -430,7 +431,7 @@ pub async fn hub_poll_with_auth(
         matches!(f, ServerFrame::HubReplies { .. })
     })
     .await;
-    let _ = ws.close(None).await;
+    close(&mut ws).await;
     match reply? {
         ServerFrame::HubReplies { replies } => Ok(replies),
         ServerFrame::Error { message, .. } => Err(message),
@@ -449,7 +450,7 @@ pub async fn fetch_bridge_claims_with_auth(
         matches!(f, ServerFrame::BridgeClaims { .. })
     })
     .await;
-    let _ = ws.close(None).await;
+    close(&mut ws).await;
     bridge_claims_from(reply?)
 }
 
@@ -510,7 +511,7 @@ pub async fn fetch_hub_peer_with_auth(
         })
     }
     .await;
-    let _ = ws.close(None).await;
+    close(&mut ws).await;
     result
 }
 
@@ -527,7 +528,7 @@ pub async fn send_remote_frame_with_auth(
         matches!(f, ServerFrame::Pong | ServerFrame::Error { .. })
     })
     .await?;
-    let _ = ws.close(None).await;
+    close(&mut ws).await;
 
     match confirm {
         ServerFrame::Pong => Ok(()),
@@ -564,12 +565,12 @@ pub async fn open_remote_stream_with_auth(
         loop {
             tokio::select! {
                 _ = evt_tx.closed() => {
-                    let _ = ws_tx.close().await;
+                    close_handshake(&mut ws_tx, &mut ws_rx, Message::Close(None), CLOSE_WAIT).await;
                     break;
                 }
                 maybe_cmd = cmd_rx.recv() => {
                     let Some(frame) = maybe_cmd else {
-                        let _ = ws_tx.close().await;
+                        close_handshake(&mut ws_tx, &mut ws_rx, Message::Close(None), CLOSE_WAIT).await;
                         break;
                     };
                     match serde_json::to_string(&frame) {
@@ -618,6 +619,14 @@ pub async fn open_remote_stream_with_auth(
     });
 
     Ok((cmd_tx, evt_rx))
+}
+
+/// Closes a peer connection with a close handshake, so the peer reads every frame we sent
+/// instead of losing it to a TCP reset (see [`hespa_proto::ws_close`]).
+async fn close(ws: &mut WsStream) {
+    if ws.close(None).await.is_ok() {
+        drain_until_closed(ws, CLOSE_WAIT).await;
+    }
 }
 
 async fn send_frame(ws: &mut WsStream, frame: &ClientFrame) -> Result<(), String> {
