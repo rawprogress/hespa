@@ -260,8 +260,13 @@ export function KanbanView() {
     const feedback = withFeedback ? rejectFeedback.trim() : "";
     if (withFeedback && !feedback) return;
     if (rejectKanbanPlan(rejectPlanBoard, feedback || null)) {
+      const replans = Boolean(feedback && kanbanPlans[rejectPlanBoard]?.session_id);
       showToast(
-        feedback ? "Feedback sent — the architect re-plans" : "Plan discarded — planned tasks removed",
+        replans
+          ? "Feedback sent — the architect re-plans"
+          : feedback
+            ? "Plan rejected — feedback saved (no architect thread to re-plan)"
+            : "Plan discarded — planned tasks removed",
         true
       );
       setRejectPlanBoard(null);
@@ -1439,7 +1444,7 @@ export function KanbanView() {
   );
 }
 
-/** One open epic plan: drafting (no actions) or pending approval (Approve / Reject). */
+/** One open epic plan: drafting (Cancel) or pending approval (Approve / Reject). */
 function EpicPlanBanner({
   plan,
   showBoard,
@@ -1502,6 +1507,17 @@ function EpicPlanBanner({
           <Button variant="ghost" size="xs" onClick={onOpenThread}>
             <MessageSquare className="h-3 w-3" />
             Architect thread
+          </Button>
+        )}
+        {!pending && (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={onReject}
+            title="Stop waiting for this plan (discard it or send feedback)"
+          >
+            <X className="h-3 w-3" />
+            Cancel
           </Button>
         )}
         {pending && (

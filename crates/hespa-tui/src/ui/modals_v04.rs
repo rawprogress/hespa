@@ -1908,6 +1908,9 @@ fn draw_kanban_plan_banner(
         spans.push(Span::styled(" approve  ", muted));
         spans.push(Span::styled("X", key_style));
         spans.push(Span::styled(" reject  ", muted));
+    } else {
+        spans.push(Span::styled("X", key_style));
+        spans.push(Span::styled(" cancel  ", muted));
     }
     spans.push(Span::styled("P", key_style));
     spans.push(Span::styled(" plans", muted));

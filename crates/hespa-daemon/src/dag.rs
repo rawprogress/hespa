@@ -391,16 +391,15 @@ impl SessionManager {
         session_id: Uuid,
         turn_failed: bool,
     ) {
-        if turn_failed {
-            return;
-        }
         let Ok(Some(plan)) = self.store.open_kanban_plan_for_session(session_id) else {
             return;
         };
         if plan.status != KanbanPlanStatus::Drafting || plan.task_count == 0 {
             return;
         }
-        if self.plan_auto_approve(&plan.board) {
+        // A failed architect turn leaves a possibly partial plan: never auto-approve it,
+        // let the operator decide.
+        if !turn_failed && self.plan_auto_approve(&plan.board) {
             // The background dispatcher starts the released tasks.
             if let Err(err) = self.release_kanban_plan(&plan.board) {
                 warn!(board = %plan.board, error = %err, "auto-approving the epic plan failed");

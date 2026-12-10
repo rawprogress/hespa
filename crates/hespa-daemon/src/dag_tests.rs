@@ -875,3 +875,55 @@ async fn lease_push_never_overwrites_foreign_commits() {
     assert!(err.contains("git push failed"), "{err}");
     assert_eq!(git(&fx.remote, &["rev-parse", &branch]), foreign);
 }
+
+#[tokio::test]
+async fn a_failed_architect_turn_never_auto_approves_a_partial_plan() {
+    let fx = Fx::new("").await;
+    fx.mgr
+        .set_kanban_board_settings(&KanbanBoardSettings {
+            board: "epic".to_owned(),
+            auto_approve_plan: Some(true),
+            ..KanbanBoardSettings::default()
+        })
+        .unwrap();
+    let architect_session = fx.mgr.create_thread(fx.architect, "epic: half").unwrap();
+    fx.mgr
+        .begin_kanban_plan("epic", architect_session.id)
+        .unwrap();
+    // Nothing planned yet: a failed turn leaves the plan drafting.
+    fx.mgr
+        .on_plan_turn_finished(architect_session.id, true)
+        .await;
+    assert_eq!(
+        fx.mgr
+            .store
+            .get_kanban_plan("epic")
+            .unwrap()
+            .unwrap()
+            .status,
+        KanbanPlanStatus::Drafting
+    );
+    let a = fx
+        .mgr
+        .create_kanban_task_from_agent(&fx.worktree_spec("Half", Vec::new()), architect_session.id)
+        .unwrap();
+    fx.mgr
+        .on_plan_turn_finished(architect_session.id, true)
+        .await;
+    assert_eq!(
+        fx.mgr
+            .store
+            .get_kanban_plan("epic")
+            .unwrap()
+            .unwrap()
+            .status,
+        KanbanPlanStatus::Pending
+    );
+    assert_eq!(fx.task(a.id).status, KanbanStatus::Planned);
+    // Cancelling a plan that is still drafting works too.
+    fx.mgr
+        .begin_kanban_plan("other", architect_session.id)
+        .unwrap();
+    let cancelled = fx.mgr.reject_kanban_plan("other", None).await.unwrap();
+    assert_eq!(cancelled.status, KanbanPlanStatus::Rejected);
+}
