@@ -63,6 +63,8 @@ hespa needs deny perm:1a2b3c4d --host mini
 
 Remote bots appear in the TUI hosts view and in the Web PWA command palette under "Remote Hosts". Agents can delegate to a remote bot with the `remote_bot_message` MCP tool (rate-limited).
 
+To reach a remote bot from a chat or a composer with `@bot@host` and get the reply back there, and to give other daemons scoped credentials instead of your auth token, use the [hub](hub.md).
+
 ## How it works
 
 - Hosts talk over the same WebSocket API as every other client (`/ws`), authenticated with the remote daemon's token as a Bearer header and checked against its `Origin` rules.
@@ -77,5 +79,6 @@ Remote bots appear in the TUI hosts view and in the Web PWA command palette unde
 ## See also
 
 - [Daemon](../concepts/daemon.md)
+- [Hub: bots on other hosts](hub.md)
 - [`hespa host`](../reference/cli.md#hespa-host)
 - [Security model](../project/security.md)
