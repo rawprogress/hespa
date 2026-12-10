@@ -2705,3 +2705,87 @@ async fn server_discover_probe_gets_method_not_found_and_initialize_still_works(
     assert_eq!(val["id"], 1);
     assert_eq!(val["result"]["protocolVersion"], "2025-03-26");
 }
+
+async fn tools_list_for(mgr: &Arc<SessionManager>, bot: Uuid, session: Uuid) -> Vec<Value> {
+    let token = mgr.mcp_registry().issue_token(bot, session).await;
+    let resp = build_router(Arc::clone(mgr))
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let val: Value = serde_json::from_slice(&bytes).unwrap();
+    val["result"]["tools"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn tools_list_marks_core_tools_always_load_for_antigravity_bots_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+    let mgr = SessionManager::new(store, engine, None, "test".to_owned());
+    let spec = |name: &str, engine: EngineKind| CreateBotSpec {
+        acp: None,
+        name: name.to_owned(),
+        engine,
+        workspace_path: tmp.path().join(name).to_string_lossy().into_owned(),
+        persona: "Test".to_owned(),
+        model: None,
+        effort: ReasoningEffort::Default,
+        auth_mode: AuthMode::Subscription,
+        permissions: PermissionMode::BypassPermissions,
+    };
+    let baseline = definitions::tool_definitions();
+    let names: Vec<&str> = baseline
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for eager in definitions::ANTIGRAVITY_EAGER_TOOLS {
+        assert!(names.contains(eager), "{eager} is not a Hespa tool");
+    }
+
+    // Claude Code, Codex and Gemini get the definitions byte for byte.
+    for (name, kind) in [
+        ("claude", EngineKind::ClaudeCode),
+        ("codex", EngineKind::Codex),
+        ("gemini", EngineKind::Gemini),
+    ] {
+        let (bot, main) = mgr.create_bot(&spec(name, kind)).unwrap();
+        let tools = tools_list_for(&mgr, bot.id, main.id).await;
+        assert_eq!(Value::Array(tools), baseline, "{name}");
+    }
+
+    let (bot, main) = mgr
+        .create_bot(&spec("agy", EngineKind::Antigravity))
+        .unwrap();
+    let mut tools = tools_list_for(&mgr, bot.id, main.id).await;
+    let mut eager = Vec::new();
+    for tool in &mut tools {
+        if let Some(meta) = tool.as_object_mut().unwrap().remove("_meta") {
+            assert_eq!(meta, json!({"antigravity/alwaysLoad": true}));
+            eager.push(tool["name"].as_str().unwrap().to_owned());
+        }
+    }
+    let mut expected: Vec<String> = definitions::ANTIGRAVITY_EAGER_TOOLS
+        .iter()
+        .map(|t| (*t).to_owned())
+        .collect();
+    expected.sort();
+    eager.sort();
+    assert_eq!(eager, expected);
+    // Apart from the marker, nothing differs.
+    assert_eq!(Value::Array(tools), baseline);
+}

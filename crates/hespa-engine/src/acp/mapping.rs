@@ -229,6 +229,47 @@ impl ToolCallState {
     }
 }
 
+/// Antigravity's own tool name (`name`, else the title it repeats it in).
+fn antigravity_tool_name(state: &ToolCallState) -> Option<&str> {
+    state
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .or_else(|| Some(state.title.trim()).filter(|t| !t.is_empty()))
+}
+
+/// `mcp__<server>__<tool>` name and arguments for an Antigravity MCP call: a lazy
+/// `call_mcp_tool` (`rawInput.ServerName` / `ToolName` / `Arguments`) or an eager
+/// `mcp_<server>_<tool>` tool of a known server. `None` for every other tool.
+fn antigravity_mcp_view(state: &ToolCallState, servers: &[String]) -> Option<(String, Value)> {
+    let name = antigravity_tool_name(state)?;
+    if name == AGY_CALL_MCP_TOOL {
+        let raw = state.raw_input.as_ref()?;
+        let server = raw.get("ServerName").and_then(Value::as_str)?.trim();
+        let tool = raw.get("ToolName").and_then(Value::as_str)?.trim();
+        if server.is_empty() || tool.is_empty() {
+            return None;
+        }
+        let args = raw
+            .get("Arguments")
+            .filter(|a| a.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        return Some((format!("mcp__{server}__{tool}"), args));
+    }
+    let rest = name.strip_prefix("mcp_")?;
+    let server = servers
+        .iter()
+        .filter(|s| {
+            rest.strip_prefix(s.as_str())
+                .is_some_and(|t| t.len() > 1 && t.starts_with('_'))
+        })
+        .max_by_key(|s| s.len())?;
+    let tool = &rest[server.len() + 1..];
+    Some((format!("mcp__{server}__{tool}"), state.input()))
+}
+
 /// Minimal unified-style diff for a tool result (`-` old lines, `+` new lines).
 fn render_diff(path: &str, old: Option<&str>, new: &str) -> String {
     let mut out = format!("--- {path}\n+++ {path}\n");
@@ -328,6 +369,15 @@ pub struct SessionFacts {
     pub config_options: Option<Value>,
 }
 
+/// Antigravity's native tool that routes lazily loaded MCP tools.
+const AGY_CALL_MCP_TOOL: &str = "call_mcp_tool";
+/// Antigravity's blocking multiple-choice question tool.
+const AGY_ASK_QUESTION: &str = "ask_question";
+/// Result recorded for an `ask_question` still pending when the turn ends: Antigravity
+/// ends the turn with the question as text and takes the next message as the answer.
+pub const AGY_ASK_QUESTION_PENDING: &str =
+    "Asked the user; their answer arrives as the next message.";
+
 /// Stateful mapper for one ACP session.
 #[derive(Debug, Default)]
 pub struct UpdateMapper {
@@ -337,9 +387,38 @@ pub struct UpdateMapper {
     tools: HashMap<String, ToolCallState>,
     context: Option<ContextUsage>,
     cost_usd: f64,
+    /// Antigravity (`agy acp`) shapes: MCP calls through `call_mcp_tool` / eager
+    /// `mcp_<server>_<tool>` names and `ask_question`. Off for every other agent.
+    antigravity: bool,
+    /// MCP server names passed in `session/new` (resolves eager `mcp_<server>_<tool>`).
+    mcp_servers: Vec<String>,
 }
 
 impl UpdateMapper {
+    /// Mapper for Antigravity CLI sessions (`agy acp`): MCP tool calls are reported as
+    /// `mcp__<server>__<tool>` like Claude Code and Codex name them, and an
+    /// `ask_question` left pending at the end of a turn is closed without an error.
+    pub fn antigravity() -> Self {
+        Self {
+            antigravity: true,
+            ..Self::default()
+        }
+    }
+
+    /// Records the MCP server names of the session (used by the Antigravity mapping).
+    pub fn set_mcp_servers(&mut self, names: Vec<String>) {
+        self.mcp_servers = names;
+    }
+
+    /// Hespa tool name and input for `state`, normalizing Antigravity MCP calls.
+    fn tool_view(&self, state: &ToolCallState) -> (String, Value) {
+        if self.antigravity
+            && let Some(view) = antigravity_mcp_view(state, &self.mcp_servers)
+        {
+            return view;
+        }
+        (state.tool_name(), state.input())
+    }
     /// Latest context-window measurement.
     pub fn context(&self) -> Option<ContextUsage> {
         self.context
@@ -445,7 +524,8 @@ impl UpdateMapper {
         state.merge(update);
         if !state.announced {
             state.announced = true;
-            let (name, input) = (state.tool_name(), state.input());
+            let snapshot = state.clone();
+            let (name, input) = self.tool_view(&snapshot);
             out.extend(self.flush_text());
             out.push(EventPayload::ToolCall {
                 tool_use_id: id.clone(),
@@ -499,7 +579,9 @@ impl UpdateMapper {
         if !status.is_empty() {
             state.status = status;
         }
-        (id, state.tool_name(), state.title.clone(), state.input())
+        let snapshot = state.clone();
+        let (name, input) = self.tool_view(&snapshot);
+        (id, name, snapshot.title, input)
     }
 
     /// Emits buffered thinking as `AssistantThinking`.
@@ -530,7 +612,8 @@ impl UpdateMapper {
 
     /// Closes tool calls the agent left open (cancelled turn), so every `ToolCall` gets
     /// a `ToolResult`.
-    fn close_open_tools(&mut self, reason: &str) -> Vec<EventPayload> {
+    fn close_open_tools(&mut self, reason: &str, cancelled: bool) -> Vec<EventPayload> {
+        let antigravity = self.antigravity;
         let mut out = Vec::new();
         let mut ids: Vec<&String> = self
             .tools
@@ -543,10 +626,21 @@ impl UpdateMapper {
         for id in ids {
             if let Some(state) = self.tools.get_mut(&id) {
                 state.finished = true;
-                out.push(EventPayload::ToolResult {
-                    tool_use_id: id,
-                    content: reason.to_owned(),
-                    is_error: true,
+                let pending_question = antigravity
+                    && !cancelled
+                    && antigravity_tool_name(state) == Some(AGY_ASK_QUESTION);
+                out.push(if pending_question {
+                    EventPayload::ToolResult {
+                        tool_use_id: id,
+                        content: AGY_ASK_QUESTION_PENDING.to_owned(),
+                        is_error: false,
+                    }
+                } else {
+                    EventPayload::ToolResult {
+                        tool_use_id: id,
+                        content: reason.to_owned(),
+                        is_error: true,
+                    }
                 });
             }
         }
@@ -581,7 +675,7 @@ impl UpdateMapper {
         } else {
             "Tool call did not finish"
         };
-        out.extend(self.close_open_tools(open_reason));
+        out.extend(self.close_open_tools(open_reason, cancelled));
         self.tools.retain(|_, s| !s.finished);
 
         let usage = turn_usage(usage_val.as_ref(), self.context, self.cost_usd, duration_ms);
@@ -959,5 +1053,138 @@ mod tests {
         assert_eq!(name, "Run rm");
         assert_eq!(input, json!({"title": "Run rm"}));
         assert_eq!(fallback_input("x"), json!({"title": "x"}));
+    }
+
+    fn tool_call_names(events: &[EventPayload]) -> Vec<(String, Value)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                EventPayload::ToolCall {
+                    tool_name, input, ..
+                } => Some((tool_name.clone(), input.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn antigravity_mcp_calls_are_reported_with_claude_style_names() {
+        let mut m = UpdateMapper::antigravity();
+        m.set_mcp_servers(vec!["hespa".into(), "hespa_extra".into()]);
+        // Lazy: Antigravity routes the call through its `call_mcp_tool`.
+        let (ev, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "call_mcp_tool",
+            "title": "Call MCP tool", "kind": "other", "status": "pending",
+            "rawInput": {"ServerName": "hespa", "ToolName": "memory_recall",
+                "Arguments": {"query": "deploy"}}
+        }));
+        // Eager: `mcp_<server>_<tool>`; the longest matching server name wins.
+        let (ev2, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c2", "title": "mcp_hespa_extra_ping",
+            "status": "pending", "rawInput": {"x": 1}
+        }));
+        // Unknown server prefix and native tools keep their names.
+        let (ev3, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c3", "title": "mcp_other_tool",
+            "status": "pending", "rawInput": {}
+        }));
+        let mut all = ev;
+        all.extend(ev2);
+        all.extend(ev3);
+        let names = tool_call_names(&all);
+        assert_eq!(
+            names[0],
+            (
+                "mcp__hespa__memory_recall".to_owned(),
+                json!({"query": "deploy"})
+            )
+        );
+        assert_eq!(
+            names[1],
+            ("mcp__hespa_extra__ping".to_owned(), json!({"x": 1}))
+        );
+        assert_eq!(names[2].0, "mcp_other_tool");
+
+        // Permission prompts see the same name.
+        let (_, name, _, input) = m.permission_view(&json!({
+            "toolCallId": "c1", "title": "call_mcp_tool",
+            "rawInput": {"ServerName": "hespa", "ToolName": "memory_recall",
+                "Arguments": {"query": "deploy"}}
+        }));
+        assert_eq!(name, "mcp__hespa__memory_recall");
+        assert_eq!(input, json!({"query": "deploy"}));
+    }
+
+    #[test]
+    fn other_agents_keep_call_mcp_tool_and_mcp_prefixed_names() {
+        let mut m = UpdateMapper::default();
+        m.set_mcp_servers(vec!["hespa".into()]);
+        let (ev, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "call_mcp_tool",
+            "status": "pending",
+            "rawInput": {"ServerName": "hespa", "ToolName": "memory_recall", "Arguments": {}}
+        }));
+        let (ev2, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c2", "title": "mcp_hespa_bot_list",
+            "status": "pending", "rawInput": {}
+        }));
+        let mut all = ev;
+        all.extend(ev2);
+        let names = tool_call_names(&all);
+        assert_eq!(names[0].0, "call_mcp_tool");
+        assert_eq!(names[1].0, "mcp_hespa_bot_list");
+    }
+
+    fn results(events: &[EventPayload]) -> Vec<(String, String, bool)> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                EventPayload::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                } => Some((tool_use_id.clone(), content.clone(), *is_error)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pending_question(m: &mut UpdateMapper) {
+        m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "q1", "name": "ask_question",
+            "status": "pending", "rawInput": {"question": "Which?"}
+        }));
+        m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "r1", "title": "run_command",
+            "kind": "execute", "status": "in_progress", "rawInput": {"command": "ls"}
+        }));
+    }
+
+    #[test]
+    fn antigravity_pending_ask_question_closes_without_error_at_turn_end() {
+        let mut m = UpdateMapper::antigravity();
+        pending_question(&mut m);
+        let out = m.finish_turn(Ok(&json!({"stopReason": "end_turn"})), 5, false);
+        let r = results(&out);
+        let q = r.iter().find(|(id, _, _)| id == "q1").unwrap();
+        assert_eq!(q.1, AGY_ASK_QUESTION_PENDING);
+        assert!(!q.2);
+        // Any other tool left open is still an error.
+        let other = r.iter().find(|(id, _, _)| id == "r1").unwrap();
+        assert!(other.2);
+
+        // An interrupted turn closes the question as an error like every other tool.
+        let mut m = UpdateMapper::antigravity();
+        pending_question(&mut m);
+        let out = m.finish_turn(Ok(&json!({"stopReason": "cancelled"})), 5, true);
+        assert!(results(&out).iter().all(|(_, _, is_error)| *is_error));
+    }
+
+    #[test]
+    fn other_agents_close_a_pending_ask_question_as_an_error() {
+        let mut m = UpdateMapper::default();
+        pending_question(&mut m);
+        let out = m.finish_turn(Ok(&json!({"stopReason": "end_turn"})), 5, false);
+        assert!(results(&out).iter().all(|(_, _, is_error)| *is_error));
     }
 }

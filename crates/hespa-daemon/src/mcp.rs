@@ -186,13 +186,18 @@ pub async fn mcp_http_handler(
             "id": id,
             "result": {}
         }),
-        "tools/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "tools": tool_definitions()
-            }
-        }),
+        "tools/list" => {
+            let antigravity = manager
+                .get_bot(ctx.bot_id)
+                .is_ok_and(|bot| crate::manager::bot_runs_antigravity(&bot));
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "tools": tool_definitions_for(antigravity)
+                }
+            })
+        }
         "tools/call" => {
             let tool_name = params
                 .get("name")

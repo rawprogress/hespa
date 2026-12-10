@@ -122,7 +122,7 @@ impl FakeAgent {
                     // Plain-text noise on stdout must be skipped by the client.
                     self.send(json!("not a JSON-RPC frame"));
                     let _ = writeln!(self.out.lock(), "Loaded cached credentials.");
-                    let result = json!({
+                    let mut result = json!({
                         "protocolVersion": if self.has("v2") { 2 } else { 1 },
                         "agentCapabilities": {
                             "loadSession": self.has("load"),
@@ -133,6 +133,10 @@ impl FakeAgent {
                         "agentInfo": {"name": "fake-agent", "version": "9.9.9"},
                         "authMethods": [{"id": "fake-login", "name": "Fake Login"}]
                     });
+                    if self.has("sysprompt") {
+                        result["agentCapabilities"]["_meta"] =
+                            json!({"antigravity": {"systemPrompt": {"append": true}}});
+                    }
                     self.reply(&id, result);
                 }
                 "session/new" => {
@@ -157,6 +161,7 @@ impl FakeAgent {
                     }
                     self.session = sid;
                     self.record["resumed_with"] = json!(method);
+                    self.record["resume_params"] = params.clone();
                     if method == "session/load" {
                         self.notify(json!({"sessionUpdate": "user_message_chunk",
                             "content": {"type": "text", "text": "old question"}}));
@@ -889,6 +894,54 @@ async fn first_prompt_carries_context_and_images_when_supported() {
             .unwrap()
             .contains(&format!("@{}", image.display()))
     );
+    handle.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn harness_note_goes_into_the_system_prompt_when_the_agent_offers_an_append() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = launch(tmp.path(), "sysprompt,load", PermissionMode::Manual);
+    cfg.state_dir = Some(tmp.path().join("state"));
+    cfg.append_system_prompt = Some("You are bot X.".to_owned());
+    let (handle, mut rx) = spawn(cfg.clone()).await;
+    let record = record_of(&turn(handle.as_ref(), &mut rx, "echo-setup").await);
+    assert_eq!(
+        record["new_params"]["_meta"],
+        json!({"antigravity": {"systemPrompt": {"append": "You are bot X."}}})
+    );
+    // The first prompt carries no context block.
+    let blocks: Value =
+        serde_json::from_str(&final_text(&turn(handle.as_ref(), &mut rx, "plain").await)).unwrap();
+    assert_eq!(blocks[0]["text"], "plain");
+    handle.stop().await.unwrap();
+    drop(handle);
+
+    // A loaded session already has the append: it is not sent again (Antigravity would
+    // add a second copy) and no context block is prepended either.
+    cfg.resume = true;
+    let (handle, mut rx) = spawn(cfg.clone()).await;
+    let record = record_of(&turn(handle.as_ref(), &mut rx, "echo-setup").await);
+    assert_eq!(record["resumed_with"], "session/load");
+    assert!(record["resume_params"].get("_meta").is_none());
+    let blocks: Value =
+        serde_json::from_str(&final_text(&turn(handle.as_ref(), &mut rx, "plain").await)).unwrap();
+    assert_eq!(blocks[0]["text"], "plain");
+    handle.stop().await.unwrap();
+
+    // Agents without the capability get the classic first-turn context block and no `_meta`.
+    let mut cfg = launch(tmp.path(), "", PermissionMode::Manual);
+    cfg.append_system_prompt = Some("You are bot X.".to_owned());
+    let (handle, mut rx) = spawn(cfg).await;
+    let first = final_text(&turn(handle.as_ref(), &mut rx, "echo-setup").await);
+    // `echo-setup` is the last line after the context block.
+    let record: Value = serde_json::from_str(&first).unwrap();
+    assert!(record["new_params"].get("_meta").is_none());
+    handle.stop().await.unwrap();
+
+    // An empty note sends no `_meta` even when supported.
+    let (handle, mut rx) = spawn(launch(tmp.path(), "sysprompt", PermissionMode::Manual)).await;
+    let record = record_of(&turn(handle.as_ref(), &mut rx, "echo-setup").await);
+    assert!(record["new_params"].get("_meta").is_none());
     handle.stop().await.unwrap();
 }
 

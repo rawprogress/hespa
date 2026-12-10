@@ -89,6 +89,15 @@ impl SessionManager {
                     .as_ref()
                     .map(|a| (a.preset_name(), a.command.trim()));
         if previous.engine != updated.engine || acp_agent_changed {
+            match self.migrate_ace_deltas_on_engine_switch(&updated, previous.engine) {
+                Ok(0) => {}
+                Ok(n) => {
+                    info!(%bot_id, copied = n, "copied evolved context deltas to the new persona file")
+                }
+                Err(err) => {
+                    warn!(%bot_id, error = %err, "failed copying evolved context deltas after engine switch")
+                }
+            }
             if let Err(err) = self.sync_bot_workspace_library(bot_id) {
                 warn!(%bot_id, error = %err, "failed resyncing bot library after engine switch");
             }

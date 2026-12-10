@@ -205,6 +205,10 @@ pub struct AgentInfo {
     pub mcp_sse: bool,
     /// `(id, name)` of the advertised `authMethods`.
     pub auth_methods: Vec<(String, String)>,
+    /// `agentCapabilities._meta.antigravity.systemPrompt.append` (Antigravity CLI): the
+    /// agent appends `_meta.antigravity.systemPrompt.append` of `session/new` to its own
+    /// system prompt (it never replaces it) and keeps it for the whole conversation.
+    pub system_prompt_append: bool,
 }
 
 impl AgentInfo {
@@ -276,6 +280,13 @@ impl AgentInfo {
             mcp_http: flag(&mcp, "http", "http"),
             mcp_sse: flag(&mcp, "sse", "sse"),
             auth_methods,
+            system_prompt_append: caps
+                .get("_meta")
+                .and_then(|m| m.get("antigravity"))
+                .and_then(|a| a.get("systemPrompt"))
+                .and_then(|sp| sp.get("append"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 
@@ -456,6 +467,23 @@ pub fn permission_outcome(option_id: Option<&str>) -> Value {
         Some(id) => json!({"outcome": {"outcome": "selected", "optionId": id}}),
         None => json!({"outcome": {"outcome": "cancelled"}}),
     }
+}
+
+/// `session/new` params. `system_prompt_append` (only for agents announcing
+/// [`AgentInfo::system_prompt_append`]) is sent as `_meta.antigravity.systemPrompt.append`.
+pub fn session_new_params(
+    cwd: &str,
+    mcp_servers: &[Value],
+    system_prompt_append: Option<&str>,
+) -> Value {
+    let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
+    if let (Some(note), Some(obj)) = (system_prompt_append, params.as_object_mut()) {
+        obj.insert(
+            "_meta".to_owned(),
+            json!({"antigravity": {"systemPrompt": {"append": note}}}),
+        );
+    }
+    params
 }
 
 /// Converts Claude-style MCP server entries (`.mcp.json` `mcpServers` values) into ACP
@@ -669,6 +697,12 @@ mod tests {
         assert!(info.load_session && info.resume_session && info.prompt_image);
         assert!(info.mcp_http && !info.mcp_sse);
         assert_eq!(info.label(), "Antigravity ACP Server 1.5.27");
+        assert!(!info.system_prompt_append);
+        // agy 1.5.28 announces its system-prompt append under `_meta`.
+        let mut agy_meta = agy.clone();
+        agy_meta["agentCapabilities"]["_meta"] =
+            json!({"antigravity": {"systemPrompt": {"append": true}}});
+        assert!(AgentInfo::from_initialize(&agy_meta).system_prompt_append);
         assert_eq!(
             info.auth_methods,
             vec![("oauth-personal".to_owned(), "Log in with Google".to_owned())]
@@ -682,6 +716,20 @@ mod tests {
             "agent_capabilities": {"load_session": true, "mcp_capabilities": {"sse": true}}
         }));
         assert!(snake.load_session && snake.mcp_sse);
+    }
+
+    #[test]
+    fn session_new_params_carry_the_append_only_when_given() {
+        let servers = vec![json!({"type": "http", "name": "hespa", "url": "u", "headers": []})];
+        assert_eq!(
+            session_new_params("/ws", &servers, None),
+            json!({"cwd": "/ws", "mcpServers": servers})
+        );
+        assert_eq!(
+            session_new_params("/ws", &[], Some("note")),
+            json!({"cwd": "/ws", "mcpServers": [],
+                "_meta": {"antigravity": {"systemPrompt": {"append": "note"}}}})
+        );
     }
 
     #[test]

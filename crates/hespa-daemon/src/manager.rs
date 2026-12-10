@@ -51,6 +51,7 @@ mod pairing_sandbox;
 mod playbooks;
 mod processes;
 mod pump;
+pub(crate) use pump::bot_runs_antigravity;
 mod quota;
 mod remote;
 mod rooms;

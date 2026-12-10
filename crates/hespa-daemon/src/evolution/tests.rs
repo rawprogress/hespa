@@ -748,6 +748,110 @@ async fn gepa_pareto_classification_and_auto_rollback_on_regression() {
     );
 }
 
+#[tokio::test]
+async fn context_deltas_follow_engine_switches_and_roll_back_from_every_persona_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let factory = Arc::new(ScriptedEngineFactory::new("ok"));
+    let mgr = SessionManager::new(Arc::clone(&store), factory, None, "test-host".to_owned());
+    let ws = tmp.path().join("switch-bot");
+    let (bot_id, _main) = make_bot(&mgr, &ws, "switch-bot", EngineKind::ClaudeCode);
+
+    let cand = mgr
+        .propose_evolution_candidate(&crate::evolution::agent_evo::ProposeEvolutionSpec {
+            bot_id,
+            source_session_id: None,
+            artifact_kind: EvolutionArtifactKind::ContextDelta,
+            title: "Use pnpm",
+            content: "- Always run pnpm.",
+            hypothesis: "h",
+            evidence_summary: "e",
+        })
+        .unwrap();
+    mgr.promote_evolution_candidate(cand.id).unwrap();
+    let claude_md = ws.join("CLAUDE.md");
+    let agents_md = ws.join("AGENTS.md");
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    assert!(read(&claude_md).contains("Always run pnpm."));
+
+    // Switching to an engine that reads AGENTS.md carries the delta over (once).
+    mgr.update_bot(
+        bot_id,
+        &hespa_proto::UpdateBotSpec {
+            engine: Some(EngineKind::Antigravity),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let agents = read(&agents_md);
+    assert_eq!(agents.matches("Always run pnpm.").count(), 1);
+    assert!(agents.contains(&crate::evolution::agent_evo::ace_delta_markers(cand.id).0));
+    // The old file is left as it was.
+    assert!(read(&claude_md).contains("Always run pnpm."));
+
+    // Telemetry counts the delta while the active persona file holds it ...
+    mgr.record_turn_outcome(bot_id, false, 0).unwrap();
+    assert_eq!(store.get_evolution_candidate(cand.id).unwrap().uses, 1);
+    // ... and not once it is gone from it.
+    let (stripped, removed) = remove_ace_delta_from_text(&read(&agents_md), cand.id);
+    assert!(removed);
+    std::fs::write(&agents_md, stripped).unwrap();
+    mgr.record_turn_outcome(bot_id, true, 3).unwrap();
+    let after = store.get_evolution_candidate(cand.id).unwrap();
+    assert_eq!((after.uses, after.error_turns), (1, 0));
+
+    // Switching back and forth does not duplicate the block.
+    std::fs::write(
+        &agents_md,
+        append_ace_delta_to_text(&read(&agents_md), cand.id, "Use pnpm", "- Always run pnpm."),
+    )
+    .unwrap();
+    for engine in [EngineKind::ClaudeCode, EngineKind::Antigravity] {
+        mgr.update_bot(
+            bot_id,
+            &hespa_proto::UpdateBotSpec {
+                engine: Some(engine),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(read(&claude_md).matches("Always run pnpm.").count(), 1);
+    assert_eq!(read(&agents_md).matches("Always run pnpm.").count(), 1);
+
+    // Rollback strips the block from every persona file.
+    mgr.rollback_evolution_candidate(cand.id).unwrap();
+    assert!(!read(&claude_md).contains("Always run pnpm."));
+    assert!(!read(&agents_md).contains("Always run pnpm."));
+}
+
+#[test]
+fn ace_delta_blocks_are_merged_without_duplicates() {
+    use crate::evolution::agent_evo::{ace_delta_blocks, merge_ace_deltas};
+    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+    let source = append_ace_delta_to_text(
+        &append_ace_delta_to_text("# Bot\n", a, "A", "- a"),
+        b,
+        "B",
+        "- b",
+    );
+    assert_eq!(ace_delta_blocks(&source).len(), 2);
+    let target = append_ace_delta_to_text("# Bot\n\nHand-written.\n", a, "A", "- a");
+    let merged = merge_ace_deltas(&target, &source).unwrap();
+    assert!(merged.starts_with("# Bot\n\nHand-written.\n"));
+    assert_eq!(merged.matches("- a").count(), 1);
+    assert_eq!(merged.matches("- b").count(), 1);
+    assert!(merge_ace_deltas(&merged, &source).is_none());
+    // Unterminated or malformed markers are ignored.
+    assert!(ace_delta_blocks("<!-- hespa:evo:x -->\nno end").is_empty());
+    assert_eq!(
+        merge_ace_deltas("", &source).map(|m| ace_delta_blocks(&m).len()),
+        Some(2)
+    );
+}
+
 // ============================================================================
 // 5. Layer B Pure Math (HGM CMP, Pareto, Protected Paths, Eval Metrics) + Git Campaign
 // ============================================================================

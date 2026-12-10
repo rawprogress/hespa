@@ -41,6 +41,7 @@ pub use autopilot::ParkedJobRunRow;
 pub use bots::persona_filename;
 pub(crate) use jobs::normalize_schedule_spec;
 pub use kanban::{CreateKanbanSpec, UpdateKanbanPatch};
+pub(crate) use user_core::all_persona_filenames;
 pub use user_core::{USER_CORE_END, USER_CORE_START};
 
 /// Hard maximum size in bytes for `shared/USER.md`.
