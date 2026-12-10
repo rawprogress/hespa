@@ -239,10 +239,11 @@ async fn it_matrix_conduit_rooms_dms_quotes_and_restart() {
         server.logs().await
     );
 
-    // Accounts: the bot, an allowlisted human and a member who is not allowed to prompt.
+    // Accounts: the bot, two allowlisted humans and a member who is not allowed to prompt.
     let bot = User::register(&base, "hespabot").await;
     let alice = User::register(&base, "alice").await;
     let carol = User::register(&base, "carol").await;
+    let dave = User::register(&base, "dave").await;
     let group = alice
         .create_room(json!({
             "preset": "private_chat",
@@ -262,7 +263,7 @@ async fn it_matrix_conduit_rooms_dms_quotes_and_restart() {
         password_env: Some("HESPA_IT_UNUSED".to_owned()),
         device_name: "Hespa integration test".to_owned(),
         allowed_room_ids: vec![group.clone()],
-        allowed_user_ids: vec![alice.id.clone()],
+        allowed_user_ids: vec![alice.id.clone(), dave.id.clone()],
         default_bot: "coder".to_owned(),
         push_postfach: false,
         auto_join: true,
@@ -372,6 +373,39 @@ async fn it_matrix_conduit_rooms_dms_quotes_and_restart() {
         "{pairing:?}"
     );
     assert!(alice.messages_from(&random, &bot.id).await.is_empty());
+
+    // The DM is pinned to Alice, who asked for the pairing code. After approval it reaches
+    // Main, but another member, even an allowlisted one, cannot act through it.
+    daemon.push(ServerFrame::PairingResolved {
+        code: "ABCD2345".to_owned(),
+        approved: true,
+        channel: ChannelKind::Matrix,
+        external_id: dm.clone(),
+        persisted: false,
+        persist_error: None,
+    });
+    let approved = wait_messages(&alice, &dm, &bot.id, 2).await;
+    assert!(
+        approved[1]["content"]["body"]
+            .as_str()
+            .is_some_and(|b| b.contains("Pairing approved")),
+        "{approved:?}"
+    );
+    alice
+        .call(
+            Method::POST,
+            &format!("/rooms/{}/invite", enc(&dm)),
+            Some(json!({ "user_id": dave.id })),
+        )
+        .await;
+    dave.join(&dm).await;
+    dave.send(&dm, "dave in alice's dm").await;
+    alice.send(&dm, "paired now").await;
+    let (_, text, _) = daemon.expect_send_message().await;
+    assert_eq!(
+        text, "paired now",
+        "only the user pinned to the DM may act there"
+    );
 
     // Restart: the cached session and sync position are reused, so nothing is answered
     // twice and new messages still arrive.

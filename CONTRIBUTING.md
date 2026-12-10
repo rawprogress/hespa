@@ -109,7 +109,7 @@ make it-channels
 
 | Bridge | Server | Covered |
 |---|---|---|
-| Matrix | Conduit (`matrixconduit/matrix-conduit`) | registration and password login, invite auto-join, `/sync`, send/receive, `m.in_reply_to` quoting, Markdown HTML, `allowed_user_ids` in shared rooms, DM detection (`is_direct`) with pairing, restart without replaying history |
+| Matrix | Conduit (`matrixconduit/matrix-conduit`) | registration and password login, invite auto-join, `/sync`, send/receive, `m.in_reply_to` quoting, Markdown HTML, `allowed_user_ids` in shared rooms, DM detection (`is_direct`) with pairing, the DM pinned to the paired user (another allowlisted member cannot act there), restart without replaying history |
 | Email | GreenMail (`greenmail/standalone`) | IMAP IDLE (polling disabled), untrusted threads, `In-Reply-To` / `References` threading in both directions, `Auto-Submitted`, sender verification against `trusted_authserv_id` (DMARC fail, SPF only, unaligned DKIM, foreign authserv-id, no header, mixed results, two `From` addresses; aligned DKIM without DMARC accepted), allowlist, `\Seen` only on handled mail |
 | Signal | `signal-cli` (official image, amd64; emulated on arm64) | JSON-RPC and the HTTP event endpoint against the real program, stdio `jsonRpc` and `daemon --http`, an unregistered account fails cleanly. Message exchange is not covered: Signal has no test server and registration needs a real phone number. |
 
