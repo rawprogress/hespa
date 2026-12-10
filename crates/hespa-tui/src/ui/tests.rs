@@ -185,7 +185,7 @@ fn renders_two_step_guided_onboarding_flow() {
 
     let step1 = render_to_string(100, 30, &state);
     assert!(step1.contains("Onboarding"));
-    assert!(step1.contains("Step 1 of 2 · Engines"));
+    assert!(step1.contains("Step 1 of 3 · Engines"));
     assert!(step1.contains("4 ready"));
     assert!(step1.contains("ACP agent"));
     assert!(step1.contains("Claude Code"));
@@ -202,7 +202,7 @@ fn renders_two_step_guided_onboarding_flow() {
     }
     let step2 = render_to_string(100, 30, &state);
     assert!(step2.contains("Onboarding"));
-    assert!(step2.contains("Step 2 of 2 · First Bot"));
+    assert!(step2.contains("Step 2 of 3 · First Bot"));
     assert!(step2.contains("main"));
     assert!(step2.contains("Claude Code"));
     assert!(step2.contains("bypassPermissions"));
@@ -569,8 +569,7 @@ fn renders_v03_memory_audit_rooms_rewind_diff_create_job_and_library_modals_clea
     assert!(lib_out.contains("Library"));
     assert!(lib_out.contains("[✓]"));
     assert!(lib_out.contains("rust-strict"));
-    assert!(lib_out.contains("1 Playwright"));
-    assert!(lib_out.contains("2 GitHub"));
+    assert!(lib_out.contains("c catalog"));
 
     for view in [
         &mem_out,
@@ -1495,6 +1494,40 @@ fn renders_all_six_v04_parity_surfaces_clean_macos() {
     assert!(install_out.contains("Source URL"));
     assert!(install_out.contains("Pinned SHA"));
     assert_clean_macos_ui(&install_out);
+
+    // Curated catalog tab: availability, missing requirements and setup details.
+    state.modal = Modal::Library {
+        selected: 0,
+        mode: LibraryModalMode::Catalog { selected: 0 },
+    };
+    let catalog_out = render_to_string(140, 40, &state);
+    assert!(catalog_out.contains("Catalog"));
+    assert!(catalog_out.contains("ready on this host"));
+    assert!(catalog_out.contains("GitHub"));
+    assert!(catalog_out.contains("Playwright browser"));
+    assert!(catalog_out.contains("Home Assistant"));
+    assert!(catalog_out.contains("IMAP/SMTP mail"));
+    assert!(catalog_out.contains("missing"));
+    assert!(catalog_out.contains("Install"));
+    assert!(catalog_out.contains("github-mcp-server"));
+    assert!(catalog_out.contains("Enter add to library"));
+    assert_clean_macos_ui(&catalog_out);
+
+    // Recipe gallery dialog (onboarding step 3 / `/recipes`).
+    state.open_recipe_gallery(Some("main".to_owned()));
+    if let Modal::RecipeGallery { picked, .. } = &mut state.modal {
+        picked[0] = true;
+    }
+    let gallery_out = render_to_string(120, 34, &state);
+    assert!(gallery_out.contains("Routine recipes"));
+    assert!(gallery_out.contains("Step 3 of 3"));
+    assert!(gallery_out.contains("[✓] Morning briefing"));
+    assert!(gallery_out.contains("CI triage"));
+    assert!(gallery_out.contains("Dependency audit"));
+    assert!(gallery_out.contains("PR review via webhook"));
+    assert!(gallery_out.contains("Home-server checks"));
+    assert!(gallery_out.contains("Space pick"));
+    assert_clean_macos_ui(&gallery_out);
 
     // 4. Kanban CI Completion Contracts on board, detail & Contract prompt
     let kb_id = state.kanban_tasks[0].id;

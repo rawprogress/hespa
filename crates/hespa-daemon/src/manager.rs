@@ -2321,6 +2321,44 @@ impl SessionManager {
         Ok(self.store.list_library()?)
     }
 
+    /// Curated catalog and onboarding gallery with availability on this host.
+    pub fn catalog_snapshot(
+        &self,
+    ) -> Result<
+        (
+            Vec<hespa_proto::CatalogEntry>,
+            Vec<hespa_proto::GalleryEntry>,
+        ),
+        ManagerError,
+    > {
+        let items = self.store.list_library()?;
+        Ok(crate::library::catalog_snapshot(&items))
+    }
+
+    /// Adds the curated catalog recipe `recipe_id` to the library. Idempotent: an existing
+    /// item named like the recipe id is kept as is.
+    pub fn add_catalog_recipe(&self, recipe_id: &str) -> Result<(), ManagerError> {
+        let recipe = hespa_proto::find_catalog_recipe(recipe_id).ok_or_else(|| {
+            ManagerError::Db(DbError::InvalidInput(format!(
+                "unknown catalog recipe `{recipe_id}` (see `hespa library catalog`)"
+            )))
+        })?;
+        let items = self.store.list_library()?;
+        if items
+            .iter()
+            .any(|i| i.name.eq_ignore_ascii_case(&recipe.id))
+        {
+            return Ok(());
+        }
+        self.create_library_item(&CreateLibraryItemSpec {
+            kind: recipe.kind,
+            name: recipe.id.clone(),
+            description: recipe.description.clone(),
+            content: recipe.content.clone(),
+        })?;
+        Ok(())
+    }
+
     pub fn create_library_item(
         &self,
         spec: &CreateLibraryItemSpec,

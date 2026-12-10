@@ -476,6 +476,10 @@ pub enum LibraryModalMode {
         pinned_sha: String,
         field: usize,
     },
+    /// Curated catalog of well-known MCP servers / skills with availability status.
+    Catalog {
+        selected: usize,
+    },
 }
 
 /// Inline 1-line reject-with-reason draft triggered by pressing `n` on a pending permission.
@@ -704,6 +708,14 @@ pub enum Modal {
     PlanReview(super::prompts::PlanDraft),
     /// Full output of one tool call or thought block: scroll, `/` search, copy.
     OutputPager(Box<super::pager::OutputPager>),
+    /// Onboarding recipe gallery: pick ready-made routines for a bot (`/recipes`, and
+    /// right after the first bot is created).
+    RecipeGallery {
+        /// Target bot by name (`None` = the active bot).
+        bot_name: Option<String>,
+        selected: usize,
+        picked: Vec<bool>,
+    },
 }
 
 impl Modal {

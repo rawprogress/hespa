@@ -2058,7 +2058,7 @@ fn draw_library_modal(
             let desc_w = row_w.saturating_sub(42 + name_w).max(12);
             if items.is_empty() {
                 lines.push(Line::from(Span::styled(
-                    "  No library items. Press i (install URL), 1 (Playwright), 2 (GitHub), or n.",
+                    "  No library items. Press c (catalog), i (install URL), or n (new).",
                     Style::default().fg(t.text_muted),
                 )));
             } else {
@@ -2169,11 +2169,14 @@ fn draw_library_modal(
             );
             frame.render_widget(
                 Paragraph::new(modal_hint(
-                    "Space assign  i install  p pin  x archive  1 Playwright  2 GitHub  n new  d del",
+                    "Space assign  c catalog  i install  p pin  x archive  n new  d del",
                     t,
                 )),
                 layout[1],
             );
+        }
+        LibraryModalMode::Catalog { selected } => {
+            super::modals_catalog::draw_catalog_tab(frame, layout[0], layout[1], state, *selected);
         }
         LibraryModalMode::Create {
             kind_idx,

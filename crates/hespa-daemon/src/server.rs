@@ -1643,6 +1643,15 @@ async fn dispatch_frame(
             .list_library()
             .map(|items| Some(ServerFrame::Library { items }))
             .map_err(|e| e.to_string()),
+        ClientFrame::ListCatalog => manager
+            .catalog_snapshot()
+            .map(|(entries, gallery)| Some(ServerFrame::Catalog { entries, gallery }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::AddCatalogRecipe { recipe_id } => manager
+            .add_catalog_recipe(&recipe_id)
+            .and_then(|()| manager.catalog_snapshot())
+            .map(|(entries, gallery)| Some(ServerFrame::Catalog { entries, gallery }))
+            .map_err(|e| e.to_string()),
         ClientFrame::CreateLibraryItem { spec } => manager
             .create_library_item(&spec)
             .and_then(|_| manager.list_library())

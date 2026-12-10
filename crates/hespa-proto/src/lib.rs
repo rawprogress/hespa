@@ -10,6 +10,7 @@
 
 pub mod acp;
 pub mod autopilot;
+pub mod catalog;
 pub mod cockpit;
 pub mod evolution;
 pub mod goals;
@@ -25,6 +26,10 @@ pub use acp::{AcpAgentConfig, AcpPresetInfo, acp_config_from_command_line, split
 pub use autopilot::{
     AutopilotBotOverride, AutopilotConfig, DEFAULT_GATE_TIMEOUT_SECS, GateStage, ParkKind,
     QualityGate, SessionPark,
+};
+pub use catalog::{
+    CatalogEntry, CatalogRecipe, GalleryEntry, GalleryRecipe, builtin_catalog, builtin_gallery,
+    evaluate_catalog_recipe, evaluate_gallery_recipe, find_catalog_recipe, find_gallery_recipe,
 };
 pub use cockpit::{
     FEATURE_NEEDS_YOU, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask,
@@ -2450,6 +2455,14 @@ pub enum ClientFrame {
         item_id: Uuid,
         assigned: bool,
     },
+    /// Curated catalog of well-known MCP servers / skills and the onboarding recipe
+    /// gallery, with availability evaluated on the daemon host.
+    ListCatalog,
+    /// Adds a curated catalog recipe to the library (idempotent: an existing item with
+    /// the recipe id as name is left untouched). Replies with `Catalog`.
+    AddCatalogRecipe {
+        recipe_id: String,
+    },
     ListBotLibrary {
         bot_id: Uuid,
     },
@@ -3117,6 +3130,11 @@ pub enum ServerFrame {
     // Library
     Library {
         items: Vec<LibraryItem>,
+    },
+    Catalog {
+        entries: Vec<CatalogEntry>,
+        #[serde(default)]
+        gallery: Vec<GalleryEntry>,
     },
     BotLibrary {
         bot_id: Uuid,

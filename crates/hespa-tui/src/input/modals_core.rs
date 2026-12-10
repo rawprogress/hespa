@@ -88,6 +88,11 @@ pub(super) async fn handle_modal_key(
                 *mode = LibraryModalMode::Browse;
                 return false;
             }
+            Modal::RecipeGallery { .. } => {
+                state.modal = Modal::None;
+                state.focus = Focus::Composer;
+                return false;
+            }
             Modal::Jobs { mode, .. } if !matches!(mode, JobsModalMode::Browse) => {
                 *mode = JobsModalMode::Browse;
                 return false;
@@ -265,13 +270,14 @@ pub(super) async fn handle_modal_key(
                 }
                 if should_submit {
                     if let Some(spec) = state.build_create_bot_spec() {
+                        let bot_name = spec.name.trim().to_owned();
                         if let Some(tx) = client_tx {
                             let _ = tx.send(ClientFrame::CreateBot { spec }).await;
                         } else {
                             create_demo_bot_from_spec(state, spec);
                         }
-                        state.modal = Modal::None;
-                        state.focus = Focus::Composer;
+                        // Step 3: optional ready-made routines for the new bot.
+                        super::modals_catalog::open_recipes(state, Some(bot_name), client_tx).await;
                     } else {
                         state.status_banner = Some("Name and workspace required".to_owned());
                     }
@@ -955,6 +961,9 @@ pub(super) async fn handle_modal_key(
         }
         Modal::Devices { .. } => {
             super::modals_devices::handle_devices_modal_key(key, state, client_tx).await;
+        }
+        Modal::RecipeGallery { .. } => {
+            super::modals_catalog::handle_recipe_gallery_key(key, state, client_tx).await;
         }
         Modal::Help => {
             if matches!(
