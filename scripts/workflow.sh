@@ -6,6 +6,7 @@
 #
 # Usage:
 #   scripts/workflow.sh check                     # Local CI (Web PWA + fmt + clippy + tests)
+#   scripts/workflow.sh e2e [playwright args]     # Web PWA Playwright smoke suite against a replay daemon
 #   scripts/workflow.sh container-check [--scan]  # Containerized Linux test + OCI image (+ Trivy)
 #   scripts/workflow.sh stage [--port 7421] [--keep]
 #                                                 # Isolated Staging daemon + Smoke Tests (never touches prod)
@@ -83,6 +84,28 @@ cmd_check() {
   fi
 
   ok "All local CI checks passed."
+}
+
+cmd_e2e() {
+  if ! command -v pnpm >/dev/null 2>&1; then
+    err "pnpm not found on PATH; the e2e suite needs Node.js + pnpm (see CONTRIBUTING.md)."
+    exit 1
+  fi
+  local frontend="crates/hespa-web/frontend"
+
+  log "1/4 Installing frontend dependencies & building Web PWA assets..."
+  (cd "$frontend" && pnpm install --frozen-lockfile && pnpm run build)
+
+  log "2/4 Building the hespa binary (debug; embeds the fresh assets)..."
+  cargo build -p hespa-cli
+
+  log "3/4 Ensuring Playwright Chromium is installed..."
+  (cd "$frontend" && pnpm exec playwright install chromium)
+
+  log "4/4 Running the Playwright smoke suite (replay daemons on 127.0.0.1:${HESPA_E2E_PORT:-17690}+)..."
+  (cd "$frontend" && pnpm exec playwright test "$@")
+
+  ok "E2E smoke suite passed."
 }
 
 cmd_container_check() {
@@ -430,6 +453,7 @@ main() {
   shift || true
   case "$sub" in
     check)           cmd_check "$@" ;;
+    e2e)             cmd_e2e "$@" ;;
     container-check) cmd_container_check "$@" ;;
     stage)           cmd_stage "$@" ;;
     promote)         cmd_promote "$@" ;;
@@ -437,10 +461,10 @@ main() {
     release-prepare) cmd_release_prepare "$@" ;;
     release-tag)     cmd_release_tag "$@" ;;
     help|-h|--help)
-      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
       ;;
     *)
-      err "Unknown command: $sub (try: check | container-check | stage | promote | rollback | release-prepare | release-tag)"
+      err "Unknown command: $sub (try: check | e2e | container-check | stage | promote | rollback | release-prepare | release-tag)"
       exit 2
       ;;
   esac

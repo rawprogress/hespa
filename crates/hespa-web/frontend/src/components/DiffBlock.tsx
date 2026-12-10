@@ -11,9 +11,9 @@ export const DiffBlock = React.memo(function DiffBlock({
 }) {
   const rows = useMemo(() => computeLineDiff(oldStr, newStr), [oldStr, newStr]);
   return (
-    <div className="diff-block">
+    <div className="diff-block" data-testid="diff-block">
       {rows.map((r, i) => (
-        <div key={i} className={`diff-line ${r.type}`}>
+        <div key={i} className={`diff-line ${r.type}`} data-diff={r.type}>
           <span className="diff-sign">{r.type === "add" ? "+" : r.type === "del" ? "-" : " "}</span>
           <span>{r.line}</span>
         </div>

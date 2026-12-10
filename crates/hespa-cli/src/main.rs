@@ -633,7 +633,11 @@ fn is_readonly_command(cli: &Cli) -> bool {
             | Commands::Transcribe { .. },
         ) => true,
         Some(Commands::Tui { demo, .. }) => *demo,
+        // Replay / demo daemons never create or modify the user's config.toml.
         Some(Commands::Daemon { demo: true, .. }) => true,
+        Some(Commands::Daemon {
+            replay: Some(_), ..
+        }) => true,
         None => cli.demo,
         _ => false,
     }
@@ -781,8 +785,23 @@ async fn main() -> Result<()> {
                         "`--replay` needs an explicit `--data-dir` (or HESPA_DATA_DIR) so scripted sessions never land in your real data directory"
                     );
                 }
-                (data_dir, daemon_ctl::replay_config(&cfg))
+                // Only an explicit HESPA_CONFIG is used; otherwise defaults (the user's own
+                // config.toml is never read or written by a replay daemon).
+                let explicit_config =
+                    std::env::var_os("HESPA_CONFIG").is_some_and(|v| !v.is_empty());
+                let base = if explicit_config {
+                    cfg
+                } else {
+                    hespa_proto::HespaConfig::default()
+                };
+                (data_dir, daemon_ctl::replay_config(&base))
             };
+            let config_path =
+                if demo || std::env::var_os("HESPA_CONFIG").is_none_or(|v| v.is_empty()) {
+                    data_dir.join("config.toml")
+                } else {
+                    config_path
+                };
             let bind_addr = match bind {
                 Some(b) => b,
                 None if demo => SocketAddr::from(([127, 0, 0, 1], 7430)),

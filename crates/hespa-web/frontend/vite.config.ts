@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
@@ -28,6 +29,10 @@ export default defineConfig({
         },
       },
     },
+  },
+  test: {
+    // Unit tests only; the Playwright suite in e2e/ runs via `pnpm e2e`.
+    include: ["src/**/*.{test,spec}.{ts,tsx}"],
   },
   server: {
     port: 5173,

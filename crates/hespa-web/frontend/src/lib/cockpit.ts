@@ -32,7 +32,7 @@ const MISSION_POLL_MS = 2000;
 /** Remote items are not pushed: re-query mesh hosts this often while Needs-You is open. */
 const REMOTE_REFRESH_MS = 30_000;
 /** Safety net: an answered item stays hidden at most this long without a reply. */
-const ACTED_SUPPRESS_MS = 15_000;
+export const ACTED_SUPPRESS_MS = 15_000;
 
 export const NEEDS_YOU_KIND_LABELS: Record<NeedsYouKind, string> = {
   permission: "Permission",
@@ -169,7 +169,8 @@ export function useNow(intervalMs = 1000): number {
   return now;
 }
 
-function normalizeNeedsYou(raw: unknown): NeedsYouSnapshot | null {
+/** Validates a `needs_you` / `needs_you_updated` snapshot, filling optional fields. */
+export function normalizeNeedsYou(raw: unknown): NeedsYouSnapshot | null {
   if (!raw || typeof raw !== "object") return null;
   const s = raw as Partial<NeedsYouSnapshot>;
   return {
@@ -187,6 +188,7 @@ function normalizeNeedsYou(raw: unknown): NeedsYouSnapshot | null {
   };
 }
 
+/** Validates a `mission_control` snapshot, defaulting missing sections to empty lists. */
 export function normalizeMission(raw: unknown): MissionSnapshot | null {
   if (!raw || typeof raw !== "object") return null;
   const s = raw as Partial<MissionSnapshot>;
@@ -206,7 +208,7 @@ export function normalizeMission(raw: unknown): MissionSnapshot | null {
 }
 
 /** Replaces the local (host-less) items, keeping remote items and host statuses (`merge_local`). */
-function mergeLocal(prev: NeedsYouSnapshot | null, local: NeedsYouSnapshot): NeedsYouSnapshot {
+export function mergeLocal(prev: NeedsYouSnapshot | null, local: NeedsYouSnapshot): NeedsYouSnapshot {
   if (!prev) return local;
   return {
     items: sortNeedsYou([
@@ -217,6 +219,29 @@ function mergeLocal(prev: NeedsYouSnapshot | null, local: NeedsYouSnapshot): Nee
     truncated: local.truncated,
     generated_at: local.generated_at,
   };
+}
+
+/** Drops the item with `key` (see [`needsYouKey`]); a null snapshot stays null. */
+export function removeNeedsYouItem(
+  prev: NeedsYouSnapshot | null,
+  key: string
+): NeedsYouSnapshot | null {
+  return prev ? { ...prev, items: prev.items.filter((i) => needsYouKey(i) !== key) } : prev;
+}
+
+/**
+ * Hides items answered locally but not yet confirmed by the daemon. Entries of `acted`
+ * (key -> sent-at epoch ms) older than `ttlMs` are expired from the map first.
+ */
+export function hideActedItems(
+  snap: NeedsYouSnapshot,
+  acted: Map<string, number>,
+  now: number,
+  ttlMs: number = ACTED_SUPPRESS_MS
+): NeedsYouSnapshot {
+  if (acted.size === 0) return snap;
+  for (const [k, at] of acted) if (now - at > ttlMs) acted.delete(k);
+  return { ...snap, items: snap.items.filter((i) => !acted.has(needsYouKey(i))) };
 }
 
 export interface CockpitState {
@@ -273,13 +298,11 @@ export function useCockpitController(
   /** Items answered but not yet confirmed: key -> sent-at (hidden from incoming snapshots). */
   const actedRef = useRef<Map<string, number>>(new Map());
 
-  const hideActed = useCallback((snap: NeedsYouSnapshot): NeedsYouSnapshot => {
-    const acted = actedRef.current;
-    if (acted.size === 0) return snap;
-    const now = Date.now();
-    for (const [k, at] of acted) if (now - at > ACTED_SUPPRESS_MS) acted.delete(k);
-    return { ...snap, items: snap.items.filter((i) => !acted.has(needsYouKey(i))) };
-  }, []);
+  const hideActed = useCallback(
+    (snap: NeedsYouSnapshot): NeedsYouSnapshot =>
+      hideActedItems(snap, actedRef.current, Date.now()),
+    []
+  );
 
   const refreshNeedsYou = useCallback((includeRemote?: boolean) => {
     const remote = includeRemote ?? viewRef.current === "needs_you";
@@ -300,9 +323,7 @@ export function useCockpitController(
     if (!sendRef.current(frame)) return;
     const key = needsYouKey(item);
     actedRef.current.set(key, Date.now());
-    setNeedsYou((prev) =>
-      prev ? { ...prev, items: prev.items.filter((i) => needsYouKey(i) !== key) } : prev
-    );
+    setNeedsYou((prev) => removeNeedsYouItem(prev, key));
   }, []);
 
   const actPark = useCallback((sessionId: string, action: ParkAction) => {
@@ -327,9 +348,7 @@ export function useCockpitController(
           const host = typeof msg.host === "string" && msg.host ? msg.host : null;
           const key = needsYouKey({ id, host });
           actedRef.current.delete(key);
-          setNeedsYou((prev) =>
-            prev ? { ...prev, items: prev.items.filter((i) => needsYouKey(i) !== key) } : prev
-          );
+          setNeedsYou((prev) => removeNeedsYouItem(prev, key));
           const detail = typeof msg.detail === "string" ? msg.detail.trim() : "";
           if (detail) toastRef.current(detail, true);
           return true;

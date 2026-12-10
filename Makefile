@@ -1,10 +1,13 @@
-.PHONY: help check container-check container-scan stage stage-up promote promote-offline rollback release-patch release-minor release-tag
+.PHONY: help check e2e container-check container-scan stage stage-up promote promote-offline rollback release-patch release-minor release-tag
 
 help: ## Show available Dev -> Test -> Staging -> Prod workflow targets
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
 check: ## Stage 2: Run full local CI (Web PWA build + fmt + clippy -D warnings + workspace tests)
 	@./scripts/workflow.sh check
+
+e2e: ## Web PWA Playwright smoke suite (desktop + mobile) against replay daemons; E2E_ARGS="--project desktop"
+	@./scripts/workflow.sh e2e $(E2E_ARGS)
 
 container-check: ## Stage 2/3: Build & test cleanly in Podman (or Docker) + container smoke test
 	@./scripts/workflow.sh container-check

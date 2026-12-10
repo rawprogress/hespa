@@ -94,17 +94,50 @@ import type {
 import {
   EMPTY_TASKS_STATE,
   affectsTaskState,
-  applySubagentActivity,
-  applyTaskFinished,
-  applyTaskList,
-  applyTaskStarted,
-  applyToolCall,
-  applyToolImage,
   foldTaskState,
   latestToolImage,
   reduceTaskState,
   type SessionTasksState,
 } from "./tasks";
+import {
+  addPendingPermission,
+  appendEventToTimeline,
+  buildTimelineFromReplay,
+  inspectEventEffects,
+  nextIsStreaming,
+  nextLiveBuffer,
+  removePermission,
+  withdrawPermission,
+} from "./timeline";
+import {
+  indexBy,
+  insertIfAbsent,
+  moveToFront,
+  omitKey,
+  removeById,
+  replaceById,
+  setOrOmitKey,
+  upsertById,
+} from "./collections";
+import {
+  addSessionIfAbsent,
+  applyBotMainSession,
+  applySessionDeleted,
+  applySessionUpdated,
+  mainSessionOf,
+  sortSessions,
+} from "./sessionState";
+import {
+  applyKanbanTaskDeleted,
+  applyKanbanTaskUpdated,
+  countOpenKanbanTasks,
+  dropSelectedKanbanTask,
+  parseKanbanContracts,
+  syncSelectedKanbanTask,
+} from "./kanbanState";
+import { mergeJobRuns, upsertJobRun } from "./jobRuns";
+
+export { sortSessions } from "./sessionState";
 import { type RemoteAccessState, fetchAuthStatus, useRemoteAccess } from "./remote";
 import { type SelfUpdateState, useSelfUpdate } from "./update";
 import { type Route, buildPath, parseRoute, sameTarget } from "./router";
@@ -238,30 +271,6 @@ export function stripKanbanPrefix(title: string | null | undefined): string {
     if (rest.length > 0) return rest;
   }
   return trimmed;
-}
-
-export function sortSessions(list: Session[]): Session[] {
-  return [...list].sort((a, b) => {
-    const mainA = a.kind === "main" ? 0 : 1;
-    const mainB = b.kind === "main" ? 0 : 1;
-    if (mainA !== mainB) return mainA - mainB;
-
-    const pinA = a.pinned ? 0 : 1;
-    const pinB = b.pinned ? 0 : 1;
-    if (pinA !== pinB) return pinA - pinB;
-
-    const activeA = a.status === "running" || a.status === "waiting_permission" ? 0 : 1;
-    const activeB = b.status === "running" || b.status === "waiting_permission" ? 0 : 1;
-    if (activeA !== activeB) return activeA - activeB;
-
-    const unreadA = a.unread_count > 0 ? 0 : 1;
-    const unreadB = b.unread_count > 0 ? 0 : 1;
-    if (unreadA !== unreadB) return unreadA - unreadB;
-
-    const updDiff = (b.updated_at || "").localeCompare(a.updated_at || "");
-    if (updDiff !== 0) return updDiff;
-    return (b.created_at || "").localeCompare(a.created_at || "");
-  });
 }
 
 export interface WorktreeModalState {
@@ -605,10 +614,6 @@ function findBotByRouteSegment(bots: Bot[], segment: string): Bot | null {
   return bots.find((b) => b.id === segment) || bots.find((b) => b.name === segment) || null;
 }
 
-function mainSessionOf(list: Session[]): Session | null {
-  return list.find((s) => s.kind === "main") || list.find((s) => !s.archived) || list[0] || null;
-}
-
 /** Removes a query parameter from the address bar without reloading. */
 export function stripUrlParam(...names: string[]): void {
   try {
@@ -663,247 +668,6 @@ export function useHespa(): HespaStore {
 
 export function useStreaming(): StreamingState {
   return useContext(StreamingContext);
-}
-
-interface EventEffects {
-  mutatesTimeline: boolean;
-  liveDeltaText?: string;
-  liveDeltaThinking?: string;
-  clearLiveText?: boolean;
-  clearLiveThinking?: boolean;
-  endStream?: boolean;
-  permReq?: PendingPermission;
-  permResolvedId?: string;
-  permCancelled?: { requestId: string; reason: string };
-  sessionInit?: Extract<SessionEvent["payload"], { kind: "session_init" }>;
-  rateLimit?: RateLimitStatus;
-}
-
-function inspectEventEffects(ev: SessionEvent): EventEffects {
-  const p = ev.payload;
-  switch (p.kind) {
-    case "text_delta":
-      return { mutatesTimeline: false, liveDeltaText: p.text || "" };
-    case "thinking_delta":
-      return { mutatesTimeline: false, liveDeltaThinking: p.text || "" };
-    case "assistant_thinking":
-      return { mutatesTimeline: Boolean(p.text), clearLiveThinking: true };
-    case "assistant_text":
-      return { mutatesTimeline: Boolean(p.text), clearLiveText: true };
-    case "permission_request":
-      return {
-        mutatesTimeline: false,
-        permReq: {
-          request_id: p.request_id,
-          session_id: ev.session_id,
-          tool_use_id: p.tool_use_id ?? null,
-          tool_name: p.tool_name,
-          description: p.description ?? null,
-          input: p.input,
-          ...(p.suggestions?.length ? { suggestions: p.suggestions } : {}),
-          created_at: ev.ts,
-        },
-      };
-    case "permission_decision":
-      return { mutatesTimeline: false, permResolvedId: p.request_id };
-    case "permission_cancelled":
-      return {
-        mutatesTimeline: false,
-        permCancelled: { requestId: p.request_id, reason: p.reason ?? "" },
-      };
-    case "session_init":
-      return { mutatesTimeline: false, sessionInit: p };
-    case "rate_limit":
-      return { mutatesTimeline: false, rateLimit: p.info };
-    case "turn_complete":
-      return {
-        mutatesTimeline: Boolean(p.usage),
-        clearLiveText: true,
-        clearLiveThinking: true,
-        endStream: true,
-      };
-    case "error":
-      return {
-        mutatesTimeline: true,
-        clearLiveText: true,
-        clearLiveThinking: true,
-        endStream: true,
-      };
-    case "user_message":
-    case "tool_call":
-    case "tool_result":
-    case "subagent_activity":
-    case "task_started":
-    case "task_finished":
-    case "system_notice":
-    case "goal_status_changed":
-    case "loop_tick":
-    case "context_compacted":
-      return { mutatesTimeline: true };
-    case "deliverables":
-      return { mutatesTimeline: Boolean(p.files?.length) };
-    case "task_list_updated":
-      return { mutatesTimeline: true };
-    case "tool_image":
-      return { mutatesTimeline: Boolean(p.file) };
-    default:
-      return { mutatesTimeline: false };
-  }
-}
-
-function appendEventToTimeline(prev: TimelineItem[], ev: SessionEvent): TimelineItem[] {
-  const p = ev.payload;
-  const pushUnique = (item: TimelineItem): TimelineItem[] =>
-    prev.some((x) => x.id === item.id) ? prev : [...prev, item];
-
-  switch (p.kind) {
-    case "user_message":
-      return pushUnique({
-        id: `u-${ev.seq}-${p.delivery_id}`,
-        kind: "user",
-        text: p.text || "",
-        attachments: p.attachments || [],
-        ts: ev.ts,
-      });
-    case "assistant_thinking":
-      if (!p.text) return prev;
-      return pushUnique({
-        id: `th-${ev.seq}`,
-        kind: "thinking",
-        text: p.text,
-        duration_ms: p.duration_ms,
-      });
-    case "assistant_text":
-      if (!p.text) return prev;
-      return pushUnique({
-        id: `a-${ev.seq}`,
-        kind: "assistant",
-        text: p.text,
-      });
-    case "tool_call":
-      return applyToolCall(prev, ev, p);
-    case "subagent_activity":
-      return applySubagentActivity(prev, ev, p);
-    case "task_started":
-      return applyTaskStarted(prev, ev, p);
-    case "task_finished":
-      return applyTaskFinished(prev, ev, p);
-    case "tool_result": {
-      const idx = prev.findIndex(
-        (it) => it.kind === "tool" && it.tool_use_id === p.tool_use_id
-      );
-      if (idx < 0) return prev;
-      const existing = prev[idx];
-      if (existing.kind !== "tool") return prev;
-      const items = [...prev];
-      items[idx] = {
-        ...existing,
-        result: p.content ?? "",
-        is_error: Boolean(p.is_error),
-      };
-      return items;
-    }
-    case "turn_complete":
-      if (!p.usage) return prev;
-      return pushUnique({
-        id: `tm-${ev.seq}`,
-        kind: "turn_meta",
-        usage: p.usage,
-      });
-    case "error":
-      return pushUnique({
-        id: `err-${ev.seq}`,
-        kind: "notice",
-        text: p.message || "Session error",
-        err: true,
-      });
-    case "system_notice":
-      return pushUnique({
-        id: `sys-${ev.seq}`,
-        kind: "notice",
-        text: p.message || "",
-        err: false,
-      });
-    case "goal_status_changed":
-      return pushUnique({
-        id: `gd-${ev.seq}`,
-        kind: "goal_divider",
-        status: p.status,
-        turns_used: p.turns_used,
-        max_turns: p.max_turns,
-        detail: p.detail || "",
-      });
-    case "loop_tick":
-      return pushUnique({
-        id: `ld-${ev.seq}`,
-        kind: "loop_divider",
-        tick: p.tick,
-        max_ticks: p.max_ticks,
-        detail: p.detail || "",
-      });
-    case "deliverables":
-      if (!p.files?.length) return prev;
-      return pushUnique({
-        id: `del-${ev.seq}`,
-        kind: "deliverables",
-        files: p.files,
-      });
-    case "context_compacted":
-      return pushUnique({
-        id: `cc-${ev.seq}`,
-        kind: "compact_divider",
-        trigger: p.trigger || "auto",
-        pre_tokens: p.pre_tokens ?? null,
-        post_tokens: p.post_tokens ?? null,
-      });
-    case "task_list_updated":
-      return applyTaskList(prev, ev, p);
-    case "tool_image":
-      return applyToolImage(prev, ev, p);
-    default:
-      return prev;
-  }
-}
-
-function buildTimelineFromReplay(
-  events: SessionEvent[],
-  initialItems: TimelineItem[] = []
-): {
-  items: TimelineItem[];
-  maxSeq: number;
-  sessionModel: string | null;
-  slashCommands: SlashCommandInfo[];
-  rateLimit: RateLimitStatus | null;
-} {
-  let items = initialItems;
-  let maxSeq = 0;
-  let sessionModel: string | null = null;
-  let slashCommands: SlashCommandInfo[] = [];
-  let rateLimit: RateLimitStatus | null = null;
-
-  for (const ev of events) {
-    if (ev.seq > maxSeq) maxSeq = ev.seq;
-    const fx = inspectEventEffects(ev);
-    if (fx.mutatesTimeline) {
-      items = appendEventToTimeline(items, ev);
-    }
-    if (fx.sessionInit) {
-      if (fx.sessionInit.model) sessionModel = fx.sessionInit.model;
-      if (fx.sessionInit.slash_commands?.length) slashCommands = fx.sessionInit.slash_commands;
-    }
-    if (fx.rateLimit) rateLimit = fx.rateLimit;
-  }
-  return { items, maxSeq, sessionModel, slashCommands, rateLimit };
-}
-
-function dropTaskState(
-  prev: Record<string, SessionTasksState>,
-  sessionId: string
-): Record<string, SessionTasksState> {
-  if (!(sessionId in prev)) return prev;
-  const next = { ...prev };
-  delete next[sessionId];
-  return next;
 }
 
 function loadInitialTheme(): ThemeMode {
@@ -1006,7 +770,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   }, [pendingPermissions]);
   const [withdrawnPermissions, setWithdrawnPermissions] = useState<WithdrawnPermission[]>([]);
   const dismissWithdrawnPermission = useCallback((requestId: string) => {
-    setWithdrawnPermissions((ws) => ws.filter((w) => w.request_id !== requestId));
+    setWithdrawnPermissions((ws) => removePermission(ws, requestId));
   }, []);
   const [sessionModel, setSessionModel] = useState<string | null>(null);
   const [rateLimit, setRateLimit] = useState<RateLimitStatus | null>(null);
@@ -1314,7 +1078,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setWithdrawnPermissions([]);
       setSessionModel(null);
       setBtwState(null);
-      setTasksBySession((prev) => dropTaskState(prev, sessionId));
+      setTasksBySession((prev) => omitKey(prev, sessionId));
       sendFrame({ type: "subscribe", session_id: sessionId, after_seq: 0 });
       sendFrame({ type: "mark_read", session_id: sessionId }, { silent: true });
     },
@@ -1376,7 +1140,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setPendingPermissions([]);
       setWithdrawnPermissions([]);
       setBtwState(null);
-      if (sessionId) setTasksBySession((prev) => dropTaskState(prev, sessionId));
+      if (sessionId) setTasksBySession((prev) => omitKey(prev, sessionId));
       setActiveRemote({
         hostName: hostNameArg,
         botId,
@@ -2251,7 +2015,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         });
       }
       if (sent) {
-        setPendingPermissions((prev) => prev.filter((p) => p.request_id !== requestId));
+        setPendingPermissions((prev) => removePermission(prev, requestId));
       }
     },
     [sendFrame]
@@ -2277,7 +2041,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         });
       }
       if (sent) {
-        setPendingPermissions((prev) => prev.filter((p) => p.request_id !== requestId));
+        setPendingPermissions((prev) => removePermission(prev, requestId));
       }
     },
     [sendFrame]
@@ -2880,36 +2644,30 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       if (fx.mutatesTimeline) {
         setTimelineItems((prev) => appendEventToTimeline(prev, ev));
       }
-      if (fx.liveDeltaText) {
-        setLiveText((t) => t + fx.liveDeltaText);
-        setIsStreaming(true);
+      if (fx.liveDeltaText || fx.clearLiveText) {
+        setLiveText((t) => nextLiveBuffer(t, fx.liveDeltaText, fx.clearLiveText));
       }
-      if (fx.liveDeltaThinking) {
-        setLiveThinking((t) => t + fx.liveDeltaThinking);
-        setIsStreaming(true);
+      if (fx.liveDeltaThinking || fx.clearLiveThinking) {
+        setLiveThinking((t) => nextLiveBuffer(t, fx.liveDeltaThinking, fx.clearLiveThinking));
       }
-      if (fx.clearLiveText) setLiveText("");
-      if (fx.clearLiveThinking) setLiveThinking("");
-      if (fx.endStream) setIsStreaming(false);
+      if (fx.liveDeltaText || fx.liveDeltaThinking || fx.endStream) {
+        setIsStreaming((s) => nextIsStreaming(s, fx));
+      }
 
       if (fx.permReq) {
         const req = fx.permReq;
-        setPendingPermissions((ps) =>
-          ps.some((x) => x.request_id === req.request_id) ? ps : [...ps, req]
-        );
+        setPendingPermissions((ps) => addPendingPermission(ps, req));
       }
       if (fx.permResolvedId) {
         const rid = fx.permResolvedId;
-        setPendingPermissions((ps) => ps.filter((x) => x.request_id !== rid));
+        setPendingPermissions((ps) => removePermission(ps, rid));
       }
       if (fx.permCancelled) {
         const { requestId, reason } = fx.permCancelled;
         const shown = pendingPermissionsRef.current.find((x) => x.request_id === requestId);
-        setPendingPermissions((ps) => ps.filter((x) => x.request_id !== requestId));
+        setPendingPermissions((ps) => removePermission(ps, requestId));
         if (shown) {
-          setWithdrawnPermissions((ws) =>
-            ws.some((w) => w.request_id === requestId) ? ws : [...ws, { ...shown, reason }]
-          );
+          setWithdrawnPermissions((ws) => withdrawPermission(ws, shown, reason));
         }
       }
       if (fx.sessionInit) {
@@ -2945,14 +2703,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           noteDaemonVersion(msg.daemon_version);
           if (Array.isArray(msg.engines)) setEngines(msg.engines);
           if (Array.isArray(msg.active_goals)) {
-            const map: Record<string, SessionGoal> = {};
-            for (const g of msg.active_goals) map[g.session_id] = g;
-            setGoalsBySession(map);
+            setGoalsBySession(indexBy(msg.active_goals, (g) => g.session_id));
           }
           if (Array.isArray(msg.active_loops)) {
-            const map: Record<string, SessionLoop> = {};
-            for (const l of msg.active_loops) map[l.session_id] = l;
-            setLoopsBySession(map);
+            setLoopsBySession(indexBy(msg.active_loops, (l) => l.session_id));
           }
           if (typeof msg.kanban_open_count === "number") {
             setKanbanOpenCount(msg.kanban_open_count);
@@ -3052,12 +2806,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "bot_created": {
           const bot = msg.bot;
           const mainSess = msg.main_session;
-          setBots((prev) => (prev.some((b) => b.id === bot.id) ? prev : [...prev, bot]));
+          setBots((prev) => insertIfAbsent(prev, bot));
           if (mainSess) {
-            setSessionsByBot((prev) => ({
-              ...prev,
-              [bot.id]: [mainSess, ...(prev[bot.id] || []).filter((s) => s.id !== mainSess.id)],
-            }));
+            setSessionsByBot((prev) => applyBotMainSession(prev, bot.id, mainSess));
             if (!activeSessionRef.current && !activeRoomRef.current && !activeRemoteRef.current) {
               selectSession(bot.id, mainSess.id, { auto: true });
             }
@@ -3067,25 +2818,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "bot_updated": {
           const bot = msg.bot;
-          setBots((prev) => prev.map((b) => (b.id === bot.id ? bot : b)));
+          setBots((prev) => replaceById(prev, bot));
           setEditingBot((cur) => (cur && cur.id === bot.id ? bot : cur));
           break;
         }
         case "bot_deleted": {
           const id = String(msg.bot_id);
-          setBots((prev) => prev.filter((b) => b.id !== id));
-          setSessionsByBot((prev) => {
-            const next = { ...prev };
-            delete next[id];
-            return next;
-          });
+          setBots((prev) => removeById(prev, id));
+          setSessionsByBot((prev) => omitKey(prev, id));
           setEditingBot((cur) => (cur && cur.id === id ? null : cur));
-          setBotSandboxes((prev) => {
-            if (!(id in prev)) return prev;
-            const next = { ...prev };
-            delete next[id];
-            return next;
-          });
+          setBotSandboxes((prev) => omitKey(prev, id));
           if (activeBotRef.current === id) {
             lastEventSeqRef.current = 0;
             setActiveBotId(null);
@@ -3121,20 +2863,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const s = msg.session;
           let fallbackMainId: string | null = null;
           setSessionsByBot((prev) => {
-            const list = prev[s.bot_id] || [];
-            const prevItem = list.find((x) => x.id === s.id);
-            const nextList = sortSessions(
-              prevItem ? list.map((x) => (x.id === s.id ? s : x)) : [...list, s]
-            );
-            if (!prevItem?.archived && s.archived && activeSessionRef.current === s.id) {
-              const main =
-                nextList.find((x) => x.kind === "main") || nextList.find((x) => !x.archived);
-              fallbackMainId = main?.id ?? null;
-            }
-            return {
-              ...prev,
-              [s.bot_id]: nextList,
-            };
+            const change = applySessionUpdated(prev, s, activeSessionRef.current);
+            fallbackMainId = change.fallbackMainId;
+            return change.sessionsByBot;
           });
           if (fallbackMainId) {
             selectSession(s.bot_id, fallbackMainId, { auto: true });
@@ -3146,15 +2877,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const sid = String(msg.session_id);
           let fallbackMainId: string | null = null;
           setSessionsByBot((prev) => {
-            const nextList = (prev[bid] || []).filter((x) => x.id !== sid);
-            if (activeSessionRef.current === sid) {
-              const main =
-                nextList.find((x) => x.kind === "main") ||
-                nextList.find((x) => !x.archived) ||
-                nextList[0];
-              fallbackMainId = main?.id ?? null;
-            }
-            return { ...prev, [bid]: nextList };
+            const change = applySessionDeleted(prev, bid, sid, activeSessionRef.current);
+            fallbackMainId = change.fallbackMainId;
+            return change.sessionsByBot;
           });
           if (activeSessionRef.current === sid) {
             if (fallbackMainId) {
@@ -3240,14 +2965,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "room_updated": {
           const r = msg.room;
-          setRooms((prev) =>
-            prev.some((x) => x.id === r.id) ? prev.map((x) => (x.id === r.id ? r : x)) : [...prev, r]
-          );
+          setRooms((prev) => upsertById(prev, r, "append"));
           break;
         }
         case "room_deleted": {
           const rid = String(msg.room_id);
-          setRooms((prev) => prev.filter((r) => r.id !== rid));
+          setRooms((prev) => removeById(prev, rid));
           if (activeRoomRef.current === rid) setActiveRoomId(null);
           break;
         }
@@ -3372,31 +3095,19 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "goal_updated": {
           const sid = String(msg.session_id);
           const goal = msg.goal;
-          setGoalsBySession((prev) => {
-            const next = { ...prev };
-            if (goal) next[sid] = goal;
-            else delete next[sid];
-            return next;
-          });
+          setGoalsBySession((prev) => setOrOmitKey(prev, sid, goal));
           break;
         }
         case "loop_updated": {
           const sid = String(msg.session_id);
           const lp = msg.session_loop;
-          setLoopsBySession((prev) => {
-            const next = { ...prev };
-            if (lp) next[sid] = lp;
-            else delete next[sid];
-            return next;
-          });
+          setLoopsBySession((prev) => setOrOmitKey(prev, sid, lp));
           break;
         }
         case "kanban_board": {
           const tasks = msg.tasks || [];
           setKanbanTasks(tasks);
-          setKanbanOpenCount(
-            tasks.filter((t) => t.status !== "done" && t.status !== "archived").length
-          );
+          setKanbanOpenCount(countOpenKanbanTasks(tasks));
           break;
         }
         case "kanban_task_detail": {
@@ -3408,35 +3119,21 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "kanban_task_updated": {
           const task = msg.task;
-          const prevList = kanbanTasksRef.current;
-          const nextList = prevList.some((t) => t.id === task.id)
-            ? prevList.map((t) => (t.id === task.id ? task : t))
-            : [task, ...prevList];
+          const nextList = applyKanbanTaskUpdated(kanbanTasksRef.current, task);
           kanbanTasksRef.current = nextList;
           setKanbanTasks(nextList);
-          setKanbanOpenCount(
-            nextList.filter((t) => t.status !== "done" && t.status !== "archived").length
-          );
-          setSelectedKanbanTask((prev) =>
-            prev && prev.task.id === task.id ? { ...prev, task } : prev
-          );
+          setKanbanOpenCount(countOpenKanbanTasks(nextList));
+          setSelectedKanbanTask((prev) => syncSelectedKanbanTask(prev, task));
           break;
         }
         case "kanban_task_deleted": {
           const id = String(msg.task_id);
-          const nextList = kanbanTasksRef.current.filter((t) => t.id !== id);
+          const nextList = applyKanbanTaskDeleted(kanbanTasksRef.current, id);
           kanbanTasksRef.current = nextList;
           setKanbanTasks(nextList);
-          setKanbanOpenCount(
-            nextList.filter((t) => t.status !== "done" && t.status !== "archived").length
-          );
-          setSelectedKanbanTask((prev) => (prev && prev.task.id === id ? null : prev));
-          setKanbanContracts((prev) => {
-            if (!(id in prev)) return prev;
-            const next = { ...prev };
-            delete next[id];
-            return next;
-          });
+          setKanbanOpenCount(countOpenKanbanTasks(nextList));
+          setSelectedKanbanTask((prev) => dropSelectedKanbanTask(prev, id));
+          setKanbanContracts((prev) => omitKey(prev, id));
           break;
         }
         case "memory_list":
@@ -3448,11 +3145,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         case "memory_updated": {
           const fact = msg.fact;
-          setMemoryFacts((prev) =>
-            prev.some((f) => f.id === fact.id)
-              ? prev.map((f) => (f.id === fact.id ? fact : f))
-              : [fact, ...prev]
-          );
+          setMemoryFacts((prev) => upsertById(prev, fact));
           if (!fact.valid_until) {
             showToast(`Memory saved: ${fact.subject} ${fact.predicate}`, true);
           }
@@ -3469,11 +3162,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         case "job_updated": {
           const j = msg.job;
-          setJobs((prev) =>
-            prev.some((x) => x.id === j.id)
-              ? prev.map((x) => (x.id === j.id ? j : x))
-              : [j, ...prev]
-          );
+          setJobs((prev) => upsertById(prev, j));
           const waiter = pendingJobSubmitsRef.current.find((p) => p.match(j));
           if (waiter) {
             window.clearTimeout(waiter.timer);
@@ -3486,47 +3175,23 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "job_deleted": {
           const jid = String(msg.job_id);
-          setJobs((prev) => prev.filter((x) => x.id !== jid));
+          setJobs((prev) => removeById(prev, jid));
           setJobRuns((prev) => prev.filter((r) => r.job_id !== jid));
-          setJobScratches((prev) => {
-            if (!(jid in prev)) return prev;
-            const next = { ...prev };
-            delete next[jid];
-            return next;
-          });
+          setJobScratches((prev) => omitKey(prev, jid));
           break;
         }
         case "job_runs": {
           const frame = msg;
           const runs = Array.isArray(frame.runs) ? frame.runs : [];
-          if (frame.job_id) {
-            const targetJobId = frame.job_id;
-            setJobRuns((prev) => {
-              const others = prev.filter((r) => r.job_id !== targetJobId);
-              return [...runs, ...others]
-                .sort(
-                  (a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime()
-                )
-                .slice(0, 100);
-            });
-          } else {
-            setJobRuns(runs);
-          }
+          const targetJobId = frame.job_id ?? null;
+          setJobRuns((prev) => mergeJobRuns(prev, runs, targetJobId));
           break;
         }
         case "job_run_updated": {
           const frame = msg;
           const run = frame.run;
           if (!run) break;
-          setJobRuns((prev) => {
-            const exists = prev.some((r) => r.id === run.id);
-            const next = exists
-              ? prev.map((r) => (r.id === run.id ? run : r))
-              : [run, ...prev];
-            return next
-              .sort((a, b) => new Date(b.started_at).getTime() - new Date(a.started_at).getTime())
-              .slice(0, 100);
-          });
+          setJobRuns((prev) => upsertJobRun(prev, run));
           if (run.session_id) {
             sendFrame({ type: "list_sessions", bot_id: run.bot_id }, { silent: true });
           }
@@ -3604,7 +3269,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         case "postfach_added": {
           const item = msg.item;
-          setPostfach((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
+          setPostfach((prev) => moveToFront(prev, item));
           // `push: false` = recorded quietly (e.g. for a later digest): list it, no toast.
           if (msg.push !== false) showToast(`Inbox: ${item.title}`, true);
           break;
@@ -3614,11 +3279,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         case "proposal_updated": {
           const p = msg.proposal;
-          setProposals((prev) =>
-            prev.some((x) => x.id === p.id)
-              ? prev.map((x) => (x.id === p.id ? p : x))
-              : [p, ...prev]
-          );
+          setProposals((prev) => upsertById(prev, p));
           break;
         }
         case "worktree_action_result":
@@ -3657,13 +3318,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const sess = msg.session;
           const board = String(msg.board || "default");
           if (sess) {
-            setSessionsByBot((prev) => {
-              const list = prev[sess.bot_id] || [];
-              return {
-                ...prev,
-                [sess.bot_id]: list.some((x) => x.id === sess.id) ? list : [...list, sess],
-              };
-            });
+            setSessionsByBot((prev) => addSessionIfAbsent(prev, sess));
             showToast(`Epic DAG planning started on board "${board}"`, true, {
               label: "Open Thread",
               onAction: () => selectSession(sess.bot_id, sess.id),
@@ -3689,13 +3344,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         case "background_started": {
           const sess = msg.session;
-          setSessionsByBot((prev) => {
-            const list = prev[sess.bot_id] || [];
-            return {
-              ...prev,
-              [sess.bot_id]: list.some((x) => x.id === sess.id) ? list : [...list, sess],
-            };
-          });
+          setSessionsByBot((prev) => addSessionIfAbsent(prev, sess));
           showToast(`Background thread started: ${sess.title}`, true, {
             label: "Open",
             onAction: () => selectSession(sess.bot_id, sess.id),
@@ -3891,14 +3540,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "kanban_contracts": {
-          const frame = msg;
-          const map: Record<string, string> = {};
-          for (const pair of frame.contracts || []) {
-            if (Array.isArray(pair) && pair.length >= 2 && pair[0] && pair[1]) {
-              map[String(pair[0])] = String(pair[1]);
-            }
-          }
-          setKanbanContracts(map);
+          setKanbanContracts(parseKanbanContracts(msg.contracts));
           break;
         }
         case "evolution_snapshot": {
@@ -3922,9 +3564,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (!cand) break;
           const prevList = evolutionCandidatesRef.current;
           const existed = prevList.some((c) => c.id === cand.id);
-          const nextList = existed
-            ? prevList.map((c) => (c.id === cand.id ? cand : c))
-            : [cand, ...prevList];
+          const nextList = upsertById(prevList, cand);
           evolutionCandidatesRef.current = nextList;
           setEvolutionCandidates(nextList);
 
@@ -3949,10 +3589,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const variant = frame.variant;
           if (!variant) break;
           const prevList = evolutionVariantsRef.current;
-          const existed = prevList.some((v) => v.id === variant.id);
-          const nextList = existed
-            ? prevList.map((v) => (v.id === variant.id ? variant : v))
-            : [variant, ...prevList];
+          const nextList = upsertById(prevList, variant);
           evolutionVariantsRef.current = nextList;
           setEvolutionVariants(nextList);
 

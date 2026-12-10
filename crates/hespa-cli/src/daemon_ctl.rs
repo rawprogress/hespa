@@ -160,8 +160,7 @@ pub fn replay_config(cfg: &HespaConfig) -> HespaConfig {
 }
 
 /// Runs a daemon whose engines all replay `factory`'s scenario (`hespa daemon run
-/// --replay` / `--demo`). With `demo`, sample data is seeded once the listener is up and
-/// the daemon's config file lives inside `data_dir`.
+/// --replay` / `--demo`). With `demo`, sample data is seeded once the listener is up.
 pub async fn run_replay_daemon(
     bind: SocketAddr,
     data_dir: &Path,
@@ -170,12 +169,6 @@ pub async fn run_replay_daemon(
     factory: ScenarioEngineFactory,
     demo: bool,
 ) -> Result<()> {
-    let demo_config = data_dir.join("config.toml");
-    let config_path = if demo {
-        demo_config.as_path()
-    } else {
-        config_path
-    };
     run_daemon_with(
         bind,
         data_dir,
