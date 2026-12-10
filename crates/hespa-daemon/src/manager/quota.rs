@@ -43,6 +43,11 @@ impl SessionManager {
 
     /// Fetches fresh limits from every engine that offers an official read call.
     pub async fn refresh_engine_quotas(&self) {
+        let Ok(_running) = self.quota_refresh_lock.try_lock() else {
+            // Another client started a refresh: its result is what this one wants too.
+            drop(self.quota_refresh_lock.lock().await);
+            return;
+        };
         let engines: Vec<EngineKind> = ENGINE_ORDER
             .into_iter()
             .filter(|e| self.engine_factory.can_read_quota(*e))

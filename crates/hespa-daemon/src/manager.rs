@@ -497,6 +497,8 @@ pub struct SessionManager {
     engine_quotas: Arc<RwLock<HashMap<EngineKind, hespa_proto::EngineQuota>>>,
     /// When an on-demand quota read was last started per engine (unix seconds).
     quota_refresh_attempts: Arc<std::sync::Mutex<HashMap<EngineKind, i64>>>,
+    /// Held while `refresh_engine_quotas` runs; concurrent requests wait for that run.
+    quota_refresh_lock: Arc<Mutex<()>>,
     engines: Arc<RwLock<Vec<EngineAvailability>>>,
     mesh: MeshClient,
     notifier: Notifier,

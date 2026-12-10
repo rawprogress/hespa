@@ -62,8 +62,16 @@ fn renders_hosts_knowledge_and_quota_modals_and_attachment_pills() {
     assert!(vault_out.contains("NAS backups"));
 
     state.modal = Modal::Quota;
-    let quota_out = render_to_string(110, 32, &state);
+    let quota_out = render_to_string(110, 40, &state);
     assert!(quota_out.contains("Quota"));
+    assert!(quota_out.contains("Engine limits"), "{quota_out}");
+    assert!(quota_out.contains("Claude Code"), "{quota_out}");
+    assert!(quota_out.contains("Opus weekly"), "{quota_out}");
+    assert!(quota_out.contains("Codex CLI (plus)"), "{quota_out}");
+    assert!(quota_out.contains("near limit"), "{quota_out}");
+    assert!(quota_out.contains("Gemini Models weekly"), "{quota_out}");
+    assert!(quota_out.contains("not reported by this engine"), "{quota_out}");
+    assert!(quota_out.contains("resets "), "{quota_out}");
     assert!(quota_out.contains("24%"));
     assert!(quota_out.contains("89.2%"));
     assert!(quota_out.contains("$0.1425"));

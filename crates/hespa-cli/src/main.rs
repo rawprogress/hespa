@@ -499,7 +499,9 @@ async fn main() -> Result<()> {
         Some(Commands::Audit { kind, limit }) => {
             commands::run_audit_command(&ws_url, kind, limit, json_output).await
         }
-        Some(Commands::Quota) => commands::run_quota_command(&ws_url, json_output).await,
+        Some(Commands::Quota { refresh }) => {
+            commands::run_quota_command(&ws_url, refresh, json_output).await
+        }
         Some(Commands::Import(args)) => {
             import::run(
                 &ws_url,
