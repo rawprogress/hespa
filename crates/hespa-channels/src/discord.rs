@@ -56,6 +56,7 @@ use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
     RetryOutcome,
 };
+use crate::voice_reply::{self, VoiceTurnBuffer};
 use crate::{ChannelError, is_sender_authorized};
 
 /// Discord Gateway v10 WebSocket endpoint.
@@ -215,13 +216,14 @@ pub enum DiscordCommand {
     Kanban { arg: String },
     Save { arg: String },
     Needs { arg: String },
+    Voice { arg: String },
     Status,
     Help,
 }
 
 /// Parses a built-in bridge command (`/bots`, `/threads`, `/thread <title>`,
 /// `/main`, `/stop`, `/cancel`, `/model`, `/effort`, `/mode`, `/memory`, `/goal`,
-/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/status`, `/help`).
+/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/voice`, `/status`, `/help`).
 ///
 /// Returns `None` for normal text and unrecognized slash commands so engine
 /// slash commands can pass through to the bot.
@@ -289,6 +291,9 @@ pub fn parse_command(text: &str) -> Option<DiscordCommand> {
             arg: arg.to_owned(),
         }),
         "/needs" => Some(DiscordCommand::Needs {
+            arg: arg.to_owned(),
+        }),
+        "/voice" => Some(DiscordCommand::Voice {
             arg: arg.to_owned(),
         }),
         "/status" => Some(DiscordCommand::Status),
@@ -1602,6 +1607,8 @@ struct DiscordBridgeState {
     platform_status: PlatformStatus,
     config: DiscordConfig,
     media_dir: PathBuf,
+    /// Assistant text of running turns in channels with spoken replies on.
+    voice_turns: VoiceTurnBuffer,
     api: DiscordApi,
     ws_out_tx: mpsc::Sender<ClientFrame>,
     discord_out_tx: mpsc::Sender<DiscordOutbound>,
@@ -1668,6 +1675,7 @@ impl DiscordBridgeState {
             platform_status: PlatformStatus::new(ChannelKind::Discord),
             config,
             media_dir,
+            voice_turns: VoiceTurnBuffer::default(),
             api,
             ws_out_tx,
             discord_out_tx,
@@ -1966,6 +1974,44 @@ impl DiscordBridgeState {
                 text: text.into(),
             })
             .await;
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.media_dir
+            .parent()
+            .map_or_else(|| self.media_dir.clone(), Path::to_path_buf)
+    }
+
+    fn voice_on(&self, channel_id: &str) -> bool {
+        voice_reply::voice_enabled(
+            &self.data_dir(),
+            &voice_reply::chat_key("discord", channel_id),
+        )
+    }
+
+    /// Speaks a finished reply in the background and uploads it as an audio file.
+    fn spawn_voice_reply(&self, channel_id: &str, text: String) {
+        let tx = self.discord_out_tx.clone();
+        let channel_id = channel_id.to_owned();
+        tokio::spawn(async move {
+            let Some(audio) = voice_reply::speak_reply(&text).await else {
+                return;
+            };
+            match tokio::fs::read(&audio.path).await {
+                Ok(bytes) => {
+                    let _ = tx
+                        .send(DiscordOutbound::File {
+                            channel_id,
+                            filename: audio.file_name(),
+                            mime_type: audio.mime.to_owned(),
+                            bytes,
+                            content: None,
+                        })
+                        .await;
+                }
+                Err(err) => warn!(error = %err, "could not read synthesized speech"),
+            }
+        });
     }
 
     async fn send_file(
@@ -2605,10 +2651,14 @@ impl DiscordBridgeState {
         match event.payload {
             EventPayload::UserMessage { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
+                self.voice_turns.clear(event.session_id);
             }
             EventPayload::AssistantText { text, .. } => {
                 if !text.trim().is_empty() {
                     self.sent_text_in_turn.insert(event.session_id);
+                    if self.voice_on(&channel_id) {
+                        self.voice_turns.push(event.session_id, &text);
+                    }
                     self.reply(&channel_id, text).await;
                 }
             }
@@ -2651,11 +2701,14 @@ impl DiscordBridgeState {
                 ..
             } => {
                 let already_sent = self.sent_text_in_turn.remove(&event.session_id);
+                let spoken = self.voice_turns.take(event.session_id);
                 if is_error
                     && !already_sent
                     && let Some(text) = result_text.filter(|t| !t.trim().is_empty())
                 {
                     self.reply(&channel_id, format!("Turn error: {text}")).await;
+                } else if !is_error && let Some(text) = spoken {
+                    self.spawn_voice_reply(&channel_id, text);
                 }
             }
             EventPayload::GoalStatusChanged {
@@ -3476,7 +3529,8 @@ impl DiscordBridgeState {
                          `/loop [interval] <prompt> [--times N|--forever]` | `status|pause|resume|stop`\n\
                          `/btw <question>` · `/bg <prompt>` · `/save [md|json|html]`\n\
                          `/kanban [list|create <title>|dispatch]`\n\
-                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\n\
+                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\
+                         `/voice on|off|status` (spoken replies)\n\n\
                          Prefix with `@bot` to target another bot.",
                         default_bot
                     ),
@@ -3485,6 +3539,11 @@ impl DiscordBridgeState {
             }
             DiscordCommand::Status => {
                 let text = self.format_status(channel_id);
+                self.reply(channel_id, text).await;
+            }
+            DiscordCommand::Voice { arg } => {
+                let key = voice_reply::chat_key("discord", channel_id);
+                let text = voice_reply::handle_voice_command(&self.data_dir(), &key, &arg);
                 self.reply(channel_id, text).await;
             }
             DiscordCommand::Bots => {

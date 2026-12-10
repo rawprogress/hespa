@@ -18,6 +18,7 @@ pub mod signal;
 pub mod slack;
 pub mod telegram;
 mod tg_format;
+mod voice_reply;
 
 use std::path::PathBuf;
 

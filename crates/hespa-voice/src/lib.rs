@@ -24,7 +24,15 @@ mod command;
 mod http;
 mod local;
 mod proc;
+mod speak;
 
+pub use speak::{
+    PIPER_MODEL_ENV, SpeakBackendStatus, SpeakKind, SpeakStatus, Speaker, SpokenAudio, excerpt,
+    install_speaker, shared_speaker, speech_text,
+};
+
+#[cfg(test)]
+mod speak_tests;
 #[cfg(test)]
 mod tests;
 

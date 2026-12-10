@@ -298,6 +298,9 @@ async fn run_daemon_with(
     let voice = crate::voice_cmd::build_transcriber(cfg, data_dir);
     tracing::info!(status = %voice.status().summary(), "voice transcription");
     hespa_voice::install(voice);
+    let speaker = crate::voice_cmd::build_speaker(cfg, data_dir);
+    tracing::info!(status = %speaker.status().summary(), "spoken replies");
+    hespa_voice::install_speaker(speaker);
 
     // Self-updater: checks GitHub Releases on a jittered schedule (opt-out via
     // `[update]` or HESPA_DISABLE_UPDATE_CHECK / HESPA_DISABLE_AUTOUPDATE).
@@ -1032,6 +1035,7 @@ pub async fn run_doctor(
                 "available": voice_status.available(),
                 "summary": voice_status.summary(),
                 "status": voice_status,
+                "speak": crate::voice_cmd::build_speaker(cfg, data_dir).status(),
             },
             "tailscale_installed": ts_ok,
             "sandbox": {
@@ -1156,6 +1160,11 @@ pub async fn run_doctor(
     for line in
         crate::voice_cmd::doctor_lines(&crate::voice_cmd::build_transcriber(cfg, data_dir).status())
     {
+        println!("{line}");
+    }
+    for line in crate::voice_cmd::speak_doctor_lines(
+        &crate::voice_cmd::build_speaker(cfg, data_dir).status(),
+    ) {
         println!("{line}");
     }
 

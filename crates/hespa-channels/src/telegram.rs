@@ -53,6 +53,7 @@ use crate::outbound::{
     RetryOutcome,
 };
 use crate::tg_format::{is_entity_parse_error, markdown_to_telegram_html};
+use crate::voice_reply::{self, VoiceTurnBuffer};
 use crate::{ChannelError, is_sender_authorized};
 
 /// Telegram Bot API base URL.
@@ -280,13 +281,14 @@ pub enum TelegramCommand {
     Kanban { arg: String },
     Save { arg: String },
     Needs { arg: String },
+    Voice { arg: String },
     Status,
     Help,
 }
 
 /// Parses a built-in bridge command (`/bots`, `/threads`, `/thread <title>`,
 /// `/main`, `/stop`, `/cancel`, `/model`, `/effort`, `/mode`, `/memory`, `/goal`,
-/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/status`, `/help`, `/start`).
+/// `/loop`, `/btw`, `/bg`, `/kanban`, `/save`, `/needs`, `/voice`, `/status`, `/help`, `/start`).
 ///
 /// Handles Telegram's optional `@botusername` suffix (e.g. `/bots@hespa_bot`).
 /// Returns `None` for normal text and unrecognized slash commands so engine
@@ -356,6 +358,9 @@ pub fn parse_command(text: &str) -> Option<TelegramCommand> {
             arg: arg.to_owned(),
         }),
         "/needs" => Some(TelegramCommand::Needs {
+            arg: arg.to_owned(),
+        }),
+        "/voice" => Some(TelegramCommand::Voice {
             arg: arg.to_owned(),
         }),
         "/status" => Some(TelegramCommand::Status),
@@ -1153,6 +1158,14 @@ enum TgOutbound {
         chat_id: i64,
         files: Vec<DeliverableFile>,
     },
+    /// Spoken reply: OGG/Opus goes out as a voice note, other audio as an audio file.
+    SendVoice {
+        chat_id: i64,
+        filename: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+        is_opus: bool,
+    },
     AnswerCallback {
         callback_query_id: String,
         text: Option<String>,
@@ -1437,6 +1450,8 @@ struct BridgeState {
     platform_status: PlatformStatus,
     config: TelegramConfig,
     media_dir: PathBuf,
+    /// Assistant text of running turns in chats with spoken replies on.
+    voice_turns: VoiceTurnBuffer,
     api: TelegramApi,
     ws_out_tx: mpsc::Sender<ClientFrame>,
     tg_out_tx: mpsc::Sender<TgOutbound>,
@@ -1501,6 +1516,7 @@ impl BridgeState {
             platform_status: PlatformStatus::new(ChannelKind::Telegram),
             config,
             media_dir,
+            voice_turns: VoiceTurnBuffer::default(),
             api,
             ws_out_tx,
             tg_out_tx,
@@ -1838,6 +1854,44 @@ impl BridgeState {
             .tg_out_tx
             .send(TgOutbound::SendDeliverables { chat_id, files })
             .await;
+    }
+
+    fn data_dir(&self) -> PathBuf {
+        self.media_dir
+            .parent()
+            .map_or_else(|| self.media_dir.clone(), Path::to_path_buf)
+    }
+
+    fn voice_on(&self, chat_id: i64) -> bool {
+        voice_reply::voice_enabled(
+            &self.data_dir(),
+            &voice_reply::chat_key("telegram", &chat_id.to_string()),
+        )
+    }
+
+    /// Speaks a finished reply in the background and sends it as a voice note.
+    fn spawn_voice_reply(&self, chat_id: i64, text: String) {
+        let tx = self.tg_out_tx.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(TgOutbound::SendTyping { chat_id }).await;
+            let Some(audio) = voice_reply::speak_reply(&text).await else {
+                return;
+            };
+            match tokio::fs::read(&audio.path).await {
+                Ok(bytes) => {
+                    let _ = tx
+                        .send(TgOutbound::SendVoice {
+                            chat_id,
+                            filename: audio.file_name(),
+                            mime_type: audio.mime.to_owned(),
+                            bytes,
+                            is_opus: audio.is_opus,
+                        })
+                        .await;
+                }
+                Err(err) => warn!(chat_id, error = %err, "could not read synthesized speech"),
+            }
+        });
     }
 
     fn resolve_active_session(
@@ -2449,10 +2503,14 @@ impl BridgeState {
         match event.payload {
             EventPayload::UserMessage { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
+                self.voice_turns.clear(event.session_id);
             }
             EventPayload::AssistantText { text, .. } => {
                 if !text.trim().is_empty() {
                     self.sent_text_in_turn.insert(event.session_id);
+                    if self.voice_on(chat_id) {
+                        self.voice_turns.push(event.session_id, &text);
+                    }
                     self.reply(chat_id, text).await;
                 }
             }
@@ -2495,11 +2553,14 @@ impl BridgeState {
                 ..
             } => {
                 let already_sent = self.sent_text_in_turn.remove(&event.session_id);
+                let spoken = self.voice_turns.take(event.session_id);
                 if is_error
                     && !already_sent
                     && let Some(text) = result_text.filter(|t| !t.trim().is_empty())
                 {
                     self.reply(chat_id, format!("Turn error: {text}")).await;
+                } else if !is_error && let Some(text) = spoken {
+                    self.spawn_voice_reply(chat_id, text);
                 }
             }
             EventPayload::GoalStatusChanged {
@@ -3375,7 +3436,8 @@ impl BridgeState {
                          /loop [interval] <prompt> [--times N|--forever] | status|pause|resume|stop\n\
                          /btw <question> · /bg <prompt> · /save [md|json|html]\n\
                          /kanban [list|create <title>|dispatch]\n\
-                         /needs [<action> <id>] · /memory <query> · /status\n\n\
+                         /needs [<action> <id>] · /memory <query> · /status\n\
+                         /voice on|off|status (spoken replies)\n\n\
                          Prefix with @bot to target another bot.",
                         default_bot
                     ),
@@ -3384,6 +3446,11 @@ impl BridgeState {
             }
             TelegramCommand::Status => {
                 let text = self.format_status(chat_id);
+                self.reply(chat_id, text).await;
+            }
+            TelegramCommand::Voice { arg } => {
+                let key = voice_reply::chat_key("telegram", &chat_id.to_string());
+                let text = voice_reply::handle_voice_command(&self.data_dir(), &key, &arg);
                 self.reply(chat_id, text).await;
             }
             TelegramCommand::Bots => {
@@ -4570,6 +4637,27 @@ fn spawn_telegram_sender(
                 TgOutbound::SendTyping { chat_id } => {
                     if let Err(err) = api.send_chat_action(chat_id, "typing").await {
                         debug!(chat_id, error = %err, "failed to send Telegram typing action");
+                    }
+                }
+                TgOutbound::SendVoice {
+                    chat_id,
+                    filename,
+                    mime_type,
+                    bytes,
+                    is_opus,
+                } => {
+                    let (method, field) = if is_opus {
+                        ("sendVoice", "voice")
+                    } else {
+                        ("sendAudio", "audio")
+                    };
+                    if let Err(err) = api
+                        .send_multipart_file(
+                            method, field, chat_id, &filename, &mime_type, &bytes, None,
+                        )
+                        .await
+                    {
+                        warn!(chat_id, error = %err, "failed to send spoken reply");
                     }
                 }
                 TgOutbound::SendFile {
@@ -6019,6 +6107,124 @@ mod tests {
         );
         assert!(bodies[1].get("parse_mode").is_none());
         assert_eq!(bodies[1]["text"], md);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn telegram_voice_command_and_spoken_reply_after_turn() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        // Fake `say` writes the spoken text; no ffmpeg on the search path -> raw AIFF.
+        let say = bin.join("say");
+        std::fs::write(
+            &say,
+            "#!/bin/sh\nout=''; in=''\nwhile [ $# -gt 0 ]; do case \"$1\" in -o) out=\"$2\";; -f) in=\"$2\";; esac; shift; done\ncat \"$in\" > \"$out\"\n",
+        )
+        .expect("say");
+        std::fs::set_permissions(&say, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        hespa_voice::install_speaker(
+            hespa_voice::Speaker::new(hespa_proto::SpeakConfig {
+                backend: hespa_proto::SpeakBackend::Say,
+                ..hespa_proto::SpeakConfig::default()
+            })
+            .with_search_path(bin.as_os_str()),
+        );
+
+        let (ws_out_tx, _ws_out_rx) = mpsc::channel(16);
+        let (tg_out_tx, mut tg_out_rx) = mpsc::channel(16);
+        let (internal_tx, _internal_rx) = mpsc::channel(16);
+        let cfg = TelegramConfig {
+            bot_token_env: "TELEGRAM_TOKEN".to_owned(),
+            allowed_chat_ids: vec![42],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            whisper_cmd: None,
+            push_postfach: false,
+        };
+        let api = TelegramApi::new("tok".to_owned()).expect("api");
+        let mut state = BridgeState::new(
+            cfg,
+            tmp.path().join("media"),
+            api,
+            ws_out_tx,
+            tg_out_tx,
+            internal_tx,
+        );
+        assert_eq!(
+            parse_command("/voice on"),
+            Some(TelegramCommand::Voice {
+                arg: "on".to_owned()
+            })
+        );
+        state
+            .handle_command(
+                42,
+                TelegramCommand::Voice {
+                    arg: "on".to_owned(),
+                },
+            )
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { ref text, .. }) if text.starts_with("Spoken replies are on")
+        ));
+
+        let sid = Uuid::new_v4();
+        state.session_origin_chat.insert(sid, 42);
+        let event = |seq: i64, payload: Value| -> SessionEvent {
+            serde_json::from_value(json!({
+                "seq": seq,
+                "session_id": sid,
+                "ts": "2026-12-06T00:00:02Z",
+                "payload": payload
+            }))
+            .expect("event")
+        };
+        state
+            .handle_session_event(event(
+                1,
+                json!({ "kind": "assistant_text", "text": "**Done.** All tests pass." }),
+            ))
+            .await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { .. })
+        ));
+        state
+            .handle_session_event(SessionEvent {
+                seq: 2,
+                session_id: sid,
+                ts: chrono::Utc::now(),
+                payload: EventPayload::TurnComplete {
+                    usage: hespa_proto::TurnUsage::default(),
+                    is_error: false,
+                    result_text: None,
+                },
+            })
+            .await;
+        let mut voice = None;
+        for _ in 0..50 {
+            match tokio::time::timeout(Duration::from_millis(100), tg_out_rx.recv()).await {
+                Ok(Some(TgOutbound::SendVoice {
+                    bytes,
+                    is_opus,
+                    filename,
+                    ..
+                })) => {
+                    voice = Some((bytes, is_opus, filename));
+                    break;
+                }
+                Ok(Some(_)) | Err(_) => {}
+                Ok(None) => break,
+            }
+        }
+        hespa_voice::install_speaker(hespa_voice::Speaker::default());
+        let (bytes, is_opus, filename) = voice.expect("spoken reply");
+        assert_eq!(String::from_utf8_lossy(&bytes), "Done. All tests pass.");
+        assert!(!is_opus);
+        assert_eq!(filename, "reply.aiff");
     }
 
     #[tokio::test]

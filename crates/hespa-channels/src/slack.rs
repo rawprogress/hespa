@@ -63,6 +63,7 @@ use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
     RetryOutcome,
 };
+use crate::voice_reply::{self, VoiceTurnBuffer};
 use crate::{ChannelError, is_sender_authorized};
 
 /// Slack Web API base URL.
@@ -445,6 +446,7 @@ pub enum SlackCommand {
     Kanban { arg: String },
     Save { arg: String },
     Needs { arg: String },
+    Voice { arg: String },
     Status,
     Help,
 }
@@ -514,6 +516,9 @@ pub fn parse_command(text: &str) -> Option<SlackCommand> {
             arg: arg.to_owned(),
         }),
         "/needs" => Some(SlackCommand::Needs {
+            arg: arg.to_owned(),
+        }),
+        "/voice" => Some(SlackCommand::Voice {
             arg: arg.to_owned(),
         }),
         "/status" => Some(SlackCommand::Status),
@@ -1521,6 +1526,10 @@ struct SlackBridgeState {
     /// Platform status for the channel status view (`hespa channels`).
     platform_status: PlatformStatus,
     config: SlackConfig,
+    /// Where per-channel `/voice` choices are stored (`None` in unit tests).
+    voice_data_dir: Option<PathBuf>,
+    /// Assistant text of running turns in channels with spoken replies on.
+    voice_turns: VoiceTurnBuffer,
     ws_out_tx: mpsc::Sender<ClientFrame>,
     slack_out_tx: mpsc::Sender<SlackOutbound>,
 
@@ -1579,6 +1588,8 @@ impl SlackBridgeState {
         Self {
             platform_status: PlatformStatus::new(ChannelKind::Slack),
             config,
+            voice_data_dir: None,
+            voice_turns: VoiceTurnBuffer::default(),
             ws_out_tx,
             slack_out_tx,
             connected: false,
@@ -1621,12 +1632,45 @@ impl SlackBridgeState {
         }
     }
 
+    fn voice_on(&self, target: &SlackTarget) -> bool {
+        self.voice_data_dir.as_ref().is_some_and(|dir| {
+            voice_reply::voice_enabled(dir, &voice_reply::chat_key("slack", &target.channel_id))
+        })
+    }
+
+    /// Speaks a finished reply in the background and uploads it into the thread.
+    fn spawn_voice_reply(&self, target: &SlackTarget, text: String) {
+        let tx = self.slack_out_tx.clone();
+        let target = target.clone();
+        tokio::spawn(async move {
+            let Some(audio) = voice_reply::speak_reply(&text).await else {
+                return;
+            };
+            match tokio::fs::read(&audio.path).await {
+                Ok(bytes) => {
+                    let _ = tx
+                        .send(SlackOutbound::File {
+                            channel_id: target.channel_id,
+                            thread_ts: target.thread_ts,
+                            filename: audio.file_name(),
+                            mime_type: audio.mime.to_owned(),
+                            bytes,
+                            caption: None,
+                        })
+                        .await;
+                }
+                Err(err) => warn!(error = %err, "could not read synthesized speech"),
+            }
+        });
+    }
+
     fn with_inbound_media(
         mut self,
         api: SlackApi,
         media_dir: PathBuf,
         internal_tx: mpsc::Sender<SlackInternal>,
     ) -> Self {
+        self.voice_data_dir = media_dir.parent().map(Path::to_path_buf);
         self.inbound_media = Some(SlackInboundMedia {
             api,
             media_dir,
@@ -2504,10 +2548,14 @@ impl SlackBridgeState {
         match event.payload {
             EventPayload::UserMessage { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
+                self.voice_turns.clear(event.session_id);
             }
             EventPayload::AssistantText { text, .. } => {
                 if !text.trim().is_empty() {
                     self.sent_text_in_turn.insert(event.session_id);
+                    if self.voice_on(&target) {
+                        self.voice_turns.push(event.session_id, &text);
+                    }
                     self.reply(&target, text).await;
                 }
             }
@@ -2598,6 +2646,10 @@ impl SlackBridgeState {
                 ..
             } => {
                 let already_sent = self.sent_text_in_turn.remove(&event.session_id);
+                let spoken = self.voice_turns.take(event.session_id);
+                if !is_error && let Some(text) = spoken {
+                    self.spawn_voice_reply(&target, text);
+                }
                 if let Some(text) = result_text
                     && !text.trim().is_empty()
                     && !already_sent
@@ -3181,7 +3233,8 @@ impl SlackBridgeState {
                          `/loop [interval] <prompt> [--times N|--forever] | status|pause|resume|stop`\n\
                          `/btw <question>` · `/bg <prompt>` · `/save [md|json|html]`\n\
                          `/kanban [list|create <title>|dispatch]`\n\
-                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\n\
+                         `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\
+                         `/voice on|off|status` (spoken replies)\n\n\
                          Prefix with `@bot` to target another bot.",
                         default_bot
                     ),
@@ -3190,6 +3243,17 @@ impl SlackBridgeState {
             }
             SlackCommand::Status => {
                 let text = self.format_status(&target.channel_id);
+                self.reply(target, text).await;
+            }
+            SlackCommand::Voice { arg } => {
+                let text = match &self.voice_data_dir {
+                    Some(dir) => voice_reply::handle_voice_command(
+                        dir,
+                        &voice_reply::chat_key("slack", &target.channel_id),
+                        &arg,
+                    ),
+                    None => "Spoken replies are not available in this bridge.".to_owned(),
+                };
                 self.reply(target, text).await;
             }
             SlackCommand::Bots => {

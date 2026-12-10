@@ -680,6 +680,118 @@ pub struct VoiceConfig {
     /// Upper bound for one transcription, in seconds.
     #[serde(default = "default_voice_timeout_secs")]
     pub timeout_secs: u64,
+    /// Spoken replies (`/voice on` in a chat).
+    #[serde(default, skip_serializing_if = "SpeakConfig::is_default")]
+    pub speak: SpeakConfig,
+}
+
+/// Text-to-speech backend for spoken chat replies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeakBackend {
+    /// First available: endpoint, `piper`, macOS `say`, `espeak-ng` / `espeak`.
+    #[default]
+    Auto,
+    /// OpenAI-compatible `POST /v1/audio/speech`.
+    Endpoint,
+    /// Piper (`piper --model <voice.onnx>`).
+    Piper,
+    /// macOS `say`.
+    Say,
+    /// `espeak-ng` or `espeak`.
+    Espeak,
+    Off,
+}
+
+/// What a spoken reply contains when the text is longer than `max_chars`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LongReplyMode {
+    /// The first `max_chars` characters, cut at a sentence boundary.
+    #[default]
+    Excerpt,
+    /// A short spoken summary from an OpenAI-compatible chat endpoint
+    /// (`[voice.speak.summary]`, else `[playbooks.llm]`); falls back to `excerpt`.
+    Summary,
+    /// Long replies stay text only.
+    TextOnly,
+}
+
+/// OpenAI-compatible `/v1/audio/speech` endpoint.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakEndpointConfig {
+    /// Base URL ending in `/v1`.
+    #[serde(default)]
+    pub base_url: String,
+    /// Model (default `tts-1`).
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Voice name (default `alloy`).
+    #[serde(default)]
+    pub voice: Option<String>,
+    /// Environment variable (or `secret:` reference) holding the API key.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+}
+
+/// OpenAI-compatible chat endpoint used to summarize long replies before speaking them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakSummaryConfig {
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+}
+
+/// `[voice.speak]`: spoken replies in Telegram (voice notes), Discord and Slack (audio files).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakConfig {
+    #[serde(default)]
+    pub backend: SpeakBackend,
+    #[serde(default)]
+    pub endpoint: SpeakEndpointConfig,
+    /// Piper voice model (`.onnx`). Default: `$HESPA_PIPER_MODEL`, then the first `*.onnx`
+    /// in `<data_dir>/models/`.
+    #[serde(default)]
+    pub piper_model: Option<String>,
+    /// Voice for `say` / `espeak` (e.g. `Samantha`, `en-us`).
+    #[serde(default)]
+    pub voice: Option<String>,
+    /// Replies longer than this many characters use `long_reply`.
+    #[serde(default = "default_speak_max_chars")]
+    pub max_chars: usize,
+    #[serde(default)]
+    pub long_reply: LongReplyMode,
+    #[serde(default)]
+    pub summary: Option<SpeakSummaryConfig>,
+    /// Spoken replies for chats that never used `/voice` (default off).
+    #[serde(default)]
+    pub default_on: bool,
+}
+
+const fn default_speak_max_chars() -> usize {
+    600
+}
+
+impl Default for SpeakConfig {
+    fn default() -> Self {
+        Self {
+            backend: SpeakBackend::Auto,
+            endpoint: SpeakEndpointConfig::default(),
+            piper_model: None,
+            voice: None,
+            max_chars: default_speak_max_chars(),
+            long_reply: LongReplyMode::Excerpt,
+            summary: None,
+            default_on: false,
+        }
+    }
+}
+
+impl SpeakConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 fn default_voice_language() -> String {
@@ -702,6 +814,7 @@ impl Default for VoiceConfig {
             endpoint: VoiceEndpointConfig::default(),
             echo_transcript: true,
             timeout_secs: default_voice_timeout_secs(),
+            speak: SpeakConfig::default(),
         }
     }
 }

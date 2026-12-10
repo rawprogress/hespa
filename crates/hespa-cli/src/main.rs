@@ -589,6 +589,16 @@ enum Commands {
         file: PathBuf,
     },
 
+    /// Speak text with the `[voice.speak]` text-to-speech backends (what `/voice on` chats
+    /// hear) and write the audio file (OGG/Opus when `ffmpeg` is available).
+    Speak {
+        /// Text or Markdown to speak (long text follows `[voice.speak] long_reply`).
+        text: String,
+        /// Output file (default `./hespa-speech.<ext>`).
+        #[arg(long, short = 'o')]
+        output: Option<PathBuf>,
+    },
+
     /// Check for, install, or roll back a Hespa release (signed GitHub Releases).
     ///
     /// With a running daemon the update is applied once no turn is running and the
@@ -630,7 +640,8 @@ fn is_readonly_command(cli: &Cli) -> bool {
             | Commands::Config { .. }
             | Commands::Backup { .. }
             | Commands::Update { .. }
-            | Commands::Transcribe { .. },
+            | Commands::Transcribe { .. }
+            | Commands::Speak { .. },
         ) => true,
         Some(Commands::Tui { demo, .. }) => *demo,
         // Replay / demo daemons never create or modify the user's config.toml.
@@ -1133,6 +1144,9 @@ async fn main() -> Result<()> {
         }
         Some(Commands::Transcribe { file }) => {
             voice_cmd::run_transcribe(&cfg, &data_dir, &file, json_output).await
+        }
+        Some(Commands::Speak { text, output }) => {
+            voice_cmd::run_speak(&cfg, &data_dir, &text, output.as_deref(), json_output).await
         }
         Some(Commands::Doctor) => {
             daemon_ctl::run_doctor(&data_dir, &config_path, &cfg, &claude_bin, json_output).await
