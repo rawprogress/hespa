@@ -27,6 +27,7 @@ mod modals;
 mod navigation;
 mod prompts;
 mod redraw;
+mod selection;
 
 fn draw_frame(width: u16, height: u16, state: &AppState) -> String {
     let backend = TestBackend::new(width, height);

@@ -34,12 +34,12 @@ use modals_prompts::{handle_prompt_bar_key, handle_prompt_modal_click, run_bar_a
 use tokio::sync::mpsc;
 
 use actions::{
-    activate_empty_action, activate_sidebar_entry, activate_top_nav_tab, copy_code_block_by_idx,
-    copy_last_reply, cycle_active_bot_mode, execute_slash_command, open_create_thread_modal,
-    open_delete_session_modal, open_deliverable_path, open_menu, open_postfach,
-    open_rename_session_modal, open_search_modal, paste_from_clipboard, send_engine_slash_command,
-    send_permission_decision, send_user_message, toggle_archive_session, toggle_inbox_mode,
-    toggle_mouse_capture, toggle_pin_session, toggle_sidebar,
+    activate_empty_action, activate_sidebar_entry, activate_top_nav_tab, copy_chat_selection,
+    copy_code_block_by_idx, copy_last_reply, cycle_active_bot_mode, execute_slash_command,
+    open_create_thread_modal, open_delete_session_modal, open_deliverable_path, open_menu,
+    open_postfach, open_rename_session_modal, open_search_modal, paste_from_clipboard,
+    send_engine_slash_command, send_permission_decision, send_user_message, toggle_archive_session,
+    toggle_inbox_mode, toggle_mouse_capture, toggle_pin_session, toggle_sidebar,
 };
 use modals_core::handle_modal_key;
 use modals_v04::kanban_move_vertical;
@@ -459,10 +459,33 @@ pub async fn handle_mouse(
             let scroll_up = matches!(mouse.kind, MouseEventKind::ScrollUp);
             handle_mouse_wheel(mouse.column, mouse.row, scroll_up, state);
         }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if state.modal == Modal::None {
+                state.drag_chat_selection(mouse.column, mouse.row);
+            }
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            let pending = state
+                .chat_selection
+                .as_ref()
+                .filter(|s| s.dragging)
+                .and_then(|s| s.pending_click.clone());
+            if let Some(text) = state.finish_chat_selection() {
+                copy_chat_selection(state, &text);
+            } else if state.chat_selection.as_ref().is_some_and(|s| !s.active) {
+                // A plain click: nothing selected.
+                state.chat_selection = None;
+                if let Some(ChatRowTarget::CodeBlock(idx)) = pending {
+                    copy_code_block_by_idx(idx, state);
+                }
+            }
+        }
         MouseEventKind::Down(MouseButton::Left) => {
             if state.skip_intro() {
                 return;
             }
+            // Any click drops the current chat selection; a press in the chat starts a new one.
+            state.clear_chat_selection();
             // 0. Click outside a centered floating dialog (or `/btw` overlay) on the dimmed scrim to dismiss.
             if state.modal != Modal::None
                 && !state.modal.is_full_canvas()
@@ -770,7 +793,26 @@ pub async fn handle_mouse(
                     .get(row_idx)
                     .cloned()
                     .flatten();
-                if let Some(hit) = target {
+                let clicks = register_chat_click(state, mouse.column, mouse.row);
+                let pos = state.chat_pos_at(mouse.column, mouse.row);
+                let selectable = matches!(target, None | Some(ChatRowTarget::CodeBlock(_)));
+                if selectable && let Some(pos) = pos {
+                    match (clicks, target) {
+                        // A press on a code block copies the whole block on release unless
+                        // it turns into a drag.
+                        (1, pending) => state.begin_chat_selection(pos, pending),
+                        (2, _) => {
+                            if let Some(text) = state.select_chat_word(pos) {
+                                copy_chat_selection(state, &text);
+                            }
+                        }
+                        _ => {
+                            if let Some(text) = state.select_chat_line(pos) {
+                                copy_chat_selection(state, &text);
+                            }
+                        }
+                    }
+                } else if let Some(hit) = target {
                     match hit {
                         ChatRowTarget::ToolCard(tool_use_id) => {
                             state.selected_tool_id = Some(tool_use_id.clone());
@@ -815,6 +857,28 @@ pub async fn handle_mouse(
         }
         _ => {}
     }
+}
+
+/// Counts presses on the same chat cell in quick succession: 1, 2 (word), 3 (line).
+fn register_chat_click(state: &mut AppState, col: u16, row: u16) -> u8 {
+    let now = std::time::Instant::now();
+    let count = match state.chat_last_click {
+        Some(last)
+            if last.col == col
+                && last.row == row
+                && now.saturating_duration_since(last.at) < crate::app::selection::MULTI_CLICK =>
+        {
+            last.count % 3 + 1
+        }
+        _ => 1,
+    };
+    state.chat_last_click = Some(crate::app::selection::ChatClick {
+        at: now,
+        col,
+        row,
+        count,
+    });
+    count
 }
 
 /// Routes mouse wheel scroll events to the hovered Sidebar or active view/modal instead
@@ -1527,6 +1591,12 @@ pub async fn handle_key(
 
     // Any keypress during the startup intro skips smoothly straight into the workspace.
     if state.skip_intro() {
+        return false;
+    }
+
+    // Esc drops a chat selection first (before it would interrupt a running turn).
+    if key.code == KeyCode::Esc && state.modal == Modal::None && state.clear_chat_selection() {
+        state.status_banner = Some("Selection cleared".to_owned());
         return false;
     }
 

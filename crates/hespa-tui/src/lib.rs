@@ -232,6 +232,8 @@ async fn event_loop(
                 let dt_ms = last_frame.elapsed().as_millis().min(250) as u64;
                 last_frame = Instant::now();
                 state.advance_motion(dt_ms);
+                // A drag held above / below the chat keeps scrolling the selection.
+                state.autoscroll_chat_selection(Instant::now());
                 spinner_accum_ms = spinner_accum_ms.saturating_add(dt_ms);
                 if spinner_accum_ms >= 90 {
                     state.tick = state.tick.wrapping_add(1);

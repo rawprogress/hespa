@@ -21,6 +21,7 @@ pub(crate) use events::steer_outcome_toast;
 pub mod modals;
 pub mod pager;
 pub mod prompts;
+pub mod selection;
 pub mod tasks;
 #[cfg(test)]
 mod tests;
@@ -148,6 +149,11 @@ pub struct ChatCacheKey {
 pub struct ChatRenderCache {
     pub key: Option<ChatCacheKey>,
     pub wrapped_history: Vec<(Line<'static>, Option<ChatRowTarget>)>,
+    /// Wrap metadata per `wrapped_history` row (text selection rejoins wrapped lines).
+    pub history_meta: Vec<crate::markdown::WrapMeta>,
+    /// Live tail rows of the last frame (streaming reply, thinking) and their metadata.
+    pub wrapped_tail: Vec<(Line<'static>, Option<ChatRowTarget>)>,
+    pub tail_meta: Vec<crate::markdown::WrapMeta>,
     pub history_code_blocks: Vec<String>,
     /// Event seq → first wrapped row in `wrapped_history` (ascending by seq).
     pub seq_rows: Vec<(i64, usize)>,
@@ -280,6 +286,10 @@ pub struct AppState {
     /// the terminal may have wiped its screen behind ratatui's back (e.g. `Cmd+K`), and the
     /// diffing renderer would otherwise only redraw the cells it thinks changed.
     pub full_redraw_pending: bool,
+    /// Mouse selection in the chat transcript (press-drag, double / triple click).
+    pub chat_selection: Option<selection::ChatSelection>,
+    /// Last press in the chat, for double / triple click detection.
+    pub chat_last_click: Option<selection::ChatClick>,
     /// Recently copied fenced code block `(session_id, block_idx, tick)` for inline `[copied ✓]` feedback.
     pub copied_code_block: Option<(Uuid, usize, u64)>,
 
@@ -447,6 +457,9 @@ pub struct AppState {
     pub last_sidebar_new_bot_rect: Cell<Rect>,
     pub last_sidebar_new_wt_rect: Cell<Rect>,
     pub last_chat_area: Cell<Rect>,
+    /// First transcript row shown in the last frame and the wrap width it used.
+    pub last_chat_top: Cell<usize>,
+    pub last_chat_wrap_width: Cell<usize>,
     pub last_chat_jump_pill_rect: Cell<Rect>,
     pub last_chat_hit_rows: RefCell<Vec<Option<ChatRowTarget>>>,
     /// Clickable prompt bar actions (`[y] Allow once`, `[a] Always: …`, `[n] Reject`,
@@ -573,6 +586,8 @@ impl AppState {
             stashed_question: None,
             mouse_capture_enabled: true,
             full_redraw_pending: false,
+            chat_selection: None,
+            chat_last_click: None,
             copied_code_block: None,
             goals_by_session: HashMap::new(),
             loops_by_session: HashMap::new(),
@@ -683,6 +698,8 @@ impl AppState {
             last_sidebar_new_bot_rect: Cell::new(Rect::default()),
             last_sidebar_new_wt_rect: Cell::new(Rect::default()),
             last_chat_area: Cell::new(Rect::default()),
+            last_chat_top: Cell::new(0),
+            last_chat_wrap_width: Cell::new(0),
             last_chat_jump_pill_rect: Cell::new(Rect::default()),
             last_chat_hit_rows: RefCell::new(Vec::new()),
             last_permission_action_hits: RefCell::new(Vec::new()),

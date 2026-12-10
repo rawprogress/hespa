@@ -65,6 +65,14 @@ struct TomlTheme {
 }
 
 impl Theme {
+    /// Selected text in the chat transcript: the canvas colour on the secondary accent,
+    /// so custom TOML themes get a matching, readable selection without a new key.
+    pub fn selection_style(&self) -> ratatui::style::Style {
+        ratatui::style::Style::default()
+            .fg(self.bg)
+            .bg(self.accent_secondary)
+    }
+
     /// Clean, high-contrast Linear/Vercel Neutral Zinc dark palette (default).
     pub fn neutral() -> Self {
         Self {
