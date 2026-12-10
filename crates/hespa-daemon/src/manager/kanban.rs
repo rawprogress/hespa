@@ -219,7 +219,7 @@ impl SessionManager {
         let _ = self.promote_ready_kanban(Some(&task.board));
     }
 
-    pub(super) async fn on_kanban_goal_achieved(&self, session_id: Uuid, summary: &str) {
+    pub(super) async fn on_kanban_goal_achieved(self: &Arc<Self>, session_id: Uuid, summary: &str) {
         let Ok(Some(task)) = self.store.get_kanban_task_by_session(session_id) else {
             return;
         };
@@ -230,6 +230,19 @@ impl SessionManager {
             let _ = self
                 .store
                 .add_kanban_comment(task.id, "goal", summary.trim());
+        }
+        let task = if task.ship.resume_status.is_some() {
+            self.save_ship(task.id, |s| s.resume_status = None)
+                .unwrap_or(task)
+        } else {
+            task
+        };
+        let verdict = self.check_gate_integrity(&task, false).await;
+        if verdict != crate::gate_integrity::IntegrityVerdict::Clear {
+            // Flagged tasks wait in review (the caller dispatches the reviewer); failed
+            // ones go back to the coder.
+            let _ = self.apply_gate_integrity(&task, &verdict).await;
+            return;
         }
         let target_status = self.kanban_goal_target(&task).await;
         let note = match target_status {

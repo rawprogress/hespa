@@ -337,6 +337,41 @@ pub struct KanbanShipState {
     /// Conflict-resolver turns dispatched so far.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub conflict_rounds: u32,
+    /// Pull request review feedback collected while the debounce window is open; handed
+    /// to the coder as one follow-up turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pr_feedback: Vec<KanbanPrFeedback>,
+    /// Feedback already handed to the coder; answered (and its review threads resolved)
+    /// on GitHub once the fix is pushed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pr_feedback_sent: Vec<KanbanPrFeedback>,
+    /// Commit the branch was at when the last feedback batch was handed to the coder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_feedback_sha: Option<String>,
+    /// Feedback batches handed to the coder so far.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pr_feedback_rounds: u32,
+    /// Review comments answered on GitHub so far.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pr_feedback_replied: u32,
+    /// Gate-integrity findings in the task's diff: deleted tests, newly skipped tests,
+    /// changed gate or CI configuration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub integrity_flags: Vec<String>,
+    /// Findings the operator accepted by approving the task anyway.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub integrity_accepted: Vec<String>,
+    /// Gate-integrity failures sent back to the coder so far (`gate_integrity = "fail"`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub integrity_rounds: u32,
+    /// Column a task outside the ship pipeline returns to after a follow-up turn (CI fix,
+    /// PR feedback) that ran without an active goal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_status: Option<KanbanStatus>,
+    /// Failed CI runs of one head commit, collected before one aggregated CI-fix turn
+    /// (tasks outside the ship pipeline; shipped tasks aggregate through `gh pr checks`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_batch: Option<KanbanCiBatch>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -348,6 +383,151 @@ impl KanbanShipState {
     /// Whether this task has been shipped as a pull request.
     pub const fn is_shipped(&self) -> bool {
         self.pr_number.is_some()
+    }
+
+    /// Integrity findings the operator has not accepted yet.
+    pub fn open_integrity_flags(&self) -> Vec<&str> {
+        self.integrity_flags
+            .iter()
+            .filter(|f| !self.integrity_accepted.contains(f))
+            .map(String::as_str)
+            .collect()
+    }
+}
+
+/// Where a piece of pull request feedback came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanPrFeedbackKind {
+    /// Inline review comment on a diff line (`pull_request_review_comment`); answered in
+    /// its thread, which is then resolved.
+    #[default]
+    ReviewComment,
+    /// Body of a submitted review (`pull_request_review`).
+    Review,
+    /// Conversation comment on the pull request (`issue_comment`).
+    Comment,
+}
+
+impl KanbanPrFeedbackKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReviewComment => "review_comment",
+            Self::Review => "review",
+            Self::Comment => "comment",
+        }
+    }
+}
+
+/// One piece of untrusted pull request feedback (review comment, review, PR comment).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct KanbanPrFeedback {
+    /// GitHub id of the comment or review.
+    pub id: u64,
+    #[serde(default)]
+    pub kind: KanbanPrFeedbackKind,
+    /// GitHub login of the author.
+    pub author: String,
+    /// Comment text (truncated).
+    pub body: String,
+    /// File of an inline review comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Line of an inline review comment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u64>,
+    /// Link to the comment on GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub received_at: DateTime<Utc>,
+}
+
+/// One failed CI run of a [`KanbanCiBatch`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct KanbanCiRun {
+    /// Workflow or check name.
+    pub name: String,
+    /// `failure`, `timed_out`, `startup_failure`, ...
+    pub conclusion: String,
+    /// GitHub Actions run id, when known (for `gh run view --log-failed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// Failed CI runs of one head commit collected before one aggregated CI-fix turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct KanbanCiBatch {
+    pub head_sha: String,
+    #[serde(default)]
+    pub runs: Vec<KanbanCiRun>,
+    /// `owner/repo` of the webhook, for `gh run view --repo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_repo: Option<String>,
+    pub first_at: DateTime<Utc>,
+    pub last_at: DateTime<Utc>,
+}
+
+/// What the gate-integrity check does when a task's diff deletes tests, skips tests or
+/// changes the gate/CI configuration (`.hespa.toml` `gate_integrity`, per-board override).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanGateIntegrityMode {
+    /// No check.
+    Off,
+    /// The task waits in review for the operator (Needs You) instead of shipping or
+    /// completing on its own.
+    #[default]
+    Flag,
+    /// Treated like a failing quality gate: the findings go back to the coder.
+    Fail,
+}
+
+impl KanbanGateIntegrityMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Flag => "flag",
+            Self::Fail => "fail",
+        }
+    }
+
+    /// Parses `off` / `flag` / `fail` (case-insensitive).
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "disabled" => Some(Self::Off),
+            "flag" | "review" | "warn" => Some(Self::Flag),
+            "fail" | "block" | "gate" => Some(Self::Fail),
+            _ => None,
+        }
     }
 }
 
@@ -379,6 +559,9 @@ pub struct KanbanBoardSettings {
     /// Conflict-resolver turns before a rebase conflict escalates (default 2, 0 = no limit).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_conflict_rounds: Option<u32>,
+    /// Gate-integrity check for this board (default: `.hespa.toml`, then `flag`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_integrity: Option<KanbanGateIntegrityMode>,
 }
 
 /// Lifecycle of an epic plan (a DAG of `Planned` tasks on one board).

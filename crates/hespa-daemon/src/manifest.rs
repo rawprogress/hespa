@@ -13,6 +13,10 @@
 //! - `ship`, `ship_draft`, `ship_labels`, `ship_base`, `auto_merge`, `merge_method`,
 //!   `max_review_rounds`, `max_ci_fix_rounds`: overnight-autopilot ship pipeline
 //!   (see [`crate::ship`]); every key can be overridden per board/epic.
+//! - `gate_integrity`, `protected_paths`: gate-integrity check before a task is approved
+//!   (see [`crate::gate_integrity`]).
+//! - `review_debounce_secs`, `review_ignore_authors`, `review_resolve_threads`: pull request
+//!   review comment loop (see [`crate::review_loop`]).
 
 use std::path::Path;
 use std::time::Duration;
@@ -88,6 +92,29 @@ pub struct RepoManifest {
     /// CI-fix turns per task before escalating (default 3, 0 = never).
     #[serde(default)]
     pub max_ci_fix_rounds: Option<u32>,
+    /// Gate integrity: what happens when a task's diff deletes tests, adds skip markers
+    /// (`#[ignore]`, `.skip`, `xit`, `@pytest.mark.skip`, ...) or changes the gate / CI
+    /// configuration. `"flag"` (default) keeps the task in review for the operator,
+    /// `"fail"` sends the findings back to the coder like a failing gate, `"off"` disables
+    /// the check.
+    #[serde(default)]
+    pub gate_integrity: Option<hespa_proto::KanbanGateIntegrityMode>,
+    /// Extra gate-protected paths for the integrity check (`.hespa.toml` and CI workflow
+    /// files are always protected). A trailing `/` matches a directory, `*` any characters.
+    #[serde(default)]
+    pub protected_paths: Vec<String>,
+    /// Seconds without new pull request review feedback before the collected comments are
+    /// handed to the coder as one follow-up (default 90).
+    #[serde(default)]
+    pub review_debounce_secs: Option<u64>,
+    /// GitHub logins whose pull request comments are ignored (bots, the account Hespa
+    /// replies with). Hespa's own replies are always ignored.
+    #[serde(default)]
+    pub review_ignore_authors: Vec<String>,
+    /// Answer every handled review comment and resolve its thread once the fix is pushed
+    /// (default `true`).
+    #[serde(default)]
+    pub review_resolve_threads: Option<bool>,
 }
 
 impl RepoManifest {

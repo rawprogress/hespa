@@ -261,7 +261,7 @@ impl SessionManager {
     /// Invoked by MCP `goal_complete`: runs all configured shell quality gates and
     /// REFUSES completion if any gate fails!
     pub async fn complete_goal_from_mcp(
-        &self,
+        self: &Arc<Self>,
         session_id: Uuid,
         summary: &str,
     ) -> Result<SessionGoal, ManagerError> {

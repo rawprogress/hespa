@@ -1136,6 +1136,21 @@ pub(super) async fn execute_tool(
                     updated.status.as_str()
                 ));
             }
+            let verdict = manager.check_gate_integrity(&existing, false).await;
+            if let crate::gate_integrity::IntegrityVerdict::Flagged(findings)
+            | crate::gate_integrity::IntegrityVerdict::Failed(findings) = &verdict
+            {
+                let updated = manager
+                    .apply_gate_integrity(&existing, &verdict)
+                    .await
+                    .unwrap_or(existing);
+                return Ok(format!(
+                    "Not completed: the gate-integrity check flagged this task's diff ({}). Kanban task `{}` is now {}.",
+                    findings.join("; "),
+                    updated.title,
+                    updated.status.as_str()
+                ));
+            }
             manager.verify_kanban_done_contract(task_id).await?;
             let mut artifacts = existing.artifacts;
             if let Some(arr) = args.get("artifacts").and_then(Value::as_array) {
@@ -1238,6 +1253,8 @@ pub(super) async fn execute_tool(
                 &author,
                 &format!("Ready for review: {summary}"),
             );
+            // Record gate-integrity findings so the reviewer and the operator see them.
+            let _ = manager.check_gate_integrity(&existing, false).await;
             let updated = manager
                 .update_kanban_task(
                     task_id,

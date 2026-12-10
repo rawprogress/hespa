@@ -411,6 +411,20 @@ pub async fn dispatch_cross_engine_review(
         String::new()
     };
 
+    let open_flags = task.ship.open_integrity_flags();
+    let integrity = if open_flags.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "Gate-integrity check flagged this diff (an operator must accept these before it ships, whatever your verdict):\n{}\nRequest changes if these weaken the tests or gates without a good reason.\n\n",
+            open_flags
+                .iter()
+                .map(|f| format!("- {f}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
+    let previous_round = format!("{integrity}{previous_round}");
     let prompt = format!(
         "[Automated Cross-Engine Code Review — Kanban Task `{}` ({})]\n\
          You are acting as an independent code reviewer ({}).\n\

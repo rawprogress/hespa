@@ -8,8 +8,11 @@
 //!   pipeline the PR is re-polled and every check of the head commit is aggregated (one CI-fix
 //!   turn per commit, with failed job logs); other `hespa/*` worktree tasks get one wakeup per
 //!   failing head commit (session marked untrusted), even after they reached Review or Done.
-//! - `pull_request_review_comment` / `issue_comment` (`created` on PRs): routes PR review
-//!   comments into the matching worktree session (marked untrusted) with file/line context.
+//! - `pull_request_review` (`submitted`), `pull_request_review_comment` / `issue_comment`
+//!   (`created` on PRs): review feedback on a task's pull request is collected and handed to
+//!   the coder's worktree session (marked untrusted) as one debounced follow-up; the
+//!   comments are answered and their threads resolved once the fix is pushed
+//!   (see [`crate::review_loop`]).
 //!
 //! Only people with write access to the repository can start autonomous work: issues and PR
 //! comments must come from an `OWNER` / `MEMBER` / `COLLABORATOR` (`author_association`), or a
@@ -24,7 +27,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use hespa_proto::{Bot, KanbanStatus, KanbanWorkspaceMode};
+use hespa_proto::{Bot, KanbanPrFeedback, KanbanPrFeedbackKind, KanbanStatus, KanbanWorkspaceMode};
 use serde_json::{Value, json};
 use tracing::info;
 
@@ -98,7 +101,7 @@ pub async fn github_webhook_handler(
         "workflow_run" | "check_run" | "check_suite" => {
             handle_ci_event(&manager, &event, &payload).await
         }
-        "pull_request_review_comment" | "issue_comment" => {
+        "pull_request_review_comment" | "issue_comment" | "pull_request_review" => {
             handle_pr_comment_event(&manager, &event, &payload).await
         }
         other => (
@@ -353,9 +356,9 @@ async fn handle_ci_event(
         .and_then(|r| r.get("full_name"))
         .and_then(Value::as_str);
     match manager
-        .dispatch_ci_fix_from_event(
+        .queue_ci_failure(
             &task,
-            &crate::ship::CiFailureEvent {
+            &crate::ci_events::CiFailureEvent {
                 head_sha: head_sha.as_deref(),
                 run_name,
                 conclusion: &conclusion,
@@ -367,9 +370,9 @@ async fn handle_ci_event(
         )
         .await
     {
-        Ok(session_id) => (
+        Ok(batched) => (
             StatusCode::OK,
-            Json(json!({ "ok": true, "woke_session": session_id, "task_id": task.id })),
+            Json(json!({ "ok": true, "ci_fix": "batched", "runs": batched, "task_id": task.id })),
         ),
         Err(reason) => (
             StatusCode::OK,
@@ -433,18 +436,32 @@ async fn handle_pr_comment_event(
     payload: &Value,
 ) -> (StatusCode, Json<Value>) {
     let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
-    if action != "created" {
+    let is_review = event == "pull_request_review";
+    let wanted = if is_review { "submitted" } else { "created" };
+    if action != wanted {
         return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
     }
 
-    let comment = payload.get("comment");
+    let comment = payload.get(if is_review { "review" } else { "comment" });
     let body = comment
         .and_then(|c| c.get("body"))
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
     if body.is_empty() {
+        // An empty review body only wraps inline comments, which arrive as their own events.
         return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
+    }
+    if is_review
+        && comment
+            .and_then(|c| c.get("state"))
+            .and_then(Value::as_str)
+            .is_some_and(|st| st.eq_ignore_ascii_case("approved"))
+    {
+        return (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "ignored": true, "reason": "approving review" })),
+        );
     }
     if !has_trusted_association(comment) {
         return (
@@ -457,6 +474,12 @@ async fn handle_pr_comment_event(
         );
     }
 
+    let Some(id) = comment.and_then(|c| c.get("id")).and_then(Value::as_u64) else {
+        return (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "ignored": true, "reason": "comment without an id" })),
+        );
+    };
     let author = comment
         .and_then(|c| c.get("user"))
         .and_then(|u| u.get("login"))
@@ -465,10 +488,15 @@ async fn handle_pr_comment_event(
     let path = comment
         .and_then(|c| c.get("path"))
         .and_then(Value::as_str)
-        .unwrap_or("");
+        .map(str::to_owned)
+        .filter(|p| !p.is_empty());
     let line = comment
         .and_then(|c| c.get("line").or_else(|| c.get("original_line")))
         .and_then(Value::as_u64);
+    let url = comment
+        .and_then(|c| c.get("html_url"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     // For `issue_comment`, only process comments posted on Pull Requests (never plain issues),
     // and resolve via PR URL because `issue_comment` payloads omit `pull_request.head.ref`.
     let matched_task = if event == "issue_comment" {
@@ -517,33 +545,32 @@ async fn handle_pr_comment_event(
             Json(json!({ "ok": true, "ignored": true, "reason": "no matching PR task" })),
         );
     };
-    let Some(session_id) = task.session_id else {
-        return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
-    };
 
-    let loc = if !path.is_empty() {
-        match line {
-            Some(l) => format!("{path}:{l}"),
-            None => path.to_owned(),
-        }
-    } else {
-        event.to_owned()
+    let kind = match event {
+        "pull_request_review" => KanbanPrFeedbackKind::Review,
+        "issue_comment" => KanbanPrFeedbackKind::Comment,
+        _ => KanbanPrFeedbackKind::ReviewComment,
     };
-
-    let prompt = format!(
-        "[GitHub PR Review Comment from @{author} at `{loc}`]\n\
-         [Untrusted external comment]\n\
-         {body}\n\n\
-         Address this review feedback cleanly in this worktree, verify tests pass, commit, and push."
-    );
-    let _ = manager.add_kanban_comment(task.id, author, &format!("PR comment ({loc}): {body}"));
-    let _ = manager
-        .dispatch_untrusted_internal_turn(session_id, prompt)
-        .await;
-    (
-        StatusCode::OK,
-        Json(json!({ "ok": true, "routed_session": session_id, "task_id": task.id })),
-    )
+    let item = KanbanPrFeedback {
+        id,
+        kind,
+        author: author.to_owned(),
+        body: body.to_owned(),
+        path,
+        line,
+        url,
+        received_at: chrono::Utc::now(),
+    };
+    match manager.queue_pr_feedback(&task, item).await {
+        Ok(pending) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "queued": pending, "task_id": task.id })),
+        ),
+        Err(reason) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "ignored": true, "reason": reason, "task_id": task.id })),
+        ),
+    }
 }
 
 /// `author_association` values of people with write access to the repository.
@@ -1052,6 +1079,7 @@ default_gates = ["cargo test"]
                 "pull_request": { "html_url": "https://github.com/acme/coder-repo/pull/42" }
             },
             "comment": {
+                "id": 901,
                 "body": "Please add a regression test.",
                 "user": { "login": "bob" },
                 "author_association": "MEMBER"
@@ -1069,7 +1097,17 @@ default_gates = ["cargo test"]
             .unwrap();
         let pr_json: Value = pr_res.json().await.unwrap();
         assert_eq!(pr_json["ok"], true);
-        assert_eq!(pr_json["routed_session"], pr_session.id.to_string());
+        assert_eq!(pr_json["queued"], 1);
+        assert_eq!(pr_json["task_id"], tasks[0].id.to_string());
+        let pending = mgr
+            .store
+            .get_kanban_task(tasks[0].id)
+            .unwrap()
+            .ship
+            .pr_feedback;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].author, "bob");
+        assert_eq!(pending[0].kind, hespa_proto::KanbanPrFeedbackKind::Comment);
 
         server.abort();
     }
