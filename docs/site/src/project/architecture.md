@@ -6,7 +6,7 @@
   ┌───────────────────────────┐   WebSocket v5 (/ws)   ┌──────────────────────────────────────────┐
   │  Ratatui TUI / CLI        │ ◀── Bearer + Origin ─▶ │  Hespa daemon (single owner)             │
   │  Embedded Web PWA (/)     │      local/Tailscale   │  ├─ SQLite + FTS5 (hespa.db, WAL)        │
-  │  Telegram/Discord/Slack   │                        │  ├─ Memory (memory.db)                   │
+  │  Chat bridges (6)         │                        │  ├─ Memory (memory.db)                   │
   └───────────────────────────┘                        │  ├─ Sessions, worktrees, checkpoints     │
                                                        │  ├─ Kanban, autopilot, goals, loops      │
   GitHub / jobs ───── POST /hooks/github, /hooks/{id} ▶│  ├─ Scheduler, hooks, notifications      │
@@ -33,7 +33,7 @@ process that owns state; run as `hespa`, `hespa <command>` or `hespa acp`, it is
 | `hespa-proto` | Wire frames (`ClientFrame`, `ServerFrame`), domain types and `HespaConfig`. Pure data, no I/O. |
 | `hespa-memory` | Bi-temporal ACT-R memory engine on `memory.db`. |
 | `hespa-engine` | Engine traits and the adapters for Claude Code, Codex, Gemini, Antigravity and ACP; stream parsing, session resume, container sandbox, replay engine for tests. |
-| `hespa-channels` | Telegram, Discord and Slack bridges; they talk to the daemon only over `/ws`. |
+| `hespa-channels` | Telegram, Discord, Slack, Matrix, Signal and Email bridges on a shared chat core; they talk to the daemon only over `/ws`. |
 | `hespa-web` | The Web PWA (React, TypeScript, Vite, Tailwind CSS, shadcn/ui), built into static assets that are embedded in the binary. |
 | `hespa-daemon` | The store, session manager, scheduler, Kanban and autopilot, MCP server, HTTP and WebSocket server, notifications, mesh. |
 | `hespa-tui` | The Ratatui terminal UI, including demo mode. |

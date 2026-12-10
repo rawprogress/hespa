@@ -47,4 +47,8 @@ otherwise; a failing gate reports the last 4,000 characters of its output.
 [per-worktree variables](../concepts/worktrees.md#per-worktree-resources) such as
 `HESPA_PORT`.
 
+Check the file with `hespa config validate --repo .`; for editor completion add
+`#:schema https://raw.githubusercontent.com/rawprogress/hespa/main/docs/hespa-toml.schema.json`
+as its first line.
+
 {{#include generated/hespa-toml-keys.md}}

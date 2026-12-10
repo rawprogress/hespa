@@ -8,6 +8,9 @@ approve their requests away from the terminal.
 | Telegram | Bot API long polling | `[telegram]` in `config.toml` |
 | Discord | Gateway v10 | `[discord]` |
 | Slack | Socket Mode | `[slack]` |
+| Matrix | Client-Server API (`/sync`), also mautrix bridges | `[matrix]` |
+| Signal | `signal-cli` JSON-RPC | `[signal]` |
+| Email | IMAP IDLE + SMTP (always untrusted) | `[email]` |
 | Web PWA on a phone | HTTPS + Web Push | `hespa pair` |
 | ntfy | HTTP push | `[notifications] ntfy_url` |
 | Desktop | OS notification center | on by default |
@@ -27,6 +30,11 @@ All chat bridges share the same behavior:
   messages in the Inbox. Rate limits (`429 retry_after`) are respected.
 - **Bursts.** `collect_debounce_ms` merges several quick messages into one prompt.
 - **Deliverables.** Files a bot creates are uploaded as native attachments.
+- **Voice.** Voice notes and audio are transcribed by the shared [voice](../guides/voice.md)
+  module.
+- **Routes.** `[[routes]]` pick which bot answers a chat and which chats get Inbox pushes.
+- **Status.** `hespa channels`, TUI `/channels` and the Web "Channels" dialog show every
+  bridge's state, account, allowlist, routes and outbound queue.
 
 Tokens are never written to `config.toml`: the config names an environment variable (or a
 `secret:<ref>` resolved by `secret_cmd`), and the daemon also reads `<data_dir>/secrets.env`

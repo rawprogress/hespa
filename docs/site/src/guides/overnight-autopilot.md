@@ -48,15 +48,31 @@ hespa epic --bot architect --coder coder --reviewer reviewer --board login \
   --ship pr "Add OAuth2 PKCE login with refresh tokens and tests"
 ```
 
-In the TUI use `/epic`; in the Web PWA open the Kanban view (`/kanban`) and choose "Plan Epic". The architect creates the tasks with their dependencies; tasks without open dependencies start right away, up to `max_concurrency` at a time.
+In the TUI use `/epic`; in the Web PWA open the Kanban view (`/kanban`) and choose "Plan Epic". The architect creates the whole task graph in one atomic step (`kanban_create_batch`, cycles are rejected).
+
+### Approve the plan
+
+The new tasks wait in the **Planned** column; nothing starts until you approve the plan:
+
+```bash
+hespa epic plans                         # boards with a plan and its state
+hespa epic approve login
+hespa epic reject login --feedback "Split the token refresh into its own task"
+```
+
+The plan also appears in Needs You, as a banner on the Web Kanban board, and in the TUI board (`A` approve, `X` reject, or `/epic approve|reject`). Rejecting with feedback removes the planned tasks and sends the feedback to the architect, who plans again. After approval, tasks without open dependencies start right away, up to `max_concurrency` at a time.
+
+For an unattended night, skip the approval step: `hespa epic --auto-approve …`, or set it per board with `hespa epic settings login --auto-approve-plan on`.
 
 ## 3. What happens overnight
 
-1. **Code**: each task runs in its own worktree with a [goal](../concepts/goals-and-loops.md) and the quality gates. A failing gate sends the output back to the agent.
+1. **Code**: each task runs in its own worktree with a [goal](../concepts/goals-and-loops.md) and the quality gates. A failing gate sends the output back to the agent. **Stacked branches:** a task whose parent is not merged yet starts on the parent's branch, so it sees the parent's code (with several unmerged parents, the other branches are merged in).
 2. **Review**: the reviewer records a verdict. `changes` sends the findings back into the coder's session, the gates run again, and the task returns for review. After `max_review_rounds` the task is blocked and appears in Needs You. A coder can never approve its own task.
-3. **Ship**: after approval the daemon commits leftover changes, pushes the branch and opens the pull request with `gh pr create`. The task moves to **Awaiting CI**.
+3. **Ship**: after approval the daemon rebases the branch onto `origin/<base>` (or the open parent branch), commits leftover changes, pushes the branch and opens the pull request with `gh pr create`. A stacked task's pull request targets its parent's branch; when the parent merges, it is retargeted to the base branch and rebased without the parent's commits. The task moves to **Awaiting CI**.
 4. **CI**: the daemon polls the checks. Red CI starts one fix turn per head commit with the failing job logs; the fix is pushed automatically. Green CI marks the task **Done**. After `max_ci_fix_rounds` the task is escalated.
-5. **Merge queue** (only with `auto_merge = true`): green pull requests are merged one at a time in dependency order, rebasing and re-running the gates when the base branch moved.
+5. **Merge queue** (only with `auto_merge = true`): green pull requests are merged one at a time in dependency order, rebasing and re-running the gates when the base branch moved. A stacked pull request waits until its parent has merged.
+
+**Conflicts:** whenever one of these rebases hits a conflict, the coder's session gets a resolver turn with the conflicting files and hunks. When the rebase is finished, the gates run again and the branch is pushed. After `max_conflict_rounds` failed attempts (default 2; per board with `hespa epic settings <board> --max-conflict-rounds N`, `0` = no limit) the rebase is aborted and the task goes to Needs You.
 
 The daemon also survives the night: after a restart, running tasks continue; when an engine hits a rate limit, the task waits for the reset instead of failing; a turn that stops producing output is interrupted and continued. See [Autopilot](../concepts/autopilot.md) for the `[autopilot]` settings.
 

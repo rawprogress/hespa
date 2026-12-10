@@ -18,7 +18,7 @@ Hespa ships as one static binary, `hespa`, that contains:
 - a **terminal UI** (Ratatui),
 - an embedded **Web PWA** for desktop and phone browsers,
 - the **CLI** used throughout this book,
-- bridges for **Telegram, Discord and Slack**, an **OpenAI-compatible HTTP API**, an
+- bridges for **Telegram, Discord, Slack, Matrix, Signal and email**, an **OpenAI-compatible HTTP API**, an
   **editor ACP server**, and an OS service installer.
 
 Every user-facing feature is available in the TUI, the Web PWA and the CLI.

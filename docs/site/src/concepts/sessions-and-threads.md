@@ -73,4 +73,4 @@ their own bot's history with the `history_search` MCP tool.
 
 Files a bot creates inside its workspace (reports, images, archives) are detected as
 **deliverables**, shown as clickable chips in the TUI and Web PWA, served through an
-authenticated URL, and uploaded natively to Telegram, Discord and Slack.
+authenticated URL, and uploaded natively to chat channels.

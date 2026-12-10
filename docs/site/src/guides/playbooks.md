@@ -7,7 +7,7 @@ A playbook is a curated knowledge base for one domain (a language, a framework, 
 ## Prerequisites
 
 - A running daemon and a bot, or an OpenAI-compatible model endpoint for the processing (see step 1).
-- Optional media tools, detected on `PATH` and used when present: `yt-dlp` (online video and audio), `ffmpeg` (frames and audio), `whisper-cli` (transcription), `pdftotext` and `pdftoppm` (PDF text and pages), `unzip` (DOCX, EPUB). `hespa playbook list` and `hespa doctor` show which are available. `hespa onboard` offers to install them.
+- Optional media tools, detected on `PATH` and used when present: `yt-dlp` (online video and audio), `ffmpeg` (frames and audio), transcription through the shared [voice](voice.md) module, `pdftotext` and `pdftoppm` (PDF text and pages), `unzip` (DOCX, EPUB). `hespa playbook list` and `hespa doctor` show which are available. `hespa onboard` offers to install them.
 
 ## Steps
 
