@@ -31,7 +31,9 @@ sample content for every view: bots, a conversation waiting at a permission prom
 review, Kanban cards, Needs-You and Inbox items, memory facts, a routine, a shared
 knowledge doc and a small read-only knowledge vault. Every engine is replaced by a scripted scenario, so messages you send
 get canned answers. Your real data directory, `config.toml` and the default port 7420 are
-not touched.
+not touched. The demo daemon reports the host name `macbook-pro` instead of yours, and the
+phone pairing dialog shows an example address instead of probing Tailscale or your LAN, so
+screenshots do not show your machine's name or addresses.
 
 For your own scripted runs, `--replay` serves every engine kind (Claude Code, Codex,
 Gemini, Antigravity, ACP) from a scenario file: text, thinking, tool calls, permission
