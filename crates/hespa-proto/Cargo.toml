@@ -15,10 +15,14 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 ts-rs = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true, features = ["sink"] }
+tokio = { workspace = true, optional = true }
 
 [features]
 # Generates the Web PWA's TypeScript types (`scripts/gen-ts-types.sh`).
 ts = ["dep:ts-rs"]
+# WebSocket close handshake helpers for daemon clients and the daemon (`ws_close`).
+ws = ["dep:futures-util", "dep:tokio"]
 
 [dev-dependencies]
 toml.workspace = true
