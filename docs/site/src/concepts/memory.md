@@ -94,6 +94,35 @@ to review them in the Inbox first.
 
 ## User profile
 
+`shared/USER.md` is copied into every bot's persona file (`CLAUDE.md`, `AGENTS.md` or
+`GEMINI.md`) as a managed block, so every engine reads it the same way:
+
+```text
+<!-- hespa:user-core -->
+...contents of shared/USER.md...
+<!-- /hespa:user-core -->
+```
+
+**Workspaces inside a git repository** never get the profile text in the persona file,
+because that file can be committed. The profile goes to `.hespa/user-core.md` in the
+workspace. Hespa excludes that path in the repository's local `.git/info/exclude` (pattern
+`**/.hespa/user-core.md`; `.gitignore` is not touched). The block then only references the
+file, using each engine's own import syntax:
+
+```text
+CLAUDE.md, GEMINI.md:  @.hespa/user-core.md
+AGENTS.md:             @[USER.md](.hespa/user-core.md)   (Antigravity)
+```
+
+Codex and other ACP agents cannot import files, so they get the profile in the harness note
+at session start.
+
+Hespa refreshes the block when an engine starts, after an approved addition and at daemon
+start; edit `USER.md` itself, not the block. The block is capped at the `USER.md` budget
+(4 KB). Persona files from older versions had an `@<data_dir>/shared/USER.md` import line
+instead; it is replaced by the block. Files without the block or that line are never
+touched.
+
 Agents propose additions to `shared/USER.md` with `user_core_propose`. Like facts, they are
 applied directly by default or held for approval in the Inbox
 (`hespa inbox approve <id>`).

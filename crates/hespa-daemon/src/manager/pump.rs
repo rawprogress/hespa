@@ -311,13 +311,32 @@ impl SessionManager {
     /// Builds the concise Hespa harness note appended via each engine's official
     /// `append_system_prompt` surface (never replacing engine native prompts).
     pub(crate) fn build_harness_note(&self, bot: &Bot, session: &Session) -> String {
+        let tool_list = crate::mcp::harness_tool_names()
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut note = format!(
-            "You are running inside Hespa as bot `{}` (session `{}`). Hespa MCP tools (`thread_open`, `thread_done`, `bot_message`, `remote_bot_message`, `history_search`, `knowledge_search`, `memory_remember`, `memory_recall`, `memory_invalidate`, `memory_history`, `kanban_list`, `kanban_show`, `kanban_create`, `kanban_comment`, `kanban_complete`, `kanban_block`, `kanban_request_review`, `goal_status`, `goal_complete`, `bot_list`, `bot_create`, `nothing_to_do`, `schedule_create`, `schedule_list`, `schedule_delete`, `user_core_propose`, `skill_propose`, `job_scratch_read`, `job_scratch_write`) are available when needed.\n\n\
+            "You are running inside Hespa as bot `{}` (session `{}`). Hespa MCP tools ({tool_list}) are available when needed.\n\n\
              Cognitive Memory:\n\
              - Proactively call `memory_remember` to save durable user preferences, personal or workflow conventions, recurring project/architecture decisions, and corrections as concise `(subject, predicate, object)` triples — without waiting to be asked (never store transient chatter or secrets).\n\
              - Call `memory_recall` when asked about past decisions, user preferences, or prior projects not already listed below.",
             bot.name, session.title
         );
+
+        // Engines without file imports in a git work tree: the persona file only points
+        // at the git-excluded profile copy, so the profile travels in the note instead.
+        let workspace = session
+            .worktree_path
+            .as_deref()
+            .unwrap_or(&bot.workspace_path);
+        if let Some(profile) = self
+            .store
+            .user_core_for_harness_note(bot.engine, std::path::Path::new(workspace))
+        {
+            note.push_str("\n\nUser profile (Hespa shared USER.md):\n");
+            note.push_str(&profile);
+        }
 
         let top_facts = self
             .memory

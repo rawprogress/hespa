@@ -209,6 +209,9 @@ impl SessionManager {
             }
         });
 
+        // Migrate legacy `@shared/USER.md` imports and refresh every bot's User Core block.
+        mgr.sync_user_core_all_bots();
+
         // Needs-You push + Mission Control activity tracker.
         cockpit::spawn_watcher(Arc::downgrade(&mgr), mgr.tx.subscribe());
         // Re-send unanswered high-urgency Needs-You items.

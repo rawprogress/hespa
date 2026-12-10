@@ -24,6 +24,7 @@ mod paging_tests;
 #[cfg(test)]
 mod tests;
 mod trust;
+mod user_core;
 mod v04;
 
 use std::fs::{self, File, OpenOptions};
@@ -40,6 +41,7 @@ pub use autopilot::ParkedJobRunRow;
 pub use bots::persona_filename;
 pub(crate) use jobs::normalize_schedule_spec;
 pub use kanban::{CreateKanbanSpec, UpdateKanbanPatch};
+pub use user_core::{USER_CORE_END, USER_CORE_START};
 
 /// Hard maximum size in bytes for `shared/USER.md`.
 pub const USER_CORE_MAX_BYTES: usize = 4096;
@@ -197,7 +199,7 @@ impl Store {
             fs::write(
                 &user_md,
                 "# User Core (shared across Hespa bots)\n\n\
-                 - Keep this file concise (under 4 KB). Bots read it via Claude Code's native `@` import.\n\
+                 - Keep this file concise (under 4 KB). Hespa copies it into every bot's persona file.\n\
                  - Add stable preferences, communication style, and high-level context here.\n",
             )?;
         }

@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Fixed
+- **`shared/USER.md` reaches every engine.** Persona files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) carried an `@<data_dir>/shared/USER.md` import that no engine loaded in Hespa's runs: Claude Code skips imports from outside the workspace in non-interactive sessions, Codex has no import syntax and Antigravity only expands `@[label](path)`. The profile is now copied into a managed `<!-- hespa:user-core -->` block (capped at the 4 KB `USER.md` budget), refreshed on every engine start, after an approved `USER.md` proposal and at daemon start. Existing persona files are migrated by replacing exactly the old import line; files without it are left alone. In a workspace inside a git work tree the profile never goes into a committable file: it is written to `.hespa/user-core.md`, which is excluded in the repository's local `.git/info/exclude` (`.gitignore` is not touched). The block only imports that file (`@.hespa/user-core.md` for Claude Code and Gemini, `@[USER.md](.hespa/user-core.md)` for Antigravity), and Codex gets the profile in the harness note instead.
+- The harness note lists every Hespa MCP tool the server exposes (it was missing 12, among them `playbook_*`, `evolution_*`, `knowledge_read` / `knowledge_list`, `kanban_create_batch`, `kanban_review_verdict`); the list is now generated from the server's tool definitions.
+- Synced library skills without YAML frontmatter get `agentskills.io` frontmatter (`name` = folder slug, `description` from the library item or the first line of the skill) when written to the workspace, so engines that require it (Antigravity) discover them. Skills with frontmatter are written unchanged.
+
 ## [0.5.1] - 2026-12-10
 
 ### Added

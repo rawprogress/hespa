@@ -108,9 +108,25 @@ impl SessionManager {
         approve: bool,
     ) -> Result<UserCoreProposal, ManagerError> {
         let proposal = self.store.resolve_proposal(proposal_id, approve)?;
+        if approve {
+            self.sync_user_core_all_bots();
+        }
         let _ = self
             .tx
             .send(DaemonBroadcast::ProposalUpdated(proposal.clone()));
         Ok(proposal)
+    }
+
+    /// Refreshes the managed `shared/USER.md` block in every bot's persona files
+    /// (best effort: failures are logged and never block the caller).
+    pub(crate) fn sync_user_core_all_bots(&self) {
+        match self.store.sync_all_bots_user_core() {
+            Ok(failures) => {
+                for (bot, err) in failures {
+                    tracing::warn!(%bot, error = %err, "failed refreshing USER.md block in persona file");
+                }
+            }
+            Err(err) => tracing::warn!(error = %err, "failed listing bots for USER.md refresh"),
+        }
     }
 }
