@@ -47,6 +47,22 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked -p hespa-cli --target ${{ matrix.target }}
 
+      # Data written by the previous signed release must survive this build's migrations;
+      # a failure here blocks publishing (publish and publish-image need this job).
+      - name: Upgrade smoke test (previous release -> this build)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            brew install minisign
+          else
+            sudo apt-get update
+            sudo apt-get install -y minisign
+          fi
+          scripts/upgrade-smoke.sh --to "target/${{ matrix.target }}/release/hespa"
+
       - name: Package release archive
         shell: bash
         run: |
