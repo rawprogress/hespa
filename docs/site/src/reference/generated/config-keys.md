@@ -144,10 +144,31 @@ Matrix bridge (`[matrix]`): plain Client-Server API over HTTPS (`/sync` long-pol
 | `auto_join` | boolean | `true` | Join rooms the bot is invited to when the room is allowlisted (or the inviter is in `allowed_user_ids`); other invites are left pending. |
 | `default_bot` | string |  | Default bot name when no `@bot` prefix is given. |
 | `device_name` | string | `"Hespa"` | Device display name used for password login. |
-| `homeserver_url` | string |  | Homeserver base URL, e.g. `https://matrix.example.org`. |
+| `homeserver_url` | string |  | Homeserver base URL, e.g. `https://matrix.example.org`. Plain `http://` is only accepted for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`). |
 | `password_env` | string |  | Environment variable (or `secret:<ref>`) holding the account password, used for `m.login.password` when no access token is configured. |
 | `push_postfach` | boolean | `true` | Push Inbox items to direct-message rooms (or rooms routed with `inbox = true`). |
 | `user_id` | string |  | Bot account MXID (`@hespa:example.org`). Required for password login; with an access token it is read from `/account/whoami` when omitted. |
+
+### `[memory]`
+
+Cognitive memory maintenance and optional embeddings (`[memory]`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `stale_after_days` | integer | `60` | Current facts not recalled for this many days are flagged as stale by the memory review (`memory_review` routine, `hespa memory review`). |
+
+### `[memory.embeddings]`
+
+Optional semantic recall through an OpenAI-compatible `/v1/embeddings` endpoint.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `api_key_env` | string |  | Environment variable holding the API key (`secret:` references are resolved via `secret_cmd`). Local endpoints usually need none. |
+| `base_url` | string | `""` | Base URL of the OpenAI-compatible API, e.g. `http://127.0.0.1:11434/v1`. `/embeddings` is appended unless the URL already ends with it. |
+| `batch_size` | integer | `32` | Facts embedded per request while backfilling. |
+| `enabled` | boolean | `false` |  |
+| `model` | string | `""` | Embedding model name, e.g. `nomic-embed-text`. |
+| `timeout_secs` | integer | `10` | Request timeout in seconds. |
 
 ### `[network]`
 
@@ -168,12 +189,24 @@ Native desktop & phone push notification settings.
 | `ntfy_actions` | boolean |  | Add `Click` deep links and Allow/Deny `Actions` to ntfy messages (default `true`). Action URLs carry a short-lived, single-prompt action token, never the daemon auth token; they pass through the ntfy server. |
 | `ntfy_token_env` | string |  | Optional env var holding a Bearer token for self-hosted ntfy. |
 | `ntfy_url` | string |  | Optional ntfy topic URL (e.g. `https://ntfy.sh/my-private-topic` or self-hosted). |
-| `priority` | table of `"min"`, `"low"`, `"default"`, `"high"`, `"urgent"` |  | Per-kind priority overrides (`[notifications.priority]`, e.g. `inbox = "low"`). |
+| `priority` | table of `"min"`, `"low"`, `"normal"`, `"default"`, `"high"`, `"urgent"` |  | Per-kind priority overrides (`[notifications.priority]`, e.g. `inbox = "low"`). |
 | `quiet_hours` | string |  | Quiet hours as `"HH:MM-HH:MM"` (may wrap midnight, e.g. `"22:00-07:00"`). During quiet hours phone notifications arrive silently and desktop notifications are skipped, except for kinds in `quiet_hours_bypass`. |
 | `quiet_hours_bypass` | array of `"permission"`, `"question"`, `"plan"`, `"turn_finished"`, `"failure"`, `"inbox"`, `"update"` |  | Notification kinds that still alert during quiet hours (default: `["permission"]`). |
+| `quiet_hours_mode` | `"hold"`, `"silent"` |  | `hold` (default): collect notifications during quiet hours and deliver one summary when they end; `silent`: deliver them right away without sound. `"hold"`: Hold them and deliver one summary when quiet hours end (default). `"silent"`: Deliver them right away without sound (lowest priority, no desktop banner). |
 | `timezone` | string |  | IANA time zone for `quiet_hours` (e.g. `"Europe/Berlin"`); defaults to the daemon's local time zone. |
+| `urgent_bypasses_quiet_hours` | boolean |  | `urgent` notifications always get through quiet hours (default `true`). |
 | `web_push` | boolean |  | Send Web Push notifications to subscribed Web PWA devices (default `true`). |
 | `web_push_subject` | string |  | VAPID `sub` claim (a `mailto:` or `https:` contact for push services). Defaults to the Hespa project URL. |
+
+### `[notifications.escalation]`
+
+Re-send unanswered high-urgency Needs-You items (`[notifications.escalation]`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `after_mins` | integer | `15` | Minutes between the first alert and each reminder (default 15, minimum 1). |
+| `enabled` | boolean | `true` | Re-send unanswered high-urgency items (default `true`). |
+| `max_retries` | integer | `2` | Reminders per item (default 2; the last one is sent as `urgent`). |
 
 ### `[playbooks]`
 

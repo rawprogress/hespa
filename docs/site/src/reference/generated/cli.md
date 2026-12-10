@@ -50,6 +50,7 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa pairing`](#hespa-pairing) | Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email) |
 | [`hespa identity`](#hespa-identity) | Link one person's chat identities across Telegram, Discord and Slack: linked identities share the routed session and replies go to the chat used last |
 | [`hespa pair`](#hespa-pair) | Pair a phone or another browser with the Web PWA: prints a QR code with a one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN) |
+| [`hespa hub`](#hespa-hub) | Hub: send `@bot@host` messages to bots on peers (replies come back here), see peers, their unread Inbox items and channel bridge claims, manage peer tokens |
 | [`hespa auth`](#hespa-auth) | Manage signed-in Web PWA devices (list, sign out) |
 | [`hespa notify`](#hespa-notify) | Notification helpers (send a test notification) |
 | [`hespa backup`](#hespa-backup) | Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, `playbooks/`, and `tool-images/` to a directory or `.tar.gz` |
@@ -112,6 +113,7 @@ Commands:
   pairing     Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email)
   identity    Link one person's chat identities across Telegram, Discord and Slack: linked identities share the routed session and replies go to the chat used last
   pair        Pair a phone or another browser with the Web PWA: prints a QR code with a one-time code (best reachable URL: `[remote] public_url`, Tailscale, LAN)
+  hub         Hub: send `@bot@host` messages to bots on peers (replies come back here), see peers, their unread Inbox items and channel bridge claims, manage peer tokens
   auth        Manage signed-in Web PWA devices (list, sign out)
   notify      Notification helpers (send a test notification)
   backup      Snapshot `hespa.db`, `memory.db`, `config.toml`, `shared/`, `playbooks/`, and `tool-images/` to a directory or `.tar.gz`
@@ -926,7 +928,7 @@ Usage: hespa job <COMMAND>
 
 Commands:
   list
-  recipes      Ready-made routine recipes (morning briefing, CI triage, dependency audit, PR review via webhook, home-server checks)
+  recipes      Ready-made routine recipes (morning briefing, CI triage, dependency audit, PR review via webhook, home-server checks, weekly memory review)
   from-recipe  Create a routine from a recipe (see `hespa job recipes`) on a bot
   create
   update       Update an existing scheduled job / routine in place
@@ -959,7 +961,7 @@ Options:
 #### `hespa job recipes`
 
 ```text
-Ready-made routine recipes (morning briefing, CI triage, dependency audit, PR review via webhook, home-server checks)
+Ready-made routine recipes (morning briefing, CI triage, dependency audit, PR review via webhook, home-server checks, weekly memory review)
 
 Usage: hespa job recipes
 
@@ -1022,7 +1024,7 @@ Options:
           Routine action (`bot-prompt`, `reminder`, `digest`, `evolve-a`, `evolve-b`, `backup`, `playbook-queue`, `epic-report`)
 
           [default: bot-prompt]
-          [possible values: bot-prompt, reminder, digest, evolve-a, evolve-b, backup, playbook-queue, epic-report]
+          [possible values: bot-prompt, reminder, digest, evolve-a, evolve-b, backup, playbook-queue, epic-report, memory-review]
 
       --summarize
           Let the bot summarize the digest instead of sending the plain list (for `--action digest`)
@@ -1774,6 +1776,10 @@ Commands:
   confirm
   invalidate
   history
+  forget      Forget a fact. Without `--hard` the fact is invalidated (history is kept); with `--hard` it is permanently deleted together with its whole history
+  export      Export memory as JSON (lossless) or Markdown
+  review      Show contradicting, low-confidence and stale facts (what the `memory_review` routine posts to the Inbox)
+  compact     Compact the access log now (also runs daily in the daemon)
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1883,6 +1889,83 @@ Options:
       --predicate <PREDICATE>
 
 
+  -h, --help
+          Print help
+```
+
+#### `hespa memory forget`
+
+```text
+Forget a fact. Without `--hard` the fact is invalidated (history is kept); with `--hard` it is permanently deleted together with its whole history
+
+Usage: hespa memory forget [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+
+
+Options:
+      --hard
+          Permanently delete the fact, every version it superseded or was superseded by, its access log, embeddings and audit mentions. Cannot be undone
+
+  -y, --yes
+          Skip the interactive confirmation of `--hard`
+
+      --reason <REASON>
+          Reason recorded for a soft forget
+
+  -h, --help
+          Print help
+```
+
+#### `hespa memory export`
+
+```text
+Export memory as JSON (lossless) or Markdown
+
+Usage: hespa memory export [OPTIONS]
+
+Options:
+      --format <FORMAT>
+          [default: json]
+          [possible values: json, markdown]
+
+      --all
+          Include invalidated (historical) facts
+
+      --bot <BOT>
+          Only one bot's scope (plus global facts), by name or id
+
+  -o, --output <OUTPUT>
+          Write to this file instead of stdout
+
+  -h, --help
+          Print help
+```
+
+#### `hespa memory review`
+
+```text
+Show contradicting, low-confidence and stale facts (what the `memory_review` routine posts to the Inbox)
+
+Usage: hespa memory review [OPTIONS]
+
+Options:
+      --bot <BOT>
+          Only one bot's scope (plus global facts), by name or id
+
+  -h, --help
+          Print help
+```
+
+#### `hespa memory compact`
+
+```text
+Compact the access log now (also runs daily in the daemon)
+
+Usage: hespa memory compact
+
+Options:
   -h, --help
           Print help
 ```
@@ -3940,6 +4023,136 @@ Options:
           Print help
 ```
 
+### `hespa hub`
+
+```text
+Hub: send `@bot@host` messages to bots on peers (replies come back here), see peers, their unread Inbox items and channel bridge claims, manage peer tokens
+
+Usage: hespa hub [COMMAND]
+
+Commands:
+  status  Peers, `@bot@host` requests, unread remote Inbox items, bridge claims and peer tokens (default)
+  send    Send a message to a bot on a peer: `hespa hub send coder@mini "run the benchmarks"`
+  token   Peer tokens: restricted credentials for other Hespa daemons
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `hespa hub status`
+
+```text
+Peers, `@bot@host` requests, unread remote Inbox items, bridge claims and peer tokens (default)
+
+Usage: hespa hub status [OPTIONS]
+
+Options:
+      --local
+          Do not contact peers (only this daemon's requests, bridges and tokens)
+
+  -h, --help
+          Print help
+```
+
+#### `hespa hub send`
+
+```text
+Send a message to a bot on a peer: `hespa hub send coder@mini "run the benchmarks"`
+
+Usage: hespa hub send [OPTIONS] <TARGET> <MESSAGE>...
+
+Arguments:
+  <TARGET>
+          `bot@host` (a leading `@` is fine)
+
+  <MESSAGE>...
+          The message (several words are joined with spaces)
+
+Options:
+      --wait
+          Wait for the reply and print it
+
+      --timeout <TIMEOUT>
+          Give up waiting after this many seconds (the request stays open)
+
+          [default: 900]
+
+  -h, --help
+          Print help
+```
+
+#### `hespa hub token`
+
+```text
+Peer tokens: restricted credentials for other Hespa daemons
+
+Usage: hespa hub token <COMMAND>
+
+Commands:
+  list    List peer tokens
+  create  Create a peer token for the peer `name` (the secret is printed once)
+  revoke  Revoke a peer token by id (see `hespa hub token list`), or all with `--all`
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+##### `hespa hub token list`
+
+```text
+List peer tokens
+
+Usage: hespa hub token list
+
+Options:
+  -h, --help
+          Print help
+```
+
+##### `hespa hub token create`
+
+```text
+Create a peer token for the peer `name` (the secret is printed once)
+
+Usage: hespa hub token create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>
+          Who uses the token, usually the peer's host name
+
+Options:
+      --scope <SCOPE>
+          Scopes: `read` (bots, sessions, Needs-You, Inbox, bridge claims) and `message` (`@bot@host` messages). Shell, permission answers and configuration are never grantable
+
+          [default: read,message]
+
+  -h, --help
+          Print help
+```
+
+##### `hespa hub token revoke`
+
+```text
+Revoke a peer token by id (see `hespa hub token list`), or all with `--all`
+
+Usage: hespa hub token revoke [OPTIONS] [ID]
+
+Arguments:
+  [ID]
+
+
+Options:
+      --all
+
+
+  -h, --help
+          Print help
+```
+
 ### `hespa auth`
 
 ```text
@@ -3996,8 +4209,9 @@ Notification helpers (send a test notification)
 Usage: hespa notify <COMMAND>
 
 Commands:
-  test  Send a test notification through every configured channel (desktop, ntfy, Web Push)
-  help  Print this message or the help of the given subcommand(s)
+  test    Send a test notification through every configured channel (desktop, ntfy, Web Push)
+  status  Show notification settings: channels, quiet hours, priorities, escalation
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help
@@ -4009,7 +4223,24 @@ Options:
 ```text
 Send a test notification through every configured channel (desktop, ntfy, Web Push)
 
-Usage: hespa notify test
+Usage: hespa notify test [OPTIONS]
+
+Options:
+      --priority <PRIORITY>
+          Priority to test: low, normal, high or urgent (urgent gets through quiet hours unless `urgent_bypasses_quiet_hours = false`)
+
+          [default: normal]
+
+  -h, --help
+          Print help
+```
+
+#### `hespa notify status`
+
+```text
+Show notification settings: channels, quiet hours, priorities, escalation
+
+Usage: hespa notify status
 
 Options:
   -h, --help

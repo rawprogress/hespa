@@ -27,8 +27,9 @@ hespa daemon run --demo
 ```
 
 It runs a real daemon on `http://127.0.0.1:7430` with a throwaway data directory and
-sample bots, a conversation waiting at a permission prompt, a plan review, Kanban cards
-and Needs-You items. Every engine is replaced by a scripted scenario, so messages you send
+sample content for every view: bots, a conversation waiting at a permission prompt, a plan
+review, Kanban cards, Needs-You and Inbox items, memory facts, a routine, a shared
+knowledge doc and a small read-only knowledge vault. Every engine is replaced by a scripted scenario, so messages you send
 get canned answers. Your real data directory, `config.toml` and the default port 7420 are
 not touched.
 
