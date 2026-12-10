@@ -57,8 +57,6 @@ import type {
   CatalogEntry,
   GalleryEntry,
   GalleryRecipe,
-  MemoryCompaction,
-  MemoryExport,
   MemoryFact,
   MemoryReviewReport,
   MemoryStats,
@@ -3254,7 +3252,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "memory_exported": {
-          const exp = msg.export as MemoryExport;
+          const exp = msg.export;
           const mime =
             exp.format === "json" ? "application/json" : "text/markdown;charset=utf-8";
           const blob = new Blob([exp.content], { type: mime });
@@ -3270,7 +3268,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "memory_forgotten": {
-          const gone = new Set((msg.fact_ids as string[]) || []);
+          const gone = new Set(msg.fact_ids);
           setMemoryFacts((prev) => prev.filter((f) => !gone.has(f.id)));
           setMemoryRecalled((prev) => (prev ? prev.filter((h) => !gone.has(h.fact.id)) : prev));
           setMemoryHistory((prev) =>
@@ -3290,10 +3288,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "memory_review":
-          setMemoryReview(msg.report as MemoryReviewReport);
+          setMemoryReview(msg.report);
           break;
         case "memory_compacted": {
-          const rep = msg.report as MemoryCompaction;
+          const rep = msg.report;
           showToast(`Memory access log compacted: ${rep.rows_removed} rows folded`, true);
           break;
         }

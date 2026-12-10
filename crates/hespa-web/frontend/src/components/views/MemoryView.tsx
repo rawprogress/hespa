@@ -486,8 +486,11 @@ export function MemoryView() {
           </DialogHeader>
           <form onSubmit={handleRemember} className="space-y-3">
             <div className="space-y-1">
-              <label className="text-xs font-medium">Subject</label>
+              <label htmlFor="memory-fact-subject" className="text-xs font-medium">
+                Subject
+              </label>
               <Input
+                id="memory-fact-subject"
                 required
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
@@ -495,8 +498,11 @@ export function MemoryView() {
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs font-medium">Predicate</label>
+              <label htmlFor="memory-fact-predicate" className="text-xs font-medium">
+                Predicate
+              </label>
               <Input
+                id="memory-fact-predicate"
                 required
                 value={predicate}
                 onChange={(e) => setPredicate(e.target.value)}
@@ -504,8 +510,11 @@ export function MemoryView() {
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs font-medium">Object</label>
+              <label htmlFor="memory-fact-object" className="text-xs font-medium">
+                Object
+              </label>
               <Input
+                id="memory-fact-object"
                 required
                 value={objectVal}
                 onChange={(e) => setObjectVal(e.target.value)}
@@ -513,8 +522,14 @@ export function MemoryView() {
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs font-medium">Scope</label>
-              <NativeSelect value={botId} onChange={(e) => setBotId(e.target.value)}>
+              <label htmlFor="memory-fact-scope" className="text-xs font-medium">
+                Scope
+              </label>
+              <NativeSelect
+                id="memory-fact-scope"
+                value={botId}
+                onChange={(e) => setBotId(e.target.value)}
+              >
                 <option value="">Shared across all bots</option>
                 {bots.map((b) => (
                   <option key={b.id} value={b.id}>
