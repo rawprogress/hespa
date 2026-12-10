@@ -554,7 +554,7 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: CommandAction::OpenMemory,
         label: "Memory",
         shortcut: "/memory",
-        keywords: "bi-temporal cognitive facts recall confirm invalidate",
+        keywords: "bi-temporal cognitive facts recall confirm invalidate review export forget delete",
     },
     PaletteCommand {
         category: MenuCategory::Automation,

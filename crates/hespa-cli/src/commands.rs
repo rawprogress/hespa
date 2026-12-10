@@ -185,7 +185,7 @@ pub enum JobAction {
         bot: Option<String>,
     },
     /// Ready-made routine recipes (morning briefing, CI triage, dependency audit, PR
-    /// review via webhook, home-server checks).
+    /// review via webhook, home-server checks, weekly memory review).
     Recipes,
     /// Create a routine from a recipe (see `hespa job recipes`) on a bot.
     FromRecipe {
