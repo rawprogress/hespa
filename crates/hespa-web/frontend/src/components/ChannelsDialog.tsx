@@ -154,7 +154,7 @@ export function ChannelsDialog() {
                     </td>
                     <td
                       className={cn(
-                        "min-w-[160px] px-3 py-2 break-words",
+                        "min-w-[200px] max-w-[340px] px-3 py-2 [overflow-wrap:anywhere]",
                         s.state === "failed" ? "text-destructive" : "text-muted-foreground"
                       )}
                     >
