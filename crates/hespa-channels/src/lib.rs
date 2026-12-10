@@ -17,6 +17,7 @@ pub mod outbound;
 pub mod signal;
 pub mod slack;
 pub mod telegram;
+mod tg_format;
 
 use std::path::PathBuf;
 

@@ -52,6 +52,7 @@ use crate::outbound::{
     ChunkSendError, DeadLetter, OUTBOUND_RETRY_TICK, OutboundEntry, OutboundItem, OutboundQueue,
     RetryOutcome,
 };
+use crate::tg_format::{is_entity_parse_error, markdown_to_telegram_html};
 use crate::{ChannelError, is_sender_authorized};
 
 /// Telegram Bot API base URL.
@@ -445,14 +446,90 @@ struct TgMessage {
     audio: Option<TgAudio>,
     #[serde(default)]
     video: Option<TgVideo>,
-    /// The message this one replies to (only its id is needed).
+    /// The message this one replies to (prompt answers use its id; its text is quoted).
     #[serde(default)]
     reply_to_message: Option<TgReplyRef>,
+    #[serde(default)]
+    location: Option<TgLocation>,
+    #[serde(default)]
+    venue: Option<TgVenue>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TgReplyRef {
+    message_id: i64,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    caption: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct TgReplyRef {
-    message_id: i64,
+struct TgLocation {
+    latitude: f64,
+    longitude: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TgVenue {
+    location: TgLocation,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    address: Option<String>,
+}
+
+/// Longest quote of a replied-to message passed to the agent.
+const MAX_REPLY_QUOTE_CHARS: usize = 400;
+
+/// `> quoted` context for a reply to an earlier message (`None` without text).
+fn reply_context(reply: Option<&TgReplyRef>) -> Option<String> {
+    let quoted = reply?.text.as_deref().or(reply?.caption.as_deref())?.trim();
+    if quoted.is_empty() {
+        return None;
+    }
+    let mut short: String = quoted.chars().take(MAX_REPLY_QUOTE_CHARS).collect();
+    if quoted.chars().count() > MAX_REPLY_QUOTE_CHARS {
+        short.push('…');
+    }
+    Some(
+        short
+            .lines()
+            .map(|l| format!("> {l}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Prefixes `text` with the quoted message it replies to.
+fn with_reply_context(text: &str, reply: Option<&TgReplyRef>) -> String {
+    match reply_context(reply) {
+        Some(quote) => format!("In reply to:\n{quote}\n\n{text}"),
+        None => text.to_owned(),
+    }
+}
+
+/// A shared location or venue as text for the agent.
+fn location_text(location: Option<&TgLocation>, venue: Option<&TgVenue>) -> Option<String> {
+    let (loc, name) = match (venue, location) {
+        (Some(v), _) => {
+            let name = [v.title.as_deref(), v.address.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            (&v.location, Some(name).filter(|n| !n.is_empty()))
+        }
+        (None, Some(l)) => (l, None),
+        (None, None) => return None,
+    };
+    let (lat, lon) = (loc.latitude, loc.longitude);
+    let place = name.map(|n| format!("{n} ")).unwrap_or_default();
+    Some(format!(
+        "Shared location: {place}({lat:.6}, {lon:.6}) https://www.openstreetmap.org/?mlat={lat:.6}&mlon={lon:.6}#map=17/{lat:.6}/{lon:.6}"
+    ))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -731,9 +808,12 @@ impl TelegramApi {
             if trimmed.is_empty() {
                 continue;
             }
+            // Agent Markdown is rendered as Telegram HTML; if Telegram rejects the
+            // entities, the chunk is resent as plain text.
             let mut body = json!({
                 "chat_id": chat_id,
-                "text": trimmed,
+                "text": markdown_to_telegram_html(trimmed),
+                "parse_mode": "HTML",
             });
             if idx == last_idx
                 && let Some(markup) = reply_markup
@@ -742,10 +822,21 @@ impl TelegramApi {
                 obj.insert("reply_markup".to_owned(), markup.clone());
             }
 
-            let res: Option<Value> = self
-                .post_json_with_retry("sendMessage", &body)
-                .await
-                .map_err(|error| ChunkSendError::new(idx, error))?;
+            let res: Option<Value> = match self.post_json_with_retry("sendMessage", &body).await {
+                Err(ChannelError::TelegramApi { description })
+                    if is_entity_parse_error(&description) =>
+                {
+                    warn!(chat_id, error = %description, "Telegram rejected HTML; resending as plain text");
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("text".to_owned(), json!(trimmed));
+                        obj.remove("parse_mode");
+                    }
+                    self.post_json_with_retry("sendMessage", &body)
+                        .await
+                        .map_err(|error| ChunkSendError::new(idx, error))?
+                }
+                other => other.map_err(|error| ChunkSendError::new(idx, error))?,
+            };
             if idx == last_idx {
                 last_msg_id = res
                     .as_ref()
@@ -774,13 +865,30 @@ impl TelegramApi {
         text: &str,
         reply_markup: Option<&Value>,
     ) -> Result<(), ChannelError> {
-        let body = json!({
+        let mut body = json!({
             "chat_id": chat_id,
             "message_id": message_id,
-            "text": text,
+            "text": markdown_to_telegram_html(text),
+            "parse_mode": "HTML",
             "reply_markup": reply_markup.cloned().unwrap_or_else(|| json!({ "inline_keyboard": [] })),
         });
-        let _: Option<Value> = self.post_json_with_retry("editMessageText", &body).await?;
+        match self
+            .post_json_with_retry::<Value>("editMessageText", &body)
+            .await
+        {
+            Err(ChannelError::TelegramApi { description })
+                if is_entity_parse_error(&description) =>
+            {
+                if let Some(obj) = body.as_object_mut() {
+                    obj.insert("text".to_owned(), json!(text));
+                    obj.remove("parse_mode");
+                }
+                let _: Option<Value> = self.post_json_with_retry("editMessageText", &body).await?;
+            }
+            other => {
+                other?;
+            }
+        }
         Ok(())
     }
 
@@ -3007,6 +3115,13 @@ impl BridgeState {
             return;
         }
 
+        // Location / venue: forwarded as text.
+        if let Some(loc_text) = location_text(msg.location.as_ref(), msg.venue.as_ref()) {
+            let text = with_reply_context(&loc_text, msg.reply_to_message.as_ref());
+            self.dispatch_plain_text(chat_id, &text, Vec::new()).await;
+            return;
+        }
+
         // Plain text message
         let Some(text) = msg.text else {
             return;
@@ -3025,6 +3140,8 @@ impl BridgeState {
         if self.try_answer_prompt(chat_id, reply_to, &text).await {
             return;
         }
+        // Replying to an earlier message quotes it, so the agent knows what is meant.
+        let text = with_reply_context(&text, msg.reply_to_message.as_ref());
 
         if self.debouncer.is_enabled() {
             self.debouncer
@@ -5040,6 +5157,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
 
         // Unauthorized group chat is silently blocked on all new commands.
@@ -5249,6 +5368,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
 
         // 1. `/goal` with inline clauses -> Subscribe + SetGoal, reply on GoalUpdated.
@@ -5809,6 +5930,97 @@ mod tests {
         server.await.expect("server task");
     }
 
+    #[test]
+    fn reply_context_and_location_become_text() {
+        let msg: TgMessage = serde_json::from_value(json!({
+            "message_id": 5,
+            "chat": { "id": 42, "type": "private" },
+            "text": "do the second one",
+            "reply_to_message": {
+                "message_id": 3,
+                "text": "Options:\n1. rebase\n2. merge"
+            }
+        }))
+        .expect("reply message");
+        assert_eq!(
+            with_reply_context(
+                msg.text.as_deref().unwrap_or_default(),
+                msg.reply_to_message.as_ref()
+            ),
+            "In reply to:\n> Options:\n> 1. rebase\n> 2. merge\n\ndo the second one"
+        );
+        assert_eq!(with_reply_context("hi", None), "hi");
+
+        let venue: TgMessage = serde_json::from_value(json!({
+            "chat": { "id": 42 },
+            "location": { "latitude": 52.52, "longitude": 13.405 },
+            "venue": {
+                "location": { "latitude": 52.52, "longitude": 13.405 },
+                "title": "Office",
+                "address": "Main St 1"
+            }
+        }))
+        .expect("venue message");
+        let text = location_text(venue.location.as_ref(), venue.venue.as_ref()).expect("text");
+        assert!(
+            text.starts_with("Shared location: Office, Main St 1 (52.520000, 13.405000)"),
+            "{text}"
+        );
+        assert!(text.contains("openstreetmap.org/?mlat=52.520000&mlon=13.405000"));
+        assert!(location_text(None, None).is_none());
+    }
+
+    #[tokio::test]
+    async fn telegram_sends_markdown_as_html_and_falls_back_to_plain_text() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for attempt in 0..2usize {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                let mut buf = vec![0u8; 16384];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let body = raw.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned();
+                bodies.push(serde_json::from_str::<Value>(&body).expect("json body"));
+                let (status_line, reply) = if attempt == 0 {
+                    (
+                        "HTTP/1.1 400 Bad Request",
+                        r#"{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: Unsupported start tag"}"#,
+                    )
+                } else {
+                    (
+                        "HTTP/1.1 200 OK",
+                        r#"{"ok":true,"result":{"message_id":7}}"#,
+                    )
+                };
+                let resp = format!(
+                    "{status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                sock.write_all(resp.as_bytes()).await.expect("write");
+            }
+            bodies
+        });
+
+        let api = TelegramApi::with_base_url("test-token".to_owned(), format!("http://{addr}"))
+            .expect("telegram api");
+        let md = "**Done.** Run:\n```sh\ncargo test\n```";
+        let msg_id = api.send_message(42, md, None).await.expect("send");
+        assert_eq!(msg_id, Some(7));
+        let bodies = server.await.expect("server task");
+        assert_eq!(bodies[0]["parse_mode"], "HTML");
+        assert_eq!(
+            bodies[0]["text"],
+            "<b>Done.</b> Run:\n<pre><code class=\"language-sh\">cargo test</code></pre>"
+        );
+        assert!(bodies[1].get("parse_mode").is_none());
+        assert_eq!(bodies[1]["text"], md);
+    }
+
     #[tokio::test]
     async fn telegram_replay_stop_error_and_permission_markup_clear() {
         let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
@@ -5912,6 +6124,8 @@ mod tests {
                 audio: None,
                 video: None,
                 reply_to_message: None,
+                location: None,
+                venue: None,
             }),
             data: Some(encode_perm_callback(PermAction::Once, sid, "req-7")),
         };
@@ -6044,6 +6258,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
 
         // Unauthorized DM emits CreatePairingCode and does NOT dispatch SendMessage.
@@ -6190,6 +6406,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
 
         // Group member not in allowed_user_ids, and an anonymous sender: blocked.
@@ -6634,7 +6852,12 @@ mod tests {
             document: None,
             audio: None,
             video: None,
-            reply_to_message: reply_to.map(|message_id| TgReplyRef { message_id }),
+            reply_to_message: reply_to.map(|message_id| TgReplyRef {
+                message_id,
+                ..TgReplyRef::default()
+            }),
+            location: None,
+            venue: None,
         }
     }
 
