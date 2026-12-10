@@ -1,4 +1,4 @@
-.PHONY: help check e2e container-check container-scan stage stage-up promote promote-offline rollback release-patch release-minor release-tag
+.PHONY: help check e2e it-channels container-check container-scan stage stage-up promote promote-offline rollback release-patch release-minor release-tag
 
 help: ## Show available Dev -> Test -> Staging -> Prod workflow targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -12,6 +12,8 @@ e2e: ## Web PWA Playwright smoke suite (desktop + mobile) against replay daemons
 .PHONY: upgrade-smoke
 upgrade-smoke: ## Stage 2/3: Previous signed release -> current build on one scratch data dir; UPGRADE_ARGS="--from v0.4.3 | --db <path>"
 	@./scripts/upgrade-smoke.sh $(UPGRADE_ARGS)
+it-channels: ## Stage 2 (opt-in): Matrix, Email and Signal bridges against real servers in Podman/Docker
+	cargo test -p hespa-channels --lib real_server:: -- --ignored --test-threads=1
 
 container-check: ## Stage 2/3: Build & test cleanly in Podman (or Docker) + container smoke test
 	@./scripts/workflow.sh container-check
