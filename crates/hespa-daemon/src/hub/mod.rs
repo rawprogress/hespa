@@ -55,6 +55,8 @@ pub fn peer_requirement(frame: &ClientFrame) -> PeerRequirement {
         | ClientFrame::ListSessions { .. }
         | ClientFrame::Subscribe { .. }
         | ClientFrame::LoadOlderEvents { .. }
+        | ClientFrame::LoadNewerEvents { .. }
+        | ClientFrame::LoadEventsAround { .. }
         | ClientFrame::Unsubscribe { .. }
         | ClientFrame::ListNeedsYou { .. }
         | ClientFrame::ListPostfach { .. }

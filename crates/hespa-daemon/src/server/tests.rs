@@ -1416,7 +1416,7 @@ async fn ws_rejected_handshake_ends_with_a_close_handshake() {
 }
 
 #[tokio::test]
-async fn ws_tail_subscribe_is_feature_gated_and_older_pages_load_on_request() {
+async fn ws_tail_subscribe_is_feature_gated_and_pages_load_on_request() {
     use tokio_tungstenite::tungstenite::Message as WsMsg;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1568,6 +1568,63 @@ async fn ws_tail_subscribe_is_feature_gated_and_older_pages_load_on_request() {
         (75..85).collect::<Vec<_>>()
     );
     assert!(has_older);
+
+    // A jump far back loads a window around its target …
+    let around = ClientFrame::LoadEventsAround {
+        session_id: main.id,
+        seq: 20,
+        radius: 3,
+    };
+    paged
+        .send(WsMsg::Text(serde_json::to_string(&around).unwrap().into()))
+        .await
+        .unwrap();
+    let (events, start_seq, has_older, has_newer) =
+        next_matching(&mut paged, |frame| match frame {
+            ServerFrame::EventsAround {
+                session_id,
+                seq: 20,
+                events,
+                start_seq,
+                has_older,
+                has_newer,
+                ..
+            } if session_id == main.id => Some((events, start_seq, has_older, has_newer)),
+            _ => None,
+        })
+        .await;
+    assert_eq!(
+        events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        (17..23).collect::<Vec<_>>()
+    );
+    assert_eq!((start_seq, has_older, has_newer), (17, true, true));
+
+    // … and newer pages close the gap to the live tail.
+    let newer = ClientFrame::LoadNewerEvents {
+        session_id: main.id,
+        after_seq: 80,
+        limit: 400,
+    };
+    paged
+        .send(WsMsg::Text(serde_json::to_string(&newer).unwrap().into()))
+        .await
+        .unwrap();
+    let (after_seq, events, has_newer) = next_matching(&mut paged, |frame| match frame {
+        ServerFrame::NewerEvents {
+            session_id,
+            after_seq,
+            events,
+            has_newer,
+        } if session_id == main.id => Some((after_seq, events, has_newer)),
+        _ => None,
+    })
+    .await;
+    assert_eq!(after_seq, 80);
+    assert_eq!(
+        events.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        (81..=90).collect::<Vec<_>>()
+    );
+    assert!(!has_newer);
 
     server_task.abort();
 }

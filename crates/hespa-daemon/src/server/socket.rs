@@ -401,56 +401,22 @@ pub(super) fn gate_client_frame(frame: ServerFrame, wants_prompts: bool) -> Opti
             hespa_proto::EventPayload::PermissionCancelled { .. }
         )
     };
-    match frame {
-        ServerFrame::Event { ref event } | ServerFrame::RemoteEvent { ref event, .. }
+    let mut frame = frame;
+    match &mut frame {
+        ServerFrame::Event { event } | ServerFrame::RemoteEvent { event, .. }
             if is_gated(event) =>
         {
-            None
+            return None;
         }
-        ServerFrame::Replay {
-            session_id,
-            mut events,
-            pending_permissions,
-            window,
-        } => {
-            events.retain(|e| !is_gated(e));
-            Some(ServerFrame::Replay {
-                session_id,
-                events,
-                pending_permissions,
-                window,
-            })
-        }
-        ServerFrame::OlderEvents {
-            session_id,
-            before_seq,
-            mut events,
-            has_older,
-        } => {
-            events.retain(|e| !is_gated(e));
-            Some(ServerFrame::OlderEvents {
-                session_id,
-                before_seq,
-                events,
-                has_older,
-            })
-        }
-        ServerFrame::RemoteReplay {
-            host_name,
-            session_id,
-            mut events,
-            pending_permissions,
-        } => {
-            events.retain(|e| !is_gated(e));
-            Some(ServerFrame::RemoteReplay {
-                host_name,
-                session_id,
-                events,
-                pending_permissions,
-            })
-        }
-        other => Some(other),
+        ServerFrame::Replay { events, .. }
+        | ServerFrame::OlderEvents { events, .. }
+        | ServerFrame::NewerEvents { events, .. }
+        | ServerFrame::EventsAround { events, .. }
+        | ServerFrame::RemoteReplay { events, .. }
+        | ServerFrame::RemoteOlderEvents { events, .. } => events.retain(|e| !is_gated(e)),
+        _ => {}
     }
+    Some(frame)
 }
 
 pub(super) fn bots_frame(manager: &SessionManager) -> Result<ServerFrame, String> {

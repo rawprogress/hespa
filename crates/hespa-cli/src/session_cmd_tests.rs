@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
 use crate::commands_session::{
-    history_start, run_copy, run_diff, run_follow, run_history, run_pr, run_rewind,
+    HistoryPage, history_start, run_copy, run_diff, run_follow, run_history, run_pr, run_rewind,
     run_worktree_change,
 };
 
@@ -183,6 +183,27 @@ fn reply(frame: &ClientFrame) -> Vec<ServerFrame> {
                 has_older,
             }]
         }
+        ClientFrame::LoadNewerEvents {
+            session_id,
+            after_seq,
+            ..
+        } => vec![ServerFrame::NewerEvents {
+            session_id: *session_id,
+            after_seq: *after_seq,
+            events: Vec::new(),
+            has_newer: false,
+        }],
+        ClientFrame::LoadEventsAround {
+            session_id, seq, ..
+        } => vec![ServerFrame::EventsAround {
+            session_id: *session_id,
+            seq: *seq,
+            events: Vec::new(),
+            start_seq: *seq,
+            has_older: true,
+            has_newer: true,
+            context: Vec::new(),
+        }],
         ClientFrame::Subscribe { session_id, .. } => vec![ServerFrame::Replay {
             session_id: *session_id,
             events: vec![SessionEvent {
@@ -364,11 +385,36 @@ async fn history_prints_one_page_before_the_given_seq() -> Result<()> {
             .collect()
     };
     let (url, seen) = mock_daemon(None).await;
-    run_history(&url, "1a2b3c", 5, None, true).await?;
+    run_history(&url, "1a2b3c", 5, HistoryPage::Before(None), true).await?;
     assert_eq!(pages(&seen), vec![(43, 5)], "newest page by default");
     let (url, seen) = mock_daemon(None).await;
-    run_history(&url, "1a2b3c", 5, Some(42), false).await?;
+    run_history(&url, "1a2b3c", 5, HistoryPage::Before(Some(42)), false).await?;
     assert_eq!(pages(&seen), vec![(42, 5)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_prints_newer_pages_and_windows_around_a_seq() -> Result<()> {
+    let (url, seen) = mock_daemon(None).await;
+    run_history(&url, "1a2b3c", 6, HistoryPage::After(10), true).await?;
+    assert!(sent(&seen).iter().any(|f| matches!(
+        f,
+        ClientFrame::LoadNewerEvents {
+            after_seq: 10,
+            limit: 6,
+            ..
+        }
+    )));
+    let (url, seen) = mock_daemon(None).await;
+    run_history(&url, "1a2b3c", 7, HistoryPage::Around(20), false).await?;
+    assert!(sent(&seen).iter().any(|f| matches!(
+        f,
+        ClientFrame::LoadEventsAround {
+            seq: 20,
+            radius: 4,
+            ..
+        }
+    )));
     Ok(())
 }
 

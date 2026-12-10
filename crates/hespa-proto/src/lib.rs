@@ -142,10 +142,13 @@ pub const FEATURE_PAGED_HISTORY: &str = "paged_history";
 /// Events a client asks for on open (`subscribe.tail`) in the bundled TUI and Web PWA.
 pub const DEFAULT_HISTORY_TAIL: u32 = 400;
 
-/// Default page size of `load_older_events`.
+/// Default page size of `load_older_events` and `load_newer_events`.
 pub const DEFAULT_HISTORY_PAGE: u32 = 400;
 
-/// Largest `tail` / `limit` the daemon serves in one frame.
+/// Default events on each side of the target of `load_events_around`.
+pub const DEFAULT_HISTORY_AROUND: u32 = 200;
+
+/// Largest `tail` / `limit` / `radius` the daemon serves in one frame.
 pub const MAX_HISTORY_PAGE: u32 = 5_000;
 
 /// Minimum wire protocol version accepted by the daemon.

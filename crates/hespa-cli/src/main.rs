@@ -403,7 +403,16 @@ async fn main() -> Result<()> {
             session,
             limit,
             before,
-        }) => commands_session::run_history(&ws_url, &session, limit, before, json_output).await,
+            after,
+            around,
+        }) => {
+            let page = match (after, around) {
+                (Some(seq), _) => commands_session::HistoryPage::After(seq),
+                (None, Some(seq)) => commands_session::HistoryPage::Around(seq),
+                (None, None) => commands_session::HistoryPage::Before(before),
+            };
+            commands_session::run_history(&ws_url, &session, limit, page, json_output).await
+        }
         Some(Commands::Copy { session, print }) => {
             commands_session::run_copy(&ws_url, &session, print, json_output).await
         }

@@ -673,7 +673,7 @@ pub async fn handle_mouse(
                 mouse.column,
                 mouse.row,
             ) {
-                state.scroll_offset = 0;
+                state.scroll_to_bottom();
                 return;
             }
 
@@ -2105,7 +2105,7 @@ fn handle_chat_key(key: KeyEvent, state: &mut AppState) {
             state.scroll_down(15);
         }
         KeyCode::End | KeyCode::Char('G') => {
-            state.scroll_offset = 0;
+            state.scroll_to_bottom();
         }
         // `[` / `]` select the previous / next tool card, `o` / Enter open the selected
         // (or latest) one in the full-output pager.

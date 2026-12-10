@@ -17,7 +17,7 @@ mod migrations;
 mod plans;
 mod rooms;
 mod sessions;
-pub use sessions::TailWindow;
+pub use sessions::{AroundWindow, TailWindow};
 #[cfg(test)]
 mod paging_tests;
 #[cfg(test)]

@@ -1,5 +1,5 @@
-//! Tail windows and older pages of the durable event log (`subscribe.tail`,
-//! `load_older_events`).
+//! Tail windows, older and newer pages and windows around a seq of the durable event log
+//! (`subscribe.tail`, `load_older_events`, `load_newer_events`, `load_events_around`).
 
 use std::sync::Arc;
 
@@ -231,4 +231,53 @@ fn pages_stay_consistent_while_events_are_appended_concurrently() {
     assert_eq!(next.events.first().map(|e| e.seq), Some(window_end + 1));
     assert_eq!(next.events.last().map(|e| e.seq), Some(350));
     assert!(!next.reset);
+}
+
+#[test]
+fn newer_pages_walk_forward_to_the_newest_event() {
+    let (_tmp, store, bot, sid) = store_with_session();
+    append_turns(&store, bot, sid, 5, 4); // seqs 1..=25
+    let (events, has_newer) = store.events_after(sid, 10, 10).unwrap();
+    assert_eq!(seqs(&events), (11..=20).collect::<Vec<_>>());
+    assert!(has_newer);
+    // Exactly the rest: nothing newer.
+    let (events, has_newer) = store.events_after(sid, 20, 5).unwrap();
+    assert_eq!(seqs(&events), vec![21, 22, 23, 24, 25]);
+    assert!(!has_newer);
+    let (events, has_newer) = store.events_after(sid, 25, 5).unwrap();
+    assert!(events.is_empty() && !has_newer);
+    // A zero limit only answers whether newer events exist.
+    assert_eq!(store.events_after(sid, 24, 0).unwrap(), (Vec::new(), true));
+    assert_eq!(store.events_after(sid, 25, 0).unwrap(), (Vec::new(), false));
+}
+
+#[test]
+fn window_around_a_seq_covers_both_sides_and_reports_the_rest() {
+    let (_tmp, store, bot, sid) = store_with_session();
+    store.append_event(sid, bot, init("model-b")).unwrap(); // seq 1
+    append_turns(&store, bot, sid, 20, 4); // seqs 2..=101
+    let w = store.events_around(sid, 50, 5).unwrap();
+    assert_eq!(seqs(&w.events), (45..=54).collect::<Vec<_>>());
+    assert_eq!((w.start_seq, w.has_older, w.has_newer), (45, true, true));
+    assert!(
+        matches!(&w.context[..], [e] if matches!(&e.payload, EventPayload::SessionInit { model, .. } if model == "model-b"))
+    );
+    // Near the start: fewer events before, no older ones.
+    let w = store.events_around(sid, 3, 5).unwrap();
+    assert_eq!(seqs(&w.events), (1..=7).collect::<Vec<_>>());
+    assert_eq!((w.start_seq, w.has_older, w.has_newer), (1, false, true));
+    assert!(w.context.is_empty());
+    // Near the end: the window reaches the newest event.
+    let w = store.events_around(sid, 99, 5).unwrap();
+    assert_eq!(seqs(&w.events), (94..=101).collect::<Vec<_>>());
+    assert!(w.has_older && !w.has_newer);
+    // Past the end: only older events, the window starts where they do.
+    let w = store.events_around(sid, 500, 3).unwrap();
+    assert_eq!(seqs(&w.events), vec![99, 100, 101]);
+    assert!(w.has_older && !w.has_newer);
+    // An empty session.
+    let (_tmp, store, _bot, sid) = store_with_session();
+    let w = store.events_around(sid, 7, 3).unwrap();
+    assert!(w.events.is_empty());
+    assert_eq!((w.start_seq, w.has_older, w.has_newer), (7, false, false));
 }

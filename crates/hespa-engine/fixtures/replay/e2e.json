@@ -79,6 +79,20 @@
       ]
     },
     {
+      "match": ["deep history"],
+      "steps": [
+        {
+          "type": "repeat",
+          "count": 320,
+          "steps": [
+            { "type": "tool", "name": "Read", "input": { "file_path": "src/deep_{{i}}.rs" }, "result": "// deep {{i}}" },
+            { "type": "text", "text": "Checked deep part {{i}}." }
+          ]
+        },
+        { "type": "text", "text": "Deep history done." }
+      ]
+    },
+    {
       "match": ["fail please"],
       "steps": [ { "type": "fail", "message": "Scripted failure for tests." } ]
     },
