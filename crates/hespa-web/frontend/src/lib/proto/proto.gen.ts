@@ -948,7 +948,7 @@ export type HespaConfig = {
  */
 config_version: number, theme: string, daemon_bind: string, claude_bin: string, codex_bin: string, gemini_bin: string, agy_bin: string, pin_claude_version: string | null, bots_dir: string | null, 
 /**
- * Pause/skip low-priority proactive jobs once rate-limit utilization crosses this percentage (0–100).
+ * Skip `skip_when_high` jobs once the usage limits of the job's engine (its highest current window) cross this percentage (0–100).
  */
 quota_throttle_pct: number, notifications: NotificationConfig, telegram: TelegramConfig | null, discord: DiscordConfig | null, slack: SlackConfig | null, matrix: MatrixConfig | null, signal: SignalConfig | null, email: EmailConfig | null, 
 /**
