@@ -5,18 +5,21 @@ use std::process::Stdio;
 
 use tokio::process::Command;
 
+use crate::proc::output_with_busy_retry;
+
 /// Converts `input` to 16 kHz mono 16-bit WAV, which whisper.cpp requires.
 pub(crate) async fn to_wav16k(ffmpeg: &Path, input: &Path, out: &Path) -> Result<(), String> {
-    let output = Command::new(ffmpeg)
-        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
-        .arg(input)
-        .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
-        .arg(out)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| format!("failed to run ffmpeg: {e}"))?;
+    let output = output_with_busy_retry(
+        Command::new(ffmpeg)
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(input)
+            .args(["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
+            .arg(out)
+            .stdin(Stdio::null())
+            .kill_on_drop(true),
+    )
+    .await
+    .map_err(|e| format!("failed to run ffmpeg: {e}"))?;
     if !output.status.success() || !out.is_file() {
         return Err(format!(
             "ffmpeg could not convert the audio: {}",
@@ -67,18 +70,19 @@ pub(crate) async fn whisper_cpp(
     } else {
         language.trim()
     };
-    let output = Command::new(bin)
-        .arg("-m")
-        .arg(model)
-        .arg("-f")
-        .arg(&wav)
-        .args(["-l", lang, "-nt", "-np", "-otxt", "-of"])
-        .arg(&out_base)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| format!("failed to run {}: {e}", bin.display()))?;
+    let output = output_with_busy_retry(
+        Command::new(bin)
+            .arg("-m")
+            .arg(model)
+            .arg("-f")
+            .arg(&wav)
+            .args(["-l", lang, "-nt", "-np", "-otxt", "-of"])
+            .arg(&out_base)
+            .stdin(Stdio::null())
+            .kill_on_drop(true),
+    )
+    .await
+    .map_err(|e| format!("failed to run {}: {e}", bin.display()))?;
     if !output.status.success() {
         return Err(format!(
             "whisper-cli exited with {}: {}",
@@ -111,10 +115,7 @@ pub(crate) async fn openai_whisper(
     if !lang.is_empty() && !lang.eq_ignore_ascii_case("auto") {
         cmd.args(["--language", lang]);
     }
-    let output = cmd
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
+    let output = output_with_busy_retry(cmd.stdin(Stdio::null()).kill_on_drop(true))
         .await
         .map_err(|e| format!("failed to run {}: {e}", bin.display()))?;
     if !output.status.success() {
