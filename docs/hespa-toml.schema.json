@@ -1,0 +1,212 @@
+{
+  "$defs": {
+    "GateStage": {
+      "description": "When a shell quality gate runs.",
+      "oneOf": [
+        {
+          "const": "turn",
+          "description": "After every autonomous turn (fast checks: build, lint, unit tests).",
+          "type": "string"
+        },
+        {
+          "const": "final",
+          "description": "Only when the agent declares the work complete (slow checks: full test suite).",
+          "type": "string"
+        }
+      ]
+    },
+    "KanbanShipMode": {
+      "description": "How an approved Kanban task leaves the board (`.hespa.toml` `ship`, per-board override).",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Approval marks the task `Done` (the worktree stays local).",
+          "type": "string"
+        },
+        {
+          "const": "pr",
+          "description": "Approval pushes the worktree branch, opens a pull request and waits for green CI.",
+          "type": "string"
+        }
+      ]
+    },
+    "QualityGate": {
+      "description": "One shell quality gate with its stage and timeout (`.hespa.toml` `[[gates]]`).",
+      "properties": {
+        "cmd": {
+          "type": "string"
+        },
+        "stage": {
+          "$ref": "#/$defs/GateStage",
+          "default": "turn"
+        },
+        "timeout_secs": {
+          "description": "Seconds before the gate is killed and reported as timed out (default 60).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "cmd"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/rawprogress/hespa/main/docs/hespa-toml.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Repository-local Hespa automation manifest (`.hespa.toml`).",
+  "properties": {
+    "auto_merge": {
+      "default": null,
+      "description": "Merge queue: merge green pull requests serially in DAG order (default `false`).",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "default_gates": {
+      "default": [],
+      "description": "Default shell quality gates attached to Goals and Kanban tasks in this repo\nwhen no explicit gate is supplied.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "gates": {
+      "default": [],
+      "description": "Staged quality gates (`[[gates]] cmd, timeout_secs, stage = \"turn\" | \"final\"`).",
+      "items": {
+        "$ref": "#/$defs/QualityGate"
+      },
+      "type": "array"
+    },
+    "github_label": {
+      "default": null,
+      "description": "Optional GitHub issue label that triggers Issue-to-PR autopilot (default: `\"hespa\"`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "max_ci_fix_rounds": {
+      "default": null,
+      "description": "CI-fix turns per task before escalating (default 3, 0 = never).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_concurrency": {
+      "default": null,
+      "description": "Optional maximum concurrent worktree tasks per bot in this repo.",
+      "format": "uint",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_review_rounds": {
+      "default": null,
+      "description": "`changes` review verdicts fed back to the coder before escalating (default 3, 0 = never).",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "merge_method": {
+      "default": null,
+      "description": "`squash` (default), `merge` or `rebase`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "playbooks": {
+      "default": [],
+      "description": "Optional domain Playbooks associated with this repository (e.g. `[\"rust\", \"postgres\"]`).\nSurfaced to coding agents via MCP `playbook_search` hints.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "preview_cmd": {
+      "default": null,
+      "description": "Optional preview dev-server command supporting `$HESPA_PORT`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reviewer_bot": {
+      "default": null,
+      "description": "Optional default cross-engine reviewer bot name (e.g. `\"reviewer\"` or `\"codex\"`).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ship": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KanbanShipMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Ship pipeline: `\"pr\"` pushes approved worktree branches and opens pull requests,\n`\"none\"` (default) marks approved tasks `Done` locally."
+    },
+    "ship_base": {
+      "default": null,
+      "description": "Base branch for shipped pull requests (default: the remote's default branch).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ship_draft": {
+      "default": null,
+      "description": "Open shipped pull requests as drafts (default `false`).",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "ship_labels": {
+      "default": [],
+      "description": "Labels added to shipped pull requests.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "worktree_setup": {
+      "default": [],
+      "description": "Shell commands executed sequentially inside every newly created worktree\n(e.g. `[\"pnpm install --frozen-lockfile\"]`).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "worktree_symlinks": {
+      "default": [],
+      "description": "Relative paths inside the main repository to symlink into each new worktree\n(e.g. `[\".env\", \"node_modules\"]`). Missing source paths are skipped gracefully.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "title": "Hespa .hespa.toml",
+  "type": "object"
+}

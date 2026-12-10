@@ -1,3 +1,4 @@
+import { ConfigIssuesIndicator } from "@/components/ConfigIssuesDialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { HespaMark } from "@/components/HespaMark";
 import {
@@ -398,6 +399,7 @@ export function Topbar() {
           </button>
         )}
 
+        <ConfigIssuesIndicator />
         <UpdateIndicator />
 
         <span

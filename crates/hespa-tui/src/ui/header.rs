@@ -398,6 +398,29 @@ pub(super) fn draw_header(
         update_badge_offset = update_badge_offset.map(|o| o.saturating_add(ctx_w));
     }
 
+    // Config problems the daemon reported (`/config-issues` lists them); lowest
+    // priority, so shown only when it still fits.
+    if !state.config_issues.is_empty() {
+        let label = format!(" ! {} config ", state.config_issues.len());
+        let badge_w = UnicodeWidthStr::width(label.as_str()) as u16 + 1;
+        if cursor_x
+            .saturating_add(right_w)
+            .saturating_add(badge_w)
+            .saturating_add(1)
+            <= area_end
+        {
+            right_spans.splice(
+                0..0,
+                [
+                    Span::styled(label, Style::default().fg(t.warning).bg(t.surface_elevated)),
+                    Span::raw(" "),
+                ],
+            );
+            right_w = right_w.saturating_add(badge_w);
+            update_badge_offset = update_badge_offset.map(|o| o.saturating_add(badge_w));
+        }
+    }
+
     if cursor_x.saturating_add(right_w).saturating_add(1) <= area_end {
         let pad = area_end.saturating_sub(cursor_x.saturating_add(right_w));
         if pad > 0 {

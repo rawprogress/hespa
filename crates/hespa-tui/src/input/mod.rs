@@ -5,10 +5,13 @@ mod actions;
 #[allow(clippy::unwrap_used)]
 mod cockpit_tests;
 #[cfg(test)]
+mod config_issues_tests;
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod delivery_tests;
 mod modals_catalog;
 mod modals_cockpit;
+mod modals_config;
 mod modals_core;
 mod modals_devices;
 mod modals_evo;
@@ -401,7 +404,9 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         Modal::NeedsYou {
             input: Some(draft), ..
         } => draft.text.push_str(&single_line),
-        Modal::NeedsYou { input: None, .. } | Modal::Mission { .. } => {}
+        Modal::NeedsYou { input: None, .. }
+        | Modal::Mission { .. }
+        | Modal::ConfigIssues { .. } => {}
         Modal::Question(_)
         | Modal::Evolution { .. }
         | Modal::Onboarding { .. }

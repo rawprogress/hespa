@@ -45,6 +45,9 @@ pub(super) fn draw_full_canvas_view(frame: &mut Frame<'_>, area: Rect, state: &A
         Modal::NeedsYou { .. } | Modal::Mission { .. } => {
             super::modals_cockpit::draw_cockpit_view(frame, area, state);
         }
+        Modal::ConfigIssues { selected } => {
+            super::modals_config::draw_config_issues(frame, area, state, *selected);
+        }
         Modal::DiffView { .. }
         | Modal::Memory { .. }
         | Modal::Rooms { .. }

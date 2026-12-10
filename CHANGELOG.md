@@ -6,6 +6,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added
+- **Strict config validation**: unknown keys in `config.toml` and `.hespa.toml` are reported with `file:line:col` and a "did you mean …" suggestion (closest key from the JSON Schema; aliases for renamed keys are never reported).
+  - The daemon logs them at start; the TUI (header badge, `/config-issues` view with re-check, demo data), the Web PWA (top-bar chip, dialog, command palette) and `hespa doctor` list them. New wire frames `list_config_issues` / `config_issues` and `HelloAck.config_issues`.
+  - `hespa config validate [--repo <dir>]` fails (exit code 1) on unknown keys, wrong types, invalid TOML and a `config_version` newer than the build; `--json` for scripts.
+  - `config_version` field in `config.toml` (current format: 1).
+  - `hespa config schema [--repo]` prints the JSON Schema of `config.toml` / `.hespa.toml`; both are committed under `docs/` for editor completion, and a test in `make check` fails when they are stale.
+- Stored bot (`auth_mode`, `permissions`, `acp`), job (`action`) and hook (`events`, `action`) settings that no longer parse are logged and listed as config problems instead of silently falling back to defaults.
 - **Overnight autopilot ship pipeline**: approved Kanban tasks become reviewed, green pull requests without a human in the loop.
   - `.hespa.toml` `ship = "pr" | "none"` (plus `ship_draft`, `ship_labels`, `ship_base`, `auto_merge`, `merge_method`, `max_review_rounds`, `max_ci_fix_rounds`), overridable per board/epic (`hespa epic settings`, `hespa epic --ship pr --auto-merge true`, TUI `S`, Web "Ship Settings").
   - After approval the daemon commits leftover changes, pushes the worktree branch and opens (or adopts) the pull request with `gh pr create`; the task moves to the new **Awaiting CI** status (`awaiting_ci`), shown in the TUI, Web PWA and CLI boards with PR, CI, merge and round information.
@@ -71,6 +77,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ### Fixed
 - Telegram voice notes failed with the documented `whisper_cmd = "whisper-cli -m …"` example: whisper.cpp cannot decode Telegram's Opus/OGG (`error: 1 input file(s) failed`) and printed timestamps into the transcript. Voice notes are now converted with ffmpeg and transcribed with `-nt`; the README example was replaced by the `[voice]` section.
 - The Web PWA onboarding dialog sent `auth_mode` as a plain string, so creating the first bot always failed (`invalid type: string "subscription"`). It now sends `{ kind: "subscription" }`; step 3 offers Back when the bot was not created.
+- `/handoff` read `config.toml` from a different path than the daemon on macOS and fell back to defaults on any parse error; it now uses the daemon's config file and reports errors.
+- Removed unused dependencies flagged by Cargo's new lints (`tokio-stream`, `tracing` in `hespa-tui`, the `workspace.package.authors` field).
 
 ## [0.4.4] - 2026-12-10
 

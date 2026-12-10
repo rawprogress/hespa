@@ -55,6 +55,10 @@ pub(super) async fn handle_modal_key(
         super::modals_cockpit::handle_cockpit_key(key, state, client_tx).await;
         return false;
     }
+    if matches!(state.modal, Modal::ConfigIssues { .. }) {
+        super::modals_config::handle_config_issues_key(key, state, client_tx).await;
+        return false;
+    }
 
     // Sub-views step back cleanly on Esc before closing the modal.
     if key.code == KeyCode::Esc {

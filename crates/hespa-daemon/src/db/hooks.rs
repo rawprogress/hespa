@@ -163,12 +163,21 @@ fn row_to_hook(row: &rusqlite::Row<'_>) -> rusqlite::Result<HookConfig> {
     let events_json: String = row.get(3)?;
     let action_json: String = row.get(4)?;
 
-    let events: Vec<HookEvent> = serde_json::from_str(&events_json).unwrap_or_default();
-    let action: HookAction = serde_json::from_str(&action_json).unwrap_or(HookAction::Shell {
-        fail_open: false,
-        command: String::new(),
-        timeout_secs: hespa_proto::DEFAULT_HOOK_TIMEOUT_SECS,
-    });
+    let events: Vec<HookEvent> = crate::config_validate::parse_stored_or_default(
+        &format!("hook:{name}"),
+        "events",
+        &events_json,
+    );
+    let action: HookAction = crate::config_validate::parse_stored_or(
+        &format!("hook:{name}"),
+        "action",
+        &action_json,
+        || HookAction::Shell {
+            fail_open: false,
+            command: String::new(),
+            timeout_secs: hespa_proto::DEFAULT_HOOK_TIMEOUT_SECS,
+        },
+    );
 
     Ok(HookConfig {
         id,

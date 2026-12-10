@@ -303,6 +303,7 @@ pub enum CommandAction {
     EpicReport,
     BoardSettings,
     OpenHooks,
+    OpenConfigIssues,
     OpenQuota,
     OpenHosts,
     CopyLastReply,
@@ -604,6 +605,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     // System (Right Column)
     PaletteCommand {
         category: MenuCategory::System,
+        action: CommandAction::OpenConfigIssues,
+        label: "Config Problems",
+        shortcut: "/config-issues",
+        keywords: "config toml validate unknown key typo settings doctor warning schema",
+    },
+    PaletteCommand {
+        category: MenuCategory::System,
         action: CommandAction::CopyLastReply,
         label: "Copy Last Reply",
         shortcut: "Ctrl+Y · /copy",
@@ -808,6 +816,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     SlashCommandDef {
         name: "/hooks",
         tooltip: "Shell & webhook hooks",
+        takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/config-issues",
+        tooltip: "Config problems (unknown keys, newer version)",
         takes_arg: false,
     },
     SlashCommandDef {
@@ -1175,6 +1188,7 @@ pub enum SlashCommand {
     /// `/epic settings [board]`: per-board ship settings (`None` = active board).
     BoardSettings(Option<String>),
     Hooks,
+    ConfigIssues,
     Bots,
     NewBot,
     NewThread(String),
@@ -1252,6 +1266,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/evolve" | "/evolution" => Some(SlashCommand::Evolution),
         "/epic" => Some(parse_epic_arg(arg)),
         "/hooks" | "/hook" => Some(SlashCommand::Hooks),
+        "/config-issues" | "/config-check" => Some(SlashCommand::ConfigIssues),
         "/bots" | "/bot" => Some(SlashCommand::Bots),
         "/new" => Some(SlashCommand::NewBot),
         "/thread" => Some(SlashCommand::NewThread(arg)),

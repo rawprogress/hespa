@@ -569,12 +569,19 @@ fn row_to_bot(row: &rusqlite::Row<'_>) -> rusqlite::Result<Bot> {
     let acp_json: Option<String> = row.get(10)?;
 
     let id = Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil());
-    let auth_mode: AuthMode = serde_json::from_str(&auth_json).unwrap_or_default();
-    let permissions: PermissionMode = serde_json::from_str(&perm_json).unwrap_or_default();
+    // A stored setting that no longer parses falls back to the default, but visibly:
+    // logged and shown as a config issue in the clients and `hespa doctor`.
+    let source = format!("bot:{name}");
+    let auth_mode: AuthMode =
+        crate::config_validate::parse_stored_or_default(&source, "auth_mode", &auth_json);
+    let permissions: PermissionMode =
+        crate::config_validate::parse_stored_or_default(&source, "permissions", &perm_json);
     let created_at = parse_rfc3339_or_now(&created_str);
 
     Ok(Bot {
-        acp: acp_json.and_then(|raw| serde_json::from_str(&raw).ok()),
+        acp: acp_json.and_then(|raw| {
+            crate::config_validate::parse_stored_or_default::<Option<_>>(&source, "acp", &raw)
+        }),
         id,
         name,
         engine: EngineKind::parse_str(&engine_str),

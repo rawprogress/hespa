@@ -587,6 +587,10 @@ pub enum Modal {
         /// `Some` while typing a deny / reject reason or a Kanban reply.
         input: Option<super::cockpit::NeedsYouInput>,
     },
+    /// Configuration problems (`config.toml`, `.hespa.toml`, stored settings).
+    ConfigIssues {
+        selected: usize,
+    },
     /// Mission Control: everything running right now, with stop / interrupt.
     Mission {
         selected: usize,
@@ -740,6 +744,7 @@ impl Modal {
                 | Self::Postfach { .. }
                 | Self::NeedsYou { .. }
                 | Self::Mission { .. }
+                | Self::ConfigIssues { .. }
                 | Self::Audit { .. }
                 | Self::Hosts { .. }
                 | Self::Library { .. }
@@ -824,6 +829,7 @@ impl Modal {
             Self::Postfach { .. } => Some("Inbox"),
             Self::NeedsYou { .. } => Some("Needs You"),
             Self::Mission { .. } => Some("Mission Control"),
+            Self::ConfigIssues { .. } => Some("Config problems"),
             Self::Audit { .. } => Some("Audit Trail"),
             Self::Hosts { .. } => Some("Remote Hosts"),
             Self::Library { .. } => Some("Skill & MCP Library"),
