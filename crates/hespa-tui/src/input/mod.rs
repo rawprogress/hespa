@@ -1474,6 +1474,22 @@ fn rect_contains(r: ratatui::layout::Rect, col: u16, row: u16) -> bool {
         && row < r.y.saturating_add(r.height)
 }
 
+/// `Cmd+K` is the terminal's own clear-screen binding on macOS and normally never reaches
+/// the app. When a terminal does forward it (kitty keyboard protocol with the binding
+/// removed, reported as `Super+K`), treat it like `Ctrl+K`: open the menu and repaint.
+fn super_k_as_ctrl_k(key: KeyEvent) -> KeyEvent {
+    let is_super_k = key.modifiers.contains(KeyModifiers::SUPER)
+        && !key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('k') | KeyCode::Char('K'));
+    if !is_super_k {
+        return key;
+    }
+    let mut mapped = key;
+    mapped.code = KeyCode::Char('k');
+    mapped.modifiers = KeyModifiers::CONTROL;
+    mapped
+}
+
 /// Returns `true` when the user requested quit.
 pub async fn handle_key(
     key: KeyEvent,
@@ -1481,6 +1497,15 @@ pub async fn handle_key(
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) -> bool {
     state.normalize_focus();
+    let key = super_k_as_ctrl_k(key);
+    // `Ctrl+L` (the usual TUI redraw key; in the chat view it still opens the model picker)
+    // and `Ctrl+K` repaint every cell: a terminal can wipe its screen without telling the
+    // app (e.g. `Cmd+K`), and the diffing renderer would leave the UI blank.
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('l') | KeyCode::Char('k'))
+    {
+        state.request_full_redraw();
+    }
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
             KeyCode::Char('q') => return true,

@@ -4,13 +4,13 @@ The TUI uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts
 
 | Control | Action |
 |---|---|
-| `Ctrl+L` | Model picker (`/model`) |
+| `Ctrl+L` | Model picker (`/model`); in every view it also redraws the whole screen |
 | `Ctrl+G` | Reasoning effort picker (`/effort`) |
 | `Shift+Tab` | Cycle permission mode (`/mode`; `/mode auto` selects Claude Code's classifier-based `auto` mode; Codex maps it to its `auto_review` approvals reviewer, Gemini and Antigravity treat it like `manual`) |
 | Clickable UI pills & sidebar | Click Sidebar Workspace Dock bots/threads, top-bar nav (`Chat`, `Kanban`, `Playbooks`, `Memory`, `Rooms`, `Jobs`, `Inbox`, `Hooks`, `Audit`, `Hosts`), composer `model · effort · mode` pills, and `[copy]` buttons on fenced code blocks |
 | `/` | Open live slash-command popup (Hespa commands + native Claude Code commands) |
 | `@` | Open inline `@`-ContextRef autocomplete popup (`@file:`, `@folder:`, `@diff`, `@staged`, `@git:5`) |
-| `Ctrl+K` | Open structured Main Menu / Command Palette (`/menu`) |
+| `Ctrl+K` | Open structured Main Menu / Command Palette (`/menu`) and redraw the screen. `Cmd+K` is the terminal's own clear-screen shortcut on macOS; if the terminal forwards it (kitty keyboard protocol, binding removed), it acts like `Ctrl+K` |
 | `Ctrl+P` | Open Inbox digests & `USER.md` proposals (`/inbox`) |
 | `Ctrl+R` | Needs You: everything waiting for you across bots and hosts (`/needs`); `y` allow/approve/resume, `a` always, `n` deny/reject, `r` reply, `x` ack, `Enter` answer / review / open, `R` refresh |
 | `Ctrl+X` | Mission Control: everything running (`/ps`); `x` interrupt / stop, `p` pause/resume goals and loops, `y` resume a waiting run now (`x` twice cancels the wait), `Enter` open session |
@@ -34,6 +34,9 @@ The TUI uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts
 Useful slash commands inside the composer include `/goal`, `/loop`, `/kanban`, `/playbooks`, `/hooks`, `/btw`, `/bg`, `/handoff` (`telegram|discord|slack [chat]`), `/save`, `/model`, `/effort`, `/mode`, `/theme`, `/worktree`, `/rewind`, `/memory` (`review`, `export [md|json]`), `/remember` (`<note>` or `<subject> | <predicate> | <object>`), `/room`, `/audit`, `/quota`, `/tasks`, `/image`, `/output`, `/hosts`, `/hub` (`[bot@host message]`), `/channels`, `/identity`, `/config-issues`, `/inbox`, `/jobs`, `/knowledge`, `/library`, `/catalog`, `/recipes`, and any native CLI slash commands reported on session init. `/rewind` first saves the current state, including uncommitted and untracked files, as `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can always be undone with `git restore --source=<ref> --worktree -- .`.
 
 Press `F1` in the TUI for the same list, and `Ctrl+K` for the Main Menu with every view and action.
+
+If your terminal clears the screen (e.g. `Cmd+K`), press `Ctrl+L` to redraw. The TUI also
+repaints fully when its window regains focus (terminals with focus reporting) and on resize.
 
 ## Themes
 

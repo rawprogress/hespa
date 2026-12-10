@@ -276,6 +276,10 @@ pub struct AppState {
     /// Question answers kept when the question modal is dismissed with Esc (reopen resumes).
     pub stashed_question: Option<QuestionDraft>,
     pub mouse_capture_enabled: bool,
+    /// Set when the next frame must repaint every cell (`Ctrl+L`, `Ctrl+K`, focus regained):
+    /// the terminal may have wiped its screen behind ratatui's back (e.g. `Cmd+K`), and the
+    /// diffing renderer would otherwise only redraw the cells it thinks changed.
+    pub full_redraw_pending: bool,
     /// Recently copied fenced code block `(session_id, block_idx, tick)` for inline `[copied ✓]` feedback.
     pub copied_code_block: Option<(Uuid, usize, u64)>,
 
@@ -568,6 +572,7 @@ impl AppState {
             permission_reject: None,
             stashed_question: None,
             mouse_capture_enabled: true,
+            full_redraw_pending: false,
             copied_code_block: None,
             goals_by_session: HashMap::new(),
             loops_by_session: HashMap::new(),
@@ -854,6 +859,16 @@ impl AppState {
     }
 
     /// Immediately skips the startup intro animation if active.
+    /// Asks the event loop to repaint the whole screen on the next frame.
+    pub fn request_full_redraw(&mut self) {
+        self.full_redraw_pending = true;
+    }
+
+    /// Returns (and clears) a pending full-repaint request.
+    pub fn take_full_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.full_redraw_pending)
+    }
+
     pub fn skip_intro(&mut self) -> bool {
         self.motion.skip_intro()
     }

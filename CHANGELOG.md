@@ -30,6 +30,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - Release archives are built by `scripts/package-release.sh` (same `hespa-<tag>-<target>.tar.gz` names; the binary stays at the top level, so self-update and `install.sh` work with old and new archives).
 
 ### Fixed
+- **TUI: the screen recovers after the terminal clears it.** A terminal's own clear-screen shortcut (e.g. `Cmd+K` on macOS) wiped the TUI without telling it, and the diffing renderer left the UI mostly blank until restart. `Ctrl+L` now redraws the whole screen in every view (in the chat view it still opens the model picker), and so do `Ctrl+K`, regaining window focus (focus reporting is enabled and turned off again on exit) and resizing. A `Cmd+K` that the terminal forwards (kitty keyboard protocol, binding removed) acts like `Ctrl+K`.
 - **A CI fix on a task that already reached Review or Done no longer leaves it stuck in Running.** The follow-up reactivates the task's goal (so the gates run again and the task is routed as usual), and without a goal the task returns to its previous column when the fix turn ends.
 
 ### Fixed
