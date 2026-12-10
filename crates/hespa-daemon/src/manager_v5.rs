@@ -1263,12 +1263,13 @@ impl SessionManager {
              Specification:\n{clean_spec}\n\n\
              Instructions:\n\
              1. Inspect the repository structure first so your tasks map cleanly to real files and modules.\n\
-             2. Decompose the epic into 2–7 focused, concrete, independently testable Kanban tasks using the `kanban_create` MCP tool.\n\
-             3. Wire dependencies using `parent_ids` (use the UUID returned by earlier `kanban_create` calls) so independent tasks run in parallel worktrees while dependent tasks wait automatically.\n\
-             4. Set `worktree: true`, `goal_mode: true`, `bot_name: \"{coder_name}\"`, `board: \"{board_name}\"`, and a concrete `quality_gate_cmd` (e.g. `cargo test`, `pnpm build`, etc.) on every task.\n\
-             5. Summarize the created DAG clearly when done."
+             2. Decompose the epic into 2–7 focused, concrete, independently testable Kanban tasks.\n\
+             3. Create the whole DAG in ONE `kanban_create_batch` MCP call (`board: \"{board_name}\"`): give every task a short `key` and list the keys it builds on in `depends_on`, so independent tasks run in parallel worktrees while dependent tasks start on their parents' branches.\n\
+             4. Set `worktree: true`, `goal_mode: true`, `bot_name: \"{coder_name}\"` and a concrete `quality_gate_cmd` (e.g. `cargo test`, `pnpm build`, etc.) on every task.\n\
+             5. The tasks wait as a plan until the operator approves it; nothing starts while you are still planning. Summarize the DAG clearly when done."
         );
 
+        self.begin_kanban_plan(&board_name, session.id)?;
         self.dispatch_internal_turn(session.id, prompt).await?;
         self.record_audit(
             Some(bot_id),
@@ -2171,6 +2172,7 @@ impl SessionManager {
 
         // 6. Ship pipeline: a CI/review fix turn on a shipped task goes back to CI.
         self.on_kanban_turn_finished(session_id, turn_failed).await;
+        self.on_plan_turn_finished(session_id, turn_failed).await;
     }
 
     // -----------------------------------------------------------------------

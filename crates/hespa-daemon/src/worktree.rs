@@ -57,6 +57,20 @@ pub async fn create_thread_worktree(
     untrusted: bool,
     extra_env: &[(String, String)],
 ) -> Result<PathBuf, String> {
+    create_thread_worktree_at(repo_dir, thread_id, title, exec, untrusted, extra_env, None).await
+}
+
+/// Like [`create_thread_worktree`], but the new branch starts at `start_point` (a branch,
+/// remote-tracking ref or commit) instead of the repository's `HEAD`.
+pub async fn create_thread_worktree_at(
+    repo_dir: &Path,
+    thread_id: Uuid,
+    title: &str,
+    exec: &crate::shell_exec::ShellExec,
+    untrusted: bool,
+    extra_env: &[(String, String)],
+    start_point: Option<&str>,
+) -> Result<PathBuf, String> {
     if !is_git_repo(repo_dir).await {
         return Err(format!(
             "workspace `{}` is not a Git repository",
@@ -76,7 +90,11 @@ pub async fn create_thread_worktree(
     let worktree_path = worktrees_root.join(&leaf);
     let wt_str = worktree_path.to_string_lossy().into_owned();
 
-    let output = run_git(repo_dir, &["worktree", "add", "-b", &branch, &wt_str]).await?;
+    let mut add_args = vec!["worktree", "add", "-b", branch.as_str(), wt_str.as_str()];
+    if let Some(start) = start_point {
+        add_args.push(start);
+    }
+    let output = run_git(repo_dir, &add_args).await?;
     if !output.status.success() {
         let detail = git_error_detail(&output);
         return Err(format!("git worktree add failed: {detail}"));

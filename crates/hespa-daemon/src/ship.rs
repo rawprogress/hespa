@@ -55,7 +55,7 @@ pub const DEFAULT_MAX_CI_FIX_ROUNDS: u32 = 3;
 
 const SHIP_TICK: Duration = Duration::from_secs(10);
 const GH_TIMEOUT: Duration = Duration::from_secs(60);
-const GIT_PUSH_TIMEOUT: Duration = Duration::from_secs(180);
+pub(crate) const GIT_PUSH_TIMEOUT: Duration = Duration::from_secs(180);
 /// Poll backoff steps (seconds) while a pull request's head commit does not change.
 const POLL_BACKOFF_SECS: &[u64] = &[15, 30, 60, 120, 240, 300];
 /// Polls without any reported check before a repository without CI counts as green.
@@ -245,14 +245,14 @@ pub fn spawn_ship_worker(weak_mgr: Weak<SessionManager>) {
 // =============================================================================
 
 #[derive(Debug, Clone)]
-struct CmdOutput {
-    ok: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct CmdOutput {
+    pub(crate) ok: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 impl CmdOutput {
-    fn detail(&self) -> String {
+    pub(crate) fn detail(&self) -> String {
         let err = self.stderr.trim();
         if err.is_empty() {
             self.stdout.trim().to_owned()
@@ -270,7 +270,11 @@ const GH_GIT_HARDENING: &[(&str, &str)] = &[
     ("protocol.ext.allow", "never"),
 ];
 
-async fn run_gh(rt: &ShipRuntime, cwd: Option<&Path>, args: &[&str]) -> Result<CmdOutput, String> {
+pub(crate) async fn run_gh(
+    rt: &ShipRuntime,
+    cwd: Option<&Path>,
+    args: &[&str],
+) -> Result<CmdOutput, String> {
     let program = rt.gh_program();
     let mut cmd = Command::new(&program);
     cmd.args(args)
@@ -309,7 +313,11 @@ async fn run_gh(rt: &ShipRuntime, cwd: Option<&Path>, args: &[&str]) -> Result<C
     })
 }
 
-async fn run_git(dir: &Path, args: &[&str], limit: Duration) -> Result<CmdOutput, String> {
+pub(crate) async fn run_git(
+    dir: &Path,
+    args: &[&str],
+    limit: Duration,
+) -> Result<CmdOutput, String> {
     let mut cmd = crate::git_cmd::hardened_git(dir);
     cmd.args(crate::git_cmd::harden_diff_args(args));
     let out = timeout(limit, cmd.output())
@@ -329,7 +337,7 @@ async fn run_git(dir: &Path, args: &[&str], limit: Duration) -> Result<CmdOutput
     })
 }
 
-async fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
+pub(crate) async fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
     let out = run_git(dir, args, Duration::from_secs(30)).await.ok()?;
     let line = out.stdout.trim().to_owned();
     (out.ok && !line.is_empty()).then_some(line)
@@ -394,7 +402,7 @@ pub fn tail_chars(text: &str, max_chars: usize) -> String {
     )
 }
 
-fn head_chars(text: &str, max_chars: usize) -> String {
+pub fn head_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
     }
@@ -559,14 +567,14 @@ fn parse_pr_view(stdout: &str) -> Option<PrView> {
 
 /// Where a task's code lives and which GitHub repository it ships to.
 #[derive(Debug, Clone)]
-struct ShipTarget {
-    worktree: Option<PathBuf>,
-    repo_dir: Option<PathBuf>,
-    owner_repo: Option<String>,
+pub(crate) struct ShipTarget {
+    pub(crate) worktree: Option<PathBuf>,
+    pub(crate) repo_dir: Option<PathBuf>,
+    pub(crate) owner_repo: Option<String>,
 }
 
 impl ShipTarget {
-    fn gh_dir(&self) -> Option<&Path> {
+    pub(crate) fn gh_dir(&self) -> Option<&Path> {
         self.worktree.as_deref().or(self.repo_dir.as_deref())
     }
 }
@@ -630,7 +638,7 @@ impl SessionManager {
     /// CI, reviewed tasks go to review, `ship = "pr"` tasks start shipping (untrusted ones
     /// wait for the operator in review), everything else is completed.
     pub(crate) async fn kanban_goal_target(&self, task: &KanbanTask) -> KanbanStatus {
-        if task.ship.is_shipped() {
+        if task.ship.is_shipped() || task.ship.resolving {
             return KanbanStatus::AwaitingCi;
         }
         if task.reviewer_bot_id.is_some() {
@@ -645,7 +653,7 @@ impl SessionManager {
         KanbanStatus::Done
     }
 
-    fn save_ship(
+    pub(crate) fn save_ship(
         &self,
         task_id: Uuid,
         edit: impl FnOnce(&mut KanbanShipState),
@@ -659,7 +667,7 @@ impl SessionManager {
         Ok(updated)
     }
 
-    fn set_status(
+    pub(crate) fn set_status(
         &self,
         task: &KanbanTask,
         status: KanbanStatus,
@@ -677,7 +685,7 @@ impl SessionManager {
     }
 
     /// Blocks `task` and raises it to the operator (Inbox, push notification, Needs-You).
-    fn escalate_kanban_task(&self, task: &KanbanTask, reason: &str) {
+    pub(crate) fn escalate_kanban_task(&self, task: &KanbanTask, reason: &str) {
         let _ = self
             .store
             .add_kanban_comment(task.id, "daemon", &format!("Escalated: {reason}"));
@@ -819,7 +827,7 @@ impl SessionManager {
 
     /// Sends `prompt` into the coder's session (unarchiving it and reactivating its goal),
     /// and marks the task `Running`.
-    async fn dispatch_to_coder(
+    pub(crate) async fn dispatch_to_coder(
         self: &Arc<Self>,
         task: &KanbanTask,
         prompt: String,
@@ -918,11 +926,11 @@ impl SessionManager {
                 self.set_status(&task, KanbanStatus::AwaitingCi, None)?
             };
             let _guard = self.ship_runtime.tick_lock.lock().await;
-            let settings = self.kanban_ship_settings(&task);
-            if let Err(err) = self.open_pull_request(&task, &settings).await {
-                let fresh = self.store.get_kanban_task(task.id)?;
-                self.escalate_kanban_task(&fresh, &format!("shipping failed: {err}"));
-                return Ok(self.store.get_kanban_task(task.id)?);
+            // Sync onto the base / stacked parent, then push and open the PR.
+            self.advance_task(&task, true).await;
+            let fresh = self.store.get_kanban_task(task.id)?;
+            if !fresh.ship.is_shipped() {
+                return Ok(fresh);
             }
         } else if task.status != KanbanStatus::AwaitingCi && task.status.is_open() {
             self.set_status(&task, KanbanStatus::AwaitingCi, None)?;
@@ -1046,7 +1054,8 @@ impl SessionManager {
         let Ok(Some(task)) = self.store.get_kanban_task_by_session(session_id) else {
             return;
         };
-        if task.status != KanbanStatus::Running || !task.ship.is_shipped() {
+        if task.status != KanbanStatus::Running || !(task.ship.is_shipped() || task.ship.resolving)
+        {
             return;
         }
         if let Ok(Some(goal)) = self.store.get_session_goal(session_id)
@@ -1126,7 +1135,7 @@ impl SessionManager {
         entry.no_check_polls
     }
 
-    fn ship_target(&self, task: &KanbanTask) -> ShipTarget {
+    pub(crate) fn ship_target(&self, task: &KanbanTask) -> ShipTarget {
         let worktree = task
             .worktree_path
             .as_deref()
@@ -1148,7 +1157,7 @@ impl SessionManager {
         }
     }
 
-    async fn resolve_owner_repo(&self, target: &ShipTarget) -> Option<String> {
+    pub(crate) async fn resolve_owner_repo(&self, target: &ShipTarget) -> Option<String> {
         if let Some(ref r) = target.owner_repo {
             return Some(r.clone());
         }
@@ -1163,10 +1172,63 @@ impl SessionManager {
             return;
         }
         let settings = self.kanban_ship_settings(task);
+        let worktree = self.ship_target(task).worktree;
+        // A conflict-resolver turn ended: continue only once the rebase is finished.
+        if task.ship.resolving {
+            let Some(ref wt) = worktree else {
+                let _ = self.save_ship(task.id, |s| s.resolving = false);
+                return;
+            };
+            if !self.finish_conflict_resolution(task, wt).await {
+                return;
+            }
+            if task.pr_url.is_some() {
+                match self.push_branch_with_lease(wt).await {
+                    Ok(head) => {
+                        let _ = self.save_ship(task.id, |s| {
+                            s.head_sha = head.clone();
+                            s.ci = KanbanCiState::Pending;
+                            s.failing_checks.clear();
+                            s.pending_checks.clear();
+                            s.note = Some("Pushed the rebased branch; waiting for CI".to_owned());
+                        });
+                    }
+                    Err(err) => {
+                        self.escalate_kanban_task(task, &format!("shipping failed: {err}"));
+                    }
+                }
+                return;
+            }
+        }
         if task.pr_url.is_none() {
-            if let Err(err) = self.open_pull_request(task, &settings).await {
+            // Rebase onto the moved base (or the stacked parent) before the PR opens.
+            let base = match &worktree {
+                Some(wt) => {
+                    let default_base = self.default_base_for(task, wt).await;
+                    match self
+                        .sync_task_branch(task, wt, &default_base, "opening the pull request")
+                        .await
+                    {
+                        Ok(crate::dag::SyncOutcome::UpToDate { pr_base })
+                        | Ok(crate::dag::SyncOutcome::Rebased { pr_base }) => Some(pr_base),
+                        Ok(crate::dag::SyncOutcome::Waiting) => return,
+                        Err(err) => {
+                            self.escalate_kanban_task(task, &format!("shipping failed: {err}"));
+                            return;
+                        }
+                    }
+                }
+                None => None,
+            };
+            let Ok(fresh) = self.store.get_kanban_task(task.id) else {
+                return;
+            };
+            if fresh.status != KanbanStatus::AwaitingCi {
+                return;
+            }
+            if let Err(err) = self.open_pull_request(&fresh, &settings, base).await {
                 warn!(task_id = %task.id, error = %err, "shipping kanban task failed");
-                self.escalate_kanban_task(task, &format!("shipping failed: {err}"));
+                self.escalate_kanban_task(&fresh, &format!("shipping failed: {err}"));
             }
             return;
         }
@@ -1187,6 +1249,7 @@ impl SessionManager {
         &self,
         task: &KanbanTask,
         settings: &ShipSettings,
+        base_override: Option<String>,
     ) -> Result<KanbanTask, String> {
         let target = self.ship_target(task);
         let Some(worktree) = target.worktree.clone() else {
@@ -1196,7 +1259,7 @@ impl SessionManager {
             .await
             .filter(|b| b != "HEAD")
             .ok_or_else(|| "the worktree is not on a branch".to_owned())?;
-        let base = match settings.base.clone() {
+        let base = match base_override.or_else(|| settings.base.clone()) {
             Some(b) => b,
             None => detect_base_branch(target.repo_dir.as_deref().unwrap_or(&worktree)).await,
         };
@@ -1204,16 +1267,8 @@ impl SessionManager {
             return Err(format!("refusing to ship the base branch `{base}` itself"));
         }
         crate::worktree::commit_dirty_worktree(&worktree, &branch).await?;
-        let push = run_git(
-            &worktree,
-            &["push", "-u", "origin", &format!("HEAD:refs/heads/{branch}")],
-            GIT_PUSH_TIMEOUT,
-        )
-        .await?;
-        if !push.ok {
-            return Err(format!("git push failed: {}", push.detail()));
-        }
-        let head = git_line(&worktree, &["rev-parse", "HEAD"]).await;
+        // A rebased branch may replace an earlier push of itself (lease-protected).
+        let head = self.push_branch_with_lease(&worktree).await?;
         let owner_repo = self.resolve_owner_repo(&target).await;
         let rt = &self.ship_runtime;
 
@@ -1388,6 +1443,16 @@ impl SessionManager {
                 return Ok(());
             }
             _ => {}
+        }
+
+        // Stacked on a parent that has merged: retarget the PR and rebase onto the base.
+        if let Some(ref wt) = target.worktree
+            && task.ship.stack_parent.is_some()
+            && self
+                .restack_after_parent_merge(task, wt, target.gh_dir())
+                .await?
+        {
+            return Ok(());
         }
 
         // Push local commits (CI or review fixes) that the PR does not have yet.
@@ -1680,6 +1745,16 @@ impl SessionManager {
         if let Ok(fresh) = self.store.get_kanban_task(task.id) {
             let _ = self.set_status(&fresh, KanbanStatus::Done, None);
         }
+        // Stacked children retarget on their next poll.
+        for child in self
+            .store
+            .list_kanban_tasks(Some(&task.board))
+            .unwrap_or_default()
+            .iter()
+            .filter(|c| c.ship.stack_parent == Some(task.id))
+        {
+            self.ship_runtime.poke(child.id).await;
+        }
     }
 
     /// Merges at most one queued, green pull request per pass, in DAG order.
@@ -1694,6 +1769,9 @@ impl SessionManager {
                 t.status == KanbanStatus::AwaitingCi
                     && t.ship.merge == KanbanMergeState::Queued
                     && t.ship.ci == KanbanCiState::Passing
+                    && !t.ship.resolving
+                    // Stacked PRs merge after their parent.
+                    && self.stack_allows_merge(t)
             })
             .collect();
         if queue.is_empty() {
@@ -1777,28 +1855,31 @@ impl SessionManager {
 
         // Serial queue: make sure the branch contains the latest base first.
         if let Some(ref wt) = target.worktree {
-            let base = task
-                .ship
-                .base_branch
-                .clone()
-                .unwrap_or_else(|| "main".to_owned());
-            let fetch = run_git(wt, &["fetch", "origin", &base], GIT_PUSH_TIMEOUT).await?;
-            if !fetch.ok {
-                return Err(format!(
-                    "git fetch origin {base} failed: {}",
-                    fetch.detail()
-                ));
-            }
-            let remote_base = format!("origin/{base}");
-            let up_to_date = run_git(
-                wt,
-                &["merge-base", "--is-ancestor", &remote_base, "HEAD"],
-                GIT_PUSH_TIMEOUT,
-            )
-            .await
-            .is_ok_and(|o| o.ok);
-            if !up_to_date {
-                return self.rebase_for_merge(task, wt, &remote_base).await;
+            let base = match task.ship.base_branch.clone() {
+                Some(b) => b,
+                None => self.default_base_for(task, wt).await,
+            };
+            match self.sync_task_branch(task, wt, &base, "merging").await? {
+                crate::dag::SyncOutcome::UpToDate { .. } => {}
+                crate::dag::SyncOutcome::Waiting => return Ok(()),
+                crate::dag::SyncOutcome::Rebased { .. } => {
+                    let head = self.push_branch_with_lease(wt).await?;
+                    let _ = self.save_ship(task.id, |s| {
+                        s.head_sha = head.clone();
+                        s.ci = KanbanCiState::Pending;
+                        s.failing_checks.clear();
+                        s.pending_checks.clear();
+                        s.note = Some(format!(
+                            "Rebased onto `{base}`; waiting for CI before merging"
+                        ));
+                    });
+                    let _ = self.store.add_kanban_comment(
+                        task.id,
+                        "daemon",
+                        &format!("Merge queue: rebased onto `{base}`, gates passed, pushed; waiting for CI."),
+                    );
+                    return Ok(());
+                }
             }
         }
 
@@ -1814,106 +1895,6 @@ impl SessionManager {
         self.finish_merged(task, "Merge queue: pull request merged")
             .await;
         self.ship_runtime.wake();
-        Ok(())
-    }
-
-    /// Rebases the worktree branch onto the moved base, re-runs the gates and force-pushes
-    /// (with lease); the merge happens on the next green poll.
-    async fn rebase_for_merge(
-        self: &Arc<Self>,
-        task: &KanbanTask,
-        worktree: &Path,
-        remote_base: &str,
-    ) -> Result<(), String> {
-        let rebase = run_git(
-            worktree,
-            &[
-                "-c",
-                "user.name=Hespa",
-                "-c",
-                "user.email=hespa@local",
-                "rebase",
-                remote_base,
-            ],
-            GIT_PUSH_TIMEOUT,
-        )
-        .await?;
-        if !rebase.ok {
-            let conflicts = git_line(worktree, &["diff", "--name-only", "--diff-filter=U"])
-                .await
-                .unwrap_or_default();
-            let _ = run_git(worktree, &["rebase", "--abort"], GIT_PUSH_TIMEOUT).await;
-            let _ = self.save_ship(task.id, |s| s.merge = KanbanMergeState::Failed);
-            self.escalate_kanban_task(
-                task,
-                &format!(
-                    "merge queue: rebase onto `{remote_base}` hit conflicts ({}); resolve them or reply with guidance",
-                    conflicts.replace('\n', ", ")
-                ),
-            );
-            return Ok(());
-        }
-
-        if let Some(sid) = task.session_id
-            && let Ok(Some(goal)) = self.store.get_session_goal(sid)
-            && !goal.all_gates().is_empty()
-            && let Ok(session) = self.store.get_session(sid)
-        {
-            // Turn and final stages: the rebased branch is about to be merged.
-            let outcome = self
-                .run_goal_gates(sid, session.bot_id, worktree, &goal, true)
-                .await;
-            if !outcome.all_passed {
-                let detail = outcome.failure_detail.unwrap_or(outcome.summary);
-                let _ = self.save_ship(task.id, |s| s.merge = KanbanMergeState::Failed);
-                self.escalate_kanban_task(
-                    task,
-                    &format!(
-                        "merge queue: quality gates failed after rebasing onto `{remote_base}`:\n{}",
-                        tail_chars(&detail, 1_500)
-                    ),
-                );
-                return Ok(());
-            }
-        }
-
-        let branch = git_line(worktree, &["rev-parse", "--abbrev-ref", "HEAD"])
-            .await
-            .unwrap_or_default();
-        let push = run_git(
-            worktree,
-            &[
-                "push",
-                "--force-with-lease",
-                "origin",
-                &format!("HEAD:refs/heads/{branch}"),
-            ],
-            GIT_PUSH_TIMEOUT,
-        )
-        .await?;
-        if !push.ok {
-            return Err(format!(
-                "git push --force-with-lease failed: {}",
-                push.detail()
-            ));
-        }
-        let head = git_line(worktree, &["rev-parse", "HEAD"]).await;
-        let _ = self.save_ship(task.id, |s| {
-            s.head_sha = head.clone();
-            s.ci = KanbanCiState::Pending;
-            s.failing_checks.clear();
-            s.pending_checks.clear();
-            s.note = Some(format!(
-                "Rebased onto `{remote_base}`; waiting for CI before merging"
-            ));
-        });
-        let _ = self.store.add_kanban_comment(
-            task.id,
-            "daemon",
-            &format!(
-                "Merge queue: rebased onto `{remote_base}`, gates passed, pushed; waiting for CI."
-            ),
-        );
         Ok(())
     }
 
@@ -2060,7 +2041,7 @@ fn invalid(message: String) -> ManagerError {
     ManagerError::Db(crate::db::DbError::InvalidInput(message))
 }
 
-fn task_has_branch(task: &KanbanTask) -> bool {
+pub(crate) fn task_has_branch(task: &KanbanTask) -> bool {
     matches!(task.workspace_mode, KanbanWorkspaceMode::Worktree)
         && task
             .worktree_path
@@ -2103,7 +2084,7 @@ fn dag_depth(task: &KanbanTask, by_id: &HashMap<Uuid, &KanbanTask>) -> usize {
     depth
 }
 
-async fn detect_base_branch(repo_dir: &Path) -> String {
+pub(crate) async fn detect_base_branch(repo_dir: &Path) -> String {
     if let Some(head) = git_line(
         repo_dir,
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
@@ -2122,6 +2103,7 @@ async fn detect_base_branch(repo_dir: &Path) -> String {
 
 fn status_label(status: KanbanStatus) -> &'static str {
     match status {
+        KanbanStatus::Planned => "planned",
         KanbanStatus::Todo => "todo",
         KanbanStatus::Ready => "ready",
         KanbanStatus::Running => "running",

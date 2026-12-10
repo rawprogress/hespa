@@ -151,6 +151,7 @@ async fn launch_kanban_task(
 
     // Resolve session + workspace according to KanbanWorkspaceMode.
     let mut created_worktree: Option<(PathBuf, PathBuf)> = None;
+    let mut stack = crate::dag::StackStart::default();
     let session = match &task.workspace_mode {
         KanbanWorkspaceMode::BotCwd => mgr.create_thread(bot_id, &thread_title)?,
         KanbanWorkspaceMode::Worktree => {
@@ -162,13 +163,16 @@ async fn launch_kanban_task(
                 thread_id,
                 &task.title,
             ));
-            let wt_path = crate::worktree::create_thread_worktree(
+            // DAG children start on their unmerged parents' branches (stacked).
+            stack = mgr.task_stack_start(task, &repo_dir).await;
+            let wt_path = crate::worktree::create_thread_worktree_at(
                 &repo_dir,
                 thread_id,
                 &task.title,
                 &exec,
                 is_untrusted,
                 &wt_env,
+                stack.start_ref.as_deref(),
             )
             .await
             .map_err(ManagerError::Worktree)?;
@@ -222,8 +226,20 @@ async fn launch_kanban_task(
         }
     };
 
+    let stack_note = match created_worktree.as_ref() {
+        Some((_, wt)) => {
+            mgr.prepare_stacked_worktree(task, wt, &stack)
+                .await
+                .prompt_note
+        }
+        None => None,
+    };
+    let running_task = mgr.store.get_kanban_task(task.id).unwrap_or(running_task);
     let comments = mgr.list_kanban_comments(task.id).unwrap_or_default();
     let mut prompt = build_kanban_prompt(&running_task, &comments);
+    if let Some(note) = stack_note {
+        prompt.push_str(&note);
+    }
 
     let manifest = RepoManifest::load(Path::new(&bot.workspace_path));
     if !manifest.playbooks.is_empty() {

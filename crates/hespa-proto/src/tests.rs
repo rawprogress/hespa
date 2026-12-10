@@ -376,7 +376,7 @@ fn kanban_types_and_frames_roundtrip() {
         let val = assert_roundtrip(&status);
         assert_eq!(val, json!(wire));
     }
-    assert_eq!(KanbanStatus::ALL.len(), 8);
+    assert_eq!(KanbanStatus::ALL.len(), 9);
 
     assert_eq!(KanbanWorkspaceMode::default(), KanbanWorkspaceMode::BotCwd);
     for (mode, kind) in [

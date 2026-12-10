@@ -517,6 +517,36 @@ fn workflow_tool_definitions() -> Value {
             }
         },
         {
+            "name": "kanban_create_batch",
+            "description": "Create a whole Kanban DAG atomically (all tasks or none). Tasks reference each other by `key` in `depends_on` (or existing task UUIDs). The tasks wait as a plan for the operator's approval unless the board auto-approves plans. Prefer this over repeated `kanban_create` calls when planning an epic.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board": { "type": "string", "description": "Board (epic) name; defaults to 'default'" },
+                    "tasks": {
+                        "type": "array",
+                        "description": "Tasks in any order (at most 50)",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "key": { "type": "string", "description": "Short unique key used in `depends_on` (e.g. \"api\")" },
+                                "title": { "type": "string", "description": "Short task title" },
+                                "body": { "type": "string", "description": "Detailed task instructions" },
+                                "depends_on": { "type": "array", "items": { "type": "string" }, "description": "Keys of tasks in this batch (or UUIDs of existing tasks) that must finish first; the task starts on their branches" },
+                                "bot_name": { "type": "string", "description": "Assignee bot name" },
+                                "reviewer_bot_name": { "type": "string", "description": "Cross-engine reviewer bot name" },
+                                "worktree": { "type": "boolean", "description": "Run in an isolated Git worktree" },
+                                "goal_mode": { "type": "boolean", "description": "Attach autonomous Goal mode" },
+                                "quality_gate_cmd": { "type": "string", "description": "Shell command that must exit 0 before completion" }
+                            },
+                            "required": ["key", "title"]
+                        }
+                    }
+                },
+                "required": ["tasks"]
+            }
+        },
+        {
             "name": "kanban_comment",
             "description": "Post a progress comment on a Kanban task.",
             "inputSchema": {
@@ -1687,18 +1717,21 @@ async fn execute_tool(
             };
 
             let task = manager
-                .create_kanban_task(&crate::db::CreateKanbanSpec {
-                    board,
-                    title: title.to_owned(),
-                    body,
-                    assignee_bot_id,
-                    reviewer_bot_id,
-                    workspace_mode,
-                    parent_ids,
-                    goal_mode,
-                    quality_gate_cmd,
-                    quality_gate_from_agent: true,
-                })
+                .create_kanban_task_from_agent(
+                    &crate::db::CreateKanbanSpec {
+                        board,
+                        title: title.to_owned(),
+                        body,
+                        assignee_bot_id,
+                        reviewer_bot_id,
+                        workspace_mode,
+                        parent_ids,
+                        goal_mode,
+                        quality_gate_cmd,
+                        quality_gate_from_agent: true,
+                    },
+                    ctx.session_id,
+                )
                 .map_err(|e| e.to_string())?;
             Ok(format!(
                 "Created Kanban task `{}` (id={}, board={}, status={}).",
@@ -1707,6 +1740,112 @@ async fn execute_tool(
                 task.board,
                 task.status.as_str()
             ))
+        }
+        "kanban_create_batch" => {
+            let board = args
+                .get("board")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(hespa_proto::DEFAULT_KANBAN_BOARD)
+                .to_owned();
+            let Some(items) = args.get("tasks").and_then(Value::as_array) else {
+                return Err("`tasks` must be an array of task objects".to_owned());
+            };
+            let bots = manager.list_bots().map_err(|e| e.to_string())?;
+            let find_bot = |field: &str, item: &Value| -> Result<Option<Uuid>, String> {
+                match item
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(name) => bots
+                        .iter()
+                        .find(|b| b.name.eq_ignore_ascii_case(name))
+                        .map(|b| Some(b.id))
+                        .ok_or_else(|| format!("bot `{name}` not found")),
+                    None => Ok(None),
+                }
+            };
+            let mut inputs = Vec::with_capacity(items.len());
+            for (idx, item) in items.iter().enumerate() {
+                let title = item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("task #{} needs a `title`", idx + 1))?;
+                let key = item
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| format!("t{}", idx + 1), str::to_owned);
+                let depends_on = item
+                    .get("depends_on")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let worktree = item
+                    .get("worktree")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                inputs.push(crate::dag::BatchTaskInput {
+                    key,
+                    depends_on,
+                    spec: crate::db::CreateKanbanSpec {
+                        board: Some(board.clone()),
+                        title: title.to_owned(),
+                        body: item
+                            .get("body")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        assignee_bot_id: find_bot("bot_name", item)?,
+                        reviewer_bot_id: find_bot("reviewer_bot_name", item)?,
+                        workspace_mode: if worktree {
+                            KanbanWorkspaceMode::Worktree
+                        } else {
+                            KanbanWorkspaceMode::BotCwd
+                        },
+                        parent_ids: Vec::new(),
+                        goal_mode: item
+                            .get("goal_mode")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                        quality_gate_cmd: item
+                            .get("quality_gate_cmd")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                        quality_gate_from_agent: true,
+                    },
+                });
+            }
+            let (created, released) = manager
+                .create_kanban_batch(Some(ctx.session_id), &board, inputs)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut out = format!(
+                "Created {} Kanban tasks on board `{board}` atomically. {}\n",
+                created.len(),
+                if released {
+                    "The board auto-approves plans: ready tasks start now."
+                } else {
+                    "They wait as a plan until the operator approves it; nothing starts before that."
+                }
+            );
+            for (key, task) in &created {
+                out.push_str(&format!("- {key}: `{}` (id={})\n", task.title, task.id));
+            }
+            Ok(out)
         }
         "kanban_comment" => {
             let task_id_str = req_str(args, "task_id")?;

@@ -12,6 +12,7 @@ mod hooks;
 mod jobs;
 mod kanban;
 mod migrations;
+mod plans;
 mod rooms;
 mod sessions;
 #[cfg(test)]

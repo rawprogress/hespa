@@ -117,6 +117,7 @@ impl CockpitState {
             | DaemonBroadcast::ProposalUpdated(_)
             | DaemonBroadcast::KanbanTaskUpdated(_)
             | DaemonBroadcast::KanbanTaskDeleted(_)
+            | DaemonBroadcast::KanbanPlans(_)
             | DaemonBroadcast::GoalUpdated(..)
             | DaemonBroadcast::JobRunUpdated(_)
             | DaemonBroadcast::JobDeleted(_)
@@ -456,6 +457,51 @@ impl SessionManager {
             out.push(item);
         }
 
+        // 2b. Epic plans waiting for approval.
+        for plan in self
+            .store
+            .list_kanban_plans()?
+            .into_iter()
+            .filter(|p| p.status == hespa_proto::KanbanPlanStatus::Pending && p.task_count > 0)
+        {
+            let mut item = base_item(
+                format!("plan:{}", plan.board),
+                NeedsYouKind::KanbanPlan,
+                format!(
+                    "Approve epic plan: {} ({} tasks)",
+                    plan.board, plan.task_count
+                ),
+                plan.updated_at,
+            );
+            if is_dismissed(&item) {
+                continue;
+            }
+            let titles: Vec<String> = self
+                .store
+                .list_kanban_tasks(Some(&plan.board))?
+                .into_iter()
+                .filter(|t| t.status == KanbanStatus::Planned)
+                .map(|t| t.title)
+                .take(8)
+                .collect();
+            item.detail = truncate(&titles.join(" · "), 300);
+            item.actions = vec![
+                NeedsYouActionKind::Approve,
+                NeedsYouActionKind::Reject,
+                NeedsYouActionKind::Reply,
+                NeedsYouActionKind::Ack,
+            ];
+            item.session_id = plan.session_id;
+            if let Some(sid) = plan.session_id
+                && let Some(session) = names.session(self, sid).cloned()
+            {
+                item.session_title = Some(session.title.clone());
+                item.bot_id = Some(session.bot_id);
+                item.bot_name = names.bot_name(Some(session.bot_id));
+            }
+            out.push(item);
+        }
+
         // 3. Goals: paused ones wait to be resumed; recently failed ones need a look.
         let paused = self
             .store
@@ -778,6 +824,13 @@ impl SessionManager {
         item: &NeedsYouItem,
         action: NeedsYouAction,
     ) -> Result<String, ManagerError> {
+        let target_str = |prefix: &str| -> Result<String, ManagerError> {
+            item.id
+                .strip_prefix(prefix)
+                .filter(|rest| !rest.trim().is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| ManagerError::NeedsYou(format!("malformed item id `{}`", item.id)))
+        };
         let target = |prefix: &str| -> Result<Uuid, ManagerError> {
             item.id
                 .strip_prefix(prefix)
@@ -843,6 +896,27 @@ impl SessionManager {
                     _ => "Card approved.",
                 }
                 .to_owned())
+            }
+            (NeedsYouKind::KanbanPlan, NeedsYouAction::Approve { .. }) => {
+                let board = target_str("plan:")?;
+                let plan = self.approve_kanban_plan(&board).await?;
+                Ok(format!(
+                    "Plan approved; the tasks on `{}` start as their dependencies finish.",
+                    plan.board
+                ))
+            }
+            (NeedsYouKind::KanbanPlan, NeedsYouAction::Reject { reason }) => {
+                let board = target_str("plan:")?;
+                self.reject_kanban_plan(&board, reason.as_deref()).await?;
+                Ok("Plan rejected; the planned tasks were removed.".to_owned())
+            }
+            (NeedsYouKind::KanbanPlan, NeedsYouAction::Reply { message }) => {
+                if message.trim().is_empty() {
+                    return Err(ManagerError::NeedsYou("the feedback is empty".to_owned()));
+                }
+                let board = target_str("plan:")?;
+                self.reject_kanban_plan(&board, Some(&message)).await?;
+                Ok("Feedback sent; the architect re-plans.".to_owned())
             }
             (
                 NeedsYouKind::KanbanReview | NeedsYouKind::KanbanBlocked | NeedsYouKind::GateFailed,
