@@ -330,12 +330,21 @@ impl SessionManager {
             .worktree_path
             .as_deref()
             .unwrap_or(&bot.workspace_path);
-        if let Some(profile) = self
-            .store
-            .user_core_for_harness_note(bot.engine, std::path::Path::new(workspace))
+        // `agy` over the generic ACP engine imports `@[USER.md](…)` like Antigravity.
+        if !bot_runs_antigravity(bot)
+            && let Some(profile) = self
+                .store
+                .user_core_for_harness_note(bot.engine, std::path::Path::new(workspace))
         {
             note.push_str("\n\nUser profile (Hespa shared USER.md):\n");
             note.push_str(&profile);
+        }
+
+        if bot_runs_antigravity(bot) {
+            note.push_str(&format!(
+                "\n\nScheduling: for reminders, recurring or delayed work use Hespa `schedule_create` (durable, visible in Hespa). Native `schedule` timers only live as long as this agent process, which Hespa stops after {} idle minutes.",
+                super::IDLE_TIMEOUT.as_secs() / 60
+            ));
         }
 
         let top_facts = self
@@ -352,5 +361,20 @@ impl SessionManager {
         }
 
         note
+    }
+}
+
+/// Whether `bot` runs the Antigravity CLI: the `antigravity` engine, or a generic ACP bot
+/// using the `agy` preset.
+pub(crate) fn bot_runs_antigravity(bot: &Bot) -> bool {
+    match bot.engine {
+        EngineKind::Antigravity => true,
+        EngineKind::Acp => bot
+            .acp
+            .as_ref()
+            .and_then(|a| a.preset_name())
+            .and_then(hespa_engine::acp::presets::find_preset)
+            .is_some_and(|p| p.name == "agy"),
+        _ => false,
     }
 }

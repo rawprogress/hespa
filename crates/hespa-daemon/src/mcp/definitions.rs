@@ -12,6 +12,38 @@ pub(super) fn tool_definitions() -> Value {
     Value::Array(tools)
 }
 
+/// Core tools Antigravity loads eagerly (full schema in the prompt) for Antigravity bots;
+/// every other Hespa tool stays lazy behind Antigravity's `call_mcp_tool`. Kept small:
+/// each eager schema costs prompt tokens on every turn.
+pub(super) const ANTIGRAVITY_EAGER_TOOLS: &[&str] = &[
+    "memory_remember",
+    "memory_recall",
+    "bot_list",
+    "bot_message",
+    "thread_open",
+    "schedule_create",
+    "nothing_to_do",
+];
+
+/// `tools/list` for one session: Antigravity bots get
+/// `_meta: {"antigravity/alwaysLoad": true}` on [`ANTIGRAVITY_EAGER_TOOLS`]; every other
+/// engine gets [`tool_definitions`] unchanged.
+pub(super) fn tool_definitions_for(antigravity: bool) -> Value {
+    let mut tools = tool_definitions();
+    if antigravity && let Value::Array(list) = &mut tools {
+        for tool in list.iter_mut() {
+            let eager = tool
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| ANTIGRAVITY_EAGER_TOOLS.contains(&n));
+            if eager && let Some(obj) = tool.as_object_mut() {
+                obj.insert("_meta".to_owned(), json!({"antigravity/alwaysLoad": true}));
+            }
+        }
+    }
+    tools
+}
+
 pub(super) fn core_tool_definitions() -> Value {
     json!([
         {

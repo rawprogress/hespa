@@ -109,8 +109,23 @@ impl SessionManager {
         if active.is_empty() {
             return Ok(Vec::new());
         }
+        // A context delta only shaped this turn if the engine's persona file holds it
+        // (an engine switch can leave it in another engine's file).
+        let persona = self.store.get_bot(bot_id).ok().map(|bot| {
+            std::fs::read_to_string(
+                std::path::Path::new(&bot.workspace_path)
+                    .join(crate::db::persona_filename(bot.engine)),
+            )
+            .unwrap_or_default()
+        });
 
         for candidate in active {
+            if candidate.artifact_kind == hespa_proto::EvolutionArtifactKind::ContextDelta
+                && let Some(text) = &persona
+                && !text.contains(&super::agent_evo::ace_delta_markers(candidate.id).0)
+            {
+                continue;
+            }
             let new_uses = candidate.uses.saturating_add(1);
             let new_clean = if had_error {
                 candidate.clean_turns

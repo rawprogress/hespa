@@ -17,8 +17,11 @@
 //! - `session/set_mode`, `session/set_model` and `session/set_config_option` apply the
 //!   bot's permission mode, model and reasoning effort when the agent offers them.
 //!
-//! Hespa never touches the agent's system prompt or tools; the harness note is prepended
-//! to the first prompt of a new session as a framed context block.
+//! Hespa never replaces the agent's system prompt or tools. The harness note is prepended
+//! to the first prompt of a new session as a framed context block, except for agents that
+//! announce an official system-prompt append (`agentCapabilities._meta.antigravity
+//! .systemPrompt.append`, Antigravity CLI): those get it in `session/new` as
+//! `_meta.antigravity.systemPrompt.append`, where it survives context compaction.
 
 pub mod fs;
 pub mod mapping;
@@ -94,6 +97,9 @@ pub struct ResolvedAgent {
     pub env: BTreeMap<String, String>,
     pub preset: Option<&'static AcpPreset>,
 }
+
+/// Preset name of the Antigravity CLI (`agy acp`).
+const ANTIGRAVITY_PRESET: &str = "agy";
 
 /// Factory spawning ACP agents. Also used by the Gemini and Antigravity engines to run
 /// their CLIs over ACP when supported.
@@ -307,6 +313,11 @@ impl AcpEngineFactory {
             events: std::sync::Mutex::new(Some(tx)),
             state: std::sync::Mutex::new(State {
                 permissions: config.permissions,
+                mapper: if agent.preset.is_some_and(|p| p.name == ANTIGRAVITY_PRESET) {
+                    UpdateMapper::antigravity()
+                } else {
+                    UpdateMapper::default()
+                },
                 ..State::default()
             }),
             workspace: config.workspace_path.clone(),
@@ -325,8 +336,13 @@ impl AcpEngineFactory {
             context_note: std::sync::Mutex::new(None),
         };
         match handshake(&shared, &config, mcp).await {
-            Ok(resumed) => {
-                if !resumed {
+            Ok(HandshakeOutcome {
+                resumed,
+                note_in_system_prompt,
+            }) => {
+                // The note goes into the agent's system prompt when it offers that
+                // (Antigravity); otherwise it is prepended to the first prompt.
+                if !resumed && !note_in_system_prompt {
                     *handle
                         .context_note
                         .lock()
@@ -933,11 +949,20 @@ fn effort_values(effort: ReasoningEffort) -> &'static [&'static str] {
 
 /// `initialize` + session setup + bot settings. Returns whether an existing session was
 /// resumed (its context is already known to the agent).
+/// Result of the ACP handshake.
+struct HandshakeOutcome {
+    /// An earlier session was resumed or loaded (its first prompt already carried the
+    /// harness note, or its system prompt keeps it).
+    resumed: bool,
+    /// The harness note was passed in `session/new` as a system-prompt append.
+    note_in_system_prompt: bool,
+}
+
 async fn handshake(
     shared: &Arc<Shared>,
     config: &LaunchConfig,
     mcp: Option<crate::util::HespaMcpConfig>,
-) -> Result<bool, EngineError> {
+) -> Result<HandshakeOutcome, EngineError> {
     let init = shared
         .call(
             "initialize",
@@ -988,6 +1013,7 @@ async fn handshake(
         .collect();
     shared.with_state(|st| {
         st.agent = agent.clone();
+        st.mapper.set_mcp_servers(mcp_names.clone());
         st.mcp_names = mcp_names;
     });
 
@@ -1049,13 +1075,23 @@ async fn handshake(
     }
 
     let was_resumed = resumed.is_some();
+    // Antigravity keeps a `session/new` system-prompt append for the whole conversation
+    // (also across `session/resume` / `session/load`, where a second append would be
+    // added next to it), so it is sent for new sessions only.
+    let system_note = config
+        .append_system_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| agent.system_prompt_append && !n.is_empty());
+    let mut note_in_system_prompt = false;
     let setup = match resumed {
         Some(setup) => setup,
         None => {
+            note_in_system_prompt = system_note.is_some();
             let result = shared
                 .call(
                     "session/new",
-                    json!({"cwd": cwd, "mcpServers": mcp_servers}),
+                    wire::session_new_params(&cwd, &mcp_servers, system_note),
                     SESSION_TIMEOUT,
                 )
                 .await
@@ -1099,7 +1135,10 @@ async fn handshake(
     });
     events.insert(0, init);
     shared.emit(events).await;
-    Ok(was_resumed)
+    Ok(HandshakeOutcome {
+        resumed: was_resumed,
+        note_in_system_prompt,
+    })
 }
 
 fn auth_hint(err: EngineError, agent: &AgentInfo, label: &str) -> EngineError {

@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::pareto::clean_rate;
 use super::{short_id, truncate_chars};
-use crate::db::{DbError, persona_filename};
+use crate::db::{DbError, all_persona_filenames, persona_filename};
 use crate::manager::{DaemonBroadcast, ManagerError, SessionManager};
 
 const REFLECT_TURN_TIMEOUT: Duration = Duration::from_secs(120);
@@ -140,6 +140,56 @@ pub fn append_ace_delta_to_text(
 
     let trimmed_end = existing.trim_end_matches('\n');
     format!("{trimmed_end}\n\n{block}\n")
+}
+
+/// Every complete ACE delta block in `text`, in order, as `(start marker, block)`.
+pub fn ace_delta_blocks(text: &str) -> Vec<(String, String)> {
+    const OPEN: &str = "<!-- hespa:evo:";
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find(OPEN) {
+        let start = cursor + rel;
+        let after = &text[start + OPEN.len()..];
+        let Some(id_len) = after.find(" -->") else {
+            break;
+        };
+        let id = &after[..id_len];
+        let start_marker = format!("{OPEN}{id} -->");
+        let end_marker = format!("<!-- /hespa:evo:{id} -->");
+        match text[start..].find(&end_marker) {
+            Some(rel_end) if !id.is_empty() && !id.contains(char::is_whitespace) => {
+                let end = start + rel_end + end_marker.len();
+                out.push((start_marker, text[start..end].to_owned()));
+                cursor = end;
+            }
+            _ => cursor = start + OPEN.len(),
+        }
+    }
+    out
+}
+
+/// Appends to `target` every ACE delta block of `source` that `target` does not have yet
+/// (matched by start marker). Returns `None` when nothing is missing.
+pub fn merge_ace_deltas(target: &str, source: &str) -> Option<String> {
+    let missing: Vec<String> = ace_delta_blocks(source)
+        .into_iter()
+        .filter(|(marker, _)| !target.contains(marker.as_str()))
+        .map(|(_, block)| block)
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let mut out = target.trim_end_matches('\n').to_owned();
+    for block in missing {
+        if out.is_empty() {
+            out = block;
+        } else {
+            out.push_str("\n\n");
+            out.push_str(&block);
+        }
+    }
+    out.push('\n');
+    Some(out)
 }
 
 /// Surgically removes ONLY the ACE-delimited block for `candidate_id`, preserving
@@ -763,14 +813,18 @@ impl SessionManager {
                 }
             }
             EvolutionArtifactKind::ContextDelta => {
-                let persona_path =
-                    Path::new(&bot.workspace_path).join(persona_filename(bot.engine));
-                if persona_path.exists()
-                    && let Ok(existing) = fs::read_to_string(&persona_path)
-                {
-                    let (stripped, changed) = remove_ace_delta_from_text(&existing, candidate.id);
-                    if changed {
-                        fs::write(&persona_path, stripped)?;
+                // Every persona file: an engine switch may have left copies in another one.
+                let ws = Path::new(&bot.workspace_path);
+                for name in all_persona_filenames() {
+                    let persona_path = ws.join(name);
+                    if persona_path.exists()
+                        && let Ok(existing) = fs::read_to_string(&persona_path)
+                    {
+                        let (stripped, changed) =
+                            remove_ace_delta_from_text(&existing, candidate.id);
+                        if changed {
+                            fs::write(&persona_path, stripped)?;
+                        }
                     }
                 }
             }
@@ -848,5 +902,35 @@ impl SessionManager {
         }
 
         Ok(updated)
+    }
+}
+
+impl SessionManager {
+    /// Copies the bot's evolved context deltas from the previous engine's persona file
+    /// into the new engine's file after an engine switch (blocks already present are
+    /// kept; the old file is not modified). Returns how many blocks were copied.
+    pub(crate) fn migrate_ace_deltas_on_engine_switch(
+        &self,
+        bot: &hespa_proto::Bot,
+        previous_engine: hespa_proto::EngineKind,
+    ) -> Result<usize, ManagerError> {
+        let old_name = persona_filename(previous_engine);
+        let new_name = persona_filename(bot.engine);
+        if old_name == new_name {
+            return Ok(0);
+        }
+        let ws = Path::new(&bot.workspace_path);
+        let Ok(source) = fs::read_to_string(ws.join(old_name)) else {
+            return Ok(0);
+        };
+        let target_path = ws.join(new_name);
+        let target = fs::read_to_string(&target_path).unwrap_or_default();
+        let before = ace_delta_blocks(&target).len();
+        let Some(merged) = merge_ace_deltas(&target, &source) else {
+            return Ok(0);
+        };
+        let copied = ace_delta_blocks(&merged).len().saturating_sub(before);
+        fs::write(&target_path, merged)?;
+        Ok(copied)
     }
 }

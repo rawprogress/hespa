@@ -42,6 +42,16 @@ The [Agent Client Protocol](https://agentclientprotocol.com) (ACP) connects edit
 
 Gemini and Antigravity bots created with `--engine gemini` / `--engine antigravity` also use ACP automatically when the installed CLI supports it (`[engine] native_acp = true`, the default). Set `native_acp = false` to keep the older headless `stream-json` adapters.
 
+### Antigravity specifics
+
+Bots on the Antigravity CLI (`--engine antigravity`, or the `agy` ACP preset) get a few adjustments that apply to no other engine:
+
+- **Harness note in the system prompt.** `agy acp` announces a system-prompt append (`agentCapabilities._meta.antigravity.systemPrompt.append`). Hespa sends the harness note there when a session is created, instead of prepending a `<hespa_context>` block to the first message. Antigravity adds it after its own prompt, never replaces it, and keeps it through `/compact` and resumed sessions. Agents without the capability keep the `<hespa_context>` block.
+- **MCP tool names.** Antigravity loads MCP tools lazily and calls them through its `call_mcp_tool` tool (`mcp_<server>_<tool>` when a tool is loaded eagerly). Hespa reports these calls as `mcp__<server>__<tool>`, the names Claude Code and Codex use, so permission rules, tool statistics and the evolution miner see the real tool.
+- **Core tools load eagerly.** For Antigravity bots, `tools/list` marks a small set of core Hespa tools (`memory_remember`, `memory_recall`, `bot_list`, `bot_message`, `thread_open`, `schedule_create`, `nothing_to_do`) with `_meta: {"antigravity/alwaysLoad": true}`, so their full schemas are always in the prompt. All other tools stay lazy.
+- **`ask_question`.** Antigravity ends the turn with the question as text and takes your next message as the answer. Hespa records the open question as answered by your next message, not as a failed tool.
+- **Timers.** The harness note tells the agent to use `schedule_create` for reminders and recurring work. Antigravity's native timers only live as long as the agent process, which Hespa stops after 10 idle minutes.
+
 ## Use Hespa bots from your editor
 
 `hespa acp` is an ACP server on stdio. Each new editor session opens a new thread ("ACP Editor Session") on the chosen bot, so the conversation is also visible in the TUI, the Web PWA and `hespa session list`.
