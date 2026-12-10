@@ -61,6 +61,7 @@ import type {
   ToolTimelineItem,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { pickJumpTarget } from "@/lib/router";
 
 const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem }) {
   const [open, setOpen] = useState(false);
@@ -915,10 +916,14 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     setPaletteOpen,
     setGoalModalOpen,
     setLoopModalOpen,
+    jumpTarget,
+    consumeJump,
+    showToast,
   } = useHespa();
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const needsInitialScrollRef = useRef(true);
+  const handledJumpRef = useRef<number | null>(null);
   const [showJump, setShowJump] = useState(false);
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
@@ -965,6 +970,54 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     }
     stickToBottomIfNear();
   }, [timelineItems, currentRoomMsgs.length, stickToBottomIfNear]);
+
+  // Scroll to a message for search hits and `#seq-<n>` links, then highlight it briefly.
+  useEffect(() => {
+    if (!jumpTarget || jumpTarget.sessionId !== activeSessionId || activeRoom || activeRemote) return;
+    if (handledJumpRef.current === jumpTarget.nonce) return;
+    if (timelineItems.length === 0) {
+      // The replay has not arrived yet (or the thread is empty): give up after a while.
+      const timer = window.setTimeout(() => {
+        consumeJump();
+        showToast("Message not found in loaded history", false);
+      }, 6000);
+      return () => window.clearTimeout(timer);
+    }
+    const target = pickJumpTarget(
+      timelineItems.map((it) => it.id),
+      jumpTarget.seq
+    );
+    handledJumpRef.current = jumpTarget.nonce;
+    if (!target) {
+      consumeJump();
+      showToast("Message not found in loaded history", false);
+      return;
+    }
+    needsInitialScrollRef.current = false;
+    window.requestAnimationFrame(() => {
+      consumeJump();
+      const wrapper = scrollerRef.current?.querySelector<HTMLElement>(
+        `[data-tl-id="${CSS.escape(target.id)}"]`
+      );
+      const el = (wrapper?.firstElementChild as HTMLElement | null) ?? null;
+      if (!el) return;
+      const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      el.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+      el.classList.add("hespa-jump-highlight");
+      window.setTimeout(() => el.classList.remove("hespa-jump-highlight"), 2200);
+      updateJumpVisibility();
+    });
+    if (!target.exact) showToast("Showing the closest message to the link", true);
+  }, [
+    jumpTarget,
+    activeSessionId,
+    activeRoom,
+    activeRemote,
+    timelineItems,
+    consumeJump,
+    showToast,
+    updateJumpVisibility,
+  ]);
 
   const isEmptySession =
     !activeRoom &&
@@ -1101,6 +1154,7 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
             /* Standard session / remote live session timeline */
             <>
               {timelineItems.map((item) => {
+                const node = ((): React.ReactNode => {
                 if (item.kind === "user") {
                   return (
                     <div
@@ -1224,6 +1278,14 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
                   );
                 }
                 return null;
+                })();
+                if (node == null) return null;
+                // `contents` keeps the flex layout; the wrapper only carries the jump anchor.
+                return (
+                  <div key={item.id} data-tl-id={item.id} className="contents">
+                    {node}
+                  </div>
+                );
               })}
 
               <LiveStreamTail onGrow={stickToBottomIfNear} />

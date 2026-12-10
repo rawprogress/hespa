@@ -483,6 +483,19 @@ pub async fn handle_mouse(
                 }
                 return;
             }
+            // 0a''. Clicking a search result opens it (rows start below the query and divider).
+            if matches!(state.modal, Modal::Search { .. }) {
+                let rect = state.last_floating_modal_rect.get();
+                let first_row = rect.y.saturating_add(3);
+                if rect_contains(rect, mouse.column, mouse.row) && mouse.row >= first_row {
+                    let idx = usize::from(mouse.row - first_row);
+                    if idx < state.search_hits.len().min(12) {
+                        let hit = state.search_hits[idx].clone();
+                        modals_core::open_search_hit(hit, state, client_tx).await;
+                        return;
+                    }
+                }
+            }
             // 0b. Clickable options / tabs / actions inside the question modal and plan card.
             if handle_prompt_modal_click(mouse.column, mouse.row, state, client_tx).await {
                 return;

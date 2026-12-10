@@ -1,5 +1,6 @@
 import { Command } from "cmdk";
 import {
+  Keyboard,
   Activity,
   BarChart3,
   BellDot,
@@ -73,6 +74,7 @@ export function CommandPalette() {
     sendChatInput,
     updateActiveBot,
     setUpdatesOpen,
+    setShortcutsOpen,
     remote,
   } = useHespa();
 
@@ -263,6 +265,14 @@ export function CommandPalette() {
               >
                 <Smartphone className="h-4 w-4 text-muted-foreground" />
                 Devices &amp; Notifications
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => setShortcutsOpen(true))}
+                keywords={["keyboard", "shortcuts", "hotkeys", "keys", "help"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Keyboard className="h-4 w-4 text-muted-foreground" />
+                Keyboard Shortcuts
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setUpdatesOpen(true))}

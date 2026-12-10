@@ -261,7 +261,7 @@ export function WorkspaceModals() {
     confirmDialog,
     confirmAction,
     closeConfirmDialog,
-    selectSession,
+    jumpToSeq,
     sendFrame,
     showToast,
   } = useHespa();
@@ -943,8 +943,8 @@ export function WorkspaceModals() {
                     key={`${hit.session_id}-${hit.seq}-${idx}`}
                     type="button"
                     onClick={() => {
-                      selectSession(hit.bot_id, hit.session_id);
                       setSearchOpen(false);
+                      jumpToSeq(hit.bot_id, hit.session_id, hit.seq);
                     }}
                     className="flex w-full flex-col gap-1 rounded-lg border border-border bg-card p-3 text-left transition-colors hover:border-ring/50 hover:bg-accent/40 cursor-pointer"
                   >

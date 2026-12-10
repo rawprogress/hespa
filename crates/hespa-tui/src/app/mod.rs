@@ -1,6 +1,7 @@
 //! TUI application state machine (decoupled from terminal I/O so it can be
 //! unit-tested deterministically with `ratatui::backend::TestBackend`).
 
+pub mod chat_jump;
 pub mod clipboard;
 pub mod cockpit;
 pub mod commands;
@@ -45,6 +46,7 @@ use crate::fx::MotionState;
 use crate::markdown::extract_last_code_block;
 use crate::theme::Theme;
 
+pub use chat_jump::{CHAT_HIGHLIGHT, ChatHighlight, ChatJump, JumpTarget};
 pub use clipboard::{
     ClipboardPayload, attachment_from_disk_path, expand_single_path, parse_pasted_file_paths,
     read_system_clipboard,
@@ -129,6 +131,8 @@ pub struct ChatRenderCache {
     pub key: Option<ChatCacheKey>,
     pub wrapped_history: Vec<(Line<'static>, Option<ChatRowTarget>)>,
     pub history_code_blocks: Vec<String>,
+    /// Event seq → first wrapped row in `wrapped_history` (ascending by seq).
+    pub seq_rows: Vec<(i64, usize)>,
     pub live_code_blocks: Vec<String>,
     pub hits: u64,
     pub misses: u64,
@@ -426,6 +430,14 @@ pub struct AppState {
     pub last_composer_inner_width: Cell<u16>,
     pub last_max_scroll: Cell<u16>,
     pub chat_cache: RefCell<ChatRenderCache>,
+    /// Search hit to scroll to once its session's events are rendered.
+    pub pending_chat_jump: Cell<Option<ChatJump>>,
+    /// Message highlighted after a jump.
+    pub chat_highlight: Cell<Option<ChatHighlight>>,
+    /// Scroll offset resolved by the renderer for a jump (applied by the main loop).
+    pub chat_jump_scroll: Cell<Option<u16>>,
+    /// Status notice resolved by the renderer for a jump (applied by the main loop).
+    pub chat_jump_notice: RefCell<Option<String>>,
 }
 
 impl AppState {
@@ -619,6 +631,10 @@ impl AppState {
             last_composer_inner_width: Cell::new(80),
             last_max_scroll: Cell::new(0),
             chat_cache: RefCell::new(ChatRenderCache::default()),
+            pending_chat_jump: Cell::new(None),
+            chat_highlight: Cell::new(None),
+            chat_jump_scroll: Cell::new(None),
+            chat_jump_notice: RefCell::new(None),
         };
         if demo_mode {
             state.populate_demo();
@@ -807,7 +823,12 @@ impl AppState {
                     .kanban_tasks
                     .iter()
                     .any(|t| t.status == KanbanStatus::Running));
-        self.motion.needs_high_fps(active_running)
+        let jump_live = self.pending_chat_jump.get().is_some()
+            || self
+                .chat_highlight
+                .get()
+                .is_some_and(|h| h.active_at(std::time::Instant::now()));
+        self.motion.needs_high_fps(active_running) || jump_live
     }
 
     /// Returns `(hits, misses)` for the chat transcript Markdown/wrap cache.

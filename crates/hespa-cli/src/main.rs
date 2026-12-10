@@ -848,7 +848,14 @@ async fn main() -> Result<()> {
             commands_session::run_copy(&ws_url, &session, print, json_output).await
         }
         Some(Commands::Search { query, limit }) => {
-            commands::run_search(&ws_url, &query, limit, json_output).await
+            // `public_url` belongs to the local daemon; a `--url` daemon links to itself.
+            let public_url = cli
+                .url
+                .is_none()
+                .then(|| cfg.remote.public_url.clone())
+                .flatten();
+            let web_base = commands::web_base_url(public_url.as_deref(), &ws_url);
+            commands::run_search(&ws_url, &web_base, &query, limit, json_output).await
         }
         Some(Commands::Job { action }) => {
             commands::run_job_command(&ws_url, action, json_output).await

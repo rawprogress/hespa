@@ -75,6 +75,10 @@ jobs:
         working-directory: crates/hespa-web/frontend
         run: pnpm typecheck
 
+      - name: Unit-test frontend helpers
+        working-directory: crates/hespa-web/frontend
+        run: pnpm test
+
       - name: Build embedded Web PWA assets
         working-directory: crates/hespa-web/frontend
         run: pnpm build

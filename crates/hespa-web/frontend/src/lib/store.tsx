@@ -99,6 +99,8 @@ import {
 } from "./tasks";
 import { type RemoteAccessState, fetchAuthStatus, useRemoteAccess } from "./remote";
 import { type SelfUpdateState, useSelfUpdate } from "./update";
+import { type Route, buildPath, parseRoute, sameTarget } from "./router";
+import { isEditableTarget, matchShortcut } from "./shortcuts";
 import { CockpitProvider, FEATURE_NEEDS_YOU, useCockpitController } from "./cockpit";
 
 export interface BuiltinSlashCommand {
@@ -147,7 +149,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/copy", hint: "", desc: "Copy the last assistant reply" },
   { name: "/room", hint: "[name]", desc: "Open a War-Room (or list them)" },
   { name: "/hosts", hint: "", desc: "Show remote Hespa hosts" },
-  { name: "/help", hint: "", desc: "Open the command palette" },
+  { name: "/help", hint: "", desc: "Keyboard shortcuts and slash commands" },
   { name: "/fork", hint: "[title]", desc: "Fork active session" },
   { name: "/pin", hint: "", desc: "Pin or unpin active thread in sidebar" },
   { name: "/archive", hint: "", desc: "Archive or restore active thread" },
@@ -316,6 +318,13 @@ export interface HespaStore extends SelfUpdateState {
   activeRoomId: string | null;
   activeRemote: ActiveRemote | null;
   selectSession: (botId: string, sessionId: string) => void;
+  /** Opens a thread and scrolls to the message `seq` (search hits, `#seq-<n>` links). */
+  jumpToSeq: (botId: string, sessionId: string, seq: number) => void;
+  /** Pending scroll-to-message request for the timeline. */
+  jumpTarget: JumpTarget | null;
+  consumeJump: () => void;
+  shortcutsOpen: boolean;
+  setShortcutsOpen: (v: boolean) => void;
   selectRoom: (roomId: string) => void;
   selectRemoteBot: (
     hostName: string,
@@ -487,12 +496,29 @@ export interface HespaStore extends SelfUpdateState {
   remote: RemoteAccessState;
 }
 
-function readDeepLinkSession(): string | null {
+export type JumpTarget = { sessionId: string; seq: number; nonce: number };
+
+function readInitialRoute(): Route {
   try {
-    return new URLSearchParams(window.location.search).get("session")?.trim() || null;
+    return parseRoute(window.location.pathname, window.location.search, window.location.hash);
   } catch {
-    return null;
+    return { kind: "home" };
   }
+}
+
+/** Bot route segment: the bot's name when it is unique, else its id. */
+function botRouteSegment(bots: Bot[], botId: string): string {
+  const bot = bots.find((b) => b.id === botId);
+  if (!bot) return botId;
+  return bots.filter((b) => b.name === bot.name).length === 1 ? bot.name : bot.id;
+}
+
+function findBotByRouteSegment(bots: Bot[], segment: string): Bot | null {
+  return bots.find((b) => b.id === segment) || bots.find((b) => b.name === segment) || null;
+}
+
+function mainSessionOf(list: Session[]): Session | null {
+  return list.find((s) => s.kind === "main") || list.find((s) => !s.archived) || list[0] || null;
 }
 
 /** Removes a query parameter from the address bar without reloading. */
@@ -806,8 +832,27 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [engines, setEngines] = useState<EngineAvailability[]>([]);
   const [theme, setThemeState] = useState<ThemeMode>(loadInitialTheme);
 
-  const [activeView, setActiveViewState] = useState<ActiveView>("chat");
-  const [inboxOpen, setInboxOpen] = useState(false);
+  const initialRouteRef = useRef<Route | null>(null);
+  if (initialRouteRef.current === null) initialRouteRef.current = readInitialRoute();
+  const initialRoute = initialRouteRef.current;
+  const [activeView, setActiveViewState] = useState<ActiveView>(
+    initialRoute.kind === "view" ? initialRoute.view : "chat"
+  );
+  const [inboxOpen, setInboxOpen] = useState(
+    initialRoute.kind === "overlay" && initialRoute.overlay === "inbox"
+  );
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(
+    initialRoute.kind === "session" && initialRoute.seq
+      ? { sessionId: initialRoute.session, seq: initialRoute.seq, nonce: 0 }
+      : null
+  );
+  /** `#seq-<n>` shown in the URL for the active thread. */
+  const [urlSeq, setUrlSeq] = useState<{ sessionId: string; seq: number } | null>(
+    initialRoute.kind === "session" && initialRoute.seq
+      ? { sessionId: initialRoute.session, seq: initialRoute.seq }
+      : null
+  );
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -967,13 +1012,27 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const activeBotRef = useRef<string | null>(null);
   const activeRoomRef = useRef<string | null>(null);
   const activeRemoteRef = useRef<ActiveRemote | null>(null);
-  const activeViewRef = useRef<ActiveView>("chat");
+  const activeViewRef = useRef<ActiveView>(
+    initialRoute.kind === "view" ? initialRoute.view : "chat"
+  );
   const activePlaybookRef = useRef<string | null>(null);
   const kanbanBoardRef = useRef<string>("");
   const kanbanTasksRef = useRef<KanbanTask[]>([]);
   const sessionsByBotRef = useRef<Record<string, Session[]>>({});
-  /** Session to open from a notification deep link (`/?session=<id>`). */
-  const deepLinkSessionRef = useRef<string | null>(readDeepLinkSession());
+  /** Thread / bot / room route from the URL that waits for its data (deep links). */
+  const pendingRouteRef = useRef<Route | null>(
+    initialRoute.kind === "session" || initialRoute.kind === "bot" || initialRoute.kind === "room"
+      ? initialRoute
+      : null
+  );
+  /** Bots whose session list arrived since the last `bots` frame. */
+  const sessionsLoadedRef = useRef<Set<string>>(new Set());
+  /** Next URL update replaces the history entry (automatic selection, back/forward). */
+  const replaceNextNavRef = useRef(true);
+  /** `performance.now()` of the last `popstate`; URL writes right after it replace. */
+  const lastPopAtRef = useRef(0);
+  /** Path below an overlay (`/inbox`, `/settings`) that we pushed; closing it goes back. */
+  const overlayBaseRef = useRef<string | null>(null);
   const botsRef = useRef<Bot[]>([]);
   /** Steer-mode deliveries sent during a running turn, waiting for the daemon's
    * `user_message` event to say whether they were steered or queued. */
@@ -1115,7 +1174,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const selectSession = useCallback(
-    (botId: string, sessionId: string) => {
+    (botId: string, sessionId: string, opts?: { keepView?: boolean; auto?: boolean }) => {
+      if (opts?.auto) replaceNextNavRef.current = true;
       const prevId = activeSessionRef.current;
       if (prevId && prevId !== sessionId) {
         sendFrame({ type: "unsubscribe", session_id: prevId }, { silent: true });
@@ -1126,8 +1186,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setActiveRemote(null);
       setActiveBotId(botId);
       setActiveSessionId(sessionId);
-      setActiveViewState("chat");
+      if (!opts?.keepView) setActiveViewState("chat");
       setMobileSidebarOpen(false);
+      setUrlSeq((cur) => (cur && cur.sessionId === sessionId ? cur : null));
       setTimelineItems([]);
       setLiveText("");
       setLiveThinking("");
@@ -1415,6 +1476,153 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     },
     [refreshView]
   );
+
+  // ---------------------------------------------------------------------------------
+  // URL routing (see lib/router.ts)
+  // ---------------------------------------------------------------------------------
+
+  const remoteRef = useRef<RemoteAccessState | null>(null);
+  remoteRef.current = remote;
+
+  /** Resolves a deep link waiting for `list` (sessions of bot `bid`); true if it selected. */
+  const resolvePendingRoute = useCallback(
+    (bid: string, list: Session[]): boolean => {
+      const pending = pendingRouteRef.current;
+      if (!pending) return false;
+      if (pending.kind === "session" && list.some((s) => s.id === pending.session)) {
+        pendingRouteRef.current = null;
+        selectSession(bid, pending.session, { auto: true });
+        if (pending.seq) {
+          setUrlSeq({ sessionId: pending.session, seq: pending.seq });
+          setJumpTarget({ sessionId: pending.session, seq: pending.seq, nonce: Date.now() });
+        }
+        return true;
+      }
+      if (pending.kind === "bot") {
+        const bot = findBotByRouteSegment(botsRef.current, pending.bot);
+        if (bot && bot.id === bid) {
+          pendingRouteRef.current = null;
+          const main = mainSessionOf(list);
+          if (main) {
+            selectSession(bid, main.id, { auto: true });
+            return true;
+          }
+          return false;
+        }
+      }
+      const bots = botsRef.current;
+      if (
+        pending.kind !== "room" &&
+        bots.length > 0 &&
+        bots.every((b) => sessionsLoadedRef.current.has(b.id))
+      ) {
+        pendingRouteRef.current = null;
+        replaceNextNavRef.current = true;
+        showToast("The linked thread or bot was not found", false);
+      }
+      return false;
+    },
+    [selectSession, showToast]
+  );
+
+  const routeApiRef = useRef({ resolvePendingRoute, selectRoom });
+  routeApiRef.current = { resolvePendingRoute, selectRoom };
+
+  /** Applies a route from the address bar (back/forward, notification clicks). */
+  const applyRoute = useCallback(
+    (route: Route) => {
+      const remoteApi = remoteRef.current;
+      if (route.kind === "overlay") {
+        if (route.overlay === "inbox") setInboxOpen(true);
+        else remoteApi?.setDevicesOpen(true);
+        return;
+      }
+      overlayBaseRef.current = null;
+      setInboxOpen(false);
+      if (remoteApi?.devicesOpen) remoteApi.setDevicesOpen(false);
+      switch (route.kind) {
+        case "home":
+          setActiveViewState("chat");
+          return;
+        case "view":
+          setActiveView(route.view);
+          return;
+        case "room":
+          if (activeRoomRef.current !== route.room) selectRoom(route.room);
+          else setActiveViewState("chat");
+          return;
+        case "bot": {
+          const bot = findBotByRouteSegment(botsRef.current, route.bot);
+          const list = bot ? sessionsByBotRef.current[bot.id] : undefined;
+          const main = list ? mainSessionOf(list) : null;
+          if (!bot || !main) {
+            pendingRouteRef.current = route;
+            return;
+          }
+          if (activeSessionRef.current !== main.id || activeRoomRef.current || activeRemoteRef.current) {
+            selectSession(bot.id, main.id);
+          } else {
+            setActiveViewState("chat");
+          }
+          setUrlSeq(null);
+          return;
+        }
+        case "session": {
+          const owner = Object.entries(sessionsByBotRef.current).find(([, list]) =>
+            list.some((x) => x.id === route.session)
+          );
+          if (!owner) {
+            pendingRouteRef.current = route;
+            return;
+          }
+          if (
+            activeSessionRef.current !== route.session ||
+            activeRoomRef.current ||
+            activeRemoteRef.current
+          ) {
+            selectSession(owner[0], route.session);
+          } else {
+            setActiveViewState("chat");
+          }
+          if (route.seq) {
+            setUrlSeq({ sessionId: route.session, seq: route.seq });
+            setJumpTarget({ sessionId: route.session, seq: route.seq, nonce: Date.now() });
+          } else {
+            setUrlSeq(null);
+          }
+          return;
+        }
+      }
+    },
+    [selectRoom, selectSession, setActiveView]
+  );
+
+  useEffect(() => {
+    const onPop = () => {
+      lastPopAtRef.current = performance.now();
+      applyRoute(readInitialRoute());
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [applyRoute]);
+
+  const jumpToSeq = useCallback(
+    (botId: string, sessionId: string, seq: number) => {
+      if (
+        activeSessionRef.current !== sessionId ||
+        activeRoomRef.current ||
+        activeRemoteRef.current
+      ) {
+        selectSession(botId, sessionId);
+      } else {
+        setActiveViewState("chat");
+      }
+      setUrlSeq({ sessionId, seq });
+      setJumpTarget({ sessionId, seq, nonce: Date.now() });
+    },
+    [selectSession]
+  );
+  const consumeJump = useCallback(() => setJumpTarget(null), []);
 
   const openThreadModal = useCallback((mode: "thread" | "fork", worktree = false) => {
     setCreateThreadModal({ open: true, mode, worktree });
@@ -2056,7 +2264,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           return true;
         }
         if (cmd === "/help" || cmd === "/?") {
-          setPaletteOpen(true);
+          setShortcutsOpen(true);
           return true;
         }
         if (cmd === "/copy") {
@@ -2527,6 +2735,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "bots": {
           const list = (msg.bots as Bot[]) || [];
           setBots(list);
+          botsRef.current = list;
+          sessionsLoadedRef.current = new Set();
+          if (list.length === 0 && pendingRouteRef.current?.kind !== "room") {
+            pendingRouteRef.current = null;
+          }
           if (!onboardingCheckedRef.current) {
             onboardingCheckedRef.current = true;
             if (list.length === 0) {
@@ -2556,7 +2769,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               [bot.id]: [mainSess, ...(prev[bot.id] || []).filter((s) => s.id !== mainSess.id)],
             }));
             if (!activeSessionRef.current && !activeRoomRef.current && !activeRemoteRef.current) {
-              selectSession(bot.id, mainSess.id);
+              selectSession(bot.id, mainSess.id, { auto: true });
             }
           }
           showToast(`Created bot ${bot.name}`, true);
@@ -2598,21 +2811,18 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const bid = String(msg.bot_id);
           const list = sortSessions((msg.sessions as Session[]) || []);
           setSessionsByBot((prev) => ({ ...prev, [bid]: list }));
-          const linked = deepLinkSessionRef.current;
-          if (linked && list.some((s) => s.id === linked)) {
-            deepLinkSessionRef.current = null;
-            stripUrlParam("session");
-            selectSession(bid, linked);
-            break;
-          }
+          sessionsLoadedRef.current.add(bid);
+          if (routeApiRef.current.resolvePendingRoute(bid, list)) break;
           if (!activeSessionRef.current && !activeRoomRef.current && !activeRemoteRef.current) {
             const firstBot = botsRef.current[0];
             if ((!firstBot || firstBot.id === bid) && list.length > 0) {
-              const main =
-                list.find((s) => s.kind === "main") ||
-                list.find((s) => !s.archived) ||
-                list[0];
-              selectSession(bid, main.id);
+              const main = mainSessionOf(list);
+              if (main) {
+                selectSession(bid, main.id, {
+                  auto: true,
+                  keepView: activeViewRef.current !== "chat",
+                });
+              }
             }
           }
           break;
@@ -2637,7 +2847,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             };
           });
           if (fallbackMainId) {
-            selectSession(s.bot_id, fallbackMainId);
+            selectSession(s.bot_id, fallbackMainId, { auto: true });
           }
           break;
         }
@@ -2658,7 +2868,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           });
           if (activeSessionRef.current === sid) {
             if (fallbackMainId) {
-              selectSession(bid, fallbackMainId);
+              selectSession(bid, fallbackMainId, { auto: true });
             } else {
               setActiveSessionId(null);
               activeSessionRef.current = null;
@@ -2727,9 +2937,17 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setSearchLoading(false);
           break;
         }
-        case "rooms":
-          setRooms((msg.rooms as Room[]) || []);
+        case "rooms": {
+          const list = (msg.rooms as Room[]) || [];
+          setRooms(list);
+          const pending = pendingRouteRef.current;
+          if (pending?.kind === "room" && list.some((r) => r.id === pending.room)) {
+            pendingRouteRef.current = null;
+            replaceNextNavRef.current = true;
+            routeApiRef.current.selectRoom(pending.room);
+          }
           break;
+        }
         case "room_updated": {
           const r = msg.room as Room;
           setRooms((prev) =>
@@ -3583,34 +3801,140 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     const onMessage = (e: MessageEvent) => {
       const data = e.data as { type?: string; url?: string } | null;
       if (data?.type !== "hespa:navigate" || typeof data.url !== "string") return;
-      let sid: string | null = null;
+      let route: Route;
       try {
-        sid = new URL(data.url, window.location.origin).searchParams.get("session");
+        const u = new URL(data.url, window.location.origin);
+        route = parseRoute(u.pathname, u.search, u.hash);
       } catch {
-        sid = null;
+        return;
       }
-      if (!sid) return;
-      const owner = Object.entries(sessionsByBotRef.current).find(([, list]) =>
-        list.some((x) => x.id === sid)
-      );
-      if (owner) selectSession(owner[0], sid);
-      else deepLinkSessionRef.current = sid;
+      if (route.kind !== "home") applyRoute(route);
     };
     navigator.serviceWorker.addEventListener("message", onMessage);
     return () => navigator.serviceWorker.removeEventListener("message", onMessage);
-  }, [selectSession]);
+  }, [applyRoute]);
 
-  // Global Cmd+K / Ctrl+K shortcut
+  // Address bar follows the visible place (pushState for navigation, replaceState for
+  // automatic selection, canonicalization and back/forward).
+  useEffect(() => {
+    if (pendingRouteRef.current) return;
+    let route: Route | null = null;
+    if (remote.devicesOpen) route = { kind: "overlay", overlay: "settings" };
+    else if (inboxOpen) route = { kind: "overlay", overlay: "inbox" };
+    else if (activeView !== "chat") route = { kind: "view", view: activeView };
+    else if (activeRemote) route = null;
+    else if (activeRoomId) route = { kind: "room", room: activeRoomId };
+    else if (activeSessionId && activeBotId) {
+      const bot = botRouteSegment(bots, activeBotId);
+      const sess = (sessionsByBot[activeBotId] || []).find((x) => x.id === activeSessionId);
+      const seq = urlSeq && urlSeq.sessionId === activeSessionId ? urlSeq.seq : null;
+      route =
+        sess?.kind === "main" && !seq
+          ? { kind: "bot", bot }
+          : { kind: "session", bot, session: activeSessionId, seq };
+    } else if (connected && bots.length === 0) {
+      route = { kind: "home" };
+    }
+    if (!route) return;
+    const path = buildPath(route);
+    const loc = window.location;
+    const current = loc.pathname + loc.search + loc.hash;
+    const replaceFlag = replaceNextNavRef.current;
+    replaceNextNavRef.current = false;
+    if (path === current) return;
+    const currentRoute = parseRoute(loc.pathname, loc.search, loc.hash);
+    const isOverlay = route.kind === "overlay";
+    if (!isOverlay && currentRoute.kind === "overlay" && overlayBaseRef.current !== null) {
+      const base = overlayBaseRef.current;
+      overlayBaseRef.current = null;
+      const pushedByUs = Boolean(
+        (window.history.state as { hespaOverlay?: boolean } | null)?.hespaOverlay
+      );
+      if (base === path && pushedByUs) {
+        window.history.back();
+        return;
+      }
+    }
+    const replace =
+      replaceFlag ||
+      performance.now() - lastPopAtRef.current < 800 ||
+      sameTarget(route, currentRoute);
+    if (isOverlay && !replace) overlayBaseRef.current = current;
+    const state = isOverlay ? { hespaOverlay: true } : null;
+    try {
+      if (replace) window.history.replaceState(state, "", path);
+      else window.history.pushState(state, "", path);
+    } catch {
+      // History API unavailable (sandboxed frame): routing just doesn't update the URL.
+    }
+  }, [
+    remote.devicesOpen,
+    inboxOpen,
+    activeView,
+    activeRemote,
+    activeRoomId,
+    activeSessionId,
+    activeBotId,
+    bots,
+    sessionsByBot,
+    urlSeq,
+    connected,
+  ]);
+
+  // Global keyboard layer (lib/shortcuts.ts): ⌘K palette, ⌘/ help, ⌘1–9 bots, ⌘N new
+  // thread, ⌘. interrupt (Alt fallbacks for the combinations browsers keep in a tab).
+  const shortcutApiRef = useRef({ openThreadModal, interruptActive, selectSession });
+  shortcutApiRef.current = { openThreadModal, interruptActive, selectSession };
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen((prev) => !prev);
+      if (e.defaultPrevented || e.isComposing) return;
+      const action = matchShortcut(e, isEditableTarget(e.target));
+      if (!action) return;
+      const dialogOpen = Boolean(document.querySelector('[role="dialog"]'));
+      const api = shortcutApiRef.current;
+      switch (action.type) {
+        case "palette":
+          e.preventDefault();
+          setPaletteOpen((prev) => !prev);
+          return;
+        case "help":
+          e.preventDefault();
+          setShortcutsOpen((prev) => !prev);
+          return;
+        case "interrupt":
+          if (!activeSessionRef.current && !activeRemoteRef.current?.sessionId) return;
+          e.preventDefault();
+          api.interruptActive();
+          return;
+        case "new_thread":
+          if (dialogOpen || !activeBotRef.current) return;
+          e.preventDefault();
+          api.openThreadModal("thread");
+          return;
+        case "bot": {
+          if (dialogOpen) return;
+          const bot = botsRef.current[action.index];
+          if (!bot) return;
+          e.preventDefault();
+          const main = mainSessionOf(sessionsByBotRef.current[bot.id] || []);
+          if (main) api.selectSession(bot.id, main.id);
+          return;
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  // `/settings` deep link: open Devices & notifications once the daemon is connected.
+  const settingsAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!connected || settingsAppliedRef.current) return;
+    settingsAppliedRef.current = true;
+    if (initialRoute.kind === "overlay" && initialRoute.overlay === "settings") {
+      remote.setDevicesOpen(true);
+    }
+  }, [connected, initialRoute, remote]);
 
   const clearMemorySearch = useCallback(() => {
     setMemoryRecalled(null);
@@ -3700,6 +4024,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       activeRoomId,
       activeRemote,
       selectSession,
+      jumpToSeq,
+      jumpTarget,
+      consumeJump,
+      shortcutsOpen,
+      setShortcutsOpen,
       selectRoom,
       selectRemoteBot,
       deleteBot,
@@ -3871,6 +4200,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       activeRoomId,
       activeRemote,
       selectSession,
+      jumpToSeq,
+      jumpTarget,
+      consumeJump,
+      shortcutsOpen,
+      setShortcutsOpen,
       selectRoom,
       selectRemoteBot,
       deleteBot,

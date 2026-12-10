@@ -10,6 +10,7 @@ import { EvolutionModal } from "@/components/EvolutionModal";
 import { InboxSheet } from "@/components/InboxSheet";
 import { WorkspaceModals } from "@/components/Modals";
 import { OnboardingWizard } from "@/components/OnboardingWizard";
+import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { SidebarContent } from "@/components/Sidebar";
 import { Timeline } from "@/components/Timeline";
 import { Topbar } from "@/components/Topbar";
@@ -134,6 +135,7 @@ function WorkspaceShell() {
       <EvolutionModal />
       <OnboardingWizard />
       <DevicesDialog />
+      <ShortcutsDialog />
       <WorkspaceModals />
       <UpdatesDialog />
       <WhatsNewDialog />

@@ -763,8 +763,13 @@ pub(super) async fn handle_modal_key(
                 state.modal = Modal::None;
             }
         },
-        Modal::Search { .. } => {
-            if let Modal::Search { query, selected } = &mut state.modal {
+        Modal::Search { selected, .. } => {
+            let hit = (key.code == KeyCode::Enter)
+                .then(|| state.search_hits.get(selected).cloned())
+                .flatten();
+            if let Some(hit) = hit {
+                open_search_hit(hit, state, client_tx).await;
+            } else if let Modal::Search { query, selected } = &mut state.modal {
                 match key.code {
                     KeyCode::Up => *selected = selected.saturating_sub(1),
                     KeyCode::Down => {
@@ -773,47 +778,18 @@ pub(super) async fn handle_modal_key(
                         }
                     }
                     KeyCode::Enter => {
-                        if let Some(hit) = state.search_hits.get(*selected).cloned() {
-                            let target_sid = hit.session_id;
-                            let target_bot = hit.bot_id;
-                            let prev_sid = if state.active_remote.is_none() {
-                                state.selected_session_id
-                            } else {
-                                None
-                            };
-                            state.active_remote = None;
-                            state.pending_remote_connect = None;
-                            if let Some(pos) = state.bots.iter().position(|b| b.id == target_bot) {
-                                state.selected_bot_idx = pos;
-                            }
-                            state.selected_session_id = Some(target_sid);
-                            state.reveal_session_in_sidebar(target_bot, target_sid);
-                            state.scroll_offset = 0;
-                            state.modal = Modal::None;
-                            unsubscribe_if_leaving(prev_sid, Some(target_sid), client_tx).await;
-                            if let Some(tx) = client_tx {
-                                let after_seq = state.last_seq_for_session(target_sid);
+                        let q = query.trim().to_owned();
+                        if !q.is_empty() {
+                            if state.demo_mode {
+                                state.run_demo_search(&q);
+                            } else if let Some(tx) = client_tx {
                                 let _ = tx
-                                    .send(ClientFrame::Subscribe {
-                                        session_id: target_sid,
-                                        after_seq,
+                                    .send(ClientFrame::SearchHistory {
+                                        query: q,
+                                        bot_id: None,
+                                        limit: 20,
                                     })
                                     .await;
-                            }
-                        } else {
-                            let q = query.trim().to_owned();
-                            if !q.is_empty() {
-                                if state.demo_mode {
-                                    state.run_demo_search(&q);
-                                } else if let Some(tx) = client_tx {
-                                    let _ = tx
-                                        .send(ClientFrame::SearchHistory {
-                                            query: q,
-                                            bot_id: None,
-                                            limit: 20,
-                                        })
-                                        .await;
-                                }
                             }
                         }
                     }
@@ -1053,5 +1029,41 @@ fn handle_tasks_modal_key(selected: usize, key: KeyEvent, state: &mut AppState) 
             state.modal = Modal::None;
         }
         _ => {}
+    }
+}
+
+/// Opens a search hit: selects its bot and session, subscribes, and jumps to the
+/// message (`seq`) with a brief highlight once the session's events are loaded.
+pub(super) async fn open_search_hit(
+    hit: hespa_proto::SearchHit,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let target_sid = hit.session_id;
+    let target_bot = hit.bot_id;
+    let prev_sid = if state.active_remote.is_none() {
+        state.selected_session_id
+    } else {
+        None
+    };
+    state.active_remote = None;
+    state.pending_remote_connect = None;
+    if let Some(pos) = state.bots.iter().position(|b| b.id == target_bot) {
+        state.selected_bot_idx = pos;
+    }
+    state.selected_session_id = Some(target_sid);
+    state.reveal_session_in_sidebar(target_bot, target_sid);
+    state.scroll_offset = 0;
+    state.modal = Modal::None;
+    state.request_chat_jump(target_sid, hit.seq);
+    unsubscribe_if_leaving(prev_sid, Some(target_sid), client_tx).await;
+    if let Some(tx) = client_tx {
+        let after_seq = state.last_seq_for_session(target_sid);
+        let _ = tx
+            .send(ClientFrame::Subscribe {
+                session_id: target_sid,
+                after_seq,
+            })
+            .await;
     }
 }

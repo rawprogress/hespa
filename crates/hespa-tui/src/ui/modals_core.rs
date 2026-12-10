@@ -669,7 +669,10 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 }
             }
             lines.push(Line::from(""));
-            lines.push(modal_hint("Enter search/open   ↑/↓ select   Esc close", t));
+            lines.push(modal_hint(
+                "Enter search · open at message   ↑/↓ select   Esc close",
+                t,
+            ));
             frame.render_widget(Paragraph::new(lines).block(block), popup);
         }
         Modal::ConfirmDeleteBot { bot_name, .. } => {
