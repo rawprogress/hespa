@@ -24,6 +24,8 @@ import {
   compactDuration,
   missionTotal,
   needsYouKey,
+  shippingChecksLabel,
+  shippingCiRound,
   needsYouOrigin,
   useCockpit,
   useNow,
@@ -43,6 +45,7 @@ import type {
   MissionKanbanTask,
   MissionLoop,
   MissionParked,
+  MissionShipping,
   MissionTurn,
   NeedsYouAction,
   NeedsYouActionKind,
@@ -51,6 +54,7 @@ import type {
   PermissionBehavior,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { CiBadge } from "./KanbanShip";
 
 /** Touch-friendly height on phones, compact on desktop. */
 const ACTION = "min-h-9 sm:min-h-0";
@@ -613,6 +617,14 @@ export function MissionControlView() {
                   ))}
                 </section>
               )}
+              {mission.shipping.length > 0 && (
+                <section className="space-y-2" aria-label="Awaiting CI">
+                  <SectionHeading label="Awaiting CI" count={mission.shipping.length} />
+                  {mission.shipping.map((s) => (
+                    <ShippingRow key={s.task_id} row={s} now={now} />
+                  ))}
+                </section>
+              )}
               {mission.background.length > 0 && (
                 <section className="space-y-2" aria-label="Background tasks">
                   <SectionHeading label="Background tasks" count={mission.background.length} />
@@ -936,6 +948,53 @@ function KanbanRow({ task, now }: { task: MissionKanbanTask; now: number }) {
         <Dot />
         <span className="font-mono tabular-nums" title={`Updated ${formatDateTime(task.updated_at)}`}>
           updated {compactAge(now, task.updated_at) ?? "—"} ago
+        </span>
+      </RowMeta>
+    </Row>
+  );
+}
+
+function ShippingRow({ row, now }: { row: MissionShipping; now: number }) {
+  const openTask = useOpenKanbanTask();
+  const { ship } = row;
+  const prLabel = ship.pr_number != null ? `PR #${ship.pr_number}` : "PR";
+  const checks = shippingChecksLabel(row);
+  return (
+    <Row
+      actions={
+        <>
+          {row.pr_url && (
+            <Button variant="ghost" size="xs" className={ACTION} asChild>
+              <a href={row.pr_url} target="_blank" rel="noopener noreferrer">
+                {prLabel}
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </Button>
+          )}
+          <Button variant="ghost" size="xs" className={ACTION} onClick={() => openTask(row.task_id)}>
+            Card
+            <ArrowUpRight className="h-3 w-3" />
+          </Button>
+        </>
+      }
+    >
+      <RowTitle onOpen={() => openTask(row.task_id)}>{row.title}</RowTitle>
+      <RowMeta>
+        <CiBadge ci={ship.ci} />
+        <Badge variant="outline">CI round {shippingCiRound(row)}</Badge>
+        {!row.pr_url && <span className="font-mono">{prLabel}</span>}
+        {row.bot_name && <span>{row.bot_name}</span>}
+        {checks !== ship.ci && (
+          <span className="truncate" title={[...ship.failing_checks, ...ship.pending_checks].join(", ")}>
+            {checks}
+          </span>
+        )}
+        <Dot />
+        <span
+          className="font-mono tabular-nums"
+          title={ship.checked_at ? `Checked ${formatDateTime(ship.checked_at)}` : undefined}
+        >
+          {ship.checked_at ? `checked ${compactAge(now, ship.checked_at) ?? "—"} ago` : "not checked yet"}
         </span>
       </RowMeta>
     </Row>

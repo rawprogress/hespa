@@ -8,9 +8,10 @@ use chrono::{Duration as ChronoDuration, Utc};
 use hespa_proto::{
     BackgroundTaskInfo, ContextUsage, EngineKind, GoalStatus, JobRunOutcome, KanbanStatus,
     LoopStatus, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask, MissionLoop,
-    MissionParked, MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind,
-    NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot, ParkAction,
-    PendingPermission, ProposalStatus, SessionStatus, prompts::PromptKind, sort_needs_you,
+    MissionParked, MissionShipping, MissionSnapshot, MissionTurn, NeedsYouAction,
+    NeedsYouActionKind, NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot,
+    ParkAction, PendingPermission, ProposalStatus, SessionStatus, prompts::PromptKind,
+    sort_needs_you,
 };
 use uuid::Uuid;
 
@@ -69,6 +70,8 @@ pub enum MissionRow {
     Loop(usize),
     Job(usize),
     Kanban(usize),
+    /// A Kanban card shipped as a pull request, waiting for remote CI.
+    Shipping(usize),
     Background(usize),
 }
 
@@ -82,6 +85,7 @@ impl MissionRow {
             Self::Loop(i) => snapshot.loops.get(i).map(|l| l.session_loop.session_id),
             Self::Job(i) => snapshot.jobs.get(i).and_then(|j| j.session_id),
             Self::Kanban(i) => snapshot.kanban.get(i).and_then(|k| k.session_id),
+            Self::Shipping(i) => snapshot.shipping.get(i).and_then(|s| s.session_id),
             Self::Background(i) => snapshot.background.get(i).map(|b| b.session_id),
         }
     }
@@ -96,6 +100,7 @@ pub fn mission_rows(snapshot: &MissionSnapshot) -> Vec<MissionRow> {
     rows.extend((0..snapshot.loops.len()).map(MissionRow::Loop));
     rows.extend((0..snapshot.jobs.len()).map(MissionRow::Job));
     rows.extend((0..snapshot.kanban.len()).map(MissionRow::Kanban));
+    rows.extend((0..snapshot.shipping.len()).map(MissionRow::Shipping));
     rows.extend((0..snapshot.background.len()).map(MissionRow::Background));
     rows
 }
@@ -698,6 +703,27 @@ impl AppState {
                     .map(|b| b.name.clone())
                     .unwrap_or_default(),
                 session_id: task.session_id,
+                updated_at: task.updated_at,
+            });
+        }
+        // Cards shipped as pull requests, waiting for CI.
+        for task in self
+            .kanban_tasks
+            .iter()
+            .filter(|t| t.status == KanbanStatus::AwaitingCi)
+        {
+            snapshot.shipping.push(MissionShipping {
+                task_id: task.id,
+                board: task.board.clone(),
+                title: task.title.clone(),
+                bot_name: task
+                    .assignee_bot_id
+                    .and_then(|id| self.bots.iter().find(|b| b.id == id))
+                    .map(|b| b.name.clone())
+                    .unwrap_or_default(),
+                session_id: task.session_id,
+                pr_url: task.pr_url.clone(),
+                ship: task.ship.clone(),
                 updated_at: task.updated_at,
             });
         }

@@ -8,6 +8,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type {
   ActiveView,
   ClientFrame,
+  KanbanShipState,
+  MissionShipping,
   MissionSnapshot,
   NeedsYouAction,
   NeedsYouActionKind,
@@ -98,8 +100,40 @@ export function missionTotal(snapshot: MissionSnapshot | null): number {
     snapshot.jobs.length +
     snapshot.kanban.length +
     snapshot.background.length +
-    snapshot.waiting.length
+    snapshot.waiting.length +
+    snapshot.shipping.length
   );
+}
+
+/** Current CI round of a card awaiting CI (1 = first run; each CI-fix turn starts a new one). */
+export function shippingCiRound(row: MissionShipping): number {
+  return row.ship.ci_fix_rounds + 1;
+}
+
+/** Last observed check state: `passing`, `pending (2)`, `failing: test, lint` (`checks_label`). */
+export function shippingChecksLabel(row: MissionShipping): string {
+  const { ci, failing_checks, pending_checks } = row.ship;
+  if (ci === "failing" && failing_checks.length > 0) return `failing: ${failing_checks.join(", ")}`;
+  if (ci === "pending" && pending_checks.length > 0) return `pending (${pending_checks.length})`;
+  return ci;
+}
+
+function normalizeShip(raw: Partial<KanbanShipState> | null | undefined): KanbanShipState {
+  const s = raw ?? {};
+  return {
+    pr_number: s.pr_number ?? null,
+    base_branch: s.base_branch ?? null,
+    head_sha: s.head_sha ?? null,
+    ci: s.ci ?? "unknown",
+    failing_checks: Array.isArray(s.failing_checks) ? s.failing_checks : [],
+    pending_checks: Array.isArray(s.pending_checks) ? s.pending_checks : [],
+    fix_dispatched_sha: s.fix_dispatched_sha ?? null,
+    ci_fix_rounds: s.ci_fix_rounds ?? 0,
+    review_rounds: s.review_rounds ?? 0,
+    merge: s.merge ?? "none",
+    checked_at: s.checked_at ?? null,
+    note: s.note ?? null,
+  };
 }
 
 /** Compact age / runtime label: `42s`, `5m`, `3h12m`, `2d` (`compact_duration`). */
@@ -151,7 +185,7 @@ function normalizeNeedsYou(raw: unknown): NeedsYouSnapshot | null {
   };
 }
 
-function normalizeMission(raw: unknown): MissionSnapshot | null {
+export function normalizeMission(raw: unknown): MissionSnapshot | null {
   if (!raw || typeof raw !== "object") return null;
   const s = raw as Partial<MissionSnapshot>;
   return {
@@ -162,6 +196,9 @@ function normalizeMission(raw: unknown): MissionSnapshot | null {
     kanban: Array.isArray(s.kanban) ? s.kanban : [],
     background: Array.isArray(s.background) ? s.background : [],
     waiting: Array.isArray(s.waiting) ? s.waiting : [],
+    shipping: Array.isArray(s.shipping)
+      ? s.shipping.map((row) => ({ ...row, bot_name: row.bot_name ?? "", ship: normalizeShip(row.ship) }))
+      : [],
     generated_at: s.generated_at ?? new Date().toISOString(),
   };
 }

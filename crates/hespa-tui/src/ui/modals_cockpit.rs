@@ -3,8 +3,8 @@
 
 use chrono::{DateTime, Utc};
 use hespa_proto::{
-    GoalStatus, LoopStatus, MissionSnapshot, NeedsYouItem, NeedsYouUrgency, SessionStatus,
-    compact_age, compact_duration,
+    GoalStatus, KanbanCiState, LoopStatus, MissionSnapshot, NeedsYouItem, NeedsYouUrgency,
+    SessionStatus, compact_age, compact_duration,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -434,6 +434,24 @@ fn mission_row_text(
                 compact_age(now, k.updated_at),
             )
         }
+        MissionRow::Shipping(i) => {
+            let s = snapshot.shipping.get(i)?;
+            let mut meta = Vec::with_capacity(4);
+            if !s.bot_name.is_empty() {
+                meta.push(s.bot_name.clone());
+            }
+            meta.push(s.pr_url.clone().unwrap_or_else(|| s.pr_label()));
+            meta.push(format!("CI round {}", s.ci_round()));
+            meta.push(s.checks_label());
+            (
+                "⇡",
+                s.title.clone(),
+                meta.join(" · "),
+                s.ship
+                    .checked_at
+                    .map_or_else(|| "unchecked".to_owned(), |at| compact_age(now, at)),
+            )
+        }
         MissionRow::Background(i) => {
             let b = snapshot.background.get(i)?;
             let desc = if b.task.description.trim().is_empty() {
@@ -469,6 +487,7 @@ const fn mission_section(row: MissionRow) -> &'static str {
         MissionRow::Loop(_) => "LOOPS",
         MissionRow::Job(_) => "JOBS RUNNING",
         MissionRow::Kanban(_) => "KANBAN IN PROGRESS",
+        MissionRow::Shipping(_) => "AWAITING CI",
         MissionRow::Background(_) => "BACKGROUND TASKS",
     }
 }
@@ -481,6 +500,7 @@ fn mission_section_len(row: MissionRow, s: &MissionSnapshot) -> usize {
         MissionRow::Loop(_) => s.loops.len(),
         MissionRow::Job(_) => s.jobs.len(),
         MissionRow::Kanban(_) => s.kanban.len(),
+        MissionRow::Shipping(_) => s.shipping.len(),
         MissionRow::Background(_) => s.background.len(),
     }
 }
@@ -492,6 +512,9 @@ fn mission_hint(row: Option<MissionRow>) -> &'static str {
         }
         Some(MissionRow::Waiting(_)) => {
             "y resume now   x cancel wait   Enter open   R refresh   Esc close"
+        }
+        Some(MissionRow::Shipping(_)) => {
+            "Enter open card (PR · CI · merge)   R refresh   Esc close"
         }
         Some(_) => "x interrupt   Enter open session   R refresh   Esc close",
         None => "R refresh   Esc close",
@@ -593,6 +616,11 @@ fn draw_mission(frame: &mut Frame<'_>, area: Rect, state: &AppState, selected: u
             }
             MissionRow::Turn(_) | MissionRow::Background(_) => t.accent,
             MissionRow::Waiting(_) => t.warning,
+            MissionRow::Shipping(i) => match snapshot.shipping.get(*i).map(|s| s.ship.ci) {
+                Some(KanbanCiState::Failing) => t.danger,
+                Some(KanbanCiState::Passing) => t.success,
+                _ => t.accent_secondary,
+            },
             _ => t.accent_secondary,
         };
         let title_w = width.saturating_sub(3 + 2 + 10).max(12) / 2;

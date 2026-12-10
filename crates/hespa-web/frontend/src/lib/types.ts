@@ -1621,6 +1621,19 @@ export interface MissionParked {
   park: SessionPark;
 }
 
+/** A Kanban card shipped as a pull request, waiting for remote CI (`awaiting_ci`). */
+export interface MissionShipping {
+  task_id: string;
+  board: string;
+  title: string;
+  bot_name: string;
+  session_id?: string | null;
+  pr_url?: string | null;
+  /** PR number, CI state, failing / pending checks, rounds, merge state, last poll. */
+  ship: KanbanShipState;
+  updated_at: string;
+}
+
 /** Resume a waiting run now, or stop waiting. */
 export type ParkAction = "resume_now" | "cancel";
 
@@ -1632,5 +1645,6 @@ export interface MissionSnapshot {
   kanban: MissionKanbanTask[];
   background: MissionBackgroundTask[];
   waiting: MissionParked[];
+  shipping: MissionShipping[];
   generated_at: string;
 }

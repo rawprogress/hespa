@@ -15,9 +15,9 @@ use hespa_proto::prompts::{self, PromptKind};
 use hespa_proto::{
     AutopilotStop, AutopilotStopKind, Bot, ClientFrame, EventPayload, GoalActionKind, GoalStatus,
     KanbanStatus, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask,
-    MissionLoop, MissionParked, MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind,
-    NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot, PendingPermission, Session,
-    SessionStatus, sort_needs_you,
+    MissionLoop, MissionParked, MissionShipping, MissionSnapshot, MissionTurn, NeedsYouAction,
+    NeedsYouActionKind, NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot,
+    PendingPermission, Session, SessionStatus, sort_needs_you,
 };
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -1093,6 +1093,22 @@ impl SessionManager {
             });
         }
 
+        let shipping = self
+            .store
+            .list_kanban_tasks_with_status(&[KanbanStatus::AwaitingCi], 200)?
+            .into_iter()
+            .map(|task| MissionShipping {
+                task_id: task.id,
+                bot_name: names.bot_name(task.assignee_bot_id),
+                board: task.board,
+                title: task.title,
+                session_id: task.session_id,
+                pr_url: task.pr_url,
+                ship: task.ship,
+                updated_at: task.updated_at,
+            })
+            .collect();
+
         Ok(MissionSnapshot {
             turns,
             goals,
@@ -1101,6 +1117,7 @@ impl SessionManager {
             kanban,
             background,
             waiting,
+            shipping,
             generated_at: now,
         })
     }

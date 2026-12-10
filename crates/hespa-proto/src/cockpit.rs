@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::autopilot::SessionPark;
 use crate::goals::{SessionGoal, SessionLoop};
+use crate::kanban::{KanbanCiState, KanbanShipState};
 use crate::{
     BackgroundTaskInfo, ContextUsage, EngineKind, PendingPermission, PermissionBehavior,
     SessionStatus,
@@ -458,6 +459,51 @@ impl MissionParked {
     }
 }
 
+/// A Kanban card shipped as a pull request, waiting for remote CI (`awaiting_ci`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MissionShipping {
+    pub task_id: Uuid,
+    pub board: String,
+    pub title: String,
+    #[serde(default)]
+    pub bot_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+    /// PR number, CI state, failing / pending checks, rounds, merge state, last poll.
+    #[serde(default)]
+    pub ship: KanbanShipState,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl MissionShipping {
+    /// The current CI round (1 = the first CI run; each CI-fix turn starts a new one).
+    pub const fn ci_round(&self) -> u32 {
+        self.ship.ci_fix_rounds.saturating_add(1)
+    }
+
+    /// `#42` (or `PR` when the number is not known yet).
+    pub fn pr_label(&self) -> String {
+        self.ship
+            .pr_number
+            .map_or_else(|| "PR".to_owned(), |n| format!("#{n}"))
+    }
+
+    /// Last observed check state: `passing`, `pending (2)`, `failing: test, lint`.
+    pub fn checks_label(&self) -> String {
+        match self.ship.ci {
+            KanbanCiState::Failing if !self.ship.failing_checks.is_empty() => {
+                format!("failing: {}", self.ship.failing_checks.join(", "))
+            }
+            KanbanCiState::Pending if !self.ship.pending_checks.is_empty() => {
+                format!("pending ({})", self.ship.pending_checks.len())
+            }
+            state => state.as_str().to_owned(),
+        }
+    }
+}
+
 /// What a client can do with a parked (waiting) run in Mission Control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -502,6 +548,9 @@ pub struct MissionSnapshot {
     /// Unattended runs waiting for an engine rate-limit reset.
     #[serde(default)]
     pub waiting: Vec<MissionParked>,
+    /// Kanban cards shipped as pull requests, waiting for remote CI.
+    #[serde(default)]
+    pub shipping: Vec<MissionShipping>,
     pub generated_at: DateTime<Utc>,
 }
 
@@ -515,6 +564,7 @@ impl MissionSnapshot {
             + self.kanban.len()
             + self.background.len()
             + self.waiting.len()
+            + self.shipping.len()
     }
 
     pub fn is_empty(&self) -> bool {

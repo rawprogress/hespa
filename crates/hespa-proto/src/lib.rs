@@ -33,9 +33,9 @@ pub use catalog::{
 };
 pub use cockpit::{
     FEATURE_NEEDS_YOU, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask,
-    MissionLoop, MissionParked, MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind,
-    NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot, NeedsYouUrgency, ParkAction,
-    compact_age, compact_duration, sort_needs_you,
+    MissionLoop, MissionParked, MissionShipping, MissionSnapshot, MissionTurn, NeedsYouAction,
+    NeedsYouActionKind, NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot,
+    NeedsYouUrgency, ParkAction, compact_age, compact_duration, sort_needs_you,
 };
 pub use evolution::{
     CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,

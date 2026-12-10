@@ -143,6 +143,30 @@ fn mission_control_hints_resume_and_cancel_on_waiting_rows() {
 }
 
 #[test]
+fn mission_control_shows_awaiting_ci_cards_with_pr_round_and_checks() {
+    let mut state = demo_state();
+    let idx = state
+        .mission_rows()
+        .iter()
+        .position(|r| matches!(r, crate::app::MissionRow::Shipping(_)))
+        .unwrap();
+    state.modal = Modal::Mission {
+        selected: idx,
+        confirm_stop: None,
+    };
+    let out = render_lines(200, 50, &state).join("\n");
+    assert!(out.contains("AWAITING CI"), "{out}");
+    let row = out
+        .lines()
+        .find(|l| l.contains("Add retry backoff to webhook sender"))
+        .unwrap_or_default();
+    assert!(row.contains("pull/128"), "{row}");
+    assert!(row.contains("CI round 2"), "{row}");
+    assert!(row.contains("failing: clippy"), "{row}");
+    assert!(out.contains("Enter open card (PR · CI · merge)"), "{out}");
+}
+
+#[test]
 fn needs_you_view_shows_stalled_runs() {
     let mut state = demo_state();
     let idx = state

@@ -315,13 +315,15 @@ pub fn format_mission(snapshot: &MissionSnapshot) -> String {
     let now = snapshot.generated_at;
     let plural =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let waiting = if snapshot.waiting.is_empty() {
-        String::new()
-    } else {
-        format!(" · {} waiting", snapshot.waiting.len())
-    };
+    let mut extra = String::new();
+    if !snapshot.waiting.is_empty() {
+        extra.push_str(&format!(" · {} waiting", snapshot.waiting.len()));
+    }
+    if !snapshot.shipping.is_empty() {
+        extra.push_str(&format!(" · {} awaiting CI", snapshot.shipping.len()));
+    }
     let mut lines = vec![format!(
-        "Mission Control: {} · {} · {} · {} · {} · {}{waiting}",
+        "Mission Control: {} · {} · {} · {} · {} · {}{extra}",
         plural(snapshot.turns.len(), "turn", "turns"),
         plural(snapshot.goals.len(), "goal", "goals"),
         plural(snapshot.loops.len(), "loop", "loops"),
@@ -487,6 +489,35 @@ pub fn format_mission(snapshot: &MissionSnapshot) -> String {
                     },
                     format!("{} ago", compact_age(now, k.updated_at)),
                     truncate(&k.title, TITLE_MAX_CHARS),
+                ]
+            })
+            .collect(),
+    );
+
+    section(
+        "Awaiting CI",
+        &[
+            "TASK", "BOT", "PR", "CI ROUND", "CHECKS", "CHECKED", "TITLE",
+        ],
+        snapshot
+            .shipping
+            .iter()
+            .map(|s| {
+                vec![
+                    short_uuid(s.task_id),
+                    if s.bot_name.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        s.bot_name.clone()
+                    },
+                    s.pr_url.clone().unwrap_or_else(|| s.pr_label()),
+                    s.ci_round().to_string(),
+                    truncate(&s.checks_label(), 40),
+                    s.ship.checked_at.map_or_else(
+                        || "-".to_owned(),
+                        |at| format!("{} ago", compact_age(now, at)),
+                    ),
+                    truncate(&s.title, TITLE_MAX_CHARS),
                 ]
             })
             .collect(),
@@ -1100,6 +1131,7 @@ mod tests {
                 },
             }],
             waiting: Vec::new(),
+            shipping: Vec::new(),
             generated_at: now(),
         }
     }
@@ -1178,6 +1210,51 @@ mod tests {
         assert!(out.contains("hespa ps resume <session>"));
         assert!(out.contains("hespa ps cancel <session>"));
         assert!(!out.contains("hespa ps stop <session>"));
+    }
+
+    #[test]
+    fn mission_overview_lists_cards_awaiting_ci_with_pr_round_and_checks() {
+        let mut snapshot = sample_mission();
+        snapshot.shipping.push(hespa_proto::MissionShipping {
+            task_id: Uuid::from_u128(0xcccc_cccc_0000_0000_0000_0000_0000_0001),
+            board: "default".to_owned(),
+            title: "Add OAuth login".to_owned(),
+            bot_name: "coder".to_owned(),
+            session_id: None,
+            pr_url: Some("https://example.com/acme/app/pull/42".to_owned()),
+            ship: hespa_proto::KanbanShipState {
+                pr_number: Some(42),
+                ci: hespa_proto::KanbanCiState::Failing,
+                failing_checks: vec!["test".to_owned(), "lint".to_owned()],
+                ci_fix_rounds: 1,
+                checked_at: Some(now() - Duration::seconds(90)),
+                ..Default::default()
+            },
+            updated_at: now(),
+        });
+        let out = format_mission(&snapshot);
+        assert!(
+            out.lines()
+                .next()
+                .unwrap_or_default()
+                .ends_with(" · 1 awaiting CI"),
+            "{out}"
+        );
+        assert!(out.contains("\nAwaiting CI\n"), "{out}");
+        let row = out
+            .lines()
+            .find(|l| l.contains("cccccccc"))
+            .unwrap_or_default();
+        for cell in [
+            "coder",
+            "https://example.com/acme/app/pull/42",
+            " 2 ",
+            "failing: test, lint",
+            "1m ago",
+            "Add OAuth login",
+        ] {
+            assert!(row.contains(cell), "awaiting-CI row lacks {cell:?}: {row}");
+        }
     }
 
     #[test]

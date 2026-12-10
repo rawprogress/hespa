@@ -879,6 +879,59 @@ async fn mission_control_lists_waiting_runs_and_resume_now_continues_them() {
 }
 
 #[tokio::test]
+async fn mission_control_lists_cards_awaiting_ci_with_their_pr_and_checks() {
+    let r = rig().await;
+    let task_id = running_task(&r);
+    r.store
+        .set_kanban_runtime_state(
+            task_id,
+            KanbanStatus::AwaitingCi,
+            Some(r.sid),
+            None,
+            &[],
+            0,
+            None,
+        )
+        .unwrap();
+    r.store
+        .set_kanban_pr_url(task_id, "https://example.com/acme/app/pull/7")
+        .unwrap();
+    r.store
+        .set_kanban_ship_state(
+            task_id,
+            &hespa_proto::KanbanShipState {
+                pr_number: Some(7),
+                ci: hespa_proto::KanbanCiState::Pending,
+                pending_checks: vec!["build".to_owned()],
+                ci_fix_rounds: 2,
+                checked_at: Some(Utc::now()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let mission = r.mgr.mission_control().await.unwrap();
+    assert!(
+        mission.kanban.is_empty(),
+        "awaiting_ci is not a running card"
+    );
+    assert_eq!(mission.shipping.len(), 1);
+    let row = &mission.shipping[0];
+    assert_eq!(row.task_id, task_id);
+    assert_eq!(row.title, "Night task");
+    assert_eq!(row.session_id, Some(r.sid));
+    assert_eq!(
+        row.pr_url.as_deref(),
+        Some("https://example.com/acme/app/pull/7")
+    );
+    assert_eq!(row.pr_label(), "#7");
+    assert_eq!(row.ci_round(), 3);
+    assert_eq!(row.checks_label(), "pending (1)");
+    assert!(!row.bot_name.is_empty());
+    assert!(mission.total() >= 1);
+}
+
+#[tokio::test]
 async fn cancelling_a_wait_blocks_the_card_pauses_the_goal_and_fails_the_job_run() {
     let r = rig().await;
     attach_goal(&r, Vec::new(), Vec::new());
