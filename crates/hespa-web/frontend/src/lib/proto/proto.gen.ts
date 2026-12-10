@@ -198,6 +198,25 @@ image: string | null,
 network_none: boolean, };
 
 /**
+ * A channel bridge's claim on its bot token. `fingerprint` is a truncated SHA-256 of
+ * the token; the token itself never leaves the host.
+ */
+export type BridgeClaim = { channel: ChannelKind, fingerprint: string, 
+/**
+ * Host that reported the claim.
+ */
+host: string, state: BridgeState, 
+/**
+ * For `standby`: the peer that runs the bridge.
+ */
+owner?: string | null, since: string, };
+
+/**
+ * Whether this host runs a channel bridge or leaves it to a peer.
+ */
+export type BridgeState = "running" | "standby";
+
+/**
  * A catalog recipe together with its live availability on the daemon host.
  */
 export type CatalogEntry = { recipe: CatalogRecipe, missing_bins: Array<string>, missing_env: Array<string>, 
@@ -397,7 +416,7 @@ completion_contract?: string | null, } | { "type": "list_kanban_contracts" } | {
 /**
  * Code lifetime in seconds (default 300, at most 900).
  */
-ttl_secs?: number | null, } | { "type": "list_web_sessions" } | { "type": "revoke_web_session", id: string, } | { "type": "send_test_notification", priority?: NotifyPriority | null, } | { "type": "list_needs_you", include_remote?: boolean, } | { "type": "needs_you_act", item_id: string, host?: string | null, action: NeedsYouAction, } | { "type": "list_running" } | { "type": "park_act", session_id: string, action: ParkAction, };
+ttl_secs?: number | null, } | { "type": "list_web_sessions" } | { "type": "revoke_web_session", id: string, } | { "type": "send_test_notification", priority?: NotifyPriority | null, } | { "type": "list_needs_you", include_remote?: boolean, } | { "type": "needs_you_act", item_id: string, host?: string | null, action: NeedsYouAction, } | { "type": "list_running" } | { "type": "park_act", session_id: string, action: ParkAction, } | { "type": "hub_overview", include_remote: boolean, } | { "type": "hub_send", target: string, text: string, origin?: DeliveryTarget | null, } | { "type": "hub_submit", submission: HubSubmission, } | { "type": "hub_poll", correlation_ids: Array<string>, } | { "type": "list_bridge_claims" } | { "type": "list_peer_tokens" } | { "type": "create_peer_token", name: string, scopes: Array<PeerScope>, } | { "type": "revoke_peer_token", id: string, };
 
 /**
  * `[engine.codex]` section of `config.toml`.
@@ -1001,6 +1020,65 @@ export type HookConfig = { id: string, name: string, enabled: boolean, events: A
 export type HookEvent = "turn_start" | "turn_end" | "tool_pre" | "tool_post" | "memory_write" | "kanban_done" | "goal_achieved";
 
 export type HostNode = { id: string, name: string, ws_url: string, tailscale_name: string | null, created_at: string, };
+
+/**
+ * One registered peer as seen from the hub.
+ */
+export type HubHostStatus = { name: string, connected: boolean, error?: string | null, bots: Array<string>, inbox_unread: number, };
+
+/**
+ * An unread Inbox item that lives on a peer.
+ */
+export type HubInboxItem = { host: string, item: PostfachItem, };
+
+/**
+ * Everything the hub view shows (`hub_overview` reply).
+ */
+export type HubOverview = { host_name: string, hosts: Array<HubHostStatus>, 
+/**
+ * Recent `@bot@host` requests from this hub, newest first.
+ */
+requests: Array<HubRequest>, 
+/**
+ * Unread Inbox items of every reachable peer, newest first.
+ */
+inbox: Array<HubInboxItem>, 
+/**
+ * Bridge claims of this host and every reachable peer.
+ */
+bridges: Array<BridgeClaim>, tokens: Array<PeerTokenInfo>, };
+
+/**
+ * State of a submitted message on the peer that runs it (`hub_poll` reply).
+ */
+export type HubReply = { correlation_id: string, status: HubRequestStatus, reply?: string | null, error?: string | null, updated_at: string, };
+
+/**
+ * An `@bot@host` request sent from this daemon (the hub side).
+ */
+export type HubRequest = { correlation_id: string, host: string, bot: string, text: string, 
+/**
+ * Where the reply goes; `None` = the Inbox.
+ */
+origin?: DeliveryTarget | null, status: HubRequestStatus, reply?: string | null, error?: string | null, 
+/**
+ * The reply (or failure) was handed to `origin`.
+ */
+delivered: boolean, created_at: string, updated_at: string, };
+
+/**
+ * Lifecycle of an `@bot@host` request.
+ */
+export type HubRequestStatus = "queued" | "running" | "done" | "failed";
+
+/**
+ * A message one daemon submits to a peer (`hub_submit`).
+ */
+export type HubSubmission = { correlation_id: string, bot: string, text: string, 
+/**
+ * Host name of the submitting daemon (shown in the peer's transcript).
+ */
+from_host: string, };
 
 /**
  * A set of linked identities (always at least two).
@@ -1783,6 +1861,25 @@ export type ParkAction = "resume_now" | "cancel";
  */
 export type ParkKind = "rate_limit";
 
+/**
+ * What a peer token may do. Shell commands, permission and question answers,
+ * configuration and bot management are never grantable.
+ */
+export type PeerScope = "read" | "message";
+
+/**
+ * A peer token as listed (the secret is shown once, on creation).
+ */
+export type PeerTokenInfo = { 
+/**
+ * Short public id used to revoke the token.
+ */
+id: string, 
+/**
+ * Who the token is for, usually the peer's host name.
+ */
+name: string, scopes: Array<PeerScope>, created_at: string, last_used_at?: string | null, };
+
 export type PendingPermission = { request_id: string, session_id: string, tool_use_id: string | null, tool_name: string, description: string | null, input: JsonValue, 
 /**
  * Engine-suggested permission updates an "always allow" answer applies (Claude
@@ -2080,7 +2177,7 @@ persisted?: boolean,
  * Why the approved id could not be saved to `config.toml` (approval still applies
  * to running bridges until the next restart).
  */
-persist_error?: string | null, } | { "type": "library_meta", items: Array<LibraryItemMeta>, } | { "type": "job_scratch", job_id: string, scratch: string, } | { "type": "kanban_contracts", contracts: Array<[string, string]>, } | { "type": "kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "epic_report", report: EpicReport, } | { "type": "kanban_plans", plans: Array<KanbanPlan>, } | { "type": "databases_backed_up", dir: string, files: Array<string>, } | { "type": "evolution_snapshot", episodes: Array<FrictionEpisode>, candidates: Array<EvolutionCandidate>, campaigns: Array<EvolutionCampaign>, variants: Array<EvolutionVariant>, summary: EvolutionSummary, } | { "type": "evolution_candidate_updated", candidate: EvolutionCandidate, } | { "type": "evolution_variant_updated", variant: EvolutionVariant, } | { "type": "evolution_summary_updated", summary: EvolutionSummary, } | { "type": "auto_confirm_settings", memory: boolean, evolution: boolean, } | { "type": "update_status", status: UpdateStatus, } | { "type": "pairing_created", pairing: PairingInfo, } | { "type": "web_sessions", sessions: Array<WebSessionInfo>, notify: RemoteNotifyStatus, } | { "type": "test_notification_sent", channels: Array<string>, } | { "type": "needs_you", snapshot: NeedsYouSnapshot, } | { "type": "needs_you_updated", snapshot: NeedsYouSnapshot, } | { "type": "needs_you_acted", item_id: string, host?: string | null, detail: string, } | { "type": "mission_control", snapshot: MissionSnapshot, } | { "type": "park_acted", session_id: string, action: ParkAction, detail: string, } | { "type": "error", code: string, message: string, };
+persist_error?: string | null, } | { "type": "library_meta", items: Array<LibraryItemMeta>, } | { "type": "job_scratch", job_id: string, scratch: string, } | { "type": "kanban_contracts", contracts: Array<[string, string]>, } | { "type": "kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "epic_report", report: EpicReport, } | { "type": "kanban_plans", plans: Array<KanbanPlan>, } | { "type": "databases_backed_up", dir: string, files: Array<string>, } | { "type": "evolution_snapshot", episodes: Array<FrictionEpisode>, candidates: Array<EvolutionCandidate>, campaigns: Array<EvolutionCampaign>, variants: Array<EvolutionVariant>, summary: EvolutionSummary, } | { "type": "evolution_candidate_updated", candidate: EvolutionCandidate, } | { "type": "evolution_variant_updated", variant: EvolutionVariant, } | { "type": "evolution_summary_updated", summary: EvolutionSummary, } | { "type": "auto_confirm_settings", memory: boolean, evolution: boolean, } | { "type": "update_status", status: UpdateStatus, } | { "type": "pairing_created", pairing: PairingInfo, } | { "type": "web_sessions", sessions: Array<WebSessionInfo>, notify: RemoteNotifyStatus, } | { "type": "test_notification_sent", channels: Array<string>, } | { "type": "needs_you", snapshot: NeedsYouSnapshot, } | { "type": "needs_you_updated", snapshot: NeedsYouSnapshot, } | { "type": "needs_you_acted", item_id: string, host?: string | null, detail: string, } | { "type": "mission_control", snapshot: MissionSnapshot, } | { "type": "park_acted", session_id: string, action: ParkAction, detail: string, } | { "type": "hub_overview", overview: HubOverview, } | { "type": "hub_request_updated", request: HubRequest, } | { "type": "hub_submitted", correlation_id: string, } | { "type": "hub_replies", replies: Array<HubReply>, } | { "type": "bridge_claims", claims: Array<BridgeClaim>, } | { "type": "peer_tokens", tokens: Array<PeerTokenInfo>, } | { "type": "peer_token_created", token: PeerTokenInfo, secret: string, } | { "type": "error", code: string, message: string, };
 
 export type Session = { id: string, bot_id: string, kind: SessionKind, engine_session_id: string, title: string, status: SessionStatus, parent_id: string | null, worktree_path: string | null, unread_count: number, last_seq: number, pinned: boolean, archived: boolean, 
 /**
