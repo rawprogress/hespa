@@ -610,6 +610,9 @@ pub struct HespaConfig {
     /// Webhook job turns (`POST /hooks/<job>`, `[webhooks]`).
     #[serde(default, skip_serializing_if = "SourceTrustConfig::is_default")]
     pub webhooks: SourceTrustConfig,
+    /// `feed_watch` / `calendar_watch` job turns (feed items, calendar events, `[watch]`).
+    #[serde(default, skip_serializing_if = "SourceTrustConfig::is_default")]
+    pub watch: SourceTrustConfig,
     /// GitHub events, untrusted Kanban tasks and CI / review follow-ups (`[github]`).
     #[serde(default, skip_serializing_if = "SourceTrustConfig::is_default")]
     pub github: SourceTrustConfig,
@@ -623,7 +626,12 @@ pub struct HespaConfig {
 }
 
 /// `[knowledge]` in `config.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct KnowledgeConfig {
     /// Folder of Markdown notes (for example an Obsidian vault) that bots, the TUI, the
     /// Web PWA and the CLI can search and read next to `shared/KNOWLEDGE/`. Read
@@ -1062,6 +1070,7 @@ impl Default for HespaConfig {
             routes: Vec::new(),
             jobs: JobsConfig::default(),
             webhooks: SourceTrustConfig::default(),
+            watch: SourceTrustConfig::default(),
             github: SourceTrustConfig::default(),
             voice: VoiceConfig::default(),
             knowledge: KnowledgeConfig::default(),
@@ -1069,7 +1078,7 @@ impl Default for HespaConfig {
     }
 }
 
-/// Tool trust of an external content source (`[webhooks]`, `[github]`).
+/// Tool trust of an external content source (`[webhooks]`, `[watch]`, `[github]`).
 ///
 /// Sessions that ingest external content are tainted. By default a tainted session never
 /// runs with `bypassPermissions` or `acceptEdits`: the bot keeps working, but asks before
@@ -2838,6 +2847,7 @@ pub struct PostfachItem {
     /// Carries content from an untrusted source (feeds, calendars, webhooks, or a
     /// session that ingested them). Digests that summarize it run untrusted.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub untrusted: bool,
 }
 
@@ -2886,6 +2896,11 @@ pub struct UserCoreProposal {
 
 /// Where a knowledge document lives.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum KnowledgeSource {
     /// Curated, editable `shared/KNOWLEDGE/<name>.md`.
@@ -2914,10 +2929,13 @@ pub struct KnowledgeDoc {
     pub name: String,
     pub content: String,
     pub updated_at: DateTime<Utc>,
+    /// Omitted for shared documents.
     #[serde(default, skip_serializing_if = "KnowledgeSource::is_shared")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<KnowledgeSource>", optional))]
     pub source: KnowledgeSource,
     /// `content` is empty or shortened: request the full text with `ReadKnowledge`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub truncated: bool,
 }
 
@@ -2931,6 +2949,7 @@ pub struct KnowledgeHit {
     pub name: String,
     pub snippet: String,
     #[serde(default, skip_serializing_if = "KnowledgeSource::is_shared")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<KnowledgeSource>", optional))]
     pub source: KnowledgeSource,
 }
 

@@ -2479,11 +2479,7 @@ impl SessionManager {
             .insert(delivery_id, active);
 
         if untrusted {
-            let (source, taint) = if crate::watch::is_watch_kind(job.kind) {
-                (job.kind.as_str(), TaintSource::Watch)
-            } else {
-                ("webhook", TaintSource::Webhook)
-            };
+            let (source, taint) = job_taint_source(job);
             self.taint_session(target_session_id, taint).await;
             self.record_audit(
                 Some(job.bot_id),
@@ -2593,11 +2589,7 @@ impl SessionManager {
 
         let delivery_id = Uuid::new_v4();
         if untrusted {
-            let (source, taint) = if crate::watch::is_watch_kind(job.kind) {
-                (job.kind.as_str(), TaintSource::Watch)
-            } else {
-                ("webhook", TaintSource::Webhook)
-            };
+            let (source, taint) = job_taint_source(job);
             self.taint_session(target_session_id, taint).await;
             self.record_audit(
                 Some(job.bot_id),
@@ -7793,7 +7785,20 @@ mod autopilot_tests;
 
 mod cockpit;
 mod taint;
-pub use taint::TaintSource;
+pub use taint::{TaintSource, ToolTrustOptIns};
+
+/// Audit label and taint source of an untrusted job run: feed / calendar watches and
+/// webhooks have their own `trust_tools` opt-in; anything else (a digest summarizing
+/// untrusted Inbox items) always runs with restricted tools.
+fn job_taint_source(job: &Job) -> (&'static str, TaintSource) {
+    if crate::watch::is_watch_kind(job.kind) {
+        (job.kind.as_str(), TaintSource::Watch)
+    } else if job.kind == hespa_proto::JobKind::Webhook {
+        ("webhook", TaintSource::Webhook)
+    } else {
+        ("untrusted_job", TaintSource::Other)
+    }
+}
 #[cfg(test)]
 mod delivery_tests;
 

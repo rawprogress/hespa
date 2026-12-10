@@ -413,6 +413,8 @@ desktop = true
 # `manual` instead of bypassPermissions / acceptEdits). `hespa doctor` warns about each opt-in.
 # [webhooks]
 # trust_tools = false               # POST /hooks/<job> webhook jobs
+# [watch]
+# trust_tools = false               # feed_watch / calendar_watch job runs (feed items, calendar events)
 # [github]
 # trust_tools = false               # GitHub events, untrusted Kanban tasks, CI / review follow-ups
 

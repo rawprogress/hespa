@@ -286,11 +286,12 @@ async fn run_daemon_with(
     manager.set_autopilot_config(cfg.autopilot.clone());
     manager.set_auto_confirm(cfg.auto_confirm_memory, cfg.auto_confirm_evolution);
     manager.set_allow_cross_bot_history(cfg.allow_cross_bot_history);
-    manager.set_source_tool_trust(
-        cfg.email.as_ref().is_some_and(|e| e.trust_tools),
-        cfg.webhooks.trust_tools,
-        cfg.github.trust_tools,
-    );
+    manager.set_source_tool_trust(hespa_daemon::manager::ToolTrustOptIns {
+        email: cfg.email.as_ref().is_some_and(|e| e.trust_tools),
+        webhooks: cfg.webhooks.trust_tools,
+        watch: cfg.watch.trust_tools,
+        github: cfg.github.trust_tools,
+    });
     manager.set_jobs_config(&cfg.jobs);
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);
     manager.set_knowledge_vault(cfg.knowledge.vault_path.as_deref());

@@ -10,7 +10,13 @@ use hespa_proto::{
     EvolutionVariantStatus, FrictionEpisode, FrictionKind, GateStage, GoalContract, GoalStatus,
     HookAction, HookConfig, HookEvent, HostNode, Job, JobAction, JobDelivery, JobKind, JobRun,
     JobRunOutcome, JobTarget, KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState,
-    KanbanPlan, KanbanPlanStatus, KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, KnowledgeSource, LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission, PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session, SessionEvent, SessionGoal, SessionKind, SessionPark, SessionStatus, TaskListItem, TaskListStatus, TaskUsage, TurnUsage, UserCoreProposal,
+    KanbanPlan, KanbanPlanStatus, KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask,
+    KanbanWorkspaceMode, KnowledgeDoc, KnowledgeSource, LibraryItem, LibraryItemKind,
+    LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission,
+    PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaStats,
+    RateLimitStatus, ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session,
+    SessionEvent, SessionGoal, SessionKind, SessionPark, SessionStatus, TaskListItem,
+    TaskListStatus, TaskUsage, TurnUsage, UserCoreProposal,
 };
 use serde_json::json;
 use uuid::Uuid;

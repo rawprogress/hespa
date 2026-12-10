@@ -1,12 +1,12 @@
 //! Untrusted taint of sessions and what it does to the engine's permission mode.
 //!
-//! A session that ingests external content (mail, webhook payloads, GitHub issues, CI
-//! logs) is tainted before that content is enqueued. The taint is sticky: the engine keeps
+//! A session that ingests external content (mail, webhook payloads, feed items, calendar
+//! events, GitHub issues, CI logs) is tainted before that content is enqueued. The taint is sticky: the engine keeps
 //! the content in context across turns and `--resume`.
 //!
 //! A tainted session always runs with the untrusted MCP tool allowlist. Unless the
 //! operator trusts the source with tools (`[email] trust_tools`, `[webhooks] trust_tools`,
-//! `[github] trust_tools`), it also never runs with `bypassPermissions` or `acceptEdits`:
+//! `[watch] trust_tools`, `[github] trust_tools`), it also never runs with `bypassPermissions` or `acceptEdits`:
 //! those modes are lowered to `manual`, so the bot asks before it runs commands or edits
 //! files (the prompts show up in Needs-You). Once a session holds content from a source
 //! without tool trust, it stays restricted.
@@ -26,6 +26,9 @@ pub enum TaintSource {
     Channel,
     /// `POST /hooks/<job>` webhook jobs: `[webhooks] trust_tools`.
     Webhook,
+    /// `feed_watch` / `calendar_watch` job runs (feed items, calendar events):
+    /// `[watch] trust_tools`.
+    Watch,
     /// GitHub events, untrusted Kanban tasks and CI / review follow-ups:
     /// `[github] trust_tools`.
     GitHub,
@@ -40,7 +43,17 @@ pub enum TaintSource {
 pub(crate) struct SourceToolTrust {
     email: AtomicBool,
     webhooks: AtomicBool,
+    watch: AtomicBool,
     github: AtomicBool,
+}
+
+/// The `trust_tools` opt-ins of `[email]`, `[webhooks]`, `[watch]` and `[github]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ToolTrustOptIns {
+    pub email: bool,
+    pub webhooks: bool,
+    pub watch: bool,
+    pub github: bool,
 }
 
 /// `true` for permission modes that run commands or edit files without asking.
@@ -61,15 +74,14 @@ pub(crate) const fn restricted_mode(mode: PermissionMode, restricted: bool) -> P
 }
 
 impl SessionManager {
-    /// Applies the `trust_tools` opt-ins of `[email]`, `[webhooks]` and `[github]`.
-    pub fn set_source_tool_trust(&self, email: bool, webhooks: bool, github: bool) {
-        self.source_tool_trust.email.store(email, Ordering::SeqCst);
-        self.source_tool_trust
-            .webhooks
-            .store(webhooks, Ordering::SeqCst);
-        self.source_tool_trust
-            .github
-            .store(github, Ordering::SeqCst);
+    /// Applies the `trust_tools` opt-ins of `[email]`, `[webhooks]`, `[watch]` and
+    /// `[github]`.
+    pub fn set_source_tool_trust(&self, opt_ins: ToolTrustOptIns) {
+        let trust = &self.source_tool_trust;
+        trust.email.store(opt_ins.email, Ordering::SeqCst);
+        trust.webhooks.store(opt_ins.webhooks, Ordering::SeqCst);
+        trust.watch.store(opt_ins.watch, Ordering::SeqCst);
+        trust.github.store(opt_ins.github, Ordering::SeqCst);
     }
 
     async fn source_trusts_tools(&self, source: TaintSource) -> bool {
@@ -77,6 +89,7 @@ impl SessionManager {
         match source {
             TaintSource::Channel => trust.email.load(Ordering::SeqCst),
             TaintSource::Webhook => trust.webhooks.load(Ordering::SeqCst),
+            TaintSource::Watch => trust.watch.load(Ordering::SeqCst),
             TaintSource::GitHub => trust.github.load(Ordering::SeqCst),
             TaintSource::Inherit(parent) => {
                 self.untrusted_sessions.lock().await.get(&parent) == Some(&true)
