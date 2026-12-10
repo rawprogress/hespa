@@ -29,7 +29,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { EmptyState, LoadingState } from "@/components/ui/states";
-import { formatDateTime, formatTokens } from "@/lib/format";
+import { engineDisplayName, formatDateTime, formatTokens } from "@/lib/format";
+import { engineQuotas, maxUsedPct } from "@/lib/quota";
+import { EngineQuotaCard } from "@/components/views/EngineQuotas";
 import { useHespa } from "@/lib/store";
 import { isVaultDoc, KNOWLEDGE_VAULT_PREFIX, knowledgeDocLabel } from "@/lib/knowledge";
 import { cn } from "@/lib/utils";
@@ -799,8 +801,19 @@ function InlineCode({ text }: { text: string }) {
 
 export function QuotaView() {
   const { quotaStats, sendFrame } = useHespa();
+  const [refreshing, setRefreshing] = useState(false);
+  // A new report (the refresh answer) ends the refresh.
+  useEffect(() => setRefreshing(false), [quotaStats]);
+  const engines = engineQuotas(quotaStats);
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const canRefresh = engines.some((e) => e.can_refresh);
+  const highest = engines.reduce<{ name: string; pct: number } | null>((acc, e) => {
+    const pct = maxUsedPct(e);
+    if (pct == null || (acc && acc.pct >= pct)) return acc;
+    return { name: engineDisplayName(e.engine), pct };
+  }, null);
 
-  const utilPct = quotaStats?.utilization_pct ?? null;
+  const utilPct = highest?.pct ?? quotaStats?.utilization_pct ?? null;
   const clampedUtil = utilPct != null ? Math.max(0, Math.min(100, utilPct)) : 0;
   const throttlePct = quotaStats ? Math.max(0, Math.min(100, quotaStats.throttle_pct)) : 80;
   const cachePct = quotaStats ? Math.max(0, Math.min(100, Math.round(quotaStats.cache_hit_ratio * 100))) : 0;
@@ -817,10 +830,19 @@ export function QuotaView() {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       <div className="flex items-center justify-between border-b border-border px-4 py-3 sm:px-6">
-        <span className="text-xs text-muted-foreground">Live spend, cache efficiency & rate-limit telemetry</span>
-        <Button variant="outline" size="sm" onClick={() => sendFrame({ type: "get_quota_stats" })}>
-          <RefreshCw className="h-3.5 w-3.5" />
-          Refresh
+        <span className="text-xs text-muted-foreground">Engine usage limits, spend & cache efficiency</span>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={refreshing}
+          title={canRefresh ? "Fetch fresh limits from engines that offer a read call" : "Reload"}
+          onClick={() => {
+            setRefreshing(true);
+            sendFrame({ type: "refresh_engine_quotas" });
+          }}
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
+          {refreshing ? "Refreshing…" : "Refresh"}
         </Button>
       </div>
 
@@ -855,7 +877,9 @@ export function QuotaView() {
                 </div>
                 <div className="rounded-xl border border-border bg-card p-4 space-y-2">
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Utilization / Throttle</span>
+                    <span className="truncate" title={highest ? `Highest current window: ${highest.name}` : undefined}>
+                      {highest ? `Highest: ${highest.name}` : "Utilization / Throttle"}
+                    </span>
                     <span className="font-mono text-[11px] tabular-nums">
                       cap {Math.round(throttlePct)}%
                     </span>
@@ -885,6 +909,22 @@ export function QuotaView() {
                   </div>
                 </div>
               </div>
+
+              {engines.length > 0 && (
+                <section className="space-y-2" aria-label="Engine limits">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-foreground">Engine limits</span>
+                    <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                      throttle {Math.round(throttlePct)}% · reset times in local time
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 md:items-start">
+                    {engines.map((q) => (
+                      <EngineQuotaCard key={q.engine} quota={q} throttlePct={throttlePct} now={nowSecs} />
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {/* Per-Bot Spend & Token Sparkline Bars */}
               {sortedCosts.length > 0 && (

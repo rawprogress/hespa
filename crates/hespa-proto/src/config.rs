@@ -451,7 +451,7 @@ pub struct HespaConfig {
     pub pin_claude_version: Option<String>,
     #[serde(default)]
     pub bots_dir: Option<String>,
-    /// Pause/skip low-priority proactive jobs once rate-limit utilization crosses this percentage (0–100).
+    /// Skip `skip_when_high` jobs once the usage limits of the job's engine (its highest current window) cross this percentage (0–100).
     #[serde(default = "default_quota_throttle")]
     pub quota_throttle_pct: f64,
     #[serde(default)]

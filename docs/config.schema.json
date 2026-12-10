@@ -1494,7 +1494,7 @@
     },
     "quota_throttle_pct": {
       "default": 80.0,
-      "description": "Pause/skip low-priority proactive jobs once rate-limit utilization crosses this percentage (0–100).",
+      "description": "Skip `skip_when_high` jobs once the usage limits of the job's engine (its highest current window) cross this percentage (0–100).",
       "format": "double",
       "type": "number"
     },

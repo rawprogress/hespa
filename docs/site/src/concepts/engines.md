@@ -98,6 +98,40 @@ allowlist of the daemon's environment variables. Add names with
 `[engine] env_passthrough = ["GH_TOKEN", "KUBECONFIG"]`; `HESPA_*` variables are never
 passed.
 
+## Usage limits
+
+The Quota view (TUI `/quota`, Web PWA **Quota**, `hespa quota [--refresh] [--json]`)
+shows each engine's usage-limit windows with how much is used and when each window
+resets (in local time). Hespa only uses what the engine CLIs expose officially; it
+never reads their credential files or calls a provider API with your login.
+
+| Engine | Source | When |
+|---|---|---|
+| Claude Code | `rate_limit_event` in `stream-json` (`unifiedWindows`: 5-hour, weekly, per-model weekly such as Opus) | during turns |
+| Codex CLI | app-server `account/rateLimits/updated` (primary/secondary window, plan) | during turns |
+| Codex CLI | app-server `account/rateLimits/read` | on demand |
+| Antigravity CLI | `agy usage --json` (per model group: 5-hour and weekly) | on demand |
+| Gemini CLI | none: its headless output reports token usage, not limits | — |
+| ACP agents | none: ACP `usage_update` covers the context window and cost only | — |
+
+Engines without an official source are listed as *not reported by this engine*;
+Hespa never estimates their limits.
+
+- **Refresh** (`r` in the TUI modal, the Web button, `hespa quota --refresh`) runs the
+  on-demand reads: a short-lived `codex app-server` that answers `account/rateLimits/read`
+  (no thread is opened) and `agy usage --json`, both in a neutral working directory with
+  the engine's usual environment.
+- After a turn of a Codex or Antigravity bot, Hespa refreshes that engine in the
+  background when its values are older than 10 minutes.
+- The latest values per engine are kept in `hespa.db` (`engine_quotas`) and survive
+  restarts. Values older than an hour are marked stale with their age; a window whose
+  reset time has passed counts as unknown until the engine reports it again.
+- Status per engine: *ok*, *near limit* (a window at or above `quota_throttle_pct`),
+  *limited* (a window used up or rejected by the engine) or *unknown*.
+- The scheduler guardrail (`quota_policy = "skip_when_high"`) compares
+  `quota_throttle_pct` with the highest current window of the engine the job's bot runs
+  on, so a full Claude window no longer skips jobs of Codex bots.
+
 ## Codex permission mapping
 
 Hespa passes the permission mode explicitly on every turn, so `~/.codex/config.toml`

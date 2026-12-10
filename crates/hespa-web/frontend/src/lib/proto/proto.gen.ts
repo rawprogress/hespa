@@ -392,7 +392,7 @@ untrusted?: boolean, } | { "type": "interrupt", session_id: string, } | { "type"
  * Tail window like `Subscribe::tail`, used when the peer pages its history too
  * (an older peer ignores it and replays everything).
  */
-tail?: number | null, } | { "type": "remote_load_older_events", host_name: string, session_id: string, before_seq: number, limit?: number, down_to_seq?: number | null, } | { "type": "remote_send_message", host_name: string, session_id: string, delivery_id: string, text: string, } | { "type": "remote_interrupt", host_name: string, session_id: string, } | { "type": "remote_respond_permission", host_name: string, session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "remote_answer_question", host_name: string, session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "get_quota_stats" } | { "type": "set_goal", session_id: string, objective: string, contract?: GoalContract, subgoals?: Array<string>, quality_gates?: Array<string>, max_turns?: number, } | { "type": "goal_action", session_id: string, action: GoalActionKind, } | { "type": "set_loop", session_id: string, prompt: string, interval_secs?: number | null, max_ticks?: number, } | { "type": "loop_action", session_id: string, action: LoopActionKind, } | { "type": "list_kanban", board?: string | null, } | { "type": "get_kanban_task", task_id: string, } | { "type": "create_kanban_task", board?: string | null, title: string, body?: string, assignee_bot_id?: string | null, reviewer_bot_id?: string | null, workspace_mode?: KanbanWorkspaceMode, parent_ids?: Array<string>, goal_mode?: boolean, quality_gate_cmd?: string | null, } | { "type": "update_kanban_task", task_id: string, status?: KanbanStatus | null, assignee_bot_id?: string | null | null, reviewer_bot_id?: string | null | null, title?: string | null, body?: string | null, comment?: string | null, } | { "type": "add_kanban_comment", task_id: string, author: string, body: string, } | { "type": "reply_kanban_task", task_id: string, message: string, resume?: boolean, } | { "type": "delete_kanban_task", task_id: string, } | { "type": "dispatch_kanban", board?: string | null, } | { "type": "kanban_review_verdict", task_id: string, verdict: KanbanReviewVerdict, findings?: Array<string>, summary?: string | null, } | { "type": "ship_kanban_task", task_id: string, } | { "type": "recheck_kanban_ci", task_id: string, } | { "type": "merge_kanban_task", task_id: string, } | { "type": "get_kanban_board_settings", board: string, } | { "type": "set_kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "get_epic_report", board?: string | null, } | { "type": "list_kanban_plans" } | { "type": "approve_kanban_plan", board: string, } | { "type": "reject_kanban_plan", board: string, feedback?: string | null, } | { "type": "ask_btw", session_id: string, question: string, } | { "type": "run_background", bot_id: string, prompt: string, title?: string | null, } | { "type": "handoff_session", session_id: string, target: HandoffTarget, chat_id?: string | null, } | { "type": "export_session", session_id: string, format?: ExportFormat, redact_secrets?: boolean, } | { "type": "complete_context_ref", session_id: string, prefix: string, } | { "type": "list_config_issues" } | { "type": "list_hooks" } | { "type": "upsert_hook", hook: HookConfig, } | { "type": "delete_hook", id: string, } | { "type": "test_hook", id: string, } | { "type": "worktree_diff_files", session_id: string, } | { "type": "submit_review_comments", session_id: string, task_id?: string | null, comments: Array<DiffReviewComment>, summary?: string, } | { "type": "open_worktree_pr", session_id: string, task_id?: string | null, title?: string | null, body?: string | null, } | { "type": "plan_epic", bot_id: string, coder_bot_id?: string | null, reviewer_bot_id?: string | null, board?: string | null, spec: string, 
+tail?: number | null, } | { "type": "remote_load_older_events", host_name: string, session_id: string, before_seq: number, limit?: number, down_to_seq?: number | null, } | { "type": "remote_send_message", host_name: string, session_id: string, delivery_id: string, text: string, } | { "type": "remote_interrupt", host_name: string, session_id: string, } | { "type": "remote_respond_permission", host_name: string, session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "remote_answer_question", host_name: string, session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "get_quota_stats" } | { "type": "refresh_engine_quotas" } | { "type": "set_goal", session_id: string, objective: string, contract?: GoalContract, subgoals?: Array<string>, quality_gates?: Array<string>, max_turns?: number, } | { "type": "goal_action", session_id: string, action: GoalActionKind, } | { "type": "set_loop", session_id: string, prompt: string, interval_secs?: number | null, max_ticks?: number, } | { "type": "loop_action", session_id: string, action: LoopActionKind, } | { "type": "list_kanban", board?: string | null, } | { "type": "get_kanban_task", task_id: string, } | { "type": "create_kanban_task", board?: string | null, title: string, body?: string, assignee_bot_id?: string | null, reviewer_bot_id?: string | null, workspace_mode?: KanbanWorkspaceMode, parent_ids?: Array<string>, goal_mode?: boolean, quality_gate_cmd?: string | null, } | { "type": "update_kanban_task", task_id: string, status?: KanbanStatus | null, assignee_bot_id?: string | null | null, reviewer_bot_id?: string | null | null, title?: string | null, body?: string | null, comment?: string | null, } | { "type": "add_kanban_comment", task_id: string, author: string, body: string, } | { "type": "reply_kanban_task", task_id: string, message: string, resume?: boolean, } | { "type": "delete_kanban_task", task_id: string, } | { "type": "dispatch_kanban", board?: string | null, } | { "type": "kanban_review_verdict", task_id: string, verdict: KanbanReviewVerdict, findings?: Array<string>, summary?: string | null, } | { "type": "ship_kanban_task", task_id: string, } | { "type": "recheck_kanban_ci", task_id: string, } | { "type": "merge_kanban_task", task_id: string, } | { "type": "get_kanban_board_settings", board: string, } | { "type": "set_kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "get_epic_report", board?: string | null, } | { "type": "list_kanban_plans" } | { "type": "approve_kanban_plan", board: string, } | { "type": "reject_kanban_plan", board: string, feedback?: string | null, } | { "type": "ask_btw", session_id: string, question: string, } | { "type": "run_background", bot_id: string, prompt: string, title?: string | null, } | { "type": "handoff_session", session_id: string, target: HandoffTarget, chat_id?: string | null, } | { "type": "export_session", session_id: string, format?: ExportFormat, redact_secrets?: boolean, } | { "type": "complete_context_ref", session_id: string, prefix: string, } | { "type": "list_config_issues" } | { "type": "list_hooks" } | { "type": "upsert_hook", hook: HookConfig, } | { "type": "delete_hook", id: string, } | { "type": "test_hook", id: string, } | { "type": "worktree_diff_files", session_id: string, } | { "type": "submit_review_comments", session_id: string, task_id?: string | null, comments: Array<DiffReviewComment>, summary?: string, } | { "type": "open_worktree_pr", session_id: string, task_id?: string | null, title?: string | null, body?: string | null, } | { "type": "plan_epic", bot_id: string, coder_bot_id?: string | null, reviewer_bot_id?: string | null, board?: string | null, spec: string, 
 /**
  * Optional per-epic ship override stored as board settings.
  */
@@ -650,6 +650,36 @@ export type EngineKind = "claude_code" | "codex" | "gemini" | "antigravity" | "a
  * Model descriptor discovered natively from an installed CLI engine.
  */
 export type EngineModelInfo = { id: string, display_name: string, };
+
+/**
+ * The latest observed usage limits of one engine.
+ */
+export type EngineQuota = { engine: EngineKind, 
+/**
+ * Plan or account label when the engine reports one (e.g. Codex `plus`).
+ */
+account: string | null, windows: Array<QuotaWindow>, status: QuotaStatus, 
+/**
+ * The engine has an official surface reporting its limits. `false`: "not reported
+ * by this engine".
+ */
+reported: boolean, 
+/**
+ * The daemon can fetch fresh values on demand (`refresh_engine_quotas`).
+ */
+can_refresh: boolean, 
+/**
+ * Unix seconds of the newest observed value.
+ */
+observed_at: number | null, 
+/**
+ * The newest value is older than an hour.
+ */
+stale: boolean, 
+/**
+ * Why the last on-demand refresh failed, if it did.
+ */
+error: string | null, };
 
 /**
  * `[engine]` section of `config.toml`.
@@ -2163,9 +2193,73 @@ export type QuietHoursMode = "hold" | "silent";
 
 export type QuotaPolicy = "run" | "skip_when_high";
 
-export type QuotaStats = { utilization_pct: number | null, throttle_pct: number, total_cost_usd: number, cache_hit_ratio: number, bot_costs: Array<BotCostSummary>, };
+/**
+ * Where a quota window value came from.
+ */
+export type QuotaSource = "stream" | "read";
 
-export type RateLimitStatus = { status: string, rate_limit_type: string | null, utilization: number | null, resets_at: number | null, };
+export type QuotaStats = { 
+/**
+ * Legacy: the last utilization any engine reported during a turn (percent). New
+ * clients read the per-engine windows in `engines`.
+ */
+utilization_pct: number | null, throttle_pct: number, total_cost_usd: number, cache_hit_ratio: number, bot_costs: Array<BotCostSummary>, 
+/**
+ * Usage limits per engine, in a fixed engine order. Engines without an official way
+ * to report limits are listed with `reported = false`.
+ */
+engines: Array<EngineQuota>, };
+
+/**
+ * How full an engine's usage limits are.
+ */
+export type QuotaStatus = "ok" | "near" | "limited" | "unknown";
+
+/**
+ * One usage-limit window of an engine account (e.g. "5-hour", "weekly", "Opus weekly").
+ */
+export type QuotaWindow = { 
+/**
+ * Stable engine-specific id (`five_hour`, `seven_day_opus`, `codex:primary`,
+ * `gemini-weekly`); updates replace the window with the same key.
+ */
+key: string, 
+/**
+ * Human label shown in the clients.
+ */
+label: string, 
+/**
+ * Share of the window used, `0..=100`, when the engine reports it.
+ */
+used_pct: number | null, 
+/**
+ * Unix seconds when the window resets, when reported.
+ */
+resets_at: number | null, 
+/**
+ * The engine reported this window as exhausted (requests rejected).
+ */
+limited: boolean, source: QuotaSource, 
+/**
+ * Unix seconds when this value was observed (set by the daemon).
+ */
+observed_at: number, 
+/**
+ * `resets_at` has passed since the value was observed: the window has reset and its
+ * current use is unknown (set by the daemon when serving).
+ */
+stale: boolean, };
+
+export type RateLimitStatus = { status: string, rate_limit_type: string | null, utilization: number | null, resets_at: number | null, 
+/**
+ * Every window the engine reported in this update (Claude `unifiedWindows`, Codex
+ * primary/secondary). The daemon merges them into the engine's quota snapshot.
+ */
+windows?: Array<QuotaWindow>, 
+/**
+ * Plan label, when the engine reports one (Codex `planType`).
+ */
+plan?: string | null, };
 
 /**
  * Where the URL inside a pairing QR code comes from.
