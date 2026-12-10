@@ -7,7 +7,12 @@ pub(super) async fn execute_tool(
     args: &Value,
 ) -> Result<String, String> {
     let untrusted = manager.is_session_untrusted(ctx.session_id).await;
-    if untrusted && !untrusted_tool_allowed(tool_name) {
+    // `channel_send` could carry injected content out of a tainted session: it stays
+    // available only when the source of that content is trusted with tools
+    // (`[email|webhooks|watch|github] trust_tools`).
+    let trusted_send =
+        tool_name == "channel_send" && !manager.session_tools_restricted(ctx.session_id).await;
+    if untrusted && !untrusted_tool_allowed(tool_name) && !trusted_send {
         return Err(format!(
             "Blocked: `{tool_name}` is disabled during untrusted webhook turns. This session has \
              ingested external (webhook/GitHub) content, so privileged Hespa tools stay disabled \
@@ -267,6 +272,35 @@ pub(super) async fn execute_tool(
                 "Created bot `{}` (id={}, main_session={}{sandbox_note})",
                 bot.name, bot.id, main.id
             ))
+        }
+        "channel_send" => {
+            let target = req_str(args, "target")?;
+            let text = args.get("text").and_then(Value::as_str).unwrap_or_default();
+            let files = match args
+                .get("file")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+            {
+                Some(path) => {
+                    let workspace = manager
+                        .session_workspace_path(ctx.session_id)
+                        .map_err(|e| e.to_string())?;
+                    vec![manager.register_channel_file(
+                        Some(ctx.session_id),
+                        path,
+                        Some(&workspace),
+                    )?]
+                }
+                None => Vec::new(),
+            };
+            let report = manager
+                .send_to_channel(target, text, files, Some(ctx.bot_id), Some(ctx.session_id))
+                .await;
+            match report.error {
+                None => Ok(report.summary()),
+                Some(_) => Err(report.summary()),
+            }
         }
         "nothing_to_do" => {
             let reason = args

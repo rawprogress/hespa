@@ -273,6 +273,45 @@ pub struct ChannelDelivery {
     pub title: String,
     pub text: String,
     pub created_at: DateTime<Utc>,
+    /// Registered files to upload after the text (`channel_send`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<crate::DeliverableFile>,
+}
+
+/// What a direct channel send (`channel_send`, `send_to_channel`) did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct ChannelSendReport {
+    /// The requested target (`telegram:42`).
+    pub target: String,
+    /// Chats it went to, as `channel:chat`.
+    #[serde(default)]
+    pub delivered_to: Vec<String>,
+    /// Files attached to each message.
+    #[serde(default)]
+    pub files: usize,
+    /// Why nothing was sent (bridge not connected, chat not allowlisted, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl ChannelSendReport {
+    /// One line for people and agents: `Sent to telegram:42 (1 file).` or the error.
+    pub fn summary(&self) -> String {
+        if let Some(err) = &self.error {
+            return format!("Not sent to {}: {err}", self.target);
+        }
+        let files = match self.files {
+            0 => String::new(),
+            1 => " (1 file)".to_owned(),
+            n => format!(" ({n} files)"),
+        };
+        format!("Sent to {}{files}.", self.delivered_to.join(", "))
+    }
 }
 
 /// `[jobs]` section of `config.toml`.

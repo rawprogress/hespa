@@ -806,6 +806,9 @@ impl AppState {
                 }
                 self.status_banner = Some(format!("Background thread `{title}` started"));
             }
+            ServerFrame::ChannelSent { report } => {
+                self.status_banner = Some(report.summary());
+            }
             ServerFrame::HandoffResult {
                 target, ok, detail, ..
             } => {

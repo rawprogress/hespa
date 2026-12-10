@@ -855,19 +855,57 @@ async fn inbox_pushes_and_deliveries_follow_the_rules() {
         .await;
     assert!(h.texts().is_empty());
 
-    let delivery = route_fixtures::delivery(ChannelKind::Matrix, Some(GROUP), h.bot.id);
+    let results = |frames: Vec<ClientFrame>| {
+        frames
+            .into_iter()
+            .filter_map(|f| match f {
+                ClientFrame::ChannelDeliveryResult { chats, error, .. } => Some((chats, error)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let _ = h.frames();
+    let mut delivery = route_fixtures::delivery(ChannelKind::Matrix, Some(GROUP), h.bot.id);
+    delivery.files = vec![hespa_proto::DeliverableFile {
+        id: "d1".to_owned(),
+        path: "/nonexistent/report.pdf".to_owned(),
+        filename: "report.pdf".to_owned(),
+        kind: hespa_proto::DeliverableKind::Document,
+        mime_type: "application/pdf".to_owned(),
+        size_bytes: 4,
+    }];
     h.state
         .handle_server_frame(ServerFrame::ChannelDelivery { delivery })
         .await;
-    let texts = h.texts();
+    let mut texts = Vec::new();
+    let mut files = Vec::new();
+    while let Ok(job) = h.out_rx.try_recv() {
+        match job {
+            OutJob::Text {
+                target, text, kind, ..
+            } => texts.push((target.chat, text, kind)),
+            OutJob::Files { target, files: f } => files.push((target.chat, f.len())),
+            _ => {}
+        }
+    }
     assert_eq!(texts[0].0, GROUP);
-    assert_eq!(texts[0].3, MessageKind::Delivery);
-    assert!(texts[0].2.contains("Morning briefing [@coder]"));
+    assert_eq!(texts[0].2, MessageKind::Delivery);
+    assert!(texts[0].1.contains("Morning briefing [@coder]"));
+    assert_eq!(files, vec![(GROUP.to_owned(), 1)]);
+    assert_eq!(results(h.frames()), vec![(vec![GROUP.to_owned()], None)]);
     let dropped = route_fixtures::delivery(ChannelKind::Matrix, Some("room-x"), h.bot.id);
     h.state
         .handle_server_frame(ServerFrame::ChannelDelivery { delivery: dropped })
         .await;
     assert!(h.texts().is_empty());
+    let refused = results(h.frames());
+    assert_eq!(refused.len(), 1);
+    assert!(
+        refused[0]
+            .1
+            .as_deref()
+            .is_some_and(|e| e.contains("allowlist"))
+    );
     let other = route_fixtures::delivery(ChannelKind::Slack, Some(GROUP), h.bot.id);
     h.state
         .handle_server_frame(ServerFrame::ChannelDelivery { delivery: other })

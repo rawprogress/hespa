@@ -754,6 +754,30 @@ pub enum ClientFrame {
     ReportChannelStatus {
         report: ChannelStatusReport,
     },
+    /// Sends `text` (and optionally one file) to a connected channel now: `target` is a
+    /// channel delivery target (`telegram`, `telegram:<chat_id>`, `slack:<channel>`, …;
+    /// without a chat id the bridge's Inbox chats). Same rules as job `deliver_to`:
+    /// explicit chats must be allowlisted. Answered with `channel_sent`.
+    SendToChannel {
+        target: String,
+        text: String,
+        /// Absolute path of a file on the daemon host to attach.
+        #[serde(default)]
+        file: Option<String>,
+        /// Bot named as the sender (shown as `@bot`); omitted = Hespa.
+        #[serde(default)]
+        bot_id: Option<Uuid>,
+    },
+    /// Sent by channel bridges after handling a `channel_delivery`: the chats it went
+    /// to, or why it went nowhere.
+    ChannelDeliveryResult {
+        id: Uuid,
+        #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+        chats: Vec<String>,
+        #[serde(default)]
+        error: Option<String>,
+    },
     CreatePairingCode {
         channel: ChannelKind,
         external_id: String,
@@ -1123,6 +1147,10 @@ pub enum ServerFrame {
     /// [`FEATURE_CHANNEL_DELIVERY`]).
     ChannelDelivery {
         delivery: ChannelDelivery,
+    },
+    /// Result of `send_to_channel`.
+    ChannelSent {
+        report: ChannelSendReport,
     },
     /// Every channel bridge with its live status (reply to `list_channels`; pushed on
     /// change to clients announcing [`FEATURE_CHANNEL_STATUS`]).

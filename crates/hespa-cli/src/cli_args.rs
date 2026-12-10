@@ -499,7 +499,11 @@ pub(super) enum Commands {
 
     /// Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email)
     /// from the running daemon: state, account, allowlist, routes, outbound queue.
-    Channels,
+    /// `hespa channels send` sends a message to a connected chat now.
+    Channels {
+        #[command(subcommand)]
+        action: Option<channels_cmd::ChannelsAction>,
+    },
 
     /// Manage pending channel DM pairing codes (Telegram, Discord, Slack, Matrix, Signal, Email).
     Pairing {

@@ -64,12 +64,13 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::common::{
-    ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES, PAIRING_REQUEST_COOLDOWN,
-    PENDING_WAITER_TTL, build_attachment_from_download, check_upload_size, close_daemon_ws,
-    connect_daemon_ws, format_bytes, format_deliverable_fallback, format_pairing_reply,
-    format_permission_prompt, format_task_event, now_epoch_secs, parse_bot_routing, pick_session,
-    prune_waiter_map, prune_waiter_vec, read_registered_deliverable, resolve_daemon_auth_token,
-    split_message, transcribe_inbound_audio, truncate_chars,
+    ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES, NO_INBOX_TARGET,
+    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, build_attachment_from_download,
+    channel_delivery_result, check_upload_size, close_daemon_ws, connect_daemon_ws, format_bytes,
+    format_deliverable_fallback, format_pairing_reply, format_permission_prompt, format_task_event,
+    now_epoch_secs, parse_bot_routing, pick_session, prune_waiter_map, prune_waiter_vec,
+    read_registered_deliverable, resolve_daemon_auth_token, split_message,
+    transcribe_inbound_audio, truncate_chars,
 };
 use crate::continuity::ReplyOrigins;
 use crate::interactive::{
@@ -2982,6 +2983,17 @@ impl<T: ChatTransport> CoreState<T> {
         if delivery.channel != self.kind() {
             return;
         }
+        let id = delivery.id;
+        let result = self.deliver_to_channel(delivery).await;
+        self.send_ws(channel_delivery_result(id, result)).await;
+    }
+
+    /// Targeted job output and direct sends (`channel_send`): an explicit chat must be
+    /// allowlisted (fail closed); no chat means the Inbox targets. Returns the chats.
+    async fn deliver_to_channel(
+        &mut self,
+        delivery: ChannelDelivery,
+    ) -> Result<Vec<String>, String> {
         let targets = match delivery.chat.as_deref().map(str::trim) {
             Some(chat) if self.chat_allowed(chat) => vec![chat.to_owned()],
             Some(chat) => {
@@ -2991,7 +3003,10 @@ impl<T: ChatTransport> CoreState<T> {
                     %chat,
                     "dropping a delivery to a chat that is not in the allowlist"
                 );
-                return;
+                return Err(format!(
+                    "{} chat `{chat}` is not in the allowlist",
+                    self.kind().label()
+                ));
             }
             None => self.inbox_targets(),
         };
@@ -3001,7 +3016,7 @@ impl<T: ChatTransport> CoreState<T> {
                 delivery_id = %delivery.id,
                 "delivery has no target: no allowlisted direct chat and no route with inbox = true"
             );
-            return;
+            return Err(NO_INBOX_TARGET.to_owned());
         }
         let s = self.style();
         let source = self
@@ -3021,16 +3036,26 @@ impl<T: ChatTransport> CoreState<T> {
             format!("{head}\n{body}")
         };
         let subject = Some(title).filter(|t| !t.is_empty());
-        for chat in targets {
+        for chat in &targets {
             self.send_text(
-                &ChatTarget::chat(chat),
+                &ChatTarget::chat(chat.clone()),
                 text.clone(),
                 MessageKind::Delivery,
                 subject.clone(),
                 None,
             )
             .await;
+            if !delivery.files.is_empty() {
+                let _ = self
+                    .out_tx
+                    .send(OutJob::Files {
+                        target: ChatTarget::chat(chat.clone()),
+                        files: delivery.files.clone(),
+                    })
+                    .await;
+            }
         }
+        Ok(targets)
     }
 }
 

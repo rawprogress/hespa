@@ -560,7 +560,12 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Some(Commands::Channels) => channels_cmd::run_channels_command(&ws_url, json_output).await,
+        Some(Commands::Channels { action: None }) => {
+            channels_cmd::run_channels_command(&ws_url, json_output).await
+        }
+        Some(Commands::Channels {
+            action: Some(action),
+        }) => channels_cmd::run_channels_action(&ws_url, action, json_output).await,
         Some(Commands::Pairing { action }) => {
             ops::run_pairing_command(&ws_url, &config_path, action, json_output).await
         }

@@ -304,7 +304,7 @@ impl SlackBridgeState {
         }
         let targets = match delivery.chat.as_deref().map(str::trim) {
             Some(raw) if is_channel_authorized(&self.config.allowed_channel_ids, raw) => {
-                vec![raw.to_owned()]
+                Ok(vec![raw.to_owned()])
             }
             Some(raw) => {
                 warn!(
@@ -312,21 +312,44 @@ impl SlackBridgeState {
                     channel_id = %raw,
                     "dropping Slack delivery to a channel that is not in allowed_channel_ids"
                 );
-                return;
+                Err(format!(
+                    "Slack channel `{raw}` is not in allowed_channel_ids"
+                ))
             }
-            None => self.inbox_push_targets(),
+            None => match self.inbox_push_targets() {
+                targets if targets.is_empty() => {
+                    warn!(
+                        delivery_id = %delivery.id,
+                        "Slack delivery has no target: no DM channel in allowed_channel_ids and no route with inbox = true"
+                    );
+                    Err(NO_INBOX_TARGET.to_owned())
+                }
+                targets => Ok(targets),
+            },
         };
-        if targets.is_empty() {
-            warn!(
-                delivery_id = %delivery.id,
-                "Slack delivery has no target: no DM channel in allowed_channel_ids and no route with inbox = true"
-            );
-            return;
-        }
-        let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
-        for channel_id in targets {
-            self.send_inbox_digest(channel_id, text.clone()).await;
-        }
+        let result = match targets {
+            Ok(targets) => {
+                let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
+                for channel_id in &targets {
+                    self.send_inbox_digest(channel_id.clone(), text.clone())
+                        .await;
+                    if !delivery.files.is_empty() {
+                        let _ = self
+                            .slack_out_tx
+                            .send(SlackOutbound::Deliverables {
+                                channel_id: channel_id.clone(),
+                                thread_ts: None,
+                                files: delivery.files.clone(),
+                            })
+                            .await;
+                    }
+                }
+                Ok(targets)
+            }
+            Err(err) => Err(err),
+        };
+        self.send_ws(channel_delivery_result(delivery.id, result))
+            .await;
     }
 
     /// `/main`: back to the bot's Main session. A route session pin would otherwise win

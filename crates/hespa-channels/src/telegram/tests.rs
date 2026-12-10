@@ -3065,19 +3065,50 @@ async fn telegram_channel_delivery_is_fail_closed_and_defaults_to_private_chats(
     use crate::common::route_fixtures::delivery;
     let tg = ChannelKind::Telegram;
     // push_postfach = false: targeted deliveries are sent anyway.
-    let (mut state, _ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42, -500, 77], false);
+    let (mut state, mut ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42, -500, 77], false);
     let bot_id = Uuid::new_v4();
+    let mut results = move || {
+        std::iter::from_fn(|| ws_out_rx.try_recv().ok())
+            .filter_map(|f| match f {
+                ClientFrame::ChannelDeliveryResult { chats, error, .. } => Some((chats, error)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
 
+    // A direct send with a file: text, then the upload, then the result for the daemon.
+    let mut with_file = delivery(tg, Some("-500"), bot_id);
+    with_file.files = vec![DeliverableFile {
+        id: "d1".to_owned(),
+        path: "/nonexistent/report.pdf".to_owned(),
+        filename: "report.pdf".to_owned(),
+        kind: DeliverableKind::Document,
+        mime_type: "application/pdf".to_owned(),
+        size_bytes: 4,
+    }];
     state
         .handle_server_frame(ServerFrame::ChannelDelivery {
-            delivery: delivery(tg, Some("-500"), bot_id),
+            delivery: with_file,
         })
         .await;
-    let sent = drain_digests(&mut tg_out_rx);
+    let mut uploads = 0;
+    let mut sent = Vec::new();
+    while let Ok(item) = tg_out_rx.try_recv() {
+        match item {
+            TgOutbound::InboxDigest { chat_id, text } => sent.push((chat_id, text)),
+            TgOutbound::SendDeliverables { chat_id, files } => {
+                assert_eq!((chat_id, files.len()), (-500, 1));
+                uploads += 1;
+            }
+            _ => {}
+        }
+    }
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, -500);
     assert!(sent[0].1.contains("Morning briefing"));
     assert!(sent[0].1.contains("3 PRs need review."));
+    assert_eq!(uploads, 1);
+    assert_eq!(results(), vec![(vec!["-500".to_owned()], None)]);
 
     // Not allowlisted / not a chat id / another channel: dropped.
     for chat in [Some("999"), Some("not-a-number")] {
@@ -3093,6 +3124,18 @@ async fn telegram_channel_delivery_is_fail_closed_and_defaults_to_private_chats(
         })
         .await;
     assert!(drain_digests(&mut tg_out_rx).is_empty());
+    let refused = results();
+    assert_eq!(
+        refused.len(),
+        2,
+        "other channels are not answered: {refused:?}"
+    );
+    assert!(refused.iter().all(|(chats, err)| {
+        chats.is_empty()
+            && err
+                .as_deref()
+                .is_some_and(|e| e.contains("allowed_chat_ids"))
+    }));
 
     // No chat: the Inbox targets (private chats only).
     state
@@ -3105,6 +3148,10 @@ async fn telegram_channel_delivery_is_fail_closed_and_defaults_to_private_chats(
         .map(|(c, _)| c)
         .collect();
     assert_eq!(chats, vec![42, 77]);
+    assert_eq!(
+        results(),
+        vec![(vec!["42".to_owned(), "77".to_owned()], None)]
+    );
 }
 
 #[tokio::test]

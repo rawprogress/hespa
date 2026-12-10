@@ -135,6 +135,19 @@ pub(super) fn core_tool_definitions() -> Value {
             }
         },
         {
+            "name": "channel_send",
+            "description": "Send a message (and optionally one file from your workspace) to a connected chat channel right now, e.g. when the user asks \"send me that on Telegram\". Use it instead of a reminder for anything that should go out immediately. Returns where it was delivered.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string", "description": "telegram[:chat_id], discord[:channel_id], slack[:channel_id], matrix[:room_id], signal[:number] or email[:address]. Without an id it goes to that channel's Inbox chats (direct messages or chats routed with inbox = true); an explicit id must be in the bridge allowlist" },
+                    "text": { "type": "string", "description": "Message text (Markdown is fine)" },
+                    "file": { "type": "string", "description": "Optional path of a file inside your workspace to attach (document, image, data, archive, audio or video; no source files or secrets)" }
+                },
+                "required": ["target", "text"]
+            }
+        },
+        {
             "name": "schedule_create",
             "description": "Create a proactive scheduled job, heartbeat, webhook, or file_watch trigger for this bot.",
             "inputSchema": {
