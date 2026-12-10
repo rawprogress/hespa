@@ -72,7 +72,7 @@ impl SessionManager {
                 {
                     let _ = self
                         .tx
-                        .send(DaemonBroadcast::KanbanTaskUpdated(updated_task));
+                        .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(updated_task)));
                 }
                 self.record_audit(
                     Some(bot.id),

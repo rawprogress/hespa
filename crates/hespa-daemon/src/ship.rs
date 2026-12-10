@@ -669,9 +669,9 @@ impl SessionManager {
         let mut ship = self.store.get_kanban_task(task_id)?.ship;
         edit(&mut ship);
         let updated = self.store.set_kanban_ship_state(task_id, &ship)?;
-        let _ = self
-            .tx
-            .send(DaemonBroadcast::KanbanTaskUpdated(updated.clone()));
+        let _ = self.tx.send(DaemonBroadcast::KanbanTaskUpdated(Box::new(
+            updated.clone(),
+        )));
         Ok(updated)
     }
 
@@ -751,9 +751,9 @@ impl SessionManager {
                         "Reviewer approved an untrusted task; it stays in review until the operator approves it.",
                     );
                     let refreshed = self.store.get_kanban_task(task.id)?;
-                    let _ = self
-                        .tx
-                        .send(DaemonBroadcast::KanbanTaskUpdated(refreshed.clone()));
+                    let _ = self.tx.send(DaemonBroadcast::KanbanTaskUpdated(Box::new(
+                        refreshed.clone(),
+                    )));
                     return Ok(refreshed);
                 }
                 self.approve_kanban_task(task.id, actor == VerdictActor::Operator)

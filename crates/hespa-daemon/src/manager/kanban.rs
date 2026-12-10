@@ -34,7 +34,7 @@ impl SessionManager {
         let task = self.store.create_kanban_task(spec)?;
         let _ = self
             .tx
-            .send(DaemonBroadcast::KanbanTaskUpdated(task.clone()));
+            .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(task.clone())));
         Ok(task)
     }
 
@@ -45,9 +45,9 @@ impl SessionManager {
     ) -> Result<KanbanTask, ManagerError> {
         let prev = self.store.get_kanban_task(task_id)?;
         let updated = self.store.update_kanban_task(task_id, patch)?;
-        let _ = self
-            .tx
-            .send(DaemonBroadcast::KanbanTaskUpdated(updated.clone()));
+        let _ = self.tx.send(DaemonBroadcast::KanbanTaskUpdated(Box::new(
+            updated.clone(),
+        )));
 
         if prev.status != KanbanStatus::Done && updated.status == KanbanStatus::Done {
             self.on_kanban_task_done(&updated);
@@ -76,9 +76,9 @@ impl SessionManager {
             retries,
             last_error,
         )?;
-        let _ = self
-            .tx
-            .send(DaemonBroadcast::KanbanTaskUpdated(updated.clone()));
+        let _ = self.tx.send(DaemonBroadcast::KanbanTaskUpdated(Box::new(
+            updated.clone(),
+        )));
         if prev.status != KanbanStatus::Done && updated.status == KanbanStatus::Done {
             self.on_kanban_task_done(&updated);
         }
@@ -93,7 +93,9 @@ impl SessionManager {
     ) -> Result<KanbanComment, ManagerError> {
         let comment = self.store.add_kanban_comment(task_id, author, body)?;
         if let Ok(task) = self.store.get_kanban_task(task_id) {
-            let _ = self.tx.send(DaemonBroadcast::KanbanTaskUpdated(task));
+            let _ = self
+                .tx
+                .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(task)));
         }
         Ok(comment)
     }
@@ -156,7 +158,7 @@ impl SessionManager {
         } else {
             let _ = self
                 .tx
-                .send(DaemonBroadcast::KanbanTaskUpdated(task.clone()));
+                .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(task.clone())));
         }
 
         let comments = self.store.list_kanban_comments(task_id)?;
@@ -181,7 +183,7 @@ impl SessionManager {
         for task in &promoted {
             let _ = self
                 .tx
-                .send(DaemonBroadcast::KanbanTaskUpdated(task.clone()));
+                .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(task.clone())));
         }
         Ok(promoted)
     }
@@ -445,7 +447,9 @@ impl SessionManager {
                 "daemon",
                 &format!("Opened GitHub PR: {pr_url}"),
             );
-            let _ = self.tx.send(DaemonBroadcast::KanbanTaskUpdated(updated));
+            let _ = self
+                .tx
+                .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(updated)));
         }
         self.record_audit(
             Some(bot.id),

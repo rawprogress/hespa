@@ -210,7 +210,7 @@ impl SessionManager {
         let task = self.store.create_kanban_task_with_status(spec, status)?;
         let _ = self
             .tx
-            .send(DaemonBroadcast::KanbanTaskUpdated(task.clone()));
+            .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(task.clone())));
         if drafting.is_some() {
             self.broadcast_kanban_plans();
         }
@@ -241,7 +241,7 @@ impl SessionManager {
         for task in &tasks {
             let _ = self
                 .tx
-                .send(DaemonBroadcast::KanbanTaskUpdated(task.clone()));
+                .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(task.clone())));
         }
         self.store
             .upsert_kanban_plan(&board, KanbanPlanStatus::Pending, caller_session, None)?;
@@ -300,7 +300,9 @@ impl SessionManager {
         self.store.release_planned_kanban_tasks(&board)?;
         for id in &planned {
             if let Ok(task) = self.store.get_kanban_task(*id) {
-                let _ = self.tx.send(DaemonBroadcast::KanbanTaskUpdated(task));
+                let _ = self
+                    .tx
+                    .send(DaemonBroadcast::KanbanTaskUpdated(Box::new(task)));
             }
         }
         let plan = self
