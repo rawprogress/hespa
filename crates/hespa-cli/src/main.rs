@@ -15,6 +15,7 @@ mod commands_session;
 mod commands_v04;
 mod config;
 mod daemon_ctl;
+mod import;
 mod ops;
 mod prompts_cli;
 mod remote_cmd;
@@ -469,6 +470,11 @@ enum Commands {
         bot: Option<String>,
     },
 
+    /// Switch from OpenClaw or Hermes: import bots/personas, memory, skills, MCP servers,
+    /// cron jobs and channel configs. Dry run by default; `--apply` executes; re-runs are
+    /// idempotent.
+    Import(import::ImportArgs),
+
     /// Interactive first-run onboarding wizard (engine detection, install, auth, config, starter bots, OS service).
     #[command(visible_alias = "setup")]
     Onboard {
@@ -916,6 +922,9 @@ async fn main() -> Result<()> {
             commands::run_audit_command(&ws_url, kind, limit, json_output).await
         }
         Some(Commands::Quota) => commands::run_quota_command(&ws_url, json_output).await,
+        Some(Commands::Import(args)) => {
+            import::run(&ws_url, &config_path, &bots_dir, args, json_output).await
+        }
         Some(Commands::Library { action }) => {
             commands::run_library_command(&ws_url, action, json_output).await
         }

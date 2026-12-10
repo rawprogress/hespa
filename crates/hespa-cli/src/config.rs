@@ -78,10 +78,119 @@ pub fn resolve_secret_value(env_or_ref: &str, secret_cmd: Option<&str>) -> Resul
         return Ok((!val.is_empty()).then_some(val));
     }
 
-    Ok(std::env::var(trimmed)
+    if let Some(val) = std::env::var(trimmed)
         .ok()
         .map(|v| v.trim().to_owned())
-        .filter(|v| !v.is_empty()))
+        .filter(|v| !v.is_empty())
+    {
+        return Ok(Some(val));
+    }
+    // Fallback: `secrets.env` next to config.toml (written by `hespa import --include-secrets`).
+    Ok(resolve_config_path()
+        .ok()
+        .and_then(|cfg| lookup_secrets_env(&secrets_env_path(&cfg), trimmed)))
+}
+
+/// `secrets.env` next to `config.toml`: `KEY=VALUE` lines, mode 0600.
+pub fn secrets_env_path(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .map_or_else(|| PathBuf::from("secrets.env"), |d| d.join("secrets.env"))
+}
+
+/// Reads `key` from a `secrets.env` file. Files readable by group/others are ignored.
+pub fn lookup_secrets_env(path: &Path, key: &str) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o077 != 0 {
+            tracing::warn!(
+                path = %path.display(),
+                "ignoring secrets.env: it must not be readable by group/others (chmod 600)"
+            );
+            return None;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    let content = fs::read_to_string(path).ok()?;
+    content.lines().find_map(|line| {
+        let line = line.trim();
+        let (k, v) = line.split_once('=')?;
+        (k.trim() == key)
+            .then(|| v.trim().trim_matches('"').to_owned())
+            .filter(|v| !v.is_empty())
+    })
+}
+
+/// Merges `values` into `secrets.env` (created with mode 0600). Existing keys with the
+/// same value are left alone; returns how many keys were added or changed.
+pub fn merge_secrets_env(
+    path: &Path,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<usize> {
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    let mut lines: Vec<String> = existing.lines().map(str::to_owned).collect();
+    let mut changed = 0usize;
+    for (key, value) in values {
+        if value.contains('\n') {
+            bail!("secret for {key} contains a newline");
+        }
+        let entry = format!("{key}={value}");
+        match lines
+            .iter()
+            .position(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == key))
+        {
+            Some(i) if lines[i] == entry => {}
+            Some(i) => {
+                lines[i] = entry;
+                changed += 1;
+            }
+            None => {
+                lines.push(entry);
+                changed += 1;
+            }
+        }
+    }
+    if changed == 0 {
+        return Ok(0);
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut body = String::from(
+        "# Hespa secrets (KEY=VALUE). Read by the daemon for channel tokens when the\n# environment variable is not set. Keep this file private (mode 0600).\n",
+    );
+    for l in lines
+        .iter()
+        .filter(|l| !l.starts_with("# Hespa secrets") && !l.starts_with("# environment variable"))
+    {
+        body.push_str(l);
+        body.push('\n');
+    }
+    write_private(path, &body)?;
+    Ok(changed)
+}
+
+fn write_private(path: &Path, body: &str) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("failed writing {}", path.display()))?;
+        f.set_permissions(fs::Permissions::from_mode(0o600))?;
+        f.write_all(body.as_bytes())?;
+    }
+    #[cfg(not(unix))]
+    fs::write(path, body).with_context(|| format!("failed writing {}", path.display()))?;
+    Ok(())
 }
 
 fn split_cmd_tokens(template: &str) -> Vec<String> {
