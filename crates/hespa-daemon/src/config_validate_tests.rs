@@ -136,6 +136,9 @@ fn schema_lists_config_version_and_sections() {
     for key in [
         "config_version",
         "telegram",
+        "matrix",
+        "signal",
+        "email",
         "autopilot",
         "engine",
         "remote",

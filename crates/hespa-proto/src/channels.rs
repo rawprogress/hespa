@@ -13,7 +13,7 @@ pub const FEATURE_CHANNEL_STATUS: &str = "channel_status";
 ///
 /// End-to-end encrypted rooms are not supported: the bridge only reads and sends unencrypted
 /// events. Works with mautrix bridges (WhatsApp, Signal, …) through unencrypted portal rooms.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct MatrixConfig {
     /// Homeserver base URL, e.g. `https://matrix.example.org`.
     pub homeserver_url: String,
@@ -57,7 +57,7 @@ fn default_matrix_device_name() -> String {
 ///
 /// By default the bridge starts `signal-cli -a <account> jsonRpc` from `PATH` (or `cli_path`);
 /// with `http_url` it talks to an already running `signal-cli daemon --http` instead.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SignalConfig {
     /// The registered Signal account (E.164 number, e.g. `+4915112345678`).
     pub account: String,
@@ -83,7 +83,9 @@ pub struct SignalConfig {
 }
 
 /// Transport security of an IMAP or SMTP connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MailSecurity {
     /// Implicit TLS (IMAPS 993, SMTPS 465).
@@ -109,7 +111,7 @@ impl MailSecurity {
 ///
 /// Mail content is external input: every email lands in its own tainted thread (never in a
 /// bot's Main session), whatever the sender.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EmailConfig {
     pub imap_host: String,
     #[serde(default = "default_imap_port")]

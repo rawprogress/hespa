@@ -106,7 +106,10 @@
       "enum": [
         "telegram",
         "discord",
-        "slack"
+        "slack",
+        "matrix",
+        "signal",
+        "email"
       ],
       "type": "string"
     },
@@ -217,6 +220,97 @@
       ],
       "type": "object"
     },
+    "EmailConfig": {
+      "description": "Email bridge (`[email]`): IMAP IDLE inbound, SMTP replies with threading headers.\n\nMail content is external input: every email lands in its own tainted thread (never in a\nbot's Main session), whatever the sender.",
+      "properties": {
+        "allowed_senders": {
+          "default": [],
+          "description": "Strict allowlist of sender addresses (`alice@example.org`) or whole domains\n(`@example.org`). Mail from anyone else is left unread and ignored.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "default_bot": {
+          "description": "Default bot name when the subject or body has no `@bot` prefix.",
+          "type": "string"
+        },
+        "from_address": {
+          "default": null,
+          "description": "Address replies are sent from (default: `username`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from_name": {
+          "default": "Hespa",
+          "description": "Display name in the `From` header.",
+          "type": "string"
+        },
+        "imap_host": {
+          "type": "string"
+        },
+        "imap_port": {
+          "default": 993,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "imap_security": {
+          "$ref": "#/$defs/MailSecurity",
+          "default": "tls"
+        },
+        "mailbox": {
+          "default": "INBOX",
+          "description": "Mailbox watched with IDLE.",
+          "type": "string"
+        },
+        "password_env": {
+          "description": "Environment variable (or `secret:<ref>`) holding the password / app password.",
+          "type": "string"
+        },
+        "poll_interval_secs": {
+          "default": 60,
+          "description": "Polling interval when the server does not support IDLE.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "push_postfach": {
+          "default": false,
+          "description": "Push Inbox items by mail to addresses routed with `inbox = true` (never to every\nallowed sender).",
+          "type": "boolean"
+        },
+        "smtp_host": {
+          "type": "string"
+        },
+        "smtp_port": {
+          "default": 465,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "smtp_security": {
+          "$ref": "#/$defs/MailSecurity",
+          "default": "tls"
+        },
+        "username": {
+          "description": "Login name for IMAP and SMTP.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "imap_host",
+        "smtp_host",
+        "username",
+        "password_env",
+        "default_bot"
+      ],
+      "type": "object"
+    },
     "EngineSettings": {
       "description": "`[engine]` section of `config.toml`.",
       "properties": {
@@ -248,6 +342,99 @@
           "type": "boolean"
         }
       },
+      "type": "object"
+    },
+    "MailSecurity": {
+      "description": "Transport security of an IMAP or SMTP connection.",
+      "oneOf": [
+        {
+          "const": "tls",
+          "description": "Implicit TLS (IMAPS 993, SMTPS 465).",
+          "type": "string"
+        },
+        {
+          "const": "starttls",
+          "description": "Plain connection upgraded with `STARTTLS` (IMAP 143, SMTP submission 587).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No encryption. Only accepted for loopback hosts (local relays, test servers).",
+          "type": "string"
+        }
+      ]
+    },
+    "MatrixConfig": {
+      "description": "Matrix bridge (`[matrix]`): plain Client-Server API over HTTPS (`/sync` long-poll).\n\nEnd-to-end encrypted rooms are not supported: the bridge only reads and sends unencrypted\nevents. Works with mautrix bridges (WhatsApp, Signal, …) through unencrypted portal rooms.",
+      "properties": {
+        "access_token_env": {
+          "default": null,
+          "description": "Environment variable (or `secret:<ref>`) holding an access token. Preferred.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allowed_room_ids": {
+          "default": [],
+          "description": "Strict allowlist of room IDs (`!abc:example.org`) the bridge acts in.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed_user_ids": {
+          "default": [],
+          "description": "Optional allowlist of sender MXIDs allowed to act in allowed shared rooms. Empty keeps\nroom-level authorization. Direct-message rooms are authorized by `allowed_room_ids`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "auto_join": {
+          "default": true,
+          "description": "Join rooms the bot is invited to when the room is allowlisted (or the inviter is in\n`allowed_user_ids`); other invites are left pending.",
+          "type": "boolean"
+        },
+        "default_bot": {
+          "description": "Default bot name when no `@bot` prefix is given.",
+          "type": "string"
+        },
+        "device_name": {
+          "default": "Hespa",
+          "description": "Device display name used for password login.",
+          "type": "string"
+        },
+        "homeserver_url": {
+          "description": "Homeserver base URL, e.g. `https://matrix.example.org`.",
+          "type": "string"
+        },
+        "password_env": {
+          "default": null,
+          "description": "Environment variable (or `secret:<ref>`) holding the account password, used for\n`m.login.password` when no access token is configured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "push_postfach": {
+          "default": true,
+          "description": "Push Inbox items to direct-message rooms (or rooms routed with `inbox = true`).",
+          "type": "boolean"
+        },
+        "user_id": {
+          "default": null,
+          "description": "Bot account MXID (`@hespa:example.org`). Required for password login; with an access\ntoken it is read from `/account/whoami` when omitted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "homeserver_url",
+        "default_bot"
+      ],
       "type": "object"
     },
     "NetworkConfig": {
@@ -489,6 +676,61 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    },
+    "SignalConfig": {
+      "description": "Signal bridge (`[signal]`) through `signal-cli` in JSON-RPC mode.\n\nBy default the bridge starts `signal-cli -a <account> jsonRpc` from `PATH` (or `cli_path`);\nwith `http_url` it talks to an already running `signal-cli daemon --http` instead.",
+      "properties": {
+        "account": {
+          "description": "The registered Signal account (E.164 number, e.g. `+4915112345678`).",
+          "type": "string"
+        },
+        "allowed_chat_ids": {
+          "default": [],
+          "description": "Strict allowlist of chats: sender numbers / ACI UUIDs for direct messages and\n`group.<base64 group id>` for groups.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed_user_ids": {
+          "default": [],
+          "description": "Optional allowlist of sender numbers / UUIDs allowed to act in allowed groups. Empty\nkeeps chat-level authorization. Direct messages are authorized by `allowed_chat_ids`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cli_path": {
+          "default": null,
+          "description": "`signal-cli` executable; default: `signal-cli` found on `PATH`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_bot": {
+          "description": "Default bot name when no `@bot` prefix is given.",
+          "type": "string"
+        },
+        "http_url": {
+          "default": null,
+          "description": "Base URL of a running `signal-cli daemon --http` (e.g. `http://127.0.0.1:8080`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "push_postfach": {
+          "default": true,
+          "description": "Push Inbox items to direct chats (or chats routed with `inbox = true`).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "account",
+        "default_bot"
+      ],
       "type": "object"
     },
     "SlackConfig": {
@@ -833,6 +1075,17 @@
       ],
       "default": null
     },
+    "email": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EmailConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "engine": {
       "$ref": "#/$defs/EngineSettings",
       "default": {
@@ -847,6 +1100,17 @@
     "jobs": {
       "$ref": "#/$defs/JobsConfig",
       "description": "Scheduled job behavior (`[jobs]`)."
+    },
+    "matrix": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MatrixConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "network": {
       "$ref": "#/$defs/NetworkConfig",
@@ -911,6 +1175,17 @@
         "string",
         "null"
       ]
+    },
+    "signal": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SignalConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "slack": {
       "anyOf": [
