@@ -2508,3 +2508,352 @@ fn acp_bot_config_persists_validates_and_updates() {
         .unwrap();
     assert_eq!(switched.engine, EngineKind::Codex);
 }
+
+fn seed_bot(
+    store: &Store,
+    ws: &std::path::Path,
+    name: &str,
+    engine: EngineKind,
+) -> hespa_proto::Bot {
+    store
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: name.to_owned(),
+            engine,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Helpful reviewer.".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap()
+        .0
+}
+
+/// Snapshot of the persona file every engine gets: identical content, engine-native
+/// filename, `shared/USER.md` inlined as a managed block instead of an `@` import.
+#[test]
+fn seeded_persona_files_snapshot_for_every_engine() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    fs::write(
+        store.shared_user_md_path(),
+        "# User Core\n\n- Prefers short answers\n",
+    )
+    .unwrap();
+    let expected = "# {name}\n\nHelpful reviewer.\n\n<!-- hespa:user-core -->\n# User Core\n\n- Prefers short answers\n<!-- /hespa:user-core -->\n";
+    for (engine, file) in [
+        (EngineKind::ClaudeCode, "CLAUDE.md"),
+        (EngineKind::Codex, "AGENTS.md"),
+        (EngineKind::Gemini, "GEMINI.md"),
+        (EngineKind::Antigravity, "AGENTS.md"),
+    ] {
+        let name = format!("snap-{}", engine.as_str());
+        let ws = tmp.path().join(&name);
+        seed_bot(&store, &ws, &name, engine);
+        assert_eq!(
+            fs::read_to_string(ws.join(file)).unwrap(),
+            expected.replace("{name}", &name),
+            "{engine:?}"
+        );
+        let others: Vec<_> = ["CLAUDE.md", "AGENTS.md", "GEMINI.md"]
+            .into_iter()
+            .filter(|f| *f != file && ws.join(f).exists())
+            .collect();
+        assert!(
+            others.is_empty(),
+            "{engine:?} seeded extra files {others:?}"
+        );
+    }
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap()
+}
+
+/// Inside a git work tree the profile never reaches a committable file: it goes to the
+/// git-excluded `.hespa/user-core.md` and persona files only reference it.
+#[test]
+fn git_workspaces_keep_the_user_profile_out_of_committable_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("data")).unwrap();
+    fs::write(
+        store.shared_user_md_path(),
+        "- Secret preference SECRET-1234\n",
+    )
+    .unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    assert!(git(&repo, &["init", "-q"]).status.success());
+
+    let cases = [
+        (EngineKind::ClaudeCode, "CLAUDE.md", "@.hespa/user-core.md"),
+        (EngineKind::Gemini, "GEMINI.md", "@.hespa/user-core.md"),
+        (
+            EngineKind::Antigravity,
+            "AGENTS.md",
+            "@[USER.md](.hespa/user-core.md)",
+        ),
+        (
+            EngineKind::Codex,
+            "AGENTS.md",
+            "@[USER.md](.hespa/user-core.md)",
+        ),
+    ];
+    for (engine, file, reference) in cases {
+        let name = format!("git-{}", engine.as_str());
+        // The bot workspace is a sub-directory of the repository.
+        let ws = repo.join(&name);
+        seed_bot(&store, &ws, &name, engine);
+        let persona = fs::read_to_string(ws.join(file)).unwrap();
+        assert_eq!(
+            persona,
+            format!(
+                "# {name}\n\nHelpful reviewer.\n\n<!-- hespa:user-core -->\n{reference}\n<!-- /hespa:user-core -->\n"
+            ),
+            "{engine:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join(".hespa/user-core.md")).unwrap(),
+            "- Secret preference SECRET-1234\n"
+        );
+        let ignored = git(
+            &repo,
+            &["check-ignore", "-q", &format!("{name}/.hespa/user-core.md")],
+        );
+        assert!(
+            ignored.status.success(),
+            "{engine:?}: profile copy is not ignored"
+        );
+    }
+    // Excluded locally (once), never via .gitignore.
+    let exclude = fs::read_to_string(repo.join(".git/info/exclude")).unwrap();
+    assert_eq!(exclude.matches("**/.hespa/user-core.md").count(), 1);
+    assert!(!repo.join(".gitignore").exists());
+    // Nothing committable carries the profile.
+    let status = git(&repo, &["status", "--porcelain", "--untracked-files=all"]);
+    let listed = String::from_utf8_lossy(&status.stdout).into_owned();
+    assert!(!listed.contains("user-core.md"), "{listed}");
+    for line in listed.lines() {
+        let path = repo.join(line[3..].trim());
+        if path.is_file() {
+            assert!(
+                !fs::read_to_string(&path)
+                    .unwrap_or_default()
+                    .contains("SECRET-1234"),
+                "{} contains the profile",
+                path.display()
+            );
+        }
+    }
+
+    // Codex and generic ACP agents cannot import: they get it in the harness note.
+    let codex_ws = repo.join("git-codex");
+    assert_eq!(
+        store
+            .user_core_for_harness_note(EngineKind::Codex, &codex_ws)
+            .as_deref(),
+        Some("- Secret preference SECRET-1234")
+    );
+    assert!(
+        store
+            .user_core_for_harness_note(EngineKind::ClaudeCode, &repo.join("git-claude"))
+            .is_none()
+    );
+    assert!(
+        store
+            .user_core_for_harness_note(EngineKind::Codex, &tmp.path().join("plain"))
+            .is_none()
+    );
+
+    // A legacy line in a tracked persona file migrates to the reference, and a file the
+    // user wrote without the line or block is never touched (and no copy is written).
+    let legacy_ws = repo.join("legacy");
+    let bot = seed_bot(&store, &legacy_ws, "legacy", EngineKind::ClaudeCode);
+    fs::write(
+        legacy_ws.join("CLAUDE.md"),
+        format!("# mine\n\n@{}\n", store.shared_user_md_path().display()),
+    )
+    .unwrap();
+    fs::remove_file(legacy_ws.join(".hespa/user-core.md")).unwrap();
+    assert_eq!(store.sync_bot_user_core(&bot).unwrap(), 1);
+    assert_eq!(
+        fs::read_to_string(legacy_ws.join("CLAUDE.md")).unwrap(),
+        "# mine\n\n<!-- hespa:user-core -->\n@.hespa/user-core.md\n<!-- /hespa:user-core -->\n"
+    );
+    assert!(legacy_ws.join(".hespa/user-core.md").is_file());
+
+    let own_ws = repo.join("own");
+    fs::create_dir_all(&own_ws).unwrap();
+    fs::write(own_ws.join("CLAUDE.md"), "# my own instructions\n").unwrap();
+    assert_eq!(store.sync_workspace_user_core(&own_ws).unwrap(), 0);
+    assert_eq!(
+        fs::read_to_string(own_ws.join("CLAUDE.md")).unwrap(),
+        "# my own instructions\n"
+    );
+    assert!(!own_ws.join(".hespa").exists());
+
+    // An inline block left over from a plain workspace turns into the reference once the
+    // workspace is a git work tree.
+    let plain = tmp.path().join("plain-then-git");
+    let bot = seed_bot(&store, &plain, "plain-then-git", EngineKind::ClaudeCode);
+    assert!(
+        fs::read_to_string(plain.join("CLAUDE.md"))
+            .unwrap()
+            .contains("SECRET-1234")
+    );
+    assert!(git(&plain, &["init", "-q"]).status.success());
+    assert_eq!(store.sync_bot_user_core(&bot).unwrap(), 1);
+    assert!(
+        !fs::read_to_string(plain.join("CLAUDE.md"))
+            .unwrap()
+            .contains("SECRET-1234")
+    );
+    assert!(
+        git(&plain, &["check-ignore", "-q", ".hespa/user-core.md"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn linked_worktrees_use_the_shared_exclude_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    assert!(git(&repo, &["init", "-q"]).status.success());
+    assert!(
+        git(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "init"
+            ]
+        )
+        .status
+        .success()
+    );
+    let wt = tmp.path().join("wt");
+    assert!(
+        git(&repo, &["worktree", "add", "-q", wt.to_str().unwrap()])
+            .status
+            .success()
+    );
+    let store = Store::open(&tmp.path().join("data")).unwrap();
+    fs::write(store.shared_user_md_path(), "- profile\n").unwrap();
+    fs::write(
+        wt.join("CLAUDE.md"),
+        "<!-- hespa:user-core -->\n<!-- /hespa:user-core -->\n",
+    )
+    .unwrap();
+    assert_eq!(store.sync_workspace_user_core(&wt).unwrap(), 1);
+    assert!(
+        git(&wt, &["check-ignore", "-q", ".hespa/user-core.md"])
+            .status
+            .success()
+    );
+    assert!(
+        fs::read_to_string(repo.join(".git/info/exclude"))
+            .unwrap()
+            .contains("**/.hespa/user-core.md")
+    );
+}
+
+#[test]
+fn legacy_user_md_import_is_migrated_and_refreshed_without_touching_hand_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    fs::write(store.shared_user_md_path(), "- v1\n").unwrap();
+    let ws = tmp.path().join("legacy");
+    let bot = seed_bot(&store, &ws, "legacy", EngineKind::ClaudeCode);
+    let legacy_line = format!("@{}", store.shared_user_md_path().display());
+
+    // A pre-upgrade CLAUDE.md with hand edits around the legacy import line.
+    let legacy = format!(
+        "# legacy\n\nMy rules.\n\n{legacy_line}\n\n<!-- hespa:evo:abcd1234 -->\n### Rule\nx\n<!-- /hespa:evo:abcd1234 -->\n"
+    );
+    fs::write(ws.join("CLAUDE.md"), &legacy).unwrap();
+    // An unrelated hand-written AGENTS.md (no import) must never be modified.
+    fs::write(ws.join("AGENTS.md"), "# mine\n").unwrap();
+
+    assert_eq!(store.sync_bot_user_core(&bot).unwrap(), 1);
+    let migrated = fs::read_to_string(ws.join("CLAUDE.md")).unwrap();
+    assert_eq!(
+        migrated,
+        legacy.replace(
+            &legacy_line,
+            "<!-- hespa:user-core -->\n- v1\n<!-- /hespa:user-core -->"
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(ws.join("AGENTS.md")).unwrap(),
+        "# mine\n"
+    );
+    // Idempotent: nothing to write the second time.
+    assert_eq!(store.sync_bot_user_core(&bot).unwrap(), 0);
+
+    // A changed USER.md refreshes only the block.
+    fs::write(store.shared_user_md_path(), "- v2\n").unwrap();
+    let failures = store.sync_all_bots_user_core().unwrap();
+    assert!(failures.is_empty());
+    assert_eq!(
+        fs::read_to_string(ws.join("CLAUDE.md")).unwrap(),
+        migrated.replace("- v1", "- v2")
+    );
+}
+
+#[test]
+fn default_persona_with_legacy_import_still_follows_persona_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("old");
+    let bot = seed_bot(&store, &ws, "old", EngineKind::Codex);
+    // The default file as written by older versions.
+    let legacy_default = format!(
+        "# old\n\nHelpful reviewer.\n\n@{}\n",
+        store.shared_user_md_path().display()
+    );
+    fs::write(ws.join("AGENTS.md"), &legacy_default).unwrap();
+    store
+        .update_bot(
+            bot.id,
+            &UpdateBotSpec {
+                persona: Some("Strict reviewer.".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let updated = fs::read_to_string(ws.join("AGENTS.md")).unwrap();
+    assert!(updated.starts_with("# old\n\nStrict reviewer.\n\n<!-- hespa:user-core -->\n"));
+    assert!(!updated.contains('@'));
+}
+
+#[test]
+fn approved_user_core_proposal_is_appended_and_store_sync_refreshes_bots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("p");
+    let bot = seed_bot(&store, &ws, "p", EngineKind::Gemini);
+    let p = store
+        .create_proposal(bot.id, None, "- Works in UTC", "observed")
+        .unwrap();
+    store.resolve_proposal(p.id, true).unwrap();
+    store.sync_all_bots_user_core().unwrap();
+    let gemini = fs::read_to_string(ws.join("GEMINI.md")).unwrap();
+    assert!(gemini.contains("- Works in UTC\n<!-- /hespa:user-core -->"));
+    assert!(gemini.len() < USER_CORE_MAX_BYTES + 512);
+}

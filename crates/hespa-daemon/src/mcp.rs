@@ -99,6 +99,18 @@ impl McpRegistry {
     }
 }
 
+/// Names of every tool the loopback MCP server exposes, in `tools/list` order. The
+/// harness note lists exactly these, so it can never drift from the server.
+pub(crate) fn harness_tool_names() -> Vec<String> {
+    match tool_definitions() {
+        Value::Array(tools) => tools
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Methods newer MCP clients send to negotiate the protocol revision before falling back
 /// to `initialize`. Current Claude Code probes with `server/discover` (MCP revisions from
 /// 2026-07-28 on); a server speaking an older revision ([`MCP_PROTOCOL_VERSION`]) answers
