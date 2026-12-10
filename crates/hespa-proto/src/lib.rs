@@ -2308,6 +2308,7 @@ pub struct MemoryStats {
     pub access_log_rows: u64,
     /// Embedding index state (`None` when the daemon did not report it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub embeddings: Option<MemoryEmbeddingStatus>,
 }
 

@@ -8,6 +8,11 @@ use crate::{EpistemicState, MemoryFact};
 
 /// File format of `hespa memory export`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryExportFormat {
     #[default]
@@ -43,6 +48,11 @@ impl MemoryExportFormat {
 
 /// A rendered memory export (reply to `ExportMemory`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MemoryExport {
     pub format: MemoryExportFormat,
     /// Suggested file name, e.g. `hespa-memory-2026-12-10.md`.
@@ -53,6 +63,11 @@ pub struct MemoryExport {
 
 /// Why a fact was flagged by the memory review.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryReviewReason {
     /// Two current facts disagree (same subject and predicate with different objects
@@ -84,6 +99,11 @@ impl MemoryReviewReason {
 
 /// One fact flagged by the memory review.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct MemoryReviewItem {
     pub reason: MemoryReviewReason,
     pub fact: MemoryFact,
@@ -99,6 +119,11 @@ pub struct MemoryReviewItem {
 
 /// Result of a memory review: current facts that deserve a human look.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MemoryReviewReport {
     pub generated_at: DateTime<Utc>,
     /// Current facts inspected.
@@ -184,6 +209,11 @@ fn short_id(id: &str) -> &str {
 
 /// Outcome of an access-log compaction run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MemoryCompaction {
     /// Facts whose older accesses were folded into their compacted summary.
     pub facts_compacted: u64,
@@ -193,6 +223,11 @@ pub struct MemoryCompaction {
 
 /// Embedding index state reported with the memory stats.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct MemoryEmbeddingStatus {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -207,7 +242,12 @@ pub struct MemoryEmbeddingStatus {
 }
 
 /// `[memory]` section of `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MemoryConfig {
     /// Current facts not recalled for this many days are flagged as stale by the memory
     /// review (`memory_review` routine, `hespa memory review`).
@@ -241,7 +281,12 @@ const fn default_stale_after_days() -> u32 {
 /// queries to `base_url` (Ollama, LM Studio, vLLM, llama.cpp, oMLX or a cloud API) and
 /// blends cosine similarity into recall ranking. Lexical recall keeps working whenever
 /// the endpoint is unreachable.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts", optional_fields = nullable)
+)]
 pub struct MemoryEmbeddingsConfig {
     #[serde(default)]
     pub enabled: bool,

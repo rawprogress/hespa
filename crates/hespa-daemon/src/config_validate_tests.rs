@@ -38,6 +38,30 @@ fn unknown_keys_are_located_and_get_a_suggestion() {
 }
 
 #[test]
+fn memory_section_keys_are_known() {
+    let raw = "[memory]\nstale_after_days = 30\nstale_after_dayz = 1\n\n[memory.embeddings]\nenabled = true\nbase_url = \"http://127.0.0.1:11434/v1\"\nmodel = \"nomic-embed-text\"\napi_key_env = \"EMBED_KEY\"\ntimeout_secs = 5\nbatch_size = 8\nbatch_sise = 4\n";
+    let checked = check_config_toml("config.toml", raw).unwrap();
+    assert_eq!(checked.value.memory.stale_after_days, 30);
+    assert!(checked.value.memory.embeddings.is_active());
+    assert_eq!(checked.value.memory.embeddings.batch_size, 8);
+    assert_eq!(
+        unknown(&checked.issues),
+        vec![
+            (
+                "memory.stale_after_dayz",
+                Some(3),
+                Some("memory.stale_after_days")
+            ),
+            (
+                "memory.embeddings.batch_sise",
+                Some(12),
+                Some("memory.embeddings.batch_size")
+            ),
+        ]
+    );
+}
+
+#[test]
 fn aliases_for_renamed_keys_are_not_reported() {
     let raw = "[engines]\nenv_passthrough = [\"GH_TOKEN\"]\n";
     let checked = check_config_toml("config.toml", raw).unwrap();

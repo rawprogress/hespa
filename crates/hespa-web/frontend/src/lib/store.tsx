@@ -836,6 +836,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     confirmed_facts: 0,
     inferred_facts: 0,
     total_recalls: 0,
+    access_log_rows: 0,
   });
   const [memoryRecalled, setMemoryRecalled] = useState<RecalledFact[] | null>(null);
   const [memoryHistory, setMemoryHistory] = useState<{
