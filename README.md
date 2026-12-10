@@ -84,6 +84,7 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
   - `hespa acp [--bot <name>]`: stdio JSON-RPC 2.0 Agent Client Protocol adapter streaming `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`, and `session/request_permission` handoffs to Zed, JetBrains, and Neovim.
 - **Curated MCP & Skill Catalog**: `hespa library catalog`, TUI `/catalog` (or `c` in the library) and the Web Library "Catalog" panel list well-known public MCP servers (GitHub, Playwright, Home Assistant, Obsidian, Google Calendar, CalDAV, IMAP/SMTP mail) and a server-health skill. Each recipe shows whether its binaries are on `PATH` and its environment variables are set on the daemon host, plus install and setup hints; adding one is a single step (`hespa library add <recipe>`). Nothing is installed automatically and secrets stay in the environment as `${VAR}` references.
 - **Portable `agentskills.io` Library Curation & Inbox `skill_propose`**: Syncs managed `SKILL.md` skills into `.claude/skills/`, `.agents/skills/`, and `.gemini/skills/` per bot engine, gates skills by frontmatter `requires.{bins,env,os}` eligibility, supports SHA-pinned HTTPS/Git installs (`hespa library install`) and pin/archive curation (`hespa library curate`), and lets agents propose new skills via MCP `skill_propose`. Skills are activated right away and recorded in the Inbox (`auto_confirm_evolution = true`, the default), or held for operator review when it is set to `false`.
+- **Assistant delivery: reminders, routing & digests**: Plain-language reminders that send a fixed text without an LLM call (`hespa job remind "tomorrow 09:00" "Call the bank" --to telegram:123`, TUI `/remind +2h | Stretch`, Web "Remind Me"); `at` jobs understand `+2h`, `in 45 minutes`, `tomorrow 09:00`, `morgen 9:00`, `fri 18:00` and ISO times, DST-correct, with an optional per-job IANA `timezone` (also for Cron and `active_hours`). Jobs deliver to `deliver_to` targets (`inbox`, `ntfy`, `telegram[:chat]`, `discord[:channel]`, `slack[:channel]`, allowlisted chats only). `[[routes]]` decide which bot and session answer a chat and which chats get Inbox pushes (direct messages by default). `delivery = "digest"` collects job output quietly and a `digest` job sends one summary (LLM-free list, or `summarize = true` for a bot-written one). Heartbeat threads that end with `nothing_to_do` are archived automatically.
 - **Kanban CI Completion Contracts & Per-Job Scratchpads**: Gate Kanban card completion on remote GitHub branch-protection CI checks via `gh` (`hespa kanban contract <task-id> <owner/repo|clear>`), and give recurring Cron/Heartbeat jobs persistent 64 KiB private scratchpads (`hespa job scratch` + MCP `job_scratch_read`/`job_scratch_write`).
 - **Claude Code control protocol**: Hespa only uses official `control_request` surfaces of the untouched `claude` CLI:
   - **Tool guard hooks in every permission mode**: when an enabled `tool_pre` shell hook exists, the engine process registers a `PreToolUse` hook callback in its `initialize` request, so the hook runs for every tool call, including in `bypassPermissions`. The hook gets the tool call as JSON on stdin. `exit 2` (stderr is the reason) or `{"decision":"deny","reason":"…"}` on stdout denies the call; `{"decision":"allow"}` / `{"decision":"ask"}` and `{"additional_context":"…"}` (passed to the model) are supported too. A hook that fails (spawn error, timeout, other exit code) denies the call too, unless it was created with `--fail-open`. When hooks are added, toggled or removed, warm engine processes restart at their next idle point to pick them up (running turns are never interrupted).
@@ -343,6 +344,20 @@ desktop = true
 # allowed_user_ids = ["U0123456789"]  # who may act in allowed shared channels
 # default_bot = "coder"
 # push_postfach = true
+
+# Channel routes: which bot (and session) answers a chat, and where Inbox items are pushed.
+# Inbox pushes go to direct messages only unless a route sets `inbox = true`.
+# [[routes]]
+# channel = "telegram"            # telegram | discord | slack
+# chat = "-1001234567890"         # chat / channel id (must be in the bridge allowlist)
+# user = "123456789"              # optional: only messages from this sender
+# bot = "research"
+# session = "main"                # optional: main, a thread title or a session id
+# inbox = true
+
+# Scheduled jobs
+# [jobs]
+# archive_nothing_to_do = true    # archive job threads whose run ended with nothing_to_do
 
 # Optional: route library/Playbook URL fetches through the system HTTPS proxy (disables DNS pinning)
 # [network]
@@ -608,6 +623,10 @@ hespa quota --json
 hespa job list
 hespa job create --bot coder --name ci-watch --kind every --spec 300 --pre-check "./scripts/has-failures.sh" --prompt "Inspect failures"
 hespa job toggle <job-id> --enabled false
+hespa job remind "+2h" "Stretch"
+hespa job remind "fri 18:00" "Weekly review" --to telegram:123456789 --timezone Europe/Berlin
+hespa job create --bot coder --name briefing --kind cron --spec "0 8 * * 1-5" --action digest --to slack:D0123456789
+hespa job update <job-id> --delivery digest
 hespa job scratch <job-id> --set "Last audited commit: abc123"
 hespa job recipes
 hespa job from-recipe morning-briefing --bot coder

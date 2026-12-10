@@ -23,8 +23,8 @@ use chrono::{DateTime, Utc};
 use hespa_proto::{
     AuthMode, CreateBotSpec, CreateJobSpec, EngineKind, EpistemicState, EventPayload,
     EvolutionArtifactKind, EvolutionCandidateStatus, InboxMode, JobAction, JobDelivery, JobKind,
-    JobTarget, KanbanStatus, KanbanWorkspaceMode, QuotaPolicy, ReasoningEffort, RememberFactSpec,
-    SandboxMode, SessionKind, SessionStatus,
+    JobRunOutcome, JobTarget, KanbanStatus, KanbanWorkspaceMode, QuotaPolicy, ReasoningEffort,
+    RememberFactSpec, SandboxMode, SessionKind, SessionStatus,
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -319,10 +319,10 @@ fn core_tool_definitions() -> Value {
                     "kind": {
                         "type": "string",
                         "enum": ["cron", "every", "at", "heartbeat", "webhook", "file_watch"],
-                        "description": "Schedule type: cron, every (seconds), at (RFC3339), heartbeat (seconds), webhook, or file_watch (directory path)"
+                        "description": "Schedule type: cron, every (seconds), at (one-shot time), heartbeat (seconds), webhook, or file_watch (directory path)"
                     },
-                    "spec": { "type": "string", "description": "Cron expression, interval seconds, RFC3339 timestamp, webhook label, or directory path" },
-                    "prompt": { "type": "string", "description": "Task prompt delivered when the job fires" },
+                    "spec": { "type": "string", "description": "Cron expression, interval seconds, one-shot time (`+2h`, `+30m`, `tomorrow 09:00`, `fri 18:00`, `18:00` or ISO 8601), webhook label, or directory path" },
+                    "prompt": { "type": "string", "description": "Task prompt delivered when the job fires (the reminder text for action `reminder`)" },
                     "target": {
                         "type": "string",
                         "enum": ["main", "thread"],
@@ -337,12 +337,21 @@ fn core_tool_definitions() -> Value {
                         "description": "Quota guardrail behavior when utilization exceeds threshold (default skip_when_high)"
                     },
                     "action": {
-                        "description": "Optional routine action: 'bot_prompt' (default), 'evolve_layer_a', 'backup', or tagged JSON object (e.g. {\"kind\":\"backup\",\"keep_last\":7}, {\"kind\":\"evolve_layer_b\",\"campaign_id\":\"...\"}, {\"kind\":\"playbook_queue\",\"playbook\":\"...\"})"
+                        "description": "Optional routine action: 'bot_prompt' (default), 'reminder' (sends `prompt` as a fixed text, no LLM call), 'digest' (one LLM-free summary of new Inbox items), 'evolve_layer_a', or tagged JSON object (e.g. {\"kind\":\"digest\",\"summarize\":true}, {\"kind\":\"evolve_layer_b\",\"campaign_id\":\"...\"}, {\"kind\":\"playbook_queue\",\"playbook\":\"...\"})"
                     },
                     "delivery": {
                         "type": "string",
-                        "enum": ["silent", "inbox_on_output", "inbox_always", "channel_push"],
-                        "description": "Delivery policy for routine outputs (default inbox_on_output)"
+                        "enum": ["silent", "inbox_on_output", "inbox_always", "channel_push", "digest"],
+                        "description": "Delivery policy for routine outputs (default inbox_on_output; digest = collect quietly for the next digest job)"
+                    },
+                    "deliver_to": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional delivery targets: inbox, ntfy, telegram[:chat_id], discord[:channel_id], slack[:channel_id]. Channel targets must be in the bridge allowlist. Default: Inbox"
+                    },
+                    "timezone": {
+                        "type": "string",
+                        "description": "Optional IANA time zone (e.g. Europe/Berlin) for cron, active_hours and at times; defaults to the host time zone"
                     },
                     "use_local_tz": {
                         "type": "boolean",
@@ -866,27 +875,28 @@ async fn execute_tool(
                     .record_system_notice(parent_id, ctx.bot_id, notice)
                     .map_err(|e| e.to_string())?;
             }
-            let job_delivery = manager
+            let job_run = manager
                 .on_active_job_run_thread_done(ctx.session_id, &full_summary)
                 .await;
-            match job_delivery {
-                Some(JobDelivery::Silent) => {}
-                Some(JobDelivery::ChannelPush) => {
-                    let _ = manager.add_postfach(
-                        ctx.bot_id,
-                        Some(ctx.session_id),
-                        &session.title,
-                        &format!("[ChannelPush] {full_summary}"),
-                    );
-                }
-                Some(JobDelivery::InboxOnOutput | JobDelivery::InboxAlways) | None => {
-                    let _ = manager.add_postfach(
-                        ctx.bot_id,
-                        Some(ctx.session_id),
-                        &session.title,
-                        &full_summary,
-                    );
-                }
+            if let Some((job_id, job_name, delivery)) = job_run {
+                manager.deliver_job_run_output(
+                    &crate::manager::JobOutputCtx {
+                        job_id,
+                        bot_id: ctx.bot_id,
+                        session_id: Some(ctx.session_id),
+                        job_name: &job_name,
+                        delivery,
+                    },
+                    JobRunOutcome::Succeeded,
+                    &full_summary,
+                );
+            } else {
+                let _ = manager.add_postfach(
+                    ctx.bot_id,
+                    Some(ctx.session_id),
+                    &session.title,
+                    &full_summary,
+                );
             }
             Ok(format!(
                 "Thread `{}` marked done, summary delivered to Main chat and Inbox.",
@@ -1091,7 +1101,7 @@ async fn execute_tool(
             };
             let spec = req_str(args, "spec")?;
             let action = parse_mcp_job_action(args.get("action"))?;
-            let prompt = if matches!(action, JobAction::BotPrompt) {
+            let prompt = if matches!(action, JobAction::BotPrompt | JobAction::Reminder) {
                 req_str(args, "prompt")?.to_owned()
             } else {
                 args.get("prompt")
@@ -1138,6 +1148,13 @@ async fn execute_tool(
                 .get("use_local_tz")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+            let deliver_to = parse_mcp_deliver_to(args.get("deliver_to"))?;
+            let timezone = args
+                .get("timezone")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
 
             let job = manager
                 .create_job_from_agent(
@@ -1155,6 +1172,8 @@ async fn execute_tool(
                         action,
                         delivery,
                         use_local_tz,
+                        timezone,
+                        deliver_to,
                     },
                     ctx.session_id,
                 )
@@ -1185,12 +1204,18 @@ async fn execute_tool(
                         .next_run_at
                         .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
                         .unwrap_or_else(|| "none".to_owned());
+                    let to = if j.deliver_to.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" | to={}", hespa_proto::DeliveryTarget::join(&j.deliver_to))
+                    };
                     format!(
-                        "- {} [{}] ({}: `{}` | {} | next={})",
+                        "- {} [{}] ({}: `{}` | {} | {} | next={}{to})",
                         j.name,
                         j.id,
                         j.kind.as_str(),
                         j.spec,
+                        j.action.kind_str(),
                         state,
                         next
                     )
@@ -2451,10 +2476,12 @@ fn parse_mcp_job_action(raw: Option<&Value>) -> Result<JobAction, String> {
     if let Some(s) = val.as_str() {
         return match s.trim().to_ascii_lowercase().as_str() {
             "" | "bot_prompt" => Ok(JobAction::BotPrompt),
+            "reminder" => Ok(JobAction::Reminder),
+            "digest" => Ok(JobAction::Digest { summarize: false }),
             "evolve_layer_a" => Ok(JobAction::EvolveLayerA),
             "backup" => Err(MCP_BACKUP_REFUSED.to_owned()),
             other => Err(format!(
-                "invalid action `{other}`; expected `bot_prompt`, `evolve_layer_a`, or a tagged JobAction JSON object"
+                "invalid action `{other}`; expected `bot_prompt`, `reminder`, `digest`, `evolve_layer_a`, or a tagged JobAction JSON object"
             )),
         };
     }
@@ -2466,6 +2493,29 @@ fn parse_mcp_job_action(raw: Option<&Value>) -> Result<JobAction, String> {
         return Err(MCP_BACKUP_REFUSED.to_owned());
     }
     Ok(action)
+}
+
+/// Parses MCP `deliver_to` (array of strings or one comma-separated string).
+fn parse_mcp_deliver_to(raw: Option<&Value>) -> Result<Vec<hespa_proto::DeliveryTarget>, String> {
+    match raw {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::String(s)) => hespa_proto::DeliveryTarget::parse_list(s),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| "`deliver_to` entries must be strings".to_owned())?;
+                for target in hespa_proto::DeliveryTarget::parse_list(s)? {
+                    if !out.contains(&target) {
+                        out.push(target);
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Some(_) => Err("`deliver_to` must be an array of strings".to_owned()),
+    }
 }
 
 const MCP_BACKUP_REFUSED: &str =
@@ -3807,6 +3857,8 @@ mod tests {
                 action: JobAction::default(),
                 delivery: JobDelivery::default(),
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
         let task_a = mgr
@@ -4137,6 +4189,36 @@ mod tests {
         assert_eq!(jobs[0].action, JobAction::EvolveLayerA);
         assert_eq!(jobs[0].delivery, JobDelivery::Silent);
         assert!(!jobs[0].use_local_tz);
+    }
+
+    #[test]
+    fn mcp_deliver_to_and_reminder_actions_parse() {
+        use hespa_proto::{ChannelKind, DeliveryTarget};
+        assert!(parse_mcp_deliver_to(None).unwrap().is_empty());
+        assert_eq!(
+            parse_mcp_deliver_to(Some(&json!(["inbox", "telegram:42", "inbox"]))).unwrap(),
+            vec![
+                DeliveryTarget::Inbox,
+                DeliveryTarget::channel(ChannelKind::Telegram, "42")
+            ]
+        );
+        assert_eq!(
+            parse_mcp_deliver_to(Some(&json!("ntfy, slack:C1"))).unwrap(),
+            vec![
+                DeliveryTarget::Ntfy,
+                DeliveryTarget::channel(ChannelKind::Slack, "C1")
+            ]
+        );
+        assert!(parse_mcp_deliver_to(Some(&json!(["email:x"]))).is_err());
+        assert!(parse_mcp_deliver_to(Some(&json!(7))).is_err());
+        assert_eq!(
+            parse_mcp_job_action(Some(&json!("reminder"))).unwrap(),
+            JobAction::Reminder
+        );
+        assert_eq!(
+            parse_mcp_job_action(Some(&json!({"kind": "digest", "summarize": true}))).unwrap(),
+            JobAction::Digest { summarize: true }
+        );
     }
 
     #[tokio::test]

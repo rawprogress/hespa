@@ -96,6 +96,8 @@ impl GalleryRecipe {
             action: JobAction::BotPrompt,
             delivery: self.delivery,
             use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
         }
     }
 }

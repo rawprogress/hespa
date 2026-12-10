@@ -16,7 +16,7 @@ use super::{
 
 const MAX_JOB_RUNS_PER_JOB: i64 = 100;
 
-const JOB_SELECT_COLUMNS: &str = "id, bot_id, name, kind, spec, prompt, target, active_hours, idle_only, pre_check_cmd, quota_policy, action_json, delivery, use_local_tz, enabled, webhook_secret, next_run_at, last_run_at, created_at";
+const JOB_SELECT_COLUMNS: &str = "id, bot_id, name, kind, spec, prompt, target, active_hours, idle_only, pre_check_cmd, quota_policy, action_json, delivery, use_local_tz, enabled, webhook_secret, next_run_at, last_run_at, created_at, timezone, deliver_to";
 
 pub(super) const JOB_RUN_SELECT_COLUMNS: &str = "id, job_id, bot_id, trigger, outcome, session_id, summary, started_at, finished_at, duration_ms";
 
@@ -92,13 +92,15 @@ impl Store {
         }
 
         let now = Utc::now();
-        let next_run_at = crate::scheduler::compute_next_run_for_job(
-            spec.kind,
-            &spec.spec,
-            spec.use_local_tz,
-            now,
-        )
-        .map_err(DbError::InvalidSchedule)?;
+        let timezone = crate::when::normalize_timezone(spec.timezone.as_deref())
+            .map_err(DbError::InvalidInput)?;
+        let zone = crate::when::JobZone::for_job(timezone.as_deref(), spec.use_local_tz)
+            .map_err(DbError::InvalidInput)?;
+        let schedule_spec = normalize_schedule_spec(spec.kind, &spec.spec, now, &zone)?;
+        validate_action_prompt(&spec.action, &spec.prompt)?;
+        let next_run_at =
+            crate::scheduler::compute_next_run_in_zone(spec.kind, &schedule_spec, &zone, now)
+                .map_err(DbError::InvalidSchedule)?;
 
         let webhook_secret = if spec.kind == JobKind::Webhook {
             Some(format!(
@@ -131,7 +133,7 @@ impl Store {
             bot_id: spec.bot_id,
             name: name.to_owned(),
             kind: spec.kind,
-            spec: spec.spec.trim().to_owned(),
+            spec: schedule_spec,
             prompt: spec.prompt.clone(),
             target: spec.target,
             active_hours,
@@ -141,6 +143,8 @@ impl Store {
             action: spec.action.clone(),
             delivery: spec.delivery,
             use_local_tz: spec.use_local_tz,
+            timezone,
+            deliver_to: spec.deliver_to.clone(),
             enabled: true,
             webhook_secret,
             next_run_at,
@@ -155,8 +159,8 @@ impl Store {
             .map(|id| id.to_string());
         let conn = self.lock_conn();
         conn.execute(
-            "INSERT INTO jobs (id, bot_id, name, kind, spec, prompt, target, active_hours, idle_only, pre_check_cmd, quota_policy, action_json, delivery, use_local_tz, enabled, webhook_secret, next_run_at, last_run_at, created_at, pre_check_origin_session)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            "INSERT INTO jobs (id, bot_id, name, kind, spec, prompt, target, active_hours, idle_only, pre_check_cmd, quota_policy, action_json, delivery, use_local_tz, enabled, webhook_secret, next_run_at, last_run_at, created_at, pre_check_origin_session, timezone, deliver_to)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 job.id.to_string(),
                 job.bot_id.to_string(),
@@ -178,6 +182,8 @@ impl Store {
                 job.last_run_at.map(|dt| dt.to_rfc3339()),
                 job.created_at.to_rfc3339(),
                 pre_check_origin,
+                job.timezone,
+                serde_json::to_string(&job.deliver_to)?,
             ],
         )?;
         Ok(job)
@@ -250,6 +256,14 @@ impl Store {
         let action_json = serde_json::to_string(&action)?;
         let delivery = spec.delivery.unwrap_or(existing.delivery);
         let use_local_tz = spec.use_local_tz.unwrap_or(existing.use_local_tz);
+        let timezone = match &spec.timezone {
+            Some(inner) => {
+                crate::when::normalize_timezone(inner.as_deref()).map_err(DbError::InvalidInput)?
+            }
+            None => existing.timezone,
+        };
+        let deliver_to = spec.deliver_to.clone().unwrap_or(existing.deliver_to);
+        validate_action_prompt(&action, &prompt)?;
         let enabled = spec.enabled.unwrap_or(existing.enabled);
 
         let webhook_secret = if kind == JobKind::Webhook {
@@ -281,7 +295,9 @@ impl Store {
                  use_local_tz = ?12,
                  enabled = ?13,
                  webhook_secret = ?14,
-                 next_run_at = ?15
+                 next_run_at = ?15,
+                 timezone = ?17,
+                 deliver_to = ?18
              WHERE id = ?16",
             params![
                 name,
@@ -300,6 +316,8 @@ impl Store {
                 webhook_secret,
                 next_run_at.map(|dt| dt.to_rfc3339()),
                 job_id.to_string(),
+                timezone,
+                serde_json::to_string(&deliver_to)?,
             ],
         )?;
         if affected > 0 && spec.pre_check_cmd.is_some() {
@@ -350,13 +368,7 @@ impl Store {
         let now = Utc::now();
         let next_run_at = if enabled {
             if existing.next_run_at.is_none_or(|t| t <= now) {
-                crate::scheduler::compute_next_run_for_job(
-                    existing.kind,
-                    &existing.spec,
-                    existing.use_local_tz,
-                    now,
-                )
-                .unwrap_or(existing.next_run_at)
+                crate::scheduler::next_run_for(&existing, now).unwrap_or(existing.next_run_at)
             } else {
                 existing.next_run_at
             }
@@ -868,6 +880,29 @@ impl Store {
     }
 }
 
+/// Canonical schedule spec: plain-language `at` expressions become RFC 3339 instants.
+pub(crate) fn normalize_schedule_spec(
+    kind: JobKind,
+    raw: &str,
+    now: DateTime<Utc>,
+    zone: &crate::when::JobZone,
+) -> Result<String, DbError> {
+    let trimmed = raw.trim();
+    if kind != JobKind::At {
+        return Ok(trimmed.to_owned());
+    }
+    crate::when::normalize_at_spec(trimmed, now, zone).map_err(DbError::InvalidSchedule)
+}
+
+fn validate_action_prompt(action: &JobAction, prompt: &str) -> Result<(), DbError> {
+    if matches!(action, JobAction::Reminder) && prompt.trim().is_empty() {
+        return Err(DbError::InvalidInput(
+            "reminder action requires a non-empty reminder text".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     let id_str: String = row.get(0)?;
     let bot_id_str: String = row.get(1)?;
@@ -888,6 +923,8 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
     let next_run_str: Option<String> = row.get(16)?;
     let last_run_str: Option<String> = row.get(17)?;
     let created_str: String = row.get(18)?;
+    let timezone: Option<String> = row.get(19)?;
+    let deliver_to_json: Option<String> = row.get(20)?;
 
     let target = if target_str == "main" {
         JobTarget::Main
@@ -912,6 +949,11 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         action,
         delivery: JobDelivery::parse_str(&delivery_str),
         use_local_tz: use_local_tz_i64 != 0,
+        timezone,
+        deliver_to: deliver_to_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str(raw).ok())
+            .unwrap_or_default(),
         enabled: enabled_i64 != 0,
         webhook_secret,
         next_run_at: parse_opt_rfc3339(next_run_str),

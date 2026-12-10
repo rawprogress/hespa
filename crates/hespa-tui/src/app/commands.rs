@@ -152,6 +152,7 @@ pub const JOB_KIND_CHOICES: &[JobKind] = &[
     JobKind::Every,
     JobKind::FileWatch,
     JobKind::Webhook,
+    JobKind::At,
 ];
 
 /// Selectable routine action kinds cycled in the Create/Edit Routine modal.
@@ -163,6 +164,9 @@ pub enum JobActionChoice {
     Backup,
     PlaybookQueue,
     EpicReport,
+    Reminder,
+    Digest,
+    DigestSummary,
 }
 
 impl JobActionChoice {
@@ -174,7 +178,22 @@ impl JobActionChoice {
             Self::Backup => "Auto Backup",
             Self::PlaybookQueue => "Playbook Queue",
             Self::EpicReport => "Epic Report",
+            Self::Reminder => "Reminder (fixed text)",
+            Self::Digest => "Inbox Digest",
+            Self::DigestSummary => "Inbox Digest · LLM summary",
         }
+    }
+
+    /// Whether the prompt field (rather than the action argument) is edited.
+    pub const fn uses_prompt(self) -> bool {
+        matches!(
+            self,
+            Self::BotPrompt
+                | Self::EvolveLayerA
+                | Self::Reminder
+                | Self::Digest
+                | Self::DigestSummary
+        )
     }
 
     pub const fn from_action(action: &JobAction) -> usize {
@@ -185,6 +204,9 @@ impl JobActionChoice {
             JobAction::Backup { .. } => 3,
             JobAction::PlaybookQueue { .. } => 4,
             JobAction::EpicReport { .. } => 5,
+            JobAction::Reminder => 6,
+            JobAction::Digest { summarize: false } => 7,
+            JobAction::Digest { summarize: true } => 8,
         }
     }
 }
@@ -197,6 +219,9 @@ pub const JOB_ACTION_CHOICES: &[JobActionChoice] = &[
     JobActionChoice::Backup,
     JobActionChoice::PlaybookQueue,
     JobActionChoice::EpicReport,
+    JobActionChoice::Reminder,
+    JobActionChoice::Digest,
+    JobActionChoice::DigestSummary,
 ];
 
 /// Selectable routine delivery policies in cycle order.
@@ -205,6 +230,7 @@ pub const JOB_DELIVERY_CHOICES: &[JobDelivery] = &[
     JobDelivery::InboxAlways,
     JobDelivery::ChannelPush,
     JobDelivery::Silent,
+    JobDelivery::Digest,
 ];
 
 /// Canonical names of the 5 built-in 1-click Routine presets.
@@ -263,6 +289,7 @@ pub enum CommandAction {
     OpenMemory,
     OpenRooms,
     ViewJobs,
+    NewReminder,
     OpenPostfach,
     OpenLibrary,
     OpenCatalog,
@@ -482,6 +509,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Jobs & Heartbeats",
         shortcut: "/jobs",
         keywords: "cron heartbeat schedule webhook filewatch precheck",
+    },
+    PaletteCommand {
+        category: MenuCategory::Automation,
+        action: CommandAction::NewReminder,
+        label: "Remind Me…",
+        shortcut: "/remind",
+        keywords: "reminder remind at later tomorrow alarm notify",
     },
     PaletteCommand {
         category: MenuCategory::Automation,
@@ -790,6 +824,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         name: "/needs",
         tooltip: "Everything waiting for you",
         takes_arg: false,
+    },
+    SlashCommandDef {
+        name: "/remind",
+        tooltip: "Reminder: /remind <when> | <text>",
+        takes_arg: true,
     },
     SlashCommandDef {
         name: "/ps",
@@ -1162,6 +1201,7 @@ pub enum SlashCommand {
     Pairing,
     Sandbox(String),
     Jobs,
+    Remind(String),
     Knowledge(String),
     Hosts,
     Quota,
@@ -1240,6 +1280,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/devices" | "/phone" => Some(SlashCommand::Devices),
         "/sandbox" => Some(SlashCommand::Sandbox(arg)),
         "/jobs" | "/routines" | "/routine" => Some(SlashCommand::Jobs),
+        "/remind" | "/reminder" => Some(SlashCommand::Remind(arg)),
         "/knowledge" => Some(SlashCommand::Knowledge(arg)),
         "/hosts" => Some(SlashCommand::Hosts),
         "/quota" => Some(SlashCommand::Quota),

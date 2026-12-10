@@ -104,6 +104,34 @@ pub(super) async fn open_jobs(state: &mut AppState, client_tx: Option<&mpsc::Sen
     }
 }
 
+/// `/remind <when> | <text>` creates a one-shot reminder right away; `/remind [text]`
+/// opens the routine form prefilled for a reminder.
+pub(super) async fn remind(
+    arg: &str,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some((when, text)) = crate::app::parse_remind_arg(arg) else {
+        state.modal = state.open_remind_modal(arg);
+        state.status_banner =
+            Some("Reminder: set When (+2h, tomorrow 09:00, fri 18:00) and press Enter".to_owned());
+        return;
+    };
+    let Some(spec) = state.build_reminder_spec(&when, &text) else {
+        state.status_banner =
+            Some("Usage: /remind <when> | <text>  (needs an active bot)".to_owned());
+        return;
+    };
+    let name = spec.name.clone();
+    if state.demo_mode {
+        state.add_demo_job(spec);
+        state.status_banner = Some(format!("Reminder `{name}` scheduled for {when}"));
+    } else if let Some(tx) = client_tx {
+        let _ = tx.send(ClientFrame::CreateJob { spec }).await;
+        state.status_banner = Some(format!("Scheduling reminder `{name}` ({when})…"));
+    }
+}
+
 pub(super) async fn open_hosts(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
@@ -955,6 +983,7 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenMemory => open_memory(String::new(), state, client_tx).await,
         CommandAction::OpenRooms => open_rooms(state, client_tx).await,
         CommandAction::ViewJobs => open_jobs(state, client_tx).await,
+        CommandAction::NewReminder => remind("", state, client_tx).await,
         CommandAction::OpenPostfach => open_postfach(state, client_tx).await,
         CommandAction::OpenLibrary => open_library(state, client_tx).await,
         CommandAction::OpenCatalog => {
@@ -1943,6 +1972,7 @@ pub(super) async fn execute_slash_command(
             state.status_banner = Some(format!("Sandbox → {}{net_lbl}", mode.as_str()));
         }
         SlashCommand::Jobs => open_jobs(state, client_tx).await,
+        SlashCommand::Remind(arg) => remind(&arg, state, client_tx).await,
         SlashCommand::Knowledge(query) => open_knowledge(query, state, client_tx).await,
         SlashCommand::Hosts => open_hosts(state, client_tx).await,
         SlashCommand::Quota => open_quota(state, client_tx).await,

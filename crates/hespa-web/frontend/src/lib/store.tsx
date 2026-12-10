@@ -115,6 +115,21 @@ export interface BuiltinSlashCommand {
   fromEngine?: boolean;
 }
 
+/** Prefill for the quick "Remind me" dialog. */
+export interface RemindDraft {
+  when: string;
+  text: string;
+}
+
+interface PendingJobSubmit {
+  match: (job: Job) => boolean;
+  resolve: (job: Job) => void;
+  reject: (err: Error) => void;
+  timer: number;
+}
+
+const JOB_SUBMIT_TIMEOUT_MS = 10_000;
+
 export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/clear", hint: "", desc: "Reset session context (start fresh)" },
   { name: "/goal", hint: "<objective | status | pause | resume | clear>", desc: "Manage Ralph-loop goal & quality gates" },
@@ -138,6 +153,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   },
   { name: "/routines", hint: "", desc: "Open routines, schedules & run history" },
   { name: "/jobs", hint: "", desc: "Open routines & scheduled jobs" },
+  { name: "/remind", hint: "[<when> | <text>]", desc: "Schedule a one-shot reminder (no LLM call)" },
   { name: "/library", hint: "", desc: "Open skills & MCP library" },
   { name: "/catalog", hint: "", desc: "Open the curated MCP & skill catalog" },
   { name: "/recipes", hint: "", desc: "Ready-made routines (briefing, CI triage, audits…)" },
@@ -520,6 +536,15 @@ export interface HespaStore extends SelfUpdateState {
   listJobRuns: (jobId?: string | null, limit?: number) => boolean;
   runJobNow: (jobId: string) => boolean;
   updateJob: (jobId: string, spec: UpdateJobSpec) => boolean;
+  /**
+   * Sends a `create_job` / `update_job` frame and resolves with the job from the matching
+   * `job_updated` broadcast, or rejects with the daemon's error message.
+   */
+  submitJob: (frame: ClientFrame, match: (job: Job) => boolean) => Promise<Job>;
+  /** Quick "Remind me" dialog; `null` = closed. */
+  remindDraft: RemindDraft | null;
+  openRemind: (draft?: Partial<RemindDraft>) => void;
+  closeRemind: () => void;
   setKanbanContract: (taskId: string, completionContract: string | null) => boolean;
   openRewindModal: () => void;
   refreshView: (view: ActiveView) => void;
@@ -912,6 +937,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [searchLoading, setSearchLoading] = useState(false);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [loopModalOpen, setLoopModalOpen] = useState(false);
+  const [remindDraft, setRemindDraft] = useState<RemindDraft | null>(null);
+  const pendingJobSubmitsRef = useRef<PendingJobSubmit[]>([]);
   const [worktreeResult, setWorktreeResult] = useState<WorktreeModalState | null>(null);
   const [diffReview, setDiffReview] = useState<DiffReviewState | null>(null);
   const [rewindOpen, setRewindOpen] = useState(false);
@@ -2074,6 +2101,38 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     [sendFrame]
   );
 
+  const submitJob = useCallback(
+    (frame: ClientFrame, match: (job: Job) => boolean): Promise<Job> =>
+      new Promise<Job>((resolve, reject) => {
+        const entry: PendingJobSubmit = {
+          match,
+          resolve,
+          reject,
+          timer: 0,
+        };
+        const drop = () => {
+          pendingJobSubmitsRef.current = pendingJobSubmitsRef.current.filter((p) => p !== entry);
+        };
+        entry.timer = window.setTimeout(() => {
+          drop();
+          reject(new Error("No reply from the daemon"));
+        }, JOB_SUBMIT_TIMEOUT_MS);
+        pendingJobSubmitsRef.current = [...pendingJobSubmitsRef.current, entry];
+        if (!sendFrame(frame, { silent: true })) {
+          window.clearTimeout(entry.timer);
+          drop();
+          reject(new Error("Disconnected from daemon"));
+        }
+      }),
+    [sendFrame]
+  );
+
+  const openRemind = useCallback((draft?: Partial<RemindDraft>) => {
+    setRemindDraft({ when: draft?.when ?? "", text: draft?.text ?? "" });
+  }, []);
+
+  const closeRemind = useCallback(() => setRemindDraft(null), []);
+
   const setKanbanContract = useCallback(
     (taskId: string, completionContract: string | null): boolean => {
       const clean = completionContract?.trim() || null;
@@ -2286,6 +2345,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         if (cmd === "/jobs" || cmd === "/routines" || cmd === "/routine") {
           setActiveView("jobs");
+          return true;
+        }
+        if (cmd === "/remind") {
+          // `/remind <when> | <text>` prefills both fields; anything else prefills the text.
+          const sep = arg.indexOf("|");
+          if (sep >= 0) {
+            openRemind({ when: arg.slice(0, sep).trim(), text: arg.slice(sep + 1).trim() });
+          } else {
+            openRemind({ text: arg });
+          }
           return true;
         }
         if (cmd === "/library") { setActiveView("library"); return true; }
@@ -2705,6 +2774,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       noteRunningSend,
       openDiffReview,
       openKanbanShipDialog,
+      openRemind,
       openRewindModal,
       openThreadModal,
       pinSession,
@@ -3332,6 +3402,14 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               ? prev.map((x) => (x.id === j.id ? j : x))
               : [j, ...prev]
           );
+          const waiter = pendingJobSubmitsRef.current.find((p) => p.match(j));
+          if (waiter) {
+            window.clearTimeout(waiter.timer);
+            pendingJobSubmitsRef.current = pendingJobSubmitsRef.current.filter(
+              (p) => p !== waiter
+            );
+            waiter.resolve(j);
+          }
           break;
         }
         case "job_deleted": {
@@ -3452,7 +3530,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "postfach_added": {
           const item = msg.item as PostfachItem;
           setPostfach((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
-          showToast(`Inbox: ${item.title}`, true);
+          // `push: false` = recorded quietly (e.g. for a later digest): list it, no toast.
+          if (msg.push !== false) showToast(`Inbox: ${item.title}`, true);
           break;
         }
         case "proposals":
@@ -3876,6 +3955,14 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setSearchLoading(false);
           onCockpitError();
           setEpicReportLoading(false);
+          // A pending create/update job form shows the error inline instead of a toast.
+          const jobWaiter = pendingJobSubmitsRef.current[0];
+          if (jobWaiter) {
+            window.clearTimeout(jobWaiter.timer);
+            pendingJobSubmitsRef.current = pendingJobSubmitsRef.current.slice(1);
+            jobWaiter.reject(new Error(errMsg));
+            break;
+          }
           showToast(errMsg, false);
           break;
         }
@@ -4325,6 +4412,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       listJobRuns,
       runJobNow,
       updateJob,
+      submitJob,
+      remindDraft,
+      openRemind,
+      closeRemind,
       setKanbanContract,
       openRewindModal,
       refreshView,
@@ -4511,6 +4602,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       listJobRuns,
       runJobNow,
       updateJob,
+      submitJob,
+      remindDraft,
+      openRemind,
+      closeRemind,
       setKanbanContract,
       openRewindModal,
       refreshView,

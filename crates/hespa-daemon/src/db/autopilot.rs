@@ -16,6 +16,8 @@ use super::{DbError, Store};
 pub struct ParkedJobRunRow {
     pub session_id: Uuid,
     pub run_id: Uuid,
+    /// The job this run belongs to (`None` for rows parked before schema v20).
+    pub job_id: Option<Uuid>,
     pub job_name: String,
     pub bot_id: Uuid,
     pub delivery: JobDelivery,
@@ -32,8 +34,8 @@ impl Store {
         self.lock_conn().execute(
             "INSERT OR REPLACE INTO parked_job_runs
                 (session_id, run_id, job_name, bot_id, delivery, started_at,
-                 nothing_to_do, nothing_to_do_reason, thread_done_summary)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 nothing_to_do, nothing_to_do_reason, thread_done_summary, job_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 row.session_id.to_string(),
                 row.run_id.to_string(),
@@ -44,6 +46,7 @@ impl Store {
                 row.nothing_to_do,
                 row.nothing_to_do_reason,
                 row.thread_done_summary,
+                row.job_id.map(|id| id.to_string()),
             ],
         )?;
         Ok(())
@@ -63,7 +66,7 @@ impl Store {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
             "SELECT session_id, run_id, job_name, bot_id, delivery, started_at,
-                    nothing_to_do, nothing_to_do_reason, thread_done_summary
+                    nothing_to_do, nothing_to_do_reason, thread_done_summary, job_id
              FROM parked_job_runs",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -77,11 +80,12 @@ impl Store {
                 row.get::<_, bool>(6)?,
                 row.get::<_, Option<String>>(7)?,
                 row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (sid, run, job_name, bot, delivery, started, ntd, ntd_reason, done) = row?;
+            let (sid, run, job_name, bot, delivery, started, ntd, ntd_reason, done, job) = row?;
             let (Ok(session_id), Ok(run_id), Ok(bot_id), Ok(delivery), Ok(started_at)) = (
                 Uuid::parse_str(&sid),
                 Uuid::parse_str(&run),
@@ -94,6 +98,7 @@ impl Store {
             out.push(ParkedJobRunRow {
                 session_id,
                 run_id,
+                job_id: job.as_deref().and_then(|j| Uuid::parse_str(j).ok()),
                 job_name,
                 bot_id,
                 delivery,

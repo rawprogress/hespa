@@ -753,6 +753,8 @@ async fn rate_limit_parked_job_run_survives_a_restart_and_finishes_after_resume(
             action: JobAction::default(),
             delivery: JobDelivery::InboxAlways,
             use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
         })
         .unwrap();
     let run = r.mgr.run_job_now(job.id).await.unwrap();
@@ -813,6 +815,7 @@ async fn stale_parked_job_rows_are_dropped_on_boot() {
         .save_parked_job_run(&crate::db::ParkedJobRunRow {
             session_id: main.id,
             run_id: Uuid::new_v4(),
+            job_id: None,
             job_name: "nightly".to_owned(),
             bot_id: bot.id,
             delivery: JobDelivery::Silent,

@@ -357,6 +357,8 @@ pub(crate) mod tests {
             action: JobAction::default(),
             delivery: JobDelivery::default(),
             use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
         }
     }
 

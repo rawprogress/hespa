@@ -19,9 +19,9 @@ use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::{
-    ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_INTERACTIVE_PROMPTS,
-    FEATURE_NEEDS_YOU, FEATURE_UPDATE_STATUS, GoalActionKind, InboxMode, LoopActionKind,
-    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
+    ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_CHANNEL_DELIVERY,
+    FEATURE_INTERACTIVE_PROMPTS, FEATURE_NEEDS_YOU, FEATURE_UPDATE_STATUS, GoalActionKind,
+    InboxMode, LoopActionKind, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -733,6 +733,8 @@ async fn handle_socket(
                                     .await;
                             }
                             let wants_needs_you = features.iter().any(|f| f == FEATURE_NEEDS_YOU);
+                            let wants_channel_delivery =
+                                features.iter().any(|f| f == FEATURE_CHANNEL_DELIVERY);
 
                             // Start broadcast forwarding only after HelloAck is queued so
                             // no live notification can ever race ahead of the handshake.
@@ -744,6 +746,7 @@ async fn handle_socket(
                                 ClientPushes {
                                     update_status: wants_update_status,
                                     needs_you: wants_needs_you,
+                                    channel_delivery: wants_channel_delivery,
                                 },
                             ));
                         }
@@ -940,6 +943,8 @@ async fn resync_subscriptions(
 struct ClientPushes {
     update_status: bool,
     needs_you: bool,
+    /// Channel bridges: targeted job output (`channel_delivery`).
+    channel_delivery: bool,
 }
 
 fn spawn_broadcast_forwarder(
@@ -1046,9 +1051,30 @@ fn spawn_broadcast_forwarder(
                 }
                 Ok(DaemonBroadcast::PostfachAdded(item)) => {
                     if out_bcast
-                        .send(ServerFrame::PostfachAdded { item })
+                        .send(ServerFrame::PostfachAdded { item, push: true })
                         .await
                         .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(DaemonBroadcast::PostfachRecorded(item)) => {
+                    if out_bcast
+                        .send(ServerFrame::PostfachAdded { item, push: false })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Ok(DaemonBroadcast::ChannelDelivery(delivery)) => {
+                    if pushes.channel_delivery
+                        && out_bcast
+                            .send(ServerFrame::ChannelDelivery {
+                                delivery: *delivery,
+                            })
+                            .await
+                            .is_err()
                     {
                         break;
                     }
@@ -2968,6 +2994,8 @@ mod tests {
                 action: hespa_proto::JobAction::default(),
                 delivery: hespa_proto::JobDelivery::default(),
                 use_local_tz: true,
+                timezone: None,
+                deliver_to: Vec::new(),
             })
             .unwrap();
         let secret = job.webhook_secret.clone().unwrap();
@@ -3819,6 +3847,8 @@ mod tests {
                     },
                     delivery: JobDelivery::InboxOnOutput,
                     use_local_tz: true,
+                    timezone: None,
+                    deliver_to: Vec::new(),
                 },
             },
         )
@@ -3894,10 +3924,12 @@ mod tests {
         assert_eq!(runs[0].id, finished_run.id);
         assert_eq!(runs[0].outcome, JobRunOutcome::Succeeded);
 
-        // ChannelPush should have posted a Postfach item marked with `[ChannelPush]`.
+        // ChannelPush records the output quietly in the Inbox (bridges get it as a
+        // targeted `channel_delivery` instead of an Inbox push).
         let postfach = store.list_postfach(false).unwrap();
         assert_eq!(postfach.len(), 1);
-        assert!(postfach[0].summary.contains("[ChannelPush]"));
+        assert!(!postfach[0].summary.contains("[ChannelPush]"));
+        assert!(postfach[0].title.starts_with("Routine: "));
 
         let _ = ws.close(None).await;
         server_task.abort();

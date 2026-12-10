@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 21;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 22;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -791,6 +791,24 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             }
         }
         apply_step(conn, 21, &sql)?;
+    }
+
+    if user_version < 22 {
+        // Assistant delivery: per-job IANA time zone and delivery targets; parked job
+        // runs remember their job so delivery and thread archiving survive a restart.
+        let job_cols = table_columns(conn, "jobs")?;
+        let parked_cols = table_columns(conn, "parked_job_runs")?;
+        let mut sql = String::new();
+        if !job_cols.contains("timezone") {
+            sql.push_str("ALTER TABLE jobs ADD COLUMN timezone TEXT;\n");
+        }
+        if !job_cols.contains("deliver_to") {
+            sql.push_str("ALTER TABLE jobs ADD COLUMN deliver_to TEXT NOT NULL DEFAULT '[]';\n");
+        }
+        if !parked_cols.contains("job_id") {
+            sql.push_str("ALTER TABLE parked_job_runs ADD COLUMN job_id TEXT;\n");
+        }
+        apply_step(conn, 22, &sql)?;
     }
 
     Ok(())

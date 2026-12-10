@@ -139,6 +139,8 @@ pub struct PlannedJob {
     pub enabled: bool,
     pub delivery: JobDelivery,
     pub use_local_tz: bool,
+    /// IANA time zone of the source schedule (`None` = host local time / UTC).
+    pub timezone: Option<String>,
 }
 
 /// Channel bridge kind.
@@ -798,6 +800,8 @@ pub async fn apply_plan(
                     action: JobAction::BotPrompt,
                     delivery: job.delivery,
                     use_local_tz: job.use_local_tz,
+                    timezone: job.timezone.clone(),
+                    deliver_to: Vec::new(),
                 },
             },
         )

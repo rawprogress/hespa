@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, plan_markdown};
 use hespa_proto::{
-    Attachment, Bot, ChannelKind, ClientFrame, DeliverableFile, DiscordConfig, EngineAvailability,
-    EventPayload, FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
+    Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
+    DiscordConfig, EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY,
+    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
     PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind,
     UpdateBotSpec,
 };
@@ -27,18 +28,18 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::common::{
-    BotUpdateKind, CollectDebouncer, DISCORD_MAX_FILES_PER_MESSAGE, DISCORD_MAX_UPLOAD_BYTES,
-    MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, MultipartBuilder,
-    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd,
-    SAVE_USAGE, build_attachment_from_download, check_upload_size, clamp_retry_after_secs,
-    connect_daemon_ws, export_mime_type, format_bot_updated, format_btw_reply,
-    format_deliverable_fallback, format_export_caption, format_goal_status_changed,
-    format_goal_updated, format_handoff_result, format_kanban_board, format_kanban_task_updated,
-    format_loop_tick, format_loop_updated, format_pairing_reply, format_permission_prompt,
-    format_recalled_memory, format_task_event, inbound_attachment_dest, now_epoch_secs,
-    parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg, parse_loop_arg,
-    parse_model_arg, parse_permission_mode_arg, prune_waiter_map, prune_waiter_vec,
-    resolve_daemon_auth_token, sanitize_filename,
+    BotUpdateKind, ChatRouter, CollectDebouncer, DISCORD_MAX_FILES_PER_MESSAGE,
+    DISCORD_MAX_UPLOAD_BYTES, MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS,
+    MEMORY_RECALL_LIMIT, MultipartBuilder, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
+    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE, build_attachment_from_download,
+    check_upload_size, clamp_retry_after_secs, connect_daemon_ws, export_mime_type,
+    format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
+    format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
+    format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
+    format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
+    now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
+    parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
+    prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename,
 };
 use crate::interactive::{
     ButtonStyle, PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
@@ -114,6 +115,12 @@ pub const fn is_fatal_gateway_close_code(code: u16) -> bool {
 
 /// HTTP client timeout for Discord REST calls.
 const HTTP_TIMEOUT_SECS: u64 = 30;
+
+/// Upper bound for one `GET /channels/{id}` lookup deciding whether a channel is a DM.
+const CHANNEL_TYPE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Discord channel types that are direct messages (DM, group DM).
+const DISCORD_DM_CHANNEL_TYPES: [u64; 2] = [1, 3];
 
 /// Local daemon WebSocket heartbeat interval.
 const WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -445,6 +452,25 @@ pub fn format_postfach_digest(item: &PostfachItem, bot_name: Option<&str>) -> St
     }
 }
 
+/// Formats targeted job output (`ChannelDelivery`) for Discord (Markdown; long bodies are
+/// chunked by the sender).
+#[must_use]
+pub fn format_channel_delivery(delivery: &ChannelDelivery, bot_name: Option<&str>) -> String {
+    let title = delivery.title.trim();
+    let header = match (title.is_empty(), bot_name) {
+        (false, Some(name)) => format!("**{title}** — @{name}"),
+        (false, None) => format!("**{title}**"),
+        (true, Some(name)) => format!("**@{name}**"),
+        (true, None) => "**Hespa**".to_owned(),
+    };
+    let body = delivery.text.trim();
+    if body.is_empty() {
+        header
+    } else {
+        format!("{header}\n{body}")
+    }
+}
+
 // ============================================================================
 // Discord Gateway v10 Wire Types
 // ============================================================================
@@ -754,6 +780,41 @@ impl DiscordApi {
 
     fn channel_messages_url(&self, channel_id: &str) -> String {
         format!("{}/channels/{channel_id}/messages", self.base_url)
+    }
+
+    /// Channel type via `GET /channels/{id}` (1 = DM, 3 = group DM, others = guild).
+    async fn channel_type(&self, channel_id: &str) -> Result<u64, ChannelError> {
+        if channel_id.is_empty() || !channel_id.chars().all(|c| c.is_ascii_digit()) {
+            return Err(ChannelError::DiscordApi {
+                description: format!("invalid channel id `{channel_id}`"),
+            });
+        }
+        let url = format!("{}/channels/{channel_id}", self.base_url);
+        let resp = self
+            .client
+            .get(&url)
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bot {}", self.token.as_str()),
+            )
+            .send()
+            .await
+            .map_err(|err| ChannelError::Http(err.without_url().to_string()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(ChannelError::DiscordApi {
+                description: Self::format_error_response(status, resp).await,
+            });
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|err| ChannelError::Http(err.without_url().to_string()))?;
+        body.get("type")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ChannelError::DiscordApi {
+                description: "channel response has no `type`".to_owned(),
+            })
     }
 
     fn channel_typing_url(&self, channel_id: &str) -> String {
@@ -1302,6 +1363,7 @@ pub struct DiscordBridge {
     config: DiscordConfig,
     media_dir: PathBuf,
     collect_debounce_ms: u64,
+    routes: Vec<ChannelRoute>,
     token: BotToken,
     api: DiscordApi,
 }
@@ -1314,6 +1376,7 @@ impl fmt::Debug for DiscordBridge {
             .field("config", &self.config)
             .field("media_dir", &self.media_dir)
             .field("collect_debounce_ms", &self.collect_debounce_ms)
+            .field("routes", &self.routes)
             .field("token", &self.token)
             .field("api", &self.api)
             .finish()
@@ -1375,6 +1438,7 @@ impl DiscordBridge {
             config,
             media_dir,
             collect_debounce_ms: 0,
+            routes: Vec::new(),
             token,
             api,
         })
@@ -1384,6 +1448,17 @@ impl DiscordBridge {
     #[must_use]
     pub fn with_debounce(mut self, collect_debounce_ms: u64) -> Self {
         self.collect_debounce_ms = collect_debounce_ms;
+        self
+    }
+
+    /// Configures `[[routes]]` (only Discord routes are kept): per-channel default bot,
+    /// session pin and Inbox push targets.
+    #[must_use]
+    pub fn with_routes(mut self, routes: Vec<ChannelRoute>) -> Self {
+        self.routes = routes
+            .into_iter()
+            .filter(|r| r.channel == ChannelKind::Discord)
+            .collect();
         self
     }
 
@@ -1456,7 +1531,8 @@ impl DiscordBridge {
             discord_out_tx,
             internal_tx,
         )
-        .with_debounce(self.collect_debounce_ms);
+        .with_debounce(self.collect_debounce_ms)
+        .with_routes(self.routes);
 
         loop {
             let debounce_sleep = async {
@@ -1528,6 +1604,10 @@ struct DiscordBridgeState {
     session_origin_channel: HashMap<Uuid, String>,
     channel_active_thread: HashMap<(String, Uuid), Uuid>,
     sent_text_in_turn: HashSet<Uuid>,
+    router: ChatRouter,
+    /// Allowlisted channel id -> is a DM. Learned from inbound messages (`guild_id`
+    /// absent), DM pairing, or a cached `GET /channels/{id}` lookup.
+    channel_is_dm: HashMap<String, bool>,
 
     pending_bot_dispatches: Vec<(Instant, PendingDispatch)>,
     pending_session_dispatches: HashMap<Uuid, Vec<(Instant, PendingDispatch)>>,
@@ -1588,6 +1668,8 @@ impl DiscordBridgeState {
             session_origin_channel: HashMap::new(),
             channel_active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
+            router: ChatRouter::new(ChannelKind::Discord, Vec::new()),
+            channel_is_dm: HashMap::new(),
             pending_bot_dispatches: Vec::new(),
             pending_session_dispatches: HashMap::new(),
             pending_bots_cmd: Vec::new(),
@@ -1620,6 +1702,117 @@ impl DiscordBridgeState {
     fn with_debounce(mut self, debounce_ms: u64) -> Self {
         self.debouncer = CollectDebouncer::new(debounce_ms);
         self
+    }
+
+    fn with_routes(mut self, routes: Vec<ChannelRoute>) -> Self {
+        self.router = ChatRouter::new(ChannelKind::Discord, routes);
+        self
+    }
+
+    /// Bot answering un-prefixed messages in `channel_id` (`[[routes]]`, else `default_bot`).
+    fn default_bot_for(&self, channel_id: &str) -> String {
+        self.router
+            .default_bot(channel_id.trim(), &self.config.default_bot)
+    }
+
+    /// Session pin of the channel's route for `bot_name`, if any.
+    fn session_pin_for(&self, channel_id: &str, bot_name: &str) -> Option<String> {
+        self.router.session_pin(channel_id.trim(), bot_name)
+    }
+
+    /// Whether an allowlisted channel is a DM: cached, else resolved once via the REST API.
+    /// Lookup failures count as "not a DM" (fail closed) and are retried on the next push,
+    /// except API refusals (unknown channel, missing access), which are cached.
+    async fn is_dm_channel(&mut self, channel_id: &str) -> bool {
+        if let Some(known) = self.channel_is_dm.get(channel_id) {
+            return *known;
+        }
+        match tokio::time::timeout(
+            CHANNEL_TYPE_LOOKUP_TIMEOUT,
+            self.api.channel_type(channel_id),
+        )
+        .await
+        {
+            Ok(Ok(kind)) => {
+                let is_dm = DISCORD_DM_CHANNEL_TYPES.contains(&kind);
+                self.channel_is_dm.insert(channel_id.to_owned(), is_dm);
+                is_dm
+            }
+            Ok(Err(err @ ChannelError::DiscordApi { .. })) => {
+                warn!(%channel_id, error = %err, "Discord channel type lookup refused; not pushing Inbox items there");
+                self.channel_is_dm.insert(channel_id.to_owned(), false);
+                false
+            }
+            Ok(Err(err)) => {
+                warn!(%channel_id, error = %err, "Discord channel type lookup failed; skipping this Inbox push target");
+                false
+            }
+            Err(_) => {
+                warn!(%channel_id, "Discord channel type lookup timed out; skipping this Inbox push target");
+                false
+            }
+        }
+    }
+
+    /// Inbox push targets: channels routed with `inbox = true`, else allowlisted DMs only.
+    async fn inbox_push_targets(&mut self) -> Vec<String> {
+        if let Some(routed) = self.router.inbox_targets(&self.config.allowed_channel_ids) {
+            return routed.into_iter().map(|c| c.trim().to_owned()).collect();
+        }
+        let candidates: Vec<String> = self
+            .config
+            .allowed_channel_ids
+            .iter()
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty())
+            .collect();
+        let mut targets = Vec::new();
+        for channel_id in candidates {
+            if self.is_dm_channel(&channel_id).await && !targets.contains(&channel_id) {
+                targets.push(channel_id);
+            }
+        }
+        targets
+    }
+
+    async fn send_inbox_digest(&self, channel_id: String, text: String) {
+        let _ = self
+            .discord_out_tx
+            .send(DiscordOutbound::InboxDigest { channel_id, text })
+            .await;
+    }
+
+    /// Targeted job output: an explicit channel must be allowlisted (fail closed); no
+    /// channel means the Inbox push targets.
+    async fn handle_channel_delivery(&mut self, delivery: ChannelDelivery) {
+        if delivery.channel != ChannelKind::Discord {
+            return;
+        }
+        let targets = match delivery.chat.as_deref().map(str::trim) {
+            Some(raw) if is_channel_authorized(&self.config.allowed_channel_ids, raw) => {
+                vec![raw.to_owned()]
+            }
+            Some(raw) => {
+                warn!(
+                    delivery_id = %delivery.id,
+                    channel_id = %raw,
+                    "dropping Discord delivery to a channel that is not in allowed_channel_ids"
+                );
+                return;
+            }
+            None => self.inbox_push_targets().await,
+        };
+        if targets.is_empty() {
+            warn!(
+                delivery_id = %delivery.id,
+                "Discord delivery has no target: no DM channel in allowed_channel_ids and no route with inbox = true"
+            );
+            return;
+        }
+        let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
+        for channel_id in targets {
+            self.send_inbox_digest(channel_id, text.clone()).await;
+        }
     }
 
     async fn flush_debounced(&mut self, now: Instant) {
@@ -1664,7 +1857,8 @@ impl DiscordBridgeState {
         text: &str,
         attachments: Vec<Attachment>,
     ) {
-        let (target_bot, body) = parse_bot_routing(text, &self.config.default_bot);
+        let default_bot = self.default_bot_for(channel_id);
+        let (target_bot, body) = parse_bot_routing(text, &default_bot);
         if body.is_empty() && attachments.is_empty() {
             self.reply(
                 channel_id,
@@ -1802,15 +1996,37 @@ impl DiscordBridgeState {
             .get(&bot.id)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let active = self
-            .channel_active_thread
-            .get(&(channel_id.to_owned(), bot.id))
-            .and_then(|sid| sessions.iter().find(|s| s.id == *sid))
-            .or_else(|| sessions.iter().find(|s| s.kind == SessionKind::Main))
-            .or_else(|| sessions.first())
-            .cloned()
-            .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
+        let pin = self.session_pin_for(channel_id, &bot.name);
+        let active = pick_session(
+            sessions,
+            self.channel_active_thread
+                .get(&(channel_id.to_owned(), bot.id))
+                .copied(),
+            pin.as_deref(),
+        )
+        .cloned()
+        .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
         Ok((bot, active))
+    }
+
+    /// `/main`: back to the bot's Main session. A route session pin would otherwise win
+    /// over a cleared selection, so the Main session is selected explicitly then.
+    fn select_main_session(&mut self, channel_id: &str, bot: &Bot) {
+        let main_id = self.session_pin_for(channel_id, &bot.name).and_then(|_| {
+            self.sessions_by_bot
+                .get(&bot.id)
+                .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
+                .map(|s| s.id)
+        });
+        let key = (channel_id.to_owned(), bot.id);
+        match main_id {
+            Some(sid) => {
+                self.channel_active_thread.insert(key, sid);
+            }
+            None => {
+                self.channel_active_thread.remove(&key);
+            }
+        }
     }
 
     fn find_bot_by_name(&self, name: &str) -> Option<&Bot> {
@@ -2291,25 +2507,16 @@ impl DiscordBridgeState {
                     .await;
                 }
             }
-            ServerFrame::PostfachAdded { item } => {
-                if self.config.push_postfach
-                    && let Some(first_channel) = self
-                        .config
-                        .allowed_channel_ids
-                        .first()
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                {
-                    let bot_name = self.bot_name_by_id(item.bot_id);
-                    let digest = format_postfach_digest(&item, bot_name);
-                    let _ = self
-                        .discord_out_tx
-                        .send(DiscordOutbound::InboxDigest {
-                            channel_id: first_channel,
-                            text: digest,
-                        })
-                        .await;
+            ServerFrame::PostfachAdded { item, push } => {
+                if push && self.config.push_postfach {
+                    let digest = format_postfach_digest(&item, self.bot_name_by_id(item.bot_id));
+                    for channel_id in self.inbox_push_targets().await {
+                        self.send_inbox_digest(channel_id, digest.clone()).await;
+                    }
                 }
+            }
+            ServerFrame::ChannelDelivery { delivery } => {
+                self.handle_channel_delivery(delivery).await;
             }
             ServerFrame::PairingCodes { codes } => {
                 for item in codes {
@@ -2342,6 +2549,10 @@ impl DiscordBridgeState {
                     {
                         self.config.allowed_channel_ids.push(ext.clone());
                         info!(channel_id = %ext, "added paired Discord channel_id to live allowlist");
+                    }
+                    // Pairing is only offered in DMs.
+                    if !ext.is_empty() {
+                        self.channel_is_dm.insert(ext.clone(), true);
                     }
                     self.reply(&ext, "Pairing approved! You can now chat with Hespa bots.")
                         .await;
@@ -2940,6 +3151,8 @@ impl DiscordBridgeState {
             warn!(channel_id = %channel_id, "rejected Discord interaction from a user not in allowed_user_ids");
             return;
         }
+        self.channel_is_dm
+            .insert(channel_id.trim().to_owned(), interaction.guild_id.is_none());
         let Some(custom_id) = interaction
             .data
             .as_ref()
@@ -3037,6 +3250,10 @@ impl DiscordBridgeState {
             warn!(channel_id = %msg.channel_id, "rejected Discord message from a user not in allowed_user_ids");
             return;
         }
+        self.channel_is_dm
+            .insert(msg.channel_id.trim().to_owned(), msg.guild_id.is_none());
+        self.router
+            .note_sender(msg.channel_id.trim(), Some(&msg.author.id));
 
         let trimmed = msg.content.trim();
 
@@ -3091,7 +3308,8 @@ impl DiscordBridgeState {
         content: &str,
         attachments: Vec<DiscordAttachment>,
     ) {
-        let (target_bot, routed_text) = parse_bot_routing(content, &self.config.default_bot);
+        let default_bot = self.default_bot_for(channel_id);
+        let (target_bot, routed_text) = parse_bot_routing(content, &default_bot);
         let target_bot_owned = target_bot.to_owned();
         let text_owned = routed_text.to_owned();
         let channel_owned = channel_id.to_owned();
@@ -3207,9 +3425,8 @@ impl DiscordBridgeState {
                     reason = %dead.reason,
                     "Discord message undeliverable; reporting to the Inbox"
                 );
-                if let Some(frame) =
-                    dead.inbox_report(ChannelKind::Discord, Some(&self.config.default_bot))
-                {
+                let bot = self.default_bot_for(&dead.entry.target);
+                if let Some(frame) = dead.inbox_report(ChannelKind::Discord, Some(&bot)) {
                     self.send_ws(frame).await;
                 }
             }
@@ -3219,6 +3436,7 @@ impl DiscordBridgeState {
     async fn handle_command(&mut self, channel_id: &str, cmd: DiscordCommand) {
         self.prune_stale_waiters();
         let now = Instant::now();
+        let default_bot = self.default_bot_for(channel_id);
         match cmd {
             DiscordCommand::Help => {
                 self.reply(
@@ -3233,7 +3451,7 @@ impl DiscordBridgeState {
                          `/kanban [list|create <title>|dispatch]`\n\
                          `/needs [<action> <id>]` · `/memory <query>` · `/status`\n\n\
                          Prefix with `@bot` to target another bot.",
-                        self.config.default_bot
+                        default_bot
                     ),
                 )
                 .await;
@@ -3258,7 +3476,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let target = bot_name.as_deref().unwrap_or(&self.config.default_bot);
+                let target = bot_name.as_deref().unwrap_or(&default_bot);
                 let Some(bot) = self.find_bot_by_name(target).cloned() else {
                     self.reply(channel_id, self.unknown_bot_hint(target)).await;
                     return;
@@ -3277,8 +3495,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let (target_name, clean_title) =
-                    parse_bot_routing(&title, &self.config.default_bot);
+                let (target_name, clean_title) = parse_bot_routing(&title, &default_bot);
                 if clean_title.is_empty() {
                     self.reply(channel_id, "Usage: /thread <title>").await;
                     return;
@@ -3302,10 +3519,8 @@ impl DiscordBridgeState {
                 .await;
             }
             DiscordCommand::Main => {
-                let default_bot = self.config.default_bot.clone();
                 if let Some(bot) = self.find_bot_by_name(&default_bot).cloned() {
-                    self.channel_active_thread
-                        .remove(&(channel_id.to_owned(), bot.id));
+                    self.select_main_session(channel_id, &bot);
                     self.reply(
                         channel_id,
                         format!("Switched back to main session for @{}.", bot.name),
@@ -3322,7 +3537,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let target_name = target_bot.as_deref().unwrap_or(&self.config.default_bot);
+                let target_name = target_bot.as_deref().unwrap_or(&default_bot);
                 let (bot, session) = match self.resolve_active_session(channel_id, target_name) {
                     Ok(pair) => pair,
                     Err(hint) => {
@@ -3347,7 +3562,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let (target_name, value) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, value) = parse_bot_routing(&arg, &default_bot);
                 let Some(model_opt) = parse_model_arg(value) else {
                     self.reply(channel_id, "Usage: /model <name|default>").await;
                     return;
@@ -3377,7 +3592,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let (target_name, value) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, value) = parse_bot_routing(&arg, &default_bot);
                 let Some(effort) = parse_effort_arg(value) else {
                     self.reply(
                         channel_id,
@@ -3411,7 +3626,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let (target_name, value) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, value) = parse_bot_routing(&arg, &default_bot);
                 let Some(permissions) = parse_permission_mode_arg(value) else {
                     self.reply(channel_id, "Usage: /mode <bypass|acceptEdits|plan|manual>")
                         .await;
@@ -3448,7 +3663,7 @@ impl DiscordBridgeState {
                     return;
                 }
                 let (bot_id, clean_query) = if trimmed.starts_with('@') {
-                    let (maybe_bot, rest) = parse_bot_routing(trimmed, &self.config.default_bot);
+                    let (maybe_bot, rest) = parse_bot_routing(trimmed, &default_bot);
                     if !rest.is_empty()
                         && let Some(bot) = self.find_bot_by_name(maybe_bot)
                     {
@@ -3478,7 +3693,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let (target_name, rest) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, rest) = parse_bot_routing(&arg, &default_bot);
                 let parsed = match parse_goal_arg(rest) {
                     Ok(cmd) => cmd,
                     Err(usage) => {
@@ -3532,7 +3747,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let (target_name, rest) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, rest) = parse_bot_routing(&arg, &default_bot);
                 let parsed = match parse_loop_arg(rest) {
                     Ok(cmd) => cmd,
                     Err(usage) => {
@@ -3584,7 +3799,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let (target_name, clean_q) = parse_bot_routing(&question, &self.config.default_bot);
+                let (target_name, clean_q) = parse_bot_routing(&question, &default_bot);
                 if clean_q.is_empty() {
                     self.reply(channel_id, "Usage: /btw <question>").await;
                     return;
@@ -3616,8 +3831,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let (target_name, clean_prompt) =
-                    parse_bot_routing(&prompt, &self.config.default_bot);
+                let (target_name, clean_prompt) = parse_bot_routing(&prompt, &default_bot);
                 if clean_prompt.is_empty() {
                     self.reply(channel_id, "Usage: /bg <prompt>").await;
                     return;
@@ -3727,7 +3941,7 @@ impl DiscordBridgeState {
                         .await;
                     return;
                 }
-                let (target_name, fmt_arg) = parse_bot_routing(&arg, &self.config.default_bot);
+                let (target_name, fmt_arg) = parse_bot_routing(&arg, &default_bot);
                 let Some(format) = parse_export_format_arg(fmt_arg) else {
                     self.reply(channel_id, SAVE_USAGE).await;
                     return;
@@ -3814,13 +4028,15 @@ impl DiscordBridgeState {
             return;
         };
 
-        let active_session = self
-            .channel_active_thread
-            .get(&(channel_id.to_owned(), bot.id))
-            .and_then(|sid| sessions.iter().find(|s| s.id == *sid))
-            .or_else(|| sessions.iter().find(|s| s.kind == SessionKind::Main))
-            .or_else(|| sessions.first())
-            .cloned();
+        let pin = self.session_pin_for(channel_id, &bot.name);
+        let active_session = pick_session(
+            sessions,
+            self.channel_active_thread
+                .get(&(channel_id.to_owned(), bot.id))
+                .copied(),
+            pin.as_deref(),
+        )
+        .cloned();
 
         let Some(session) = active_session else {
             self.reply(
@@ -3987,12 +4203,12 @@ impl DiscordBridgeState {
                 ));
             }
         }
+        let default_bot = self.default_bot_for(channel_id);
         lines.push(format!(
-            "Bots: {} (default: @{})",
+            "Bots: {} (default: @{default_bot})",
             self.bots.len(),
-            self.config.default_bot
         ));
-        if let Some(bot) = self.find_bot_by_name(&self.config.default_bot)
+        if let Some(bot) = self.find_bot_by_name(&default_bot)
             && let Some(active_sid) = self
                 .channel_active_thread
                 .get(&(channel_id.to_owned(), bot.id))
@@ -4072,7 +4288,10 @@ fn spawn_ws_supervisor(
                     protocol_version: PROTOCOL_VERSION,
                     client_name: "hespa-discord".to_owned(),
                     client_version: env!("CARGO_PKG_VERSION").to_owned(),
-                    features: vec![FEATURE_INTERACTIVE_PROMPTS.to_owned()],
+                    features: vec![
+                        FEATURE_INTERACTIVE_PROMPTS.to_owned(),
+                        FEATURE_CHANNEL_DELIVERY.to_owned(),
+                    ],
                 },
                 ClientFrame::ListBots,
             ];
@@ -5193,7 +5412,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postfach_added_pushes_digest_to_first_allowed_channel_only() {
+    async fn postfach_added_pushes_digest_to_dm_channels_only() {
         let (ws_out_tx, _ws_out_rx) = mpsc::channel(8);
         let (discord_out_tx, mut discord_out_rx) = mpsc::channel(8);
         let cfg = DiscordConfig {
@@ -5207,6 +5426,13 @@ mod tests {
             push_postfach: true,
         };
         let (mut state, _internal_rx) = test_discord_state(cfg, ws_out_tx, discord_out_tx);
+        // Channel kinds already known (inbound messages / earlier lookups): no REST call.
+        state
+            .channel_is_dm
+            .insert("111111111111111111".to_owned(), false);
+        state
+            .channel_is_dm
+            .insert("222222222222222222".to_owned(), true);
         let item: PostfachItem = serde_json::from_value(json!({
             "id": Uuid::new_v4(),
             "bot_id": Uuid::new_v4(),
@@ -5219,7 +5445,7 @@ mod tests {
         .expect("PostfachItem JSON should deserialize");
 
         state
-            .handle_server_frame(ServerFrame::PostfachAdded { item })
+            .handle_server_frame(ServerFrame::PostfachAdded { item, push: true })
             .await;
 
         let sent = discord_out_rx
@@ -5228,7 +5454,7 @@ mod tests {
         let DiscordOutbound::InboxDigest { channel_id, text } = sent else {
             panic!("expected InboxDigest outbound");
         };
-        assert_eq!(channel_id, "111111111111111111");
+        assert_eq!(channel_id, "222222222222222222");
         assert!(text.contains("Nightly build green"));
         assert!(text.contains("All 48 checks passed."));
         assert!(discord_out_rx.try_recv().is_err());
@@ -5412,7 +5638,7 @@ mod tests {
         }))
         .expect("PostfachItem JSON should deserialize");
         state
-            .handle_server_frame(ServerFrame::PostfachAdded { item })
+            .handle_server_frame(ServerFrame::PostfachAdded { item, push: true })
             .await;
         assert!(discord_out_rx.try_recv().is_err());
     }
@@ -7095,5 +7321,318 @@ mod tests {
             out_rx.try_recv().ok(),
             Some(DiscordOutbound::Message { ref text, .. }) if text.starts_with("Usage: /needs")
         ));
+    }
+
+    fn dc_route_state(
+        allowed: &[&str],
+        push_postfach: bool,
+    ) -> (
+        DiscordBridgeState,
+        mpsc::Receiver<ClientFrame>,
+        mpsc::Receiver<DiscordOutbound>,
+    ) {
+        let (ws_out_tx, ws_out_rx) = mpsc::channel(64);
+        let (discord_out_tx, discord_out_rx) = mpsc::channel(64);
+        let cfg = DiscordConfig {
+            bot_token_env: "DISCORD_TOKEN".to_owned(),
+            allowed_channel_ids: allowed.iter().map(|c| (*c).to_owned()).collect(),
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            push_postfach,
+        };
+        let (state, _internal_rx) = test_discord_state(cfg, ws_out_tx, discord_out_tx);
+        (state, ws_out_rx, discord_out_rx)
+    }
+
+    fn dc_text(
+        channel_id: &str,
+        guild: Option<&str>,
+        author: &str,
+        text: &str,
+    ) -> DiscordMessageCreate {
+        DiscordMessageCreate {
+            id: format!("m-{author}"),
+            channel_id: channel_id.to_owned(),
+            guild_id: guild.map(str::to_owned),
+            author: DiscordAuthor {
+                id: author.to_owned(),
+                username: Some(author.to_owned()),
+                bot: Some(false),
+            },
+            content: text.to_owned(),
+            message_reference: None,
+            attachments: Vec::new(),
+        }
+    }
+
+    fn dc_next_sent_session(ws_out_rx: &mut mpsc::Receiver<ClientFrame>) -> Option<Uuid> {
+        while let Ok(frame) = ws_out_rx.try_recv() {
+            if let ClientFrame::SendMessage { session_id, .. } = frame {
+                return Some(session_id);
+            }
+        }
+        None
+    }
+
+    fn dc_digests(discord_out_rx: &mut mpsc::Receiver<DiscordOutbound>) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        while let Ok(item) = discord_out_rx.try_recv() {
+            if let DiscordOutbound::InboxDigest { channel_id, text } = item {
+                out.push((channel_id, text));
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn discord_routes_pick_bot_per_channel_user_and_pin_sessions() {
+        use crate::common::route_fixtures::{bot, route, session};
+        let dc = ChannelKind::Discord;
+        let (state, mut ws_out_rx, _out_rx) = dc_route_state(&["100", "200"], false);
+        let mut state = state.with_routes(vec![
+            route(
+                dc,
+                "100",
+                None,
+                Some("research"),
+                Some("weekly report"),
+                false,
+            ),
+            route(dc, "100", Some("u7"), Some("ops"), Some("main"), false),
+        ]);
+        state.connected = true;
+        let mut mains = HashMap::new();
+        let mut weekly_id = Uuid::nil();
+        for name in ["coder", "research", "ops"] {
+            let b = bot(name);
+            let main = session(b.id, "main", "Main");
+            mains.insert(name, main.id);
+            let mut sessions = vec![main.clone()];
+            if name == "research" {
+                let weekly = session(b.id, "thread", "Weekly Report");
+                weekly_id = weekly.id;
+                sessions.insert(0, weekly);
+            }
+            let bot_id = b.id;
+            state
+                .handle_server_frame(ServerFrame::BotCreated {
+                    bot: b,
+                    main_session: main,
+                })
+                .await;
+            state
+                .handle_server_frame(ServerFrame::Sessions { bot_id, sessions })
+                .await;
+        }
+        state.bots_loaded = true;
+        while ws_out_rx.try_recv().is_ok() {}
+
+        state
+            .handle_discord_message(dc_text("100", Some("g1"), "u8", "status?"))
+            .await;
+        assert_eq!(dc_next_sent_session(&mut ws_out_rx), Some(weekly_id));
+        state
+            .handle_discord_message(dc_text("100", Some("g1"), "u7", "deploy"))
+            .await;
+        assert_eq!(dc_next_sent_session(&mut ws_out_rx), Some(mains["ops"]));
+        state
+            .handle_discord_message(dc_text("100", Some("g1"), "u8", "@coder hi"))
+            .await;
+        assert_eq!(dc_next_sent_session(&mut ws_out_rx), Some(mains["coder"]));
+        state
+            .handle_discord_message(dc_text("200", None, "u8", "hello"))
+            .await;
+        assert_eq!(dc_next_sent_session(&mut ws_out_rx), Some(mains["coder"]));
+        state
+            .handle_discord_message(dc_text("100", Some("g1"), "u8", "/main"))
+            .await;
+        state
+            .handle_discord_message(dc_text("100", Some("g1"), "u8", "back to main"))
+            .await;
+        assert_eq!(
+            dc_next_sent_session(&mut ws_out_rx),
+            Some(mains["research"])
+        );
+        // Inbound messages teach the bridge which channels are DMs.
+        assert_eq!(state.channel_is_dm.get("100"), Some(&false));
+        assert_eq!(state.channel_is_dm.get("200"), Some(&true));
+    }
+
+    #[tokio::test]
+    async fn discord_channel_delivery_is_fail_closed_and_inbox_push_respects_routes() {
+        use crate::common::route_fixtures::{delivery, postfach_item, route};
+        let dc = ChannelKind::Discord;
+        let (mut state, _ws_out_rx, mut out_rx) = dc_route_state(&["100", "200", "300"], false);
+        state.channel_is_dm.insert("100".to_owned(), false);
+        state.channel_is_dm.insert("200".to_owned(), true);
+        state.channel_is_dm.insert("300".to_owned(), true);
+        let bot_id = Uuid::new_v4();
+
+        // Allowlisted channel: delivered even with push_postfach = false.
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(dc, Some("100"), bot_id),
+            })
+            .await;
+        let sent = dc_digests(&mut out_rx);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "100");
+        assert!(sent[0].1.contains("**Morning briefing**"));
+        assert!(sent[0].1.contains("3 PRs need review."));
+
+        // Not allowlisted or another channel kind: dropped.
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(dc, Some("999"), bot_id),
+            })
+            .await;
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(ChannelKind::Telegram, Some("100"), bot_id),
+            })
+            .await;
+        assert!(dc_digests(&mut out_rx).is_empty());
+
+        // No channel: the Inbox targets (DMs).
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: delivery(dc, None, bot_id),
+            })
+            .await;
+        let targets: Vec<String> = dc_digests(&mut out_rx)
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(targets, vec!["200".to_owned(), "300".to_owned()]);
+
+        // Inbox pushes: none when push_postfach = false or push = false.
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: true,
+            })
+            .await;
+        state.config.push_postfach = true;
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: false,
+            })
+            .await;
+        assert!(dc_digests(&mut out_rx).is_empty());
+
+        // `inbox = true` routes replace the DM default.
+        let mut state = state.with_routes(vec![route(dc, "100", None, None, None, true)]);
+        state
+            .handle_server_frame(ServerFrame::PostfachAdded {
+                item: postfach_item(bot_id),
+                push: true,
+            })
+            .await;
+        let targets: Vec<String> = dc_digests(&mut out_rx)
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(targets, vec!["100".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn discord_resolves_unknown_channel_types_via_rest_and_caches_them() {
+        use crate::common::route_fixtures::postfach_item;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock discord server");
+        let addr = listener.local_addr().expect("local addr");
+        let requests = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = head
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                seen.lock().expect("lock").push(path.clone());
+                let (status, body) = match path.as_str() {
+                    "/channels/100" => ("200 OK", r#"{"id":"100","type":0}"#),
+                    "/channels/200" => ("200 OK", r#"{"id":"200","type":1}"#),
+                    "/channels/300" => ("200 OK", r#"{"id":"300","type":3}"#),
+                    _ => (
+                        "404 Not Found",
+                        r#"{"message":"Unknown Channel","code":10003}"#,
+                    ),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let (ws_out_tx, _ws_out_rx) = mpsc::channel(8);
+        let (discord_out_tx, mut out_rx) = mpsc::channel(16);
+        let (internal_tx, _internal_rx) = mpsc::channel(16);
+        let cfg = DiscordConfig {
+            bot_token_env: "DISCORD_TOKEN".to_owned(),
+            allowed_channel_ids: vec![
+                "100".to_owned(),
+                "200".to_owned(),
+                "300".to_owned(),
+                "404".to_owned(),
+            ],
+            allowed_user_ids: Vec::new(),
+            default_bot: "coder".to_owned(),
+            push_postfach: true,
+        };
+        let api =
+            DiscordApi::with_base_url(BotToken("test-token".to_owned()), format!("http://{addr}"))
+                .expect("api");
+        let mut state = DiscordBridgeState::new(
+            cfg,
+            PathBuf::from("/tmp/hespa-dc-test"),
+            api,
+            ws_out_tx,
+            discord_out_tx,
+            internal_tx,
+        );
+
+        let bot_id = Uuid::new_v4();
+        for _ in 0..2 {
+            state
+                .handle_server_frame(ServerFrame::PostfachAdded {
+                    item: postfach_item(bot_id),
+                    push: true,
+                })
+                .await;
+            let targets: Vec<String> = dc_digests(&mut out_rx)
+                .into_iter()
+                .map(|(c, _)| c)
+                .collect();
+            assert_eq!(targets, vec!["200".to_owned(), "300".to_owned()]);
+        }
+        // Each channel was looked up once; the second push used the cache (refusals included).
+        let mut paths = requests.lock().expect("lock").clone();
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec![
+                "/channels/100",
+                "/channels/200",
+                "/channels/300",
+                "/channels/404"
+            ]
+        );
+        assert_eq!(state.channel_is_dm.get("404"), Some(&false));
+        server.abort();
     }
 }

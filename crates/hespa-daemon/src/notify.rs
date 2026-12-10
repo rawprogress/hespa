@@ -146,6 +146,46 @@ impl Notifier {
         });
     }
 
+    /// Fires `notification` to the configured ntfy topic only (job `deliver_to = "ntfy"`).
+    pub fn send_ntfy_only(&self, notification: Notification) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let this = self.clone();
+        handle.spawn(async move {
+            if !this.deliver_ntfy_only(&notification).await {
+                warn!("job output for ntfy was not delivered (no `[notifications] ntfy_url` or the push failed)");
+            }
+        });
+    }
+
+    /// Delivers `n` to the ntfy topic only; `false` when ntfy is not configured or failed.
+    pub async fn deliver_ntfy_only(&self, n: &Notification) -> bool {
+        let cfg = self.config.read().await.clone();
+        let Some(url) = cfg
+            .ntfy_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        let delivery = quiet::delivery_for(&cfg, n.kind, Utc::now());
+        let base_url = self.remote.as_ref().and_then(|r| r.cached_base_url());
+        let headers = build_ntfy_headers(
+            n,
+            delivery,
+            if cfg.ntfy_actions {
+                base_url.as_deref()
+            } else {
+                None
+            },
+            None,
+        );
+        self.send_ntfy(url, cfg.ntfy_token_env.as_deref(), headers, &n.body)
+            .await
+    }
+
     /// Delivers a plain notification according to the current configuration.
     pub async fn deliver(&self, title: &str, body: &str) {
         self.deliver_event(&Notification::new(NotifyKind::Update, title, body))
