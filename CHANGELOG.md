@@ -23,6 +23,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ### Fixed
 - **A CI fix on a task that already reached Review or Done no longer leaves it stuck in Running.** The follow-up reactivates the task's goal (so the gates run again and the task is routed as usual), and without a goal the task returns to its previous column when the fix turn ends.
 
+### Fixed
+- The loopback `/mcp` server no longer logs `WARN unknown MCP method method="server/discover"` whenever current Claude Code connects. `server/discover` is the protocol-revision probe of newer MCP clients; Hespa (MCP 2025-03-26) answers it with the standard JSON-RPC -32601 error as before, which makes the client fall back to `initialize`, and now logs it at debug level.
+
 ## [0.5.0] - 2026-12-10
 
 ### Upgrade notes
