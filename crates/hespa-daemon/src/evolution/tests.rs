@@ -305,7 +305,7 @@ fn v10_migration_is_idempotent_and_tracks_summary() {
     }
 
     // Re-open existing v10 DB cleanly (idempotency check).
-    let reopened = Store::open(tmp.path()).unwrap();
+    let reopened = Store::reopen_after_drop(tmp.path()).unwrap();
     assert_eq!(reopened.evolution_summary().unwrap().open_episodes, 1);
 }
 
