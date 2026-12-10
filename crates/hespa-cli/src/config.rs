@@ -85,17 +85,14 @@ pub fn resolve_secret_value(env_or_ref: &str, secret_cmd: Option<&str>) -> Resul
     {
         return Ok(Some(val));
     }
-    // Fallback: `secrets.env` next to config.toml (written by `hespa import --include-secrets`).
-    Ok(resolve_config_path()
-        .ok()
-        .and_then(|cfg| lookup_secrets_env(&secrets_env_path(&cfg), trimmed)))
+    // Fallback: `<data_dir>/secrets.env` (written by `hespa import --include-secrets`).
+    Ok(crate::client::cli_data_dir()
+        .and_then(|dir| lookup_secrets_env(&secrets_env_path(&dir), trimmed)))
 }
 
-/// `secrets.env` next to `config.toml`: `KEY=VALUE` lines, mode 0600.
-pub fn secrets_env_path(config_path: &Path) -> PathBuf {
-    config_path
-        .parent()
-        .map_or_else(|| PathBuf::from("secrets.env"), |d| d.join("secrets.env"))
+/// `<data_dir>/secrets.env`: `KEY=VALUE` lines, mode 0600.
+pub fn secrets_env_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("secrets.env")
 }
 
 /// Reads `key` from a `secrets.env` file. Files readable by group/others are ignored.

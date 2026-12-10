@@ -844,6 +844,7 @@ async fn apply_is_idempotent_and_writes_config_and_original_files() {
     let ctx = ApplyContext {
         config_path: hespa.path().join("config").join("config.toml"),
         bots_dir: hespa.path().join("bots"),
+        data_dir: hespa.path().join("data"),
     };
     let plan = openclaw::build_plan(src.path(), &opts(false)).unwrap();
     let (url, state) = mock_daemon().await;
@@ -899,7 +900,7 @@ async fn apply_is_idempotent_and_writes_config_and_original_files() {
     assert_eq!(slack.bot_token_env, "SLACK_BOT_TOKEN");
     assert_eq!(slack.app_token_env, "HESPA_SLACK_APP_TOKEN");
     assert!(report.config_changes.iter().any(|c| c.contains("@someone")));
-    assert!(!crate::config::secrets_env_path(&ctx.config_path).exists());
+    assert!(!crate::config::secrets_env_path(&ctx.data_dir).exists());
 
     // Second run: nothing new.
     let frames_before = state.lock().unwrap().frames.len();
@@ -936,6 +937,7 @@ async fn include_secrets_writes_private_secrets_env() {
     let ctx = ApplyContext {
         config_path: hespa.path().join("config.toml"),
         bots_dir: hespa.path().join("bots"),
+        data_dir: hespa.path().join("data"),
     };
     fs::write(&ctx.config_path, "# my own notes\n[tui]\nintro = false\n").unwrap();
     let plan = hermes::build_plan(src.path(), &opts(true)).unwrap();
@@ -951,7 +953,7 @@ async fn include_secrets_writes_private_secrets_env() {
     let cfg = crate::config::load_config_readonly(&ctx.config_path).unwrap();
     assert!(!cfg.tui.intro);
     assert_eq!(cfg.telegram.unwrap().allowed_user_ids, vec![123_456_789]);
-    let secrets = crate::config::secrets_env_path(&ctx.config_path);
+    let secrets = crate::config::secrets_env_path(&ctx.data_dir);
     let body = fs::read_to_string(&secrets).unwrap();
     assert!(body.contains("HESPA_TELEGRAM_TOKEN=999999:FAKE-hermes-telegram"));
     assert!(body.contains("HESPA_DISCORD_TOKEN=fake.discord.token"));

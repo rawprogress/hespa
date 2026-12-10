@@ -252,7 +252,7 @@ hespa job from-recipe ci-triage --bot coder
 | Cron jobs (cron, interval, one-shot) | Routines with the same schedule, delivery and enabled state |
 | Telegram / Discord / Slack channels and allowlists | `[telegram]`, `[discord]`, `[slack]` sections in `config.toml` (only when the section does not exist yet) |
 
-Tokens are never copied unless you pass `--include-secrets`. Without it the report names the environment variable to set. With it, tokens are written to `secrets.env` next to `config.toml` (mode `0600`; the daemon reads it as a fallback after the process environment and ignores it when it is readable by group or others). Daily logs, heartbeat checklists, shell-command cron payloads, channels Hespa has no bridge for and similar items are listed as skipped. Memory is written through the daemon; the source installation is only read.
+Tokens are never copied unless you pass `--include-secrets`. Without it the report names the environment variable to set. With it, tokens are written to `<data_dir>/secrets.env` (mode `0600`; the daemon reads it as a fallback after the process environment and ignores it when it is readable by group or others). Daily logs, heartbeat checklists, shell-command cron payloads, channels Hespa has no bridge for and similar items are listed as skipped. Memory is written through the daemon; the source installation is only read.
 
 ```bash
 hespa import openclaw                 # dry run against ~/.openclaw
@@ -303,7 +303,7 @@ desktop = true
 # session_days = 30               # signed-in devices expire after this many idle days
 
 # Optional Telegram bridge (tokens are read from environment variables, then from a
-# `secrets.env` file next to this config: KEY=value lines, mode 0600)
+# `<data_dir>/secrets.env` file: KEY=value lines, mode 0600)
 # [telegram]
 # bot_token_env = "HESPA_TELEGRAM_TOKEN"
 # allowed_chat_ids = [123456789]

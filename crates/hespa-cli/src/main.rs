@@ -923,7 +923,15 @@ async fn main() -> Result<()> {
         }
         Some(Commands::Quota) => commands::run_quota_command(&ws_url, json_output).await,
         Some(Commands::Import(args)) => {
-            import::run(&ws_url, &config_path, &bots_dir, args, json_output).await
+            import::run(
+                &ws_url,
+                &config_path,
+                &bots_dir,
+                &data_dir,
+                args,
+                json_output,
+            )
+            .await
         }
         Some(Commands::Library { action }) => {
             commands::run_library_command(&ws_url, action, json_output).await

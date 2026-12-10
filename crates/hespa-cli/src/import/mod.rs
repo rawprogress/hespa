@@ -72,8 +72,8 @@ pub struct ImportArgs {
     /// Execute the plan. Without it, only print what would be imported (dry run).
     #[arg(long)]
     pub apply: bool,
-    /// Copy channel tokens and MCP secrets into Hespa (`secrets.env`, mode 0600, next to
-    /// config.toml). Without it, the plan prints which environment variables to set.
+    /// Copy channel tokens into `<data_dir>/secrets.env` (mode 0600) and keep literal MCP
+    /// secrets in library items. Without it, the plan prints which variables to set.
     #[arg(long)]
     pub include_secrets: bool,
     /// Engine for imported bots (default: inferred from the source model, else Claude Code).
@@ -575,6 +575,8 @@ const fn source_dir(source: ImportSource) -> &'static str {
 pub struct ApplyContext {
     pub config_path: PathBuf,
     pub bots_dir: PathBuf,
+    /// Hespa data directory (`secrets.env` lives here).
+    pub data_dir: PathBuf,
 }
 
 /// Executes the plan against the daemon and `config.toml`.
@@ -835,7 +837,7 @@ pub async fn apply_plan(
 
     // 5. Channels → config.toml (+ secrets.env with --include-secrets).
     if !plan.channels.is_empty() {
-        apply_channels(plan, &ctx.config_path, &mut report)?;
+        apply_channels(plan, &ctx.config_path, &ctx.data_dir, &mut report)?;
     }
     Ok(report)
 }
@@ -962,7 +964,12 @@ fn append_config_sections(
 
 /// Writes channel sections (only when absent) and, with `--include-secrets`, tokens to
 /// `secrets.env`.
-fn apply_channels(plan: &ImportPlan, config_path: &Path, report: &mut ApplyReport) -> Result<()> {
+fn apply_channels(
+    plan: &ImportPlan,
+    config_path: &Path,
+    data_dir: &Path,
+    report: &mut ApplyReport,
+) -> Result<()> {
     let existing: HespaConfig = crate::config::load_or_create_config(config_path)?;
     let mut cfg = NewChannelSections {
         telegram: existing.telegram.clone(),
@@ -1033,7 +1040,7 @@ fn apply_channels(plan: &ImportPlan, config_path: &Path, report: &mut ApplyRepor
     report.config_changes.extend(warnings);
     let mut written = 0;
     if !secrets.is_empty() {
-        let path = crate::config::secrets_env_path(config_path);
+        let path = crate::config::secrets_env_path(data_dir);
         written = crate::config::merge_secrets_env(&path, &secrets)?;
         if written > 0 {
             report.config_changes.push(format!(
@@ -1100,6 +1107,7 @@ pub async fn run(
     ws_url: &str,
     config_path: &Path,
     bots_dir: &Path,
+    data_dir: &Path,
     args: ImportArgs,
     json_output: bool,
 ) -> Result<()> {
@@ -1125,6 +1133,7 @@ pub async fn run(
     let ctx = ApplyContext {
         config_path: config_path.to_path_buf(),
         bots_dir: bots_dir.to_path_buf(),
+        data_dir: data_dir.to_path_buf(),
     };
     let report = apply_plan(&mut ws, &plan, &ctx).await?;
     if json_output {
