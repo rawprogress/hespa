@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::user_core::normalize_user_core;
 use super::{DbError, Store, parse_rfc3339_or_now};
+use super::{USER_CORE_END, USER_CORE_START};
 
 /// Returns the engine-native persona/instructions filename inside a bot workspace.
 pub fn persona_filename(engine: EngineKind) -> &'static str {
@@ -31,7 +32,11 @@ impl Store {
             content.push_str(persona.trim());
             content.push_str("\n\n");
         }
-        content.push_str(&self.user_core_block());
+        // Bare markers: `sync_workspace_user_core` fills them for the workspace (inline,
+        // or a reference to the git-excluded copy inside a git work tree).
+        content.push_str(USER_CORE_START);
+        content.push('\n');
+        content.push_str(USER_CORE_END);
         content.push('\n');
         content
     }
@@ -133,6 +138,7 @@ impl Store {
         if !persona_path.exists() {
             let content = self.render_default_persona_md(&bot.name, &bot.persona);
             fs::write(persona_path, content)?;
+            self.sync_workspace_user_core(ws)?;
         }
 
         let auth_json = serde_json::to_string(&bot.auth_mode)?;
@@ -276,6 +282,9 @@ impl Store {
                     let _ = fs::write(&old_file, &updated_md);
                 }
             }
+            // Fill the freshly written bare markers (best effort, like the writes above;
+            // the next engine spawn retries).
+            let _ = self.sync_workspace_user_core(ws);
         }
 
         Ok(bot)

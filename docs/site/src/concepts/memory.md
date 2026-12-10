@@ -103,6 +103,14 @@ to review them in the Inbox first.
 <!-- /hespa:user-core -->
 ```
 
+**Workspaces inside a git repository** never get the profile text in the persona file,
+because that file can be committed. The profile goes to `.hespa/user-core.md` in the
+workspace. Hespa excludes that path in the repository's local `.git/info/exclude` (pattern
+`**/.hespa/user-core.md`; `.gitignore` is not touched). The block then only references the
+file: `@.hespa/user-core.md` for Claude Code and Gemini CLI, and
+`@[USER.md](.hespa/user-core.md)` in `AGENTS.md` for Antigravity. Codex and other ACP
+agents cannot import files, so they get the profile in the harness note at session start.
+
 Hespa refreshes the block when an engine starts, after an approved addition and at daemon
 start; edit `USER.md` itself, not the block. The block is capped at the `USER.md` budget
 (4 KB). Persona files from older versions had an `@<data_dir>/shared/USER.md` import line

@@ -324,6 +324,20 @@ impl SessionManager {
             bot.name, session.title
         );
 
+        // Engines without file imports in a git work tree: the persona file only points
+        // at the git-excluded profile copy, so the profile travels in the note instead.
+        let workspace = session
+            .worktree_path
+            .as_deref()
+            .unwrap_or(&bot.workspace_path);
+        if let Some(profile) = self
+            .store
+            .user_core_for_harness_note(bot.engine, std::path::Path::new(workspace))
+        {
+            note.push_str("\n\nUser profile (Hespa shared USER.md):\n");
+            note.push_str(&profile);
+        }
+
         let top_facts = self
             .memory
             .as_ref()
