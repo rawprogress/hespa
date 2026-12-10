@@ -16,6 +16,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - **CLI**: `hespa history <session> --after SEQ` and `--around SEQ` (`--json` adds `has_newer` / `next_after`).
 - Replay scenarios support a `repeat` step (`count`, `steps`, `{{i}}` = iteration) for long scripted transcripts.
 
+### Fixed
+- The loopback `/mcp` server no longer logs `WARN unknown MCP method method="server/discover"` whenever current Claude Code connects. `server/discover` is the protocol-revision probe of newer MCP clients; Hespa (MCP 2025-03-26) answers it with the standard JSON-RPC -32601 error as before, which makes the client fall back to `initialize`, and now logs it at debug level.
+
 ## [0.5.0] - 2026-12-10
 
 ### Upgrade notes
