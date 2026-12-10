@@ -6,12 +6,16 @@
 pub mod easing;
 pub mod effects;
 pub mod intro;
+pub mod jelly;
+pub mod logo;
 
 pub use easing::{
     blend_toward, clamp01, ease_in_out_sine, ease_out_cubic, ease_out_expo, lerp_color,
 };
 pub use effects::{apply_backdrop_scrim, apply_diagonal_sweep, apply_shimmer_band, pulse_color};
 pub use intro::{INTRO_TOTAL_MS, IntroContext, IntroState, render_intro_overlay};
+pub use jelly::{JellyFrame, render_jelly};
+pub use logo::{ColorCaps, LogoLayout, LogoPalette};
 
 /// Duration of a full-canvas workspace view reveal sweep in milliseconds.
 pub const VIEW_SWEEP_MS: u64 = 150;
@@ -202,6 +206,7 @@ mod tests {
             demo_mode: true,
             engines: vec![("claude".to_owned(), true), ("codex".to_owned(), true)],
             sidebar_width: 30,
+            color_caps: ColorCaps::TrueColor,
         };
         let mut motion = MotionState::new(true);
         motion.start_intro();

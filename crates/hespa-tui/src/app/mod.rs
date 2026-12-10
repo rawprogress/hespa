@@ -177,6 +177,8 @@ pub struct PastedTextBlock {
 pub struct AppState {
     pub connected: bool,
     pub demo_mode: bool,
+    /// Terminal color depth, detected once at startup (logo halo needs truecolor).
+    pub color_caps: crate::fx::ColorCaps,
     pub host_name: String,
     pub daemon_version: String,
     pub claude_version: Option<String>,
@@ -456,6 +458,7 @@ impl AppState {
         let mut state = Self {
             connected: demo_mode,
             demo_mode,
+            color_caps: crate::fx::ColorCaps::detect(),
             host_name: "local".to_owned(),
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
             claude_version: None,
