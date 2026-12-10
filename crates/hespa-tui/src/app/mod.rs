@@ -12,6 +12,7 @@ pub mod config_issues;
 mod demo;
 pub mod devices;
 mod events;
+pub mod hub;
 pub mod identity;
 pub mod kanban_ship;
 pub mod memory_view;
@@ -79,6 +80,7 @@ pub use composer::{
 pub use devices::{
     DEVICES_POLL_INTERVAL, DevicesAction, relative_ago, remaining_mmss, session_origin_label,
 };
+pub use hub::{HubModalMode, HubRow, bridge_label, request_glyph};
 pub use modals::{
     BtwOverlay, ChatRowTarget, EmptyChatAction, EvolutionTab, Focus, HooksModalMode, HostBrowseRow,
     HostsModalMode, InboxEntry, JobsModalMode, KanbanDetailInputMode, KanbanModalMode,
@@ -357,6 +359,10 @@ pub struct AppState {
     pub devices_revoke_armed: Option<String>,
     /// Last device-list refresh while the Devices dialog shows a pairing code.
     pub devices_last_poll: Option<std::time::Instant>,
+    /// Hub overview (`/hub`): `@bot@host` requests, peers, bridge claims, peer tokens.
+    pub hub: Option<hespa_proto::HubOverview>,
+    /// Peer token id armed by a first `d` press in `Modal::Hub`.
+    pub hub_revoke_armed: Option<String>,
 
     // Channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email): live status view
     pub channel_statuses: Vec<hespa_proto::ChannelStatus>,
@@ -609,6 +615,8 @@ impl AppState {
             devices_last_poll: None,
             channel_statuses: Vec::new(),
             channel_statuses_loaded: false,
+            hub: None,
+            hub_revoke_armed: None,
             composer: String::new(),
             composer_cursor: 0,
             composer_scroll: 0,

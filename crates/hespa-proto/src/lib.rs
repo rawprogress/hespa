@@ -18,6 +18,7 @@ pub mod delivery;
 pub mod evolution;
 pub mod goals;
 pub mod hooks;
+pub mod hub;
 pub mod identity;
 pub mod kanban;
 pub mod memory;
@@ -62,6 +63,10 @@ pub use goals::{
     LoopActionKind, LoopStatus, SessionGoal, SessionLoop,
 };
 pub use hooks::{DEFAULT_HOOK_TIMEOUT_SECS, HookAction, HookConfig, HookEvent};
+pub use hub::{
+    BridgeClaim, BridgeState, HubHostStatus, HubInboxItem, HubOverview, HubReply, HubRequest,
+    HubRequestStatus, HubSubmission, HubTarget, PeerScope, PeerTokenInfo,
+};
 pub use identity::{IdentityGroup, IdentityRef, link_into, unlink_from};
 pub use kanban::{
     DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, EpicReport, EpicReportItem,
@@ -108,6 +113,9 @@ pub const FEATURE_INTERACTIVE_PROMPTS: &str = "interactive_prompts";
 /// Client capability: receives `identity_links` (after the handshake and on changes) and
 /// `chat_retargeted` pushes. Channel bridges use them for cross-channel continuity.
 pub const FEATURE_IDENTITY_LINKS: &str = "identity_links";
+
+/// Client capability: understands unsolicited `hub_request_updated` server frames.
+pub const FEATURE_HUB: &str = "hub";
 
 /// Minimum wire protocol version accepted by the daemon.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
@@ -3989,6 +3997,44 @@ pub enum ClientFrame {
         session_id: Uuid,
         action: ParkAction,
     },
+
+    // Hub (`@bot@host`, peer tokens, bridge ownership)
+    /// Hub view: `@bot@host` requests, peers, their unread Inbox items, bridge claims and
+    /// peer tokens (replies with `hub_overview`). Without `include_remote`, peers are not
+    /// contacted.
+    HubOverview {
+        #[serde(default)]
+        include_remote: bool,
+    },
+    /// Sends `text` to `target` (`bot@host`) through the hub (replies with
+    /// `hub_request_updated`). The reply goes to `origin` (default: the Inbox).
+    HubSend {
+        target: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<DeliveryTarget>,
+    },
+    /// Peer → peer: run a message on a bot's Main session (replies with `hub_submitted`).
+    HubSubmit {
+        submission: HubSubmission,
+    },
+    /// Peer → peer: state of earlier submissions (replies with `hub_replies`).
+    HubPoll {
+        correlation_ids: Vec<Uuid>,
+    },
+    /// Channel bridge claims of this daemon (replies with `bridge_claims`).
+    ListBridgeClaims,
+    /// Lists peer tokens (replies with `peer_tokens`).
+    ListPeerTokens,
+    /// Creates a peer token (replies with `peer_token_created`; the secret is shown once).
+    CreatePeerToken {
+        name: String,
+        scopes: Vec<PeerScope>,
+    },
+    /// Revokes a peer token by id, or `"all"` (replies with `peer_tokens`).
+    RevokePeerToken {
+        id: String,
+    },
 }
 
 const fn default_playbook_search_limit() -> u32 {
@@ -4484,6 +4530,36 @@ pub enum ServerFrame {
         action: ParkAction,
         #[serde(default)]
         detail: String,
+    },
+    /// Reply to `hub_overview`.
+    HubOverview {
+        overview: HubOverview,
+    },
+    /// Reply to `hub_send`, and pushed whenever a request changes (only to clients
+    /// advertising [`FEATURE_HUB`]).
+    HubRequestUpdated {
+        request: HubRequest,
+    },
+    /// Reply to `hub_submit`.
+    HubSubmitted {
+        correlation_id: Uuid,
+    },
+    /// Reply to `hub_poll`.
+    HubReplies {
+        replies: Vec<HubReply>,
+    },
+    /// Reply to `list_bridge_claims`.
+    BridgeClaims {
+        claims: Vec<BridgeClaim>,
+    },
+    /// Reply to `list_peer_tokens` / `revoke_peer_token`.
+    PeerTokens {
+        tokens: Vec<PeerTokenInfo>,
+    },
+    /// Reply to `create_peer_token`: `secret` is the only copy of the token.
+    PeerTokenCreated {
+        token: PeerTokenInfo,
+        secret: String,
     },
     Error {
         code: String,

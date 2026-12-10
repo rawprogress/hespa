@@ -53,6 +53,7 @@ impl AppState {
         self.channel_statuses = Self::demo_channel_statuses();
         self.channel_statuses_loaded = true;
         self.host_name = "macbook-pro".to_owned();
+        self.hub = Some(Self::demo_hub_overview(&self.host_name));
         self.active_model = Some("claude-opus-5-5".to_owned());
         self.engines = vec![
             EngineAvailability {

@@ -143,6 +143,7 @@ import { mergeJobRuns, upsertJobRun } from "./jobRuns";
 
 export { sortSessions } from "./sessionState";
 import { type RemoteAccessState, fetchAuthStatus, useRemoteAccess } from "./remote";
+import { FEATURE_HUB, type HubState, hubAddress, useHub } from "./hub";
 import { type SelfUpdateState, useSelfUpdate } from "./update";
 import { type Route, buildPath, parseRoute, sameTarget } from "./router";
 import { isEditableTarget, matchShortcut } from "./shortcuts";
@@ -616,6 +617,8 @@ export interface HespaStore extends SelfUpdateState {
   refreshView: (view: ActiveView) => void;
   /** Devices & notifications (Web PWA sessions, pairing, push). */
   remote: RemoteAccessState;
+  /** Hub: `@bot@host` requests, peers, bridge claims, peer tokens. */
+  hub: HubState;
 }
 
 export type JumpTarget = { sessionId: string; seq: number; nonce: number };
@@ -1071,6 +1074,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const { handleUpdateFrame, noteDaemonVersion } = selfUpdate;
   const remote = useRemoteAccess(sendFrame, showToast);
   const { handleRemoteFrame } = remote;
+  const hostNames = useMemo(() => hosts.map((h) => h.name), [hosts]);
+  const hub = useHub(sendFrame, showToast, hostNames);
+  const { handleHubFrame } = hub;
+  const hubRef = useRef<HubState>(hub);
+  hubRef.current = hub;
 
   const cockpit = useCockpitController(sendFrame, showToast, activeView, connected);
   const {
@@ -2125,6 +2133,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         return true;
       }
 
+      // `@bot@host message` to a registered peer goes through the hub.
+      if (attachments.length === 0) {
+        const addr = hubAddress(trimmed, hubRef.current.knownHosts);
+        if (addr) return hubRef.current.send(`${addr.target.bot}@${addr.target.host}`, addr.body);
+      }
+
       // Remote host message
       if (activeRemoteRef.current) {
         const rem = activeRemoteRef.current;
@@ -2395,6 +2409,20 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             setPaletteOpen(true);
           }
           return true;
+        }
+        if (cmd === "/hub") {
+          if (!arg) {
+            hubRef.current.setHubOpen(true);
+            return true;
+          }
+          const ws = arg.search(/\s/);
+          const head = ws === -1 ? arg : arg.slice(0, ws);
+          const body = ws === -1 ? "" : arg.slice(ws + 1).trim();
+          if (!body) {
+            showToast("Usage: /hub bot@host <message>", false);
+            return true;
+          }
+          return hubRef.current.send(head, body);
         }
         if (cmd === "/hosts" || cmd === "/host") {
           sendFrame({ type: "list_hosts" }, { silent: true });
@@ -3811,6 +3839,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           handleRemoteFrame(msg);
           break;
         }
+        case "hub_overview":
+        case "hub_request_updated":
+        case "peer_tokens":
+        case "peer_token_created": {
+          handleHubFrame(msg);
+          break;
+        }
         case "needs_you":
         case "needs_you_updated":
         case "needs_you_acted":
@@ -3881,6 +3916,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               "interactive_prompts",
               FEATURE_NEEDS_YOU,
               FEATURE_CHANNEL_STATUS,
+              FEATURE_HUB,
             ],
           })
         );
@@ -3940,6 +3976,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     handleUpdateFrame,
     noteDaemonVersion,
     handleRemoteFrame,
+    handleHubFrame,
     handleCockpitFrame,
     onCockpitHello,
     onCockpitError,
@@ -4344,6 +4381,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setAutoUpdate: selfUpdate.setAutoUpdate,
       ackUpdateNotes: selfUpdate.ackUpdateNotes,
       remote,
+      hub,
       reloadForUpdate: selfUpdate.reloadForUpdate,
     }),
     [
@@ -4553,6 +4591,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       selfUpdate.ackUpdateNotes,
       selfUpdate.reloadForUpdate,
       remote,
+      hub,
     ]
   );
 

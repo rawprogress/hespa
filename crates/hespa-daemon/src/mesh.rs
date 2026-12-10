@@ -384,6 +384,136 @@ pub async fn fetch_needs_you_with_auth(
     }
 }
 
+/// Sends one request frame and waits for its reply (or an `error` frame).
+async fn request_reply(
+    ws: &mut WsStream,
+    frame: &ClientFrame,
+    is_reply: fn(&ServerFrame) -> bool,
+) -> Result<ServerFrame, String> {
+    send_frame(ws, frame).await?;
+    recv_matching(ws, |f| {
+        is_reply(f) || matches!(f, ServerFrame::Error { .. })
+    })
+    .await
+}
+
+/// Submits an `@bot@host` message to a peer (`hub_submit`).
+pub async fn hub_submit_with_auth(
+    ws_url: &str,
+    auth_token: Option<&str>,
+    submission: hespa_proto::HubSubmission,
+) -> Result<(), String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+    let reply = request_reply(&mut ws, &ClientFrame::HubSubmit { submission }, |f| {
+        matches!(f, ServerFrame::HubSubmitted { .. })
+    })
+    .await;
+    let _ = ws.close(None).await;
+    match reply? {
+        ServerFrame::HubSubmitted { .. } => Ok(()),
+        ServerFrame::Error { code, .. } if code == "invalid_frame" => {
+            Err("the peer does not support the hub yet (update Hespa there)".to_owned())
+        }
+        ServerFrame::Error { message, .. } => Err(message),
+        _ => Err("unexpected reply to hub_submit".to_owned()),
+    }
+}
+
+/// Polls a peer for the state of earlier submissions (`hub_poll`).
+pub async fn hub_poll_with_auth(
+    ws_url: &str,
+    auth_token: Option<&str>,
+    correlation_ids: Vec<Uuid>,
+) -> Result<Vec<hespa_proto::HubReply>, String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+    let reply = request_reply(&mut ws, &ClientFrame::HubPoll { correlation_ids }, |f| {
+        matches!(f, ServerFrame::HubReplies { .. })
+    })
+    .await;
+    let _ = ws.close(None).await;
+    match reply? {
+        ServerFrame::HubReplies { replies } => Ok(replies),
+        ServerFrame::Error { message, .. } => Err(message),
+        _ => Err("unexpected reply to hub_poll".to_owned()),
+    }
+}
+
+/// A peer's channel bridge claims (`list_bridge_claims`); empty for peers without hub
+/// support.
+pub async fn fetch_bridge_claims_with_auth(
+    ws_url: &str,
+    auth_token: Option<&str>,
+) -> Result<Vec<hespa_proto::BridgeClaim>, String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+    let reply = request_reply(&mut ws, &ClientFrame::ListBridgeClaims, |f| {
+        matches!(f, ServerFrame::BridgeClaims { .. })
+    })
+    .await;
+    let _ = ws.close(None).await;
+    bridge_claims_from(reply?)
+}
+
+fn bridge_claims_from(frame: ServerFrame) -> Result<Vec<hespa_proto::BridgeClaim>, String> {
+    match frame {
+        ServerFrame::BridgeClaims { claims } => Ok(claims),
+        ServerFrame::Error { code, .. } if code == "invalid_frame" => Ok(Vec::new()),
+        ServerFrame::Error { message, .. } => Err(message),
+        _ => Err("unexpected reply to list_bridge_claims".to_owned()),
+    }
+}
+
+/// What the hub view needs from one peer.
+#[derive(Debug, Clone, Default)]
+pub struct HubPeerSnapshot {
+    pub bots: Vec<String>,
+    pub inbox: Vec<hespa_proto::PostfachItem>,
+    pub claims: Vec<hespa_proto::BridgeClaim>,
+}
+
+/// Bots, unread Inbox items and bridge claims of a peer, over one connection.
+pub async fn fetch_hub_peer_with_auth(
+    ws_url: &str,
+    auth_token: Option<&str>,
+) -> Result<HubPeerSnapshot, String> {
+    let mut ws = connect_and_hello(ws_url, auth_token).await?;
+    let result = async {
+        let bots = match request_reply(&mut ws, &ClientFrame::ListBots, |f| {
+            matches!(f, ServerFrame::Bots { .. })
+        })
+        .await?
+        {
+            ServerFrame::Bots { bots } => bots.into_iter().map(|b| b.name).collect(),
+            ServerFrame::Error { message, .. } => return Err(message),
+            _ => return Err("unexpected reply to list_bots".to_owned()),
+        };
+        let inbox = match request_reply(
+            &mut ws,
+            &ClientFrame::ListPostfach { unread_only: true },
+            |f| matches!(f, ServerFrame::Postfach { .. }),
+        )
+        .await?
+        {
+            ServerFrame::Postfach { items } => items,
+            _ => Vec::new(),
+        };
+        let claims = bridge_claims_from(
+            request_reply(&mut ws, &ClientFrame::ListBridgeClaims, |f| {
+                matches!(f, ServerFrame::BridgeClaims { .. })
+            })
+            .await?,
+        )
+        .unwrap_or_default();
+        Ok(HubPeerSnapshot {
+            bots,
+            inbox,
+            claims,
+        })
+    }
+    .await;
+    let _ = ws.close(None).await;
+    result
+}
+
 /// Sends a single `ClientFrame` to a remote peer daemon and confirms acceptance via Ping/Pong.
 pub async fn send_remote_frame_with_auth(
     ws_url: &str,

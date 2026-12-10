@@ -35,6 +35,7 @@ import {
   Settings2,
   Smartphone,
   Link2,
+  Network,
   Sparkles,
   Sun,
   Target,
@@ -87,6 +88,7 @@ export function CommandPalette() {
     setChannelsOpen,
     setIdentityOpen,
     remote,
+    hub,
     openKanbanShipDialog,
     setRecipesOpen,
     setLibraryCatalogRequested,
@@ -351,6 +353,14 @@ export function CommandPalette() {
               >
                 <Link2 className="h-4 w-4 text-muted-foreground" />
                 Linked Chat Identities
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => hub.setHubOpen(true))}
+                keywords={["hub", "peers", "hosts", "bot@host", "remote inbox", "peer tokens", "bridges"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Network className="h-4 w-4 text-muted-foreground" />
+                Hub (@bot@host)
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setShortcutsOpen(true))}

@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 25;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 26;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -855,6 +855,11 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
                 WHERE session_id IN (SELECT id FROM sessions WHERE untrusted != 0);\n",
         );
         apply_step(conn, 25, &sql)?;
+    }
+
+    if user_version < 26 {
+        // Hub: `@bot@host` requests sent from here and messages peers submitted here.
+        apply_step(conn, 26, super::hub::HUB_SCHEMA)?;
     }
 
     Ok(())

@@ -173,6 +173,9 @@ pub enum DaemonBroadcast {
     ChannelDelivery(Box<hespa_proto::ChannelDelivery>),
     /// Channel bridge status changed (forwarded to clients announcing `channel_status`).
     ChannelStatuses(Vec<hespa_proto::ChannelStatus>),
+    /// An `@bot@host` request changed (only sent to clients advertising
+    /// [`hespa_proto::FEATURE_HUB`]).
+    HubRequestUpdated(Box<hespa_proto::HubRequest>),
     ProposalUpdated(UserCoreProposal),
     MemoryUpdated(MemoryFact),
     /// Facts permanently deleted by `forget --hard`.
@@ -501,6 +504,8 @@ pub struct SessionManager {
     pub(crate) ship_runtime: Arc<crate::ship::ShipRuntime>,
     /// Memory maintenance state (`crate::memory_ops`).
     pub(crate) memory_runtime: Arc<crate::memory_ops::MemoryRuntime>,
+    /// `@bot@host` routing, peer tokens and bridge claims (`crate::hub`).
+    hub: crate::hub::HubState,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -583,6 +588,7 @@ impl SessionManager {
         let notifier = Notifier::new(default_notify)
             .with_remote(Arc::clone(&remote))
             .with_state_dir(store.data_dir());
+        let hub = crate::hub::HubState::open(store.data_dir());
 
         // Untrusted taint is durable: reload it so a restart never "launders" a session or
         // Kanban task that already ingested external content.
@@ -658,6 +664,7 @@ impl SessionManager {
             config_path: std::sync::OnceLock::new(),
             startup_complete: AtomicBool::new(startup_complete),
             cockpit: cockpit::CockpitState::default(),
+            hub,
             autopilot: crate::autopilot::AutopilotState::default(),
             ship_runtime: Arc::new(crate::ship::ShipRuntime::default()),
             memory_runtime: Arc::new(crate::memory_ops::MemoryRuntime::default()),
@@ -739,6 +746,9 @@ impl SessionManager {
         crate::ship::spawn_ship_worker(Arc::downgrade(&mgr));
         // Daily access-log compaction and (opt-in) embedding backfill.
         crate::memory_ops::spawn_memory_worker(Arc::downgrade(&mgr));
+        // Hub: restore peer submissions and poll open `@bot@host` requests (3s).
+        mgr.hub_boot();
+        hub_ops::spawn_hub_poller(Arc::downgrade(&mgr));
 
         // Drain any queued 'pending' inbox rows on boot (deferred until startup completes).
         if startup_complete {
@@ -4031,6 +4041,9 @@ impl SessionManager {
                 false
             };
 
+        // Bind the reply capture of a message a hub peer submitted.
+        self.hub_turn_started(session_id, item.delivery_id);
+
         // Bind loop-turn tracking if this inbox item originated from a SessionLoop tick.
         let is_loop_turn = self.loop_deliveries.lock().await.remove(&item.delivery_id);
         if is_loop_turn {
@@ -5040,6 +5053,14 @@ impl SessionManager {
                     }
                 }
             }
+
+            // A hub peer's message: keep the reply for the peer to poll.
+            self.hub_turn_finished(
+                session_id,
+                turn_failed,
+                &final_reply_text,
+                turn_result_text.as_deref(),
+            );
 
             if turn_failed && !turn_flags.handled() {
                 let bot_name = self
@@ -7841,5 +7862,6 @@ mod delivery_tests;
 #[cfg(test)]
 mod channel_tests;
 mod escalation;
+mod hub_ops;
 #[cfg(test)]
 mod memory_tests;
