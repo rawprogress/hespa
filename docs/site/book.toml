@@ -13,8 +13,8 @@ create-missing = false
 git-repository-url = "https://github.com/rawprogress/hespa"
 edit-url-template = "https://github.com/rawprogress/hespa/edit/main/docs/site/{path}"
 site-url = "/hespa/"
-default-theme = "navy"
-preferred-dark-theme = "navy"
+default-theme = "coal"
+preferred-dark-theme = "coal"
 no-section-label = false
 
 [output.html.search]

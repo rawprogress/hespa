@@ -1,0 +1,41 @@
+# TUI keybindings
+
+The TUI uses macOS-safe shortcuts (`Ctrl`, `Shift+Tab`, plain single-key prompts, and clickable header/footer/sidebar controls) with zero `Option`/Meta bindings.
+
+| Control | Action |
+|---|---|
+| `Ctrl+L` | Model picker (`/model`) |
+| `Ctrl+G` | Reasoning effort picker (`/effort`) |
+| `Shift+Tab` | Cycle permission mode (`/mode`; `/mode auto` selects Claude Code's classifier-based `auto` mode; Codex maps it to its `auto_review` approvals reviewer, Gemini and Antigravity treat it like `manual`) |
+| Clickable UI pills & sidebar | Click Sidebar Workspace Dock bots/threads, top-bar nav (`Chat`, `Kanban`, `Playbooks`, `Memory`, `Rooms`, `Jobs`, `Inbox`, `Hooks`, `Audit`, `Hosts`), composer `model · effort · mode` pills, and `[copy]` buttons on fenced code blocks |
+| `/` | Open live slash-command popup (Hespa commands + native Claude Code commands) |
+| `@` | Open inline `@`-ContextRef autocomplete popup (`@file:`, `@folder:`, `@diff`, `@staged`, `@git:5`) |
+| `Ctrl+K` | Open structured Main Menu / Command Palette (`/menu`) |
+| `Ctrl+P` | Open Inbox digests & `USER.md` proposals (`/inbox`) |
+| `Ctrl+R` | Needs You: everything waiting for you across bots and hosts (`/needs`); `y` allow/approve/resume, `a` always, `n` deny/reject, `r` reply, `x` ack, `Enter` answer / review / open, `R` refresh |
+| `Ctrl+X` | Mission Control: everything running (`/ps`); `x` interrupt / stop, `p` pause/resume goals and loops, `Enter` open session |
+| `Shift+Enter` / `Option+Enter` / `Ctrl+J` / `\` + `Enter` | Insert newline in composer (`Enter` sends). `Shift+Enter` needs a terminal with the kitty keyboard protocol (Ghostty, kitty, WezTerm, iTerm2, Alacritty, foot); the other chords work everywhere (`Option+Enter` needs Option-as-Meta on macOS) |
+| `Tab` / `↓` / click | Focus the prompt bar above the composer (`Tab` from the composer, `↓` from the bottom of the chat). Prompt shortcuts act **only** while the bar has focus, so typing "yes, but…" in the composer never answers a prompt. `←` / `→` + `Enter` run the highlighted button, `Esc` returns to the composer. A newly arrived prompt takes focus by itself only when the composer is empty and nothing was typed or pasted into the composer in the last 2 s (answering a prompt does not count, so chained prompts take focus one after another); otherwise it shows "Tab to focus". Focus never carries over from one prompt to the next |
+| `y` / `a` / `n` | Focused permission prompt: **Allow once** / **Always allow** (only when Claude suggests a rule, shown on the bar, e.g. `Bash(npm test:*)`) / **Reject** (supports rejection reason) |
+| `o` / `Enter` | Focused prompt bar: open a pending **question** (`AskUserQuestion`: pick options or type your own answer) or **plan review** (`ExitPlanMode`: approve & auto-accept edits / approve & review manually / keep planning with feedback) |
+| `[` / `]`, `o` / `Enter` (chat pane), `/output` | Select the previous / next tool card and open the selected (or latest) one in the **full-output pager**. Truncated cards, diffs and thoughts end in a clickable `… +N more lines` row. Pager: `j`/`k` scroll, `Space`/`b` page, `g`/`G` top / end, `/` search, `n`/`N` next / previous match, `c` copy all, `Esc` close |
+| `Ctrl+N` | Create a new bot |
+| `Ctrl+B` | Open a new sub-thread (use `/worktree` for an isolated Git worktree) |
+| `Ctrl+F` | Full-text history search (SQLite FTS5) |
+| `Ctrl+O` | Expand / collapse tool calls and diffs |
+| `Ctrl+E` | Expand / collapse thinking blocks |
+| `Ctrl+M` | Toggle mouse capture (for native terminal drag-select) |
+| `Ctrl+\` | Toggle collapsible Sidebar Workspace Dock |
+| `Ctrl+Y` | Copy latest assistant reply to clipboard |
+| `F1` | Keybindings & slash-command help |
+| `Ctrl+C` | Like Claude Code: clears a non-empty composer (`↑` brings the text back), interrupts a running turn when the composer is empty, otherwise shows "Press Ctrl+C again to exit"; a second `Ctrl+C` within 1.5 s exits |
+| `Ctrl+D` / `Ctrl+Q` | Quit (`Ctrl+D` only on an empty composer; with text it deletes the character under the cursor) |
+
+Useful slash commands inside the composer include `/goal`, `/loop`, `/kanban`, `/playbooks`, `/hooks`, `/btw`, `/bg`, `/handoff`, `/save`, `/model`, `/effort`, `/mode`, `/theme`, `/worktree`, `/rewind`, `/memory`, `/remember` (`<note>` or `<subject> | <predicate> | <object>`), `/room`, `/audit`, `/quota`, `/tasks`, `/image`, `/output`, `/hosts`, `/inbox`, `/jobs`, `/knowledge`, `/library`, `/catalog`, `/recipes`, and any native CLI slash commands reported on session init. `/rewind` first saves the current state, including uncommitted and untracked files, as `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can always be undone with `git restore --source=<ref> --worktree -- .`.
+
+Press `F1` in the TUI for the same list, and `Ctrl+K` for the Main Menu with every view and action.
+
+## Themes
+
+The TUI follows a neutral design: `neutral` (dark, default), `light`, and further built-in
+themes, or a path to a custom TOML theme (`theme` in `config.toml`, `--theme`, `/theme`).
