@@ -13,9 +13,9 @@ use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, pl
 use hespa_proto::{
     Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
     DeliverableKind, EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY,
-    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
-    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind,
-    TelegramConfig, UpdateBotSpec,
+    FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode,
+    PROTOCOL_VERSION, PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent,
+    SessionKind, TelegramConfig, UpdateBotSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,6 +39,7 @@ use crate::common::{
     prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo,
     spawn_status_reporter, transcribe_inbound_audio, truncate_chars,
 };
+use crate::continuity::{self, ChatContinuity};
 use crate::interactive::{
     PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
     always_allow_label, compose_message, decode_prompt_action, is_answer_candidate, plan_buttons,
@@ -1452,6 +1453,8 @@ struct BridgeState {
     media_dir: PathBuf,
     /// Assistant text of running turns in chats with spoken replies on.
     voice_turns: VoiceTurnBuffer,
+    /// Identity links and most-recent-surface delivery shared with the other bridges.
+    continuity: ChatContinuity,
     api: TelegramApi,
     ws_out_tx: mpsc::Sender<ClientFrame>,
     tg_out_tx: mpsc::Sender<TgOutbound>,
@@ -1517,6 +1520,7 @@ impl BridgeState {
             config,
             media_dir,
             voice_turns: VoiceTurnBuffer::default(),
+            continuity: ChatContinuity::new(ChannelKind::Telegram),
             api,
             ws_out_tx,
             tg_out_tx,
@@ -1862,6 +1866,55 @@ impl BridgeState {
             .map_or_else(|| self.media_dir.clone(), Path::to_path_buf)
     }
 
+    /// Thread selected for `bot_id` in `chat_id`: the linked identities' shared choice,
+    /// else this chat's own.
+    fn chat_thread(&self, chat_id: i64, bot_id: Uuid) -> Option<Uuid> {
+        self.continuity.thread(
+            &chat_id.to_string(),
+            bot_id,
+            self.chat_active_thread.get(&(chat_id, bot_id)).copied(),
+        )
+    }
+
+    /// Selects a thread for `bot_id` in `chat_id` (`None` = back to main) and shares the
+    /// choice with linked identities.
+    fn set_chat_thread(&mut self, chat_id: i64, bot_id: Uuid, session: Option<Uuid>) {
+        match session {
+            Some(sid) => {
+                self.chat_active_thread.insert((chat_id, bot_id), sid);
+            }
+            None => {
+                self.chat_active_thread.remove(&(chat_id, bot_id));
+            }
+        }
+        let main_id = self.main_session_id(bot_id);
+        self.continuity
+            .share_thread(&chat_id.to_string(), bot_id, session, main_id);
+    }
+
+    fn main_session_id(&self, bot_id: Uuid) -> Option<Uuid> {
+        self.sessions_by_bot
+            .get(&bot_id)
+            .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
+            .map(|s| s.id)
+    }
+
+    /// `/handoff` moved a session to `chat_id`: route the chat there and deliver replies.
+    async fn retarget_chat(&mut self, chat_id: i64, bot_id: Uuid, session_id: Uuid) {
+        if !self.check_authorized(chat_id) {
+            return;
+        }
+        self.set_chat_thread(chat_id, bot_id, Some(session_id));
+        self.session_origin_chat.insert(session_id, chat_id);
+        self.continuity.note_sent(session_id, &chat_id.to_string());
+        let fallback_seq = self
+            .sessions_by_bot
+            .get(&bot_id)
+            .and_then(|list| list.iter().find(|s| s.id == session_id))
+            .map_or(0, |s| s.last_seq);
+        self.ensure_subscribed(session_id, fallback_seq).await;
+    }
+
     fn voice_on(&self, chat_id: i64) -> bool {
         voice_reply::voice_enabled(
             &self.data_dir(),
@@ -1909,13 +1962,9 @@ impl BridgeState {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         let pin = self.session_pin_for(chat_id, &bot.name);
-        let active = pick_session(
-            sessions,
-            self.chat_active_thread.get(&(chat_id, bot.id)).copied(),
-            pin.as_deref(),
-        )
-        .cloned()
-        .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
+        let active = pick_session(sessions, self.chat_thread(chat_id, bot.id), pin.as_deref())
+            .cloned()
+            .ok_or_else(|| format!("Bot @{} has no active session available.", bot.name))?;
         Ok((bot, active))
     }
 
@@ -1928,14 +1977,7 @@ impl BridgeState {
                 .and_then(|list| list.iter().find(|s| s.kind == SessionKind::Main))
                 .map(|s| s.id)
         });
-        match main_id {
-            Some(sid) => {
-                self.chat_active_thread.insert((chat_id, bot.id), sid);
-            }
-            None => {
-                self.chat_active_thread.remove(&(chat_id, bot.id));
-            }
-        }
+        self.set_chat_thread(chat_id, bot.id, main_id);
     }
 
     fn find_bot_by_name(&self, name: &str) -> Option<&Bot> {
@@ -2147,8 +2189,7 @@ impl BridgeState {
                         .unwrap_or(&self.config.default_bot)
                         .to_owned();
                     for (_, chat_id) in waiters {
-                        self.chat_active_thread
-                            .insert((chat_id, session.bot_id), session.id);
+                        self.set_chat_thread(chat_id, session.bot_id, Some(session.id));
                         self.session_origin_chat.insert(session.id, chat_id);
                         self.ensure_subscribed(session.id, session.last_seq).await;
                         self.reply(
@@ -2438,6 +2479,17 @@ impl BridgeState {
             ServerFrame::ChannelDelivery { delivery } => {
                 self.handle_channel_delivery(delivery).await;
             }
+            ServerFrame::IdentityLinks { groups } => continuity::set_groups(&groups),
+            ServerFrame::ChatRetargeted {
+                channel: ChannelKind::Telegram,
+                chat_id,
+                bot_id,
+                session_id,
+            } => {
+                if let Ok(chat_id) = chat_id.trim().parse::<i64>() {
+                    self.retarget_chat(chat_id, bot_id, session_id).await;
+                }
+            }
             ServerFrame::PairingCodes { codes } => {
                 for item in codes {
                     if item.channel != ChannelKind::Telegram {
@@ -2499,6 +2551,14 @@ impl BridgeState {
         let Some(&chat_id) = self.session_origin_chat.get(&event.session_id) else {
             return;
         };
+        // A linked identity (or another chat) wrote to this session more recently: its
+        // replies go there.
+        if !self
+            .continuity
+            .should_deliver(event.session_id, &chat_id.to_string())
+        {
+            return;
+        }
 
         match event.payload {
             EventPayload::UserMessage { .. } => {
@@ -4016,12 +4076,8 @@ impl BridgeState {
         };
 
         let pin = self.session_pin_for(chat_id, &bot.name);
-        let active_session = pick_session(
-            sessions,
-            self.chat_active_thread.get(&(chat_id, bot.id)).copied(),
-            pin.as_deref(),
-        )
-        .cloned();
+        let active_session =
+            pick_session(sessions, self.chat_thread(chat_id, bot.id), pin.as_deref()).cloned();
 
         let Some(session) = active_session else {
             self.reply(
@@ -4034,6 +4090,7 @@ impl BridgeState {
 
         self.note_request_chat(chat_id);
         self.session_origin_chat.insert(session.id, chat_id);
+        self.continuity.note_sent(session.id, &chat_id.to_string());
         self.ensure_subscribed(session.id, session.last_seq).await;
         self.sent_text_in_turn.remove(&session.id);
         self.send_typing(chat_id).await;
@@ -4107,7 +4164,7 @@ impl BridgeState {
         let bot_name = self
             .bot_name_by_id(bot_id)
             .unwrap_or(&self.config.default_bot);
-        let active_id = self.chat_active_thread.get(&(chat_id, bot_id)).copied();
+        let active_id = self.chat_thread(chat_id, bot_id);
         let sessions = self
             .sessions_by_bot
             .get(&bot_id)
@@ -4189,11 +4246,11 @@ impl BridgeState {
             self.bots.len(),
         ));
         if let Some(bot) = self.find_bot_by_name(&default_bot)
-            && let Some(active_sid) = self.chat_active_thread.get(&(chat_id, bot.id))
+            && let Some(active_sid) = self.chat_thread(chat_id, bot.id)
             && let Some(title) = self
                 .sessions_by_bot
                 .get(&bot.id)
-                .and_then(|list| list.iter().find(|s| s.id == *active_sid))
+                .and_then(|list| list.iter().find(|s| s.id == active_sid))
                 .map(|s| s.title.as_str())
         {
             lines.push(format!("Active thread: {title}"));
@@ -4269,6 +4326,7 @@ fn spawn_ws_supervisor(
                     features: vec![
                         FEATURE_INTERACTIVE_PROMPTS.to_owned(),
                         FEATURE_CHANNEL_DELIVERY.to_owned(),
+                        FEATURE_IDENTITY_LINKS.to_owned(),
                     ],
                 },
                 ClientFrame::ListBots,
@@ -7591,6 +7649,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         }
     }
 
@@ -7674,6 +7734,103 @@ mod tests {
         state.handle_message(tg_text(-500, 8, "/main")).await;
         state.handle_message(tg_text(-500, 8, "back to main")).await;
         assert_eq!(next_sent_session(&mut ws_out_rx), Some(mains["research"]));
+    }
+
+    #[tokio::test]
+    async fn telegram_linked_identities_share_threads_and_latest_surface_gets_replies() {
+        use crate::common::route_fixtures::{bot, session};
+        use crate::continuity::{self, ChatContinuity, TEST_LINKS_LOCK};
+        use hespa_proto::{IdentityGroup, IdentityRef};
+        let _links = TEST_LINKS_LOCK.lock().await;
+        let (mut state, mut ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42, 43], false);
+        state.handle_ws_event(WsBridgeEvent::Connected).await;
+        let b = bot("coder");
+        let bot_id = b.id;
+        let main = session(bot_id, "main", "Main");
+        let thread = session(bot_id, "thread", "Research");
+        let (main_id, thread_id) = (main.id, thread.id);
+        state
+            .handle_server_frame(ServerFrame::BotCreated {
+                bot: b,
+                main_session: main.clone(),
+            })
+            .await;
+        state
+            .handle_server_frame(ServerFrame::Sessions {
+                bot_id,
+                sessions: vec![main, thread],
+            })
+            .await;
+        state.bots_loaded = true;
+        state
+            .handle_server_frame(ServerFrame::IdentityLinks {
+                groups: vec![IdentityGroup {
+                    id: Uuid::new_v4(),
+                    identities: vec![
+                        IdentityRef::new(ChannelKind::Telegram, "42"),
+                        IdentityRef::new(ChannelKind::Slack, "U9"),
+                    ],
+                }],
+            })
+            .await;
+        while ws_out_rx.try_recv().is_ok() {}
+
+        // The same person picked the "Research" thread in a Slack DM.
+        let mut slack = ChatContinuity::new(ChannelKind::Slack);
+        slack.note_dm_user("D9", "U9");
+        slack.share_thread("D9", bot_id, Some(thread_id), Some(main_id));
+        state.handle_message(tg_text(42, 42, "and now?")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(thread_id));
+        // An unlinked chat keeps its own (main) session.
+        state.handle_message(tg_text(43, 43, "hi")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(main_id));
+        while tg_out_rx.try_recv().is_ok() {}
+
+        let reply = |seq: i64| SessionEvent {
+            seq,
+            session_id: thread_id,
+            ts: chrono::Utc::now(),
+            payload: EventPayload::AssistantText {
+                text: "Found it.".to_owned(),
+                thinking_duration_ms: None,
+            },
+        };
+        state.handle_session_event(reply(5)).await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { chat_id: 42, ref text, .. }) if text == "Found it."
+        ));
+        // The person wrote from Slack last: replies go there, not to Telegram.
+        slack.note_sent(thread_id, "D9");
+        state.handle_session_event(reply(6)).await;
+        assert!(tg_out_rx.try_recv().is_err());
+
+        // `/handoff` to chat 43 re-targets it to the thread and delivers replies there.
+        state
+            .handle_server_frame(ServerFrame::ChatRetargeted {
+                channel: ChannelKind::Telegram,
+                chat_id: "43".to_owned(),
+                bot_id,
+                session_id: thread_id,
+            })
+            .await;
+        state.handle_session_event(reply(7)).await;
+        assert!(matches!(
+            tg_out_rx.try_recv().ok(),
+            Some(TgOutbound::SendMessage { chat_id: 43, .. })
+        ));
+        state.handle_message(tg_text(43, 43, "next")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(thread_id));
+        // Other channels' re-targets are ignored.
+        state
+            .handle_server_frame(ServerFrame::ChatRetargeted {
+                channel: ChannelKind::Discord,
+                chat_id: "42".to_owned(),
+                bot_id,
+                session_id: main_id,
+            })
+            .await;
+        continuity::set_groups(&[]);
     }
 
     #[tokio::test]

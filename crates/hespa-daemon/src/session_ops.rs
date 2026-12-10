@@ -325,7 +325,9 @@ pub async fn deliver_handoff_with_bases(
                 .map_err(|err| format!("Telegram HTTP request failed: {err}"))?;
             if resp.status().is_success() {
                 Ok((
-                    format!("Handed off recap to Telegram chat `{chat_id}`; the chat now continues this session."),
+                    format!(
+                        "Handed off recap to Telegram chat `{chat_id}`; the chat now continues this session."
+                    ),
                     chat_id,
                 ))
             } else {

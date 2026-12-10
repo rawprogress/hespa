@@ -8,6 +8,7 @@
 
 pub mod chat_core;
 pub(crate) mod common;
+mod continuity;
 pub mod discord;
 pub mod email;
 pub(crate) mod interactive;

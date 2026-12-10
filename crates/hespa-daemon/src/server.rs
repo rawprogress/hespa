@@ -745,6 +745,20 @@ async fn handle_socket(
                             if let Some(channel) = bridge_channel {
                                 manager.channel_bridge_connection(channel, true);
                             }
+                            let wants_identity_links =
+                                features.iter().any(|f| f == FEATURE_IDENTITY_LINKS);
+                            if wants_identity_links {
+                                match manager.list_identity_links() {
+                                    Ok(groups) => {
+                                        let _ = out_tx
+                                            .send(ServerFrame::IdentityLinks { groups })
+                                            .await;
+                                    }
+                                    Err(err) => {
+                                        warn!(error = %err, "failed listing identity links")
+                                    }
+                                }
+                            }
 
                             // Start broadcast forwarding only after HelloAck is queued so
                             // no live notification can ever race ahead of the handshake.
@@ -1253,13 +1267,13 @@ fn spawn_broadcast_forwarder(
                     if pushes.identity_links
                         && out_bcast
                             .send(ServerFrame::ChatRetargeted {
-                            channel,
-                            chat_id,
-                            bot_id,
-                            session_id,
-                        })
-                        .await
-                        .is_err()
+                                channel,
+                                chat_id,
+                                bot_id,
+                                session_id,
+                            })
+                            .await
+                            .is_err()
                     {
                         break;
                     }

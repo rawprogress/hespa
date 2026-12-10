@@ -1083,6 +1083,9 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenChannels => {
             super::modals_channels::open_channels(state, client_tx).await;
         }
+        CommandAction::OpenIdentities => {
+            super::modals_identity::run_identity_command("", state, client_tx).await;
+        }
         CommandAction::ShowShortcuts => {
             state.modal = Modal::Help;
             state.trigger_modal_scrim();
@@ -2078,6 +2081,9 @@ pub(super) async fn execute_slash_command(
         }
         SlashCommand::Channels => {
             super::modals_channels::open_channels(state, client_tx).await;
+        }
+        SlashCommand::Identity(arg) => {
+            super::modals_identity::run_identity_command(&arg, state, client_tx).await;
         }
         SlashCommand::Menu => {
             open_menu(state);

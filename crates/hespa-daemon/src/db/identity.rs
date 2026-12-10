@@ -46,8 +46,7 @@ impl Store {
         keys.dedup();
         if keys.len() < 2 {
             return Err(DbError::InvalidInput(
-                "link at least two different identities (e.g. telegram:123 slack:U0123)"
-                    .to_owned(),
+                "link at least two different identities (e.g. telegram:123 slack:U0123)".to_owned(),
             ));
         }
         let mut conn = self.lock_conn();

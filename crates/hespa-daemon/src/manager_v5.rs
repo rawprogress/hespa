@@ -1594,21 +1594,24 @@ impl SessionManager {
         let group = self.store.link_identities(identities)?;
         let names: Vec<String> = group.identities.iter().map(ToString::to_string).collect();
         self.record_audit(None, None, "identity_linked", &names.join(" "));
-        let _ = self
-            .tx
-            .send(DaemonBroadcast::IdentityLinks(self.store.list_identity_groups()?));
+        let _ = self.tx.send(DaemonBroadcast::IdentityLinks(
+            self.store.list_identity_groups()?,
+        ));
         Ok(group)
     }
 
     /// Unlinks one identity and broadcasts the new link list.
-    pub fn unlink_identity(&self, identity: &hespa_proto::IdentityRef) -> Result<bool, ManagerError> {
+    pub fn unlink_identity(
+        &self,
+        identity: &hespa_proto::IdentityRef,
+    ) -> Result<bool, ManagerError> {
         let removed = self.store.unlink_identity(identity)?;
         if removed {
             self.record_audit(None, None, "identity_unlinked", &identity.to_string());
         }
-        let _ = self
-            .tx
-            .send(DaemonBroadcast::IdentityLinks(self.store.list_identity_groups()?));
+        let _ = self.tx.send(DaemonBroadcast::IdentityLinks(
+            self.store.list_identity_groups()?,
+        ));
         Ok(removed)
     }
 

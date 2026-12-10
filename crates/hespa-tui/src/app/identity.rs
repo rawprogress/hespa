@@ -57,7 +57,10 @@ impl AppState {
         let Modal::Identities { selected } = &self.modal else {
             return None;
         };
-        self.identity_rows().into_iter().nth(*selected).map(|(_, i)| i)
+        self.identity_rows()
+            .into_iter()
+            .nth(*selected)
+            .map(|(_, i)| i)
     }
 
     pub fn open_identities(&mut self) {
@@ -129,7 +132,11 @@ mod tests {
 
     #[test]
     fn demo_identity_links_round_trip() {
-        let mut state = AppState::new(crate::theme::Theme::default(), true, None);
+        let mut state = AppState::new(
+            crate::theme::Theme::neutral(),
+            true,
+            std::path::PathBuf::from("/tmp/bots"),
+        );
         assert_eq!(state.identity_rows().len(), 3);
         state.open_identities();
         state.modal = Modal::Identities { selected: 2 };

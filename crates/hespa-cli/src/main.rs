@@ -17,6 +17,7 @@ mod commands_v04;
 mod config;
 mod config_check;
 mod daemon_ctl;
+mod identity_cmd;
 mod import;
 mod ops;
 mod prompts_cli;
@@ -521,6 +522,13 @@ enum Commands {
     Pairing {
         #[command(subcommand)]
         action: ops::PairingAction,
+    },
+
+    /// Link one person's chat identities across Telegram, Discord and Slack: linked
+    /// identities share the routed session and replies go to the chat used last.
+    Identity {
+        #[command(subcommand)]
+        action: identity_cmd::IdentityAction,
     },
 
     /// Pair a phone or another browser with the Web PWA: prints a QR code with a
@@ -1111,6 +1119,9 @@ async fn main() -> Result<()> {
         Some(Commands::Channels) => channels_cmd::run_channels_command(&ws_url, json_output).await,
         Some(Commands::Pairing { action }) => {
             ops::run_pairing_command(&ws_url, &config_path, action, json_output).await
+        }
+        Some(Commands::Identity { action }) => {
+            identity_cmd::run(&ws_url, action, json_output).await
         }
         Some(Commands::Pair { ttl, no_wait }) => {
             remote_cmd::run_pair(&ws_url, ttl, no_wait, json_output).await

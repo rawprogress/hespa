@@ -48,6 +48,7 @@ impl AppState {
         self.claude_version = Some("2.1.336".to_owned());
         self.update_status = Some(Self::demo_update_status());
         self.web_sessions = Self::demo_web_sessions();
+        self.identity_groups = Self::demo_identity_groups();
         self.remote_notify = Some(Self::demo_remote_notify());
         self.channel_statuses = Self::demo_channel_statuses();
         self.channel_statuses_loaded = true;

@@ -27,9 +27,9 @@ impl IdentityRef {
     /// Parses `channel:id` (`tg:` and `dc:` are accepted as short forms).
     pub fn parse(raw: &str) -> Result<Self, String> {
         let raw = raw.trim();
-        let (channel, id) = raw
-            .split_once(':')
-            .ok_or_else(|| format!("`{raw}` is not `channel:id` (e.g. telegram:123, slack:U0123)"))?;
+        let (channel, id) = raw.split_once(':').ok_or_else(|| {
+            format!("`{raw}` is not `channel:id` (e.g. telegram:123, slack:U0123)")
+        })?;
         let channel = ChannelKind::from_str_loose(channel)
             .ok_or_else(|| format!("unknown channel `{channel}` (telegram, discord or slack)"))?;
         let id = id.trim();
@@ -70,7 +70,9 @@ pub fn link_into(
     wanted.sort();
     wanted.dedup();
     if wanted.len() < 2 {
-        return Err("link at least two different identities (e.g. telegram:123 slack:U0123)".to_owned());
+        return Err(
+            "link at least two different identities (e.g. telegram:123 slack:U0123)".to_owned(),
+        );
     }
     let mut target_id = None;
     let mut members = wanted;

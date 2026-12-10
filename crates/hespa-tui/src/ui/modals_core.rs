@@ -734,6 +734,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Modal::Channels { selected } => {
             super::modals_channels::draw_channels_modal(frame, area, state, *selected);
         }
+        Modal::Identities { selected } => {
+            super::modals_identity::draw_identities_modal(frame, area, state, *selected);
+        }
         Modal::RecipeGallery {
             bot_name,
             selected,
