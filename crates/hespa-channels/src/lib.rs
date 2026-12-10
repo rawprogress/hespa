@@ -21,6 +21,9 @@ pub mod telegram;
 mod tg_format;
 mod voice_reply;
 
+#[cfg(test)]
+mod real_server;
+
 use std::path::PathBuf;
 
 use hespa_proto::{

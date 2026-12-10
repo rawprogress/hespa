@@ -81,6 +81,9 @@ impl std::fmt::Debug for TuiConfig {
     }
 }
 
+/// How long quitting waits for the daemon connection to flush and close.
+const WS_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Runs the interactive Ratatui event loop until the user quits.
 pub async fn run_tui(config: TuiConfig) -> Result<(), TuiError> {
     let mut state = AppState::new(config.theme, config.demo_mode, config.default_bots_dir);
@@ -90,13 +93,13 @@ pub async fn run_tui(config: TuiConfig) -> Result<(), TuiError> {
     }
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-    let (client_tx, mut ws_rx) = if config.demo_mode {
-        (None, None)
+    let (client_tx, mut ws_rx, ws_task) = if config.demo_mode {
+        (None, None, None)
     } else {
         let (out_tx, out_rx) = mpsc::channel::<ClientFrame>(128);
         let (ev_tx, ev_rx) = mpsc::channel::<WsEvent>(256);
-        spawn_ws_supervisor(config.ws_url.clone(), out_rx, ev_tx, shutdown_rx);
-        (Some(out_tx), Some(ev_rx))
+        let task = spawn_ws_supervisor(config.ws_url.clone(), out_rx, ev_tx, shutdown_rx);
+        (Some(out_tx), Some(ev_rx), Some(task))
     };
 
     enable_raw_mode()?;
@@ -142,6 +145,15 @@ pub async fn run_tui(config: TuiConfig) -> Result<(), TuiError> {
         DisableBracketedPaste
     );
     let _ = terminal.show_cursor();
+
+    // Let the supervisor send the frames still queued (the last action before quitting) and
+    // close with a handshake; it gives up on its own after `CLOSE_WAIT`.
+    if let Some(task) = ws_task {
+        let abort = task.abort_handle();
+        if tokio::time::timeout(WS_SHUTDOWN_WAIT, task).await.is_err() {
+            abort.abort();
+        }
+    }
 
     res
 }

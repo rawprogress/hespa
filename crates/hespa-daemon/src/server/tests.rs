@@ -1366,3 +1366,49 @@ async fn lagged_forwarder_resyncs_persisted_events_from_the_store() {
     // Lost `SessionUpdated`/`BotUpdated` notifications heal via fresh list frames.
     assert_eq!(state_frames, ["bots:1", "sessions"]);
 }
+
+#[tokio::test]
+async fn ws_rejected_handshake_ends_with_a_close_handshake() {
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+    let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(Arc::clone(&mgr))).await;
+    });
+
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+        .await
+        .unwrap();
+    // Not a `hello`: the daemon answers with an error and ends the connection. It must close
+    // with a handshake (a `Close` frame) rather than drop the socket, which can reset the
+    // connection and discard the error before the client read it.
+    let frame = serde_json::to_string(&ClientFrame::ListBots).unwrap();
+    ws.send(WsMsg::Text(frame.into())).await.unwrap();
+
+    let mut received = Vec::new();
+    let read_all = async {
+        while let Some(msg) = ws.next().await {
+            match msg {
+                Ok(WsMsg::Text(txt)) => received.push(
+                    match serde_json::from_str::<ServerFrame>(txt.as_str()).unwrap() {
+                        ServerFrame::Error { code, .. } => code,
+                        other => format!("{other:?}"),
+                    },
+                ),
+                Ok(WsMsg::Close(_)) => received.push("close".to_owned()),
+                Ok(_) => {}
+                Err(err) => received.push(format!("error: {err}")),
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), read_all)
+        .await
+        .unwrap();
+    assert_eq!(received, ["handshake_required", "close"]);
+    server_task.abort();
+}

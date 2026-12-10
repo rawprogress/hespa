@@ -24,7 +24,6 @@ pub mod knowledge;
 pub mod library;
 pub mod loops;
 pub mod manager;
-mod manager_v5;
 pub mod manifest;
 pub mod mcp;
 pub mod memory_ops;
