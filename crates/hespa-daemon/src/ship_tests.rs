@@ -962,6 +962,18 @@ async fn ci_event_bursts_for_one_commit_poll_once() {
             .await,
         CiEventDisposition::Polling
     );
+    // A shipped task that already reached Done comes back for a CI fix.
+    let done = fx
+        .mgr
+        .set_status(&fx.task(task.id), KanbanStatus::Done, None)
+        .unwrap();
+    assert_eq!(
+        fx.mgr.on_kanban_ci_event(&done, Some("0a1b2c"), true).await,
+        CiEventDisposition::Polling
+    );
+    let revived = fx.task(task.id);
+    assert_eq!(revived.status, KanbanStatus::AwaitingCi);
+    assert_eq!(revived.ship.ci, KanbanCiState::Failing);
 }
 
 #[tokio::test]
