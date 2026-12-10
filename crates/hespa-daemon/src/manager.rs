@@ -7862,6 +7862,6 @@ mod delivery_tests;
 #[cfg(test)]
 mod channel_tests;
 mod escalation;
+mod hub_ops;
 #[cfg(test)]
 mod memory_tests;
-mod hub_ops;
