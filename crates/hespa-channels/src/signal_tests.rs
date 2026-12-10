@@ -270,15 +270,24 @@ fn sse_parser_handles_split_chunks_comments_and_multiline_data() {
         vec![
             SseEvent {
                 event: Some("receive".to_owned()),
-                data: "{\"a\":1}".to_owned()
+                data: "{\"a\":1}".to_owned(),
+                id: None,
             },
             SseEvent {
                 event: None,
-                data: "x\ny".to_owned()
+                data: "x\ny".to_owned(),
+                id: None,
             }
         ]
     );
     assert!(p.push(b"\n\n").unwrap().is_empty());
+
+    // `id:` sets the last event id, which persists until the next `id:` (SSE spec).
+    let events = p
+        .push(b"id: 7\nevent: receive\ndata: a\n\ndata: b\n\nid: 8\ndata: c\n\n")
+        .unwrap();
+    let ids: Vec<Option<&str>> = events.iter().map(|e| e.id.as_deref()).collect();
+    assert_eq!(ids, vec![Some("7"), Some("7"), Some("8")]);
 }
 
 #[test]
@@ -933,6 +942,10 @@ struct Mock {
     accounts: Vec<String>,
     sse_clients: usize,
     sse_queries: Vec<HashMap<String, String>>,
+    /// `Last-Event-ID` header of each event stream request.
+    sse_last_ids: Vec<Option<String>>,
+    /// Every pushed event with its id (signal-cli keeps the last 1000 for resuming clients).
+    sse_buffer: Vec<(u64, String)>,
     sent: usize,
 }
 
@@ -941,7 +954,7 @@ type Shared = Arc<Mutex<Mock>>;
 #[derive(Clone)]
 struct MockState {
     mock: Shared,
-    events: broadcast::Sender<String>,
+    events: broadcast::Sender<(u64, String)>,
 }
 
 fn mock(state: &Shared) -> std::sync::MutexGuard<'_, Mock> {
@@ -986,25 +999,49 @@ async fn rpc_handler(State(st): State<MockState>, axum::Json(req): axum::Json<Va
 async fn events_handler(
     State(st): State<MockState>,
     Query(query): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let rx = st.events.subscribe();
-    {
+    let last_id = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    // Like signal-cli: a known `Last-Event-ID` first replays the buffered events after it.
+    let replay: VecDeque<(u64, String)> = {
         let mut m = mock(&st.mock);
         m.sse_clients += 1;
         m.sse_queries.push(query);
-    }
-    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
-        loop {
-            match rx.recv().await {
-                Ok(data) if data == "__close__" => return None,
-                Ok(data) => {
-                    return Some((Ok(Event::default().event("receive").data(data)), rx));
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => return None,
-            }
+        m.sse_last_ids.push(last_id.clone());
+        match last_id.and_then(|id| id.parse::<u64>().ok()) {
+            Some(after) => m
+                .sse_buffer
+                .iter()
+                .filter(|(seq, _)| *seq > after)
+                .cloned()
+                .collect(),
+            None => VecDeque::new(),
         }
-    });
+    };
+    let event = |seq: u64, data: String| {
+        Ok(Event::default()
+            .id(seq.to_string())
+            .event("receive")
+            .data(data))
+    };
+    let stream =
+        futures_util::stream::unfold((replay, rx), move |(mut replay, mut rx)| async move {
+            if let Some((seq, data)) = replay.pop_front() {
+                return Some((event(seq, data), (replay, rx)));
+            }
+            loop {
+                match rx.recv().await {
+                    Ok((_, data)) if data == "__close__" => return None,
+                    Ok((seq, data)) => return Some((event(seq, data), (replay, rx))),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        });
     Sse::new(stream)
 }
 
@@ -1057,7 +1094,14 @@ impl MockDaemon {
     }
 
     fn push(&self, params: &Value) {
-        let _ = self.state.events.send(params.to_string());
+        let data = params.to_string();
+        let seq = {
+            let mut m = self.m();
+            let seq = m.sse_buffer.len() as u64 + 1;
+            m.sse_buffer.push((seq, data.clone()));
+            seq
+        };
+        let _ = self.state.events.send((seq, data));
     }
 
     fn calls(&self, method: &str) -> Vec<Value> {
@@ -1455,11 +1499,23 @@ async fn http_event_stream_reconnects_and_unknown_accounts_are_fatal() {
     let _bridge = start_bridge(&daemon, &tmp, config(Some(&signal.url)), None);
     expect_status(&mut daemon, ChannelState::Connected, "").await;
     signal.wait_sse(1).await;
-    let _ = signal.state.events.send("__close__".to_owned());
+    signal.push(&dm(ALICE, 4, "before the drop"));
+    let (_, text, _) = daemon.expect_send_message().await;
+    assert_eq!(text, "before the drop");
+    let _ = signal.state.events.send((0, "__close__".to_owned()));
     expect_status(&mut daemon, ChannelState::Degraded, "event stream ended").await;
+    // Arrives while the bridge is reconnecting: replayed via `Last-Event-ID`, not lost.
+    signal.push(&dm(ALICE, 5, "while reconnecting"));
     expect_status(&mut daemon, ChannelState::Connected, "").await;
     signal.wait_sse(2).await;
-    signal.push(&dm(ALICE, 5, "still here"));
+    assert_eq!(
+        signal.m().sse_last_ids,
+        vec![None, Some("1".to_owned())],
+        "the reconnect resumes after the last event"
+    );
+    let (session, text, _) = daemon.expect_send_message().await;
+    assert_eq!((session, text.as_str()), (main.id, "while reconnecting"));
+    signal.push(&dm(ALICE, 6, "still here"));
     let (session, text, _) = daemon.expect_send_message().await;
     assert_eq!((session, text.as_str()), (main.id, "still here"));
 

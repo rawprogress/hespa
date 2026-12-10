@@ -47,8 +47,9 @@
 //!   into messages of about 2,000 characters.
 //! - Sync messages (your own messages from other linked devices), receipts, typing
 //!   notifications, reactions, stickers, edits and stories are ignored.
-//! - In HTTP mode, messages that arrive while the event stream is reconnecting may be missed
-//!   (signal-cli does not buffer events for absent listeners).
+//! - In HTTP mode the event stream resumes with `Last-Event-ID` after a reconnect: signal-cli
+//!   keeps the last 1000 events and replays the ones the bridge missed. Versions without the
+//!   event buffer ignore the header; messages sent during a reconnect can then be missed.
 //! - Older signal-cli versions without `getAttachment` cannot forward attachments (the text
 //!   still arrives, with a note).
 
@@ -1404,12 +1405,16 @@ struct SseParser {
     buf: Vec<u8>,
     event: Option<String>,
     data: Vec<String>,
+    /// Last `id:` seen (SSE "last event ID": it persists across events until changed).
+    last_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SseEvent {
     event: Option<String>,
     data: String,
+    /// The stream's last event id when this event was dispatched.
+    id: Option<String>,
 }
 
 impl SseParser {
@@ -1428,6 +1433,7 @@ impl SseParser {
                     out.push(SseEvent {
                         event: self.event.take(),
                         data: self.data.join("\n"),
+                        id: self.last_id.clone(),
                     });
                     self.data.clear();
                 }
@@ -1444,6 +1450,8 @@ impl SseParser {
             match field {
                 "data" => self.data.push(value.to_owned()),
                 "event" => self.event = Some(value.to_owned()),
+                // Per the SSE spec an id containing NUL is ignored.
+                "id" if !value.contains('\0') => self.last_id = Some(value.to_owned()),
                 _ => {}
             }
         }
@@ -1460,9 +1468,12 @@ impl SseParser {
 }
 
 /// Reads one event stream until it ends; forwards `receive` payloads.
+/// `last_event_id` is updated as events arrive, so a reconnect can resume with
+/// `Last-Event-ID` (signal-cli keeps the last 1000 events and replays the ones after it).
 async fn read_events(
     mut resp: reqwest::Response,
     inbound: &mpsc::UnboundedSender<Value>,
+    last_event_id: &mut Option<String>,
 ) -> Result<(), ChannelError> {
     let mut parser = SseParser::default();
     while let Some(chunk) = resp
@@ -1471,6 +1482,9 @@ async fn read_events(
         .map_err(|e| ChannelError::Http(format!("event stream: {}", e.without_url())))?
     {
         for event in parser.push(&chunk)? {
+            if event.id.is_some() {
+                last_event_id.clone_from(&event.id);
+            }
             if event.event.as_deref().is_some_and(|e| e != "receive") {
                 continue;
             }
@@ -1544,20 +1558,24 @@ async fn supervise_http(
     }
 
     attempt = 0;
+    // Resume point: after a reconnect signal-cli replays the events that arrived meanwhile.
+    let mut last_event_id: Option<String> = None;
     loop {
         let started = Instant::now();
-        let opened = rpc
+        let mut request = rpc
             .client
             .get(endpoints.events.clone())
-            .header(reqwest::header::ACCEPT, "text/event-stream")
-            .send()
-            .await;
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(id) = last_event_id.as_deref() {
+            request = request.header("Last-Event-ID", id);
+        }
+        let opened = request.send().await;
         let detail = match opened {
             Ok(resp) if resp.status().is_success() => {
                 info!("signal-cli event stream connected");
                 let _ = handle.status(ChannelState::Connected, None).await;
                 let result = tokio::select! {
-                    r = read_events(resp, &inbound) => r,
+                    r = read_events(resp, &inbound, &mut last_event_id) => r,
                     () = wait_shutdown(&mut shutdown_rx) => return,
                 };
                 match result {
