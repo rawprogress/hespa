@@ -9,6 +9,8 @@ use std::process::Stdio;
 
 use tokio::process::Command;
 
+use crate::proc::output_with_busy_retry;
+
 pub(crate) async fn run(cmd: &str, input: &Path) -> Result<String, String> {
     let tokens: Vec<&str> = cmd.split_whitespace().collect();
     let Some((program, rest)) = tokens.split_first() else {
@@ -53,13 +55,14 @@ pub(crate) async fn run(cmd: &str, input: &Path) -> Result<String, String> {
         None
     };
 
-    let output = Command::new(program)
-        .args(&args)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| format!("failed to run `{program}`: {e}"))?;
+    let output = output_with_busy_retry(
+        Command::new(program)
+            .args(&args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true),
+    )
+    .await
+    .map_err(|e| format!("failed to run `{program}`: {e}"))?;
     if !output.status.success() {
         return Err(format!(
             "`{program}` exited with {}: {}",

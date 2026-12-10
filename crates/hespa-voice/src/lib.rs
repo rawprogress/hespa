@@ -23,6 +23,7 @@ use serde::Serialize;
 mod command;
 mod http;
 mod local;
+mod proc;
 
 #[cfg(test)]
 mod tests;

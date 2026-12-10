@@ -70,6 +70,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Fixed
 - Telegram voice notes failed with the documented `whisper_cmd = "whisper-cli -m …"` example: whisper.cpp cannot decode Telegram's Opus/OGG (`error: 1 input file(s) failed`) and printed timestamps into the transcript. Voice notes are now converted with ffmpeg and transcribed with `-nt`; the README example was replaced by the `[voice]` section.
+- Voice transcription retries briefly when a backend executable is busy (`ETXTBSY` on Linux) instead of failing over to the next backend. This also fixes a flaky composer-audio test.
 - The Web PWA onboarding dialog sent `auth_mode` as a plain string, so creating the first bot always failed (`invalid type: string "subscription"`). It now sends `{ kind: "subscription" }`; step 3 offers Back when the bot was not created.
 
 ## [0.4.4] - 2026-12-10
