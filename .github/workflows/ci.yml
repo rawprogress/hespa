@@ -47,6 +47,9 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+      - name: Installer smoke tests (offline, no controlling terminal)
+        run: sh scripts/test-install.sh
+
   frontend:
     name: Web PWA typecheck, build & asset freshness
     runs-on: ubuntu-latest
