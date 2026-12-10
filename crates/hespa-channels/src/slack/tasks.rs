@@ -53,7 +53,12 @@ pub(super) fn spawn_ws_supervisor(
                         tokio::select! {
                             changed = shutdown_rx.changed() => {
                                 if changed.is_err() || *shutdown_rx.borrow() {
-                                    let _ = ws.close(None).await;
+                                    while let Ok(frame) = out_rx.try_recv() {
+                                        if let Ok(txt) = serde_json::to_string(&frame) {
+                                            let _ = ws.send(Message::Text(txt.into())).await;
+                                        }
+                                    }
+                                    close_daemon_ws(&mut ws).await;
                                     return;
                                 }
                             }
@@ -73,7 +78,12 @@ pub(super) fn spawn_ws_supervisor(
                                             break;
                                         }
                                     }
-                                    None => return,
+                                    // The bridge is gone and every queued frame was
+                                    // written: close with a handshake so the daemon reads them.
+                                    None => {
+                                        close_daemon_ws(&mut ws).await;
+                                        return;
+                                    }
                                 }
                             }
                             maybe_in = ws.next() => {

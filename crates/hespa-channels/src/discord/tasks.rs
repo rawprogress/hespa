@@ -1,4 +1,5 @@
 use super::*;
+use hespa_proto::ws_close::{CLOSE_WAIT, close_handshake};
 
 // ============================================================================
 // Background Tasks (Local Daemon WS Supervisor, Discord Gateway v10, Sender)
@@ -106,7 +107,12 @@ pub(super) fn spawn_ws_supervisor(
                 tokio::select! {
                     changed = shutdown_rx.changed() => {
                         if changed.is_err() || *shutdown_rx.borrow() {
-                            let _ = ws_tx.send(Message::Close(None)).await;
+                            while let Ok(frame) = out_rx.try_recv() {
+                                if let Ok(json) = serde_json::to_string(&frame) {
+                                    let _ = ws_tx.send(Message::Text(json.into())).await;
+                                }
+                            }
+                            close_handshake(&mut ws_tx, &mut ws_rx, Message::Close(None), CLOSE_WAIT).await;
                             return;
                         }
                     }
@@ -126,8 +132,10 @@ pub(super) fn spawn_ws_supervisor(
                                     break;
                                 }
                             }
+                            // The bridge is gone and every queued frame was written:
+                            // close with a handshake so the daemon reads them all.
                             None => {
-                                let _ = ws_tx.send(Message::Close(None)).await;
+                                close_handshake(&mut ws_tx, &mut ws_rx, Message::Close(None), CLOSE_WAIT).await;
                                 return;
                             }
                         }

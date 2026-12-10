@@ -1170,3 +1170,39 @@ async fn slack_channel_delivery_is_fail_closed_and_inbox_push_respects_routes() 
         .collect();
     assert_eq!(targets, vec!["C100".to_owned()]);
 }
+
+#[tokio::test]
+async fn shutdown_sends_the_queued_daemon_frames_and_closes_with_a_handshake() {
+    use crate::common::daemon_ws_tests::{recording_daemon, tail};
+
+    let (url, daemon) = recording_daemon().await;
+    let (out_tx, out_rx) = mpsc::channel(16);
+    let (ev_tx, mut ev_rx) = mpsc::channel(64);
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let supervisor = spawn_ws_supervisor(url, None, out_rx, ev_tx, shutdown_rx);
+    let wait = std::time::Duration::from_secs(5);
+    loop {
+        match tokio::time::timeout(wait, ev_rx.recv()).await.unwrap() {
+            Some(WsBridgeEvent::Connected) => break,
+            Some(_) => {}
+            None => panic!("supervisor stopped before connecting"),
+        }
+    }
+
+    // The bridge's last frame, then shutdown right away.
+    out_tx
+        .send(ClientFrame::Interrupt {
+            session_id: uuid::Uuid::new_v4(),
+        })
+        .await
+        .unwrap();
+    shutdown_tx.send(true).unwrap();
+    tokio::time::timeout(wait, supervisor)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let seen = tokio::time::timeout(wait, daemon).await.unwrap().unwrap();
+    assert_eq!(seen.first().map(String::as_str), Some("hello"));
+    assert_eq!(tail(&seen), ["interrupt", "close"]);
+}
