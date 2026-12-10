@@ -99,6 +99,22 @@ cd crates/hespa-web/frontend && pnpm e2e   # re-run without rebuilding (binary m
 - **Screenshots / visual checks:** `hespa daemon run --demo` starts a replay daemon with seeded sample data (bots, a conversation waiting at a permission prompt, a plan review, Kanban cards, Needs-You items) in a throwaway temp dir on `http://127.0.0.1:7430`.
 - **Visual smoke (`e2e/visual.spec.ts`):** runs on a `--demo` daemon (`test.use({ hespaDemo: true })`) and opens every main view in dark and light on both projects. It is not a pixel diff (fonts differ between macOS and the Linux runner): each view must settle without a `Loading…` placeholder, no button or field may be cut off at the right edge (toolbars wrap; only `overflow-x-auto` scrollers may scroll), and every visible input, select and textarea needs an accessible name (a placeholder alone does not count). A screenshot of each view is attached to the HTML report for review. It also checks the keyboard focus ring and the disconnect banner. Shared empty / loading / error placeholders live in `src/components/ui/states.tsx`.
 
+### Channel integration tests (real servers, opt-in)
+
+Changes to the Matrix, Email or Signal bridges (`crates/hespa-channels`) should also pass the real-server tests. They start pinned server images with Podman or Docker (whichever works, `HESPA_IT_RUNTIME=podman|docker` to choose) on random loopback ports and remove the containers afterwards:
+
+```bash
+make it-channels
+```
+
+| Bridge | Server | Covered |
+|---|---|---|
+| Matrix | Conduit (`matrixconduit/matrix-conduit`) | registration and password login, invite auto-join, `/sync`, send/receive, `m.in_reply_to` quoting, Markdown HTML, `allowed_user_ids` in shared rooms, DM detection (`is_direct`) with pairing, the DM pinned to the paired user (another allowlisted member cannot act there), restart without replaying history |
+| Email | GreenMail (`greenmail/standalone`) | IMAP IDLE (polling disabled), untrusted threads, `In-Reply-To` / `References` threading in both directions, `Auto-Submitted`, sender verification against `trusted_authserv_id` (DMARC fail, SPF only, unaligned DKIM, foreign authserv-id, no header, mixed results, two `From` addresses; aligned DKIM without DMARC accepted), allowlist, `\Seen` only on handled mail |
+| Signal | `signal-cli` (official image, amd64; emulated on arm64) | JSON-RPC and the HTTP event endpoint against the real program, stdio `jsonRpc` and `daemon --http`, an unregistered account fails cleanly. Message exchange is not covered: Signal has no test server and registration needs a real phone number. |
+
+Without a container runtime the tests print a note and pass. `HESPA_IT_REQUIRED=1` turns that into a failure, and `HESPA_IT_MATRIX_IMAGE`, `HESPA_IT_MAIL_IMAGE` and `HESPA_IT_SIGNAL_IMAGE` override the images. The tests are `#[ignore]`d, so `make check` never runs them; CI runs them nightly and on manual dispatch (`Channel integration tests` workflow, not a required check).
+
 ---
 
 ## Replay-Fixture Policy for Claude CLI Version Bumps

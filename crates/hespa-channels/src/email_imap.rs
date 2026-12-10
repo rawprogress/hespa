@@ -184,6 +184,10 @@ pub(crate) struct ImapClient {
     conn: Conn,
     next_tag: u32,
     caps: Vec<String>,
+    /// Last `* n EXISTS` seen in a command response.
+    exists: Option<u32>,
+    /// `exists` changed since [`Self::take_mailbox_changed`] was last called.
+    mailbox_changed: bool,
 }
 
 impl ImapClient {
@@ -200,6 +204,8 @@ impl ImapClient {
             conn,
             next_tag: 0,
             caps: Vec::new(),
+            exists: None,
+            mailbox_changed: false,
         };
         let greeting = client.read_response().await?;
         let text = response_text(&greeting);
@@ -289,6 +295,13 @@ impl ImapClient {
                 return Err(ChannelError::Email(
                     "unexpected IMAP continuation request".to_owned(),
                 ));
+            }
+            // Servers report new mail in the responses to any command, also outside IDLE.
+            if let Some(n) = untagged_number(&first, "EXISTS")
+                && self.exists != Some(n)
+            {
+                self.exists = Some(n);
+                self.mailbox_changed = true;
             }
             untagged.push(resp);
         }
@@ -601,6 +614,13 @@ impl ImapClient {
             }
             debug!(response = %text, "ignoring IMAP response during IDLE");
         }
+    }
+
+    /// Whether a command response announced a different message count since the last call.
+    /// Mail that arrives between a check and the next `IDLE` is only announced this way:
+    /// the server does not repeat it once `IDLE` starts.
+    pub(crate) fn take_mailbox_changed(&mut self) -> bool {
+        std::mem::take(&mut self.mailbox_changed)
     }
 
     /// Ends `IDLE` with `DONE`.
