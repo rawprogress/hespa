@@ -560,14 +560,13 @@ impl Speaker {
                 if let Some(v) = non_empty(self.cfg.voice.as_deref()) {
                     cmd.args(["-v", v]);
                 }
-                let output = cmd
-                    .arg("-o")
+                cmd.arg("-o")
                     .arg(&out)
                     .arg("-f")
                     .arg(&input)
                     .stdin(Stdio::null())
-                    .kill_on_drop(true)
-                    .output()
+                    .kill_on_drop(true);
+                let output = crate::proc::output_with_busy_retry(&mut cmd)
                     .await
                     .map_err(|e| format!("failed to run say: {e}"))?;
                 check(&output, "say", &out)?;
@@ -583,14 +582,13 @@ impl Speaker {
                 if let Some(v) = non_empty(self.cfg.voice.as_deref()) {
                     cmd.args(["-v", v]);
                 }
-                let output = cmd
-                    .arg("-w")
+                cmd.arg("-w")
                     .arg(&out)
                     .arg("-f")
                     .arg(&input)
                     .stdin(Stdio::null())
-                    .kill_on_drop(true)
-                    .output()
+                    .kill_on_drop(true);
+                let output = crate::proc::output_with_busy_retry(&mut cmd)
                     .await
                     .map_err(|e| format!("failed to run espeak: {e}"))?;
                 check(&output, "espeak", &out)?;
@@ -697,14 +695,14 @@ fn check(output: &std::process::Output, tool: &str, out: &Path) -> Result<(), St
 }
 
 async fn to_opus(ffmpeg: &Path, input: &Path, out: &Path) -> Result<(), String> {
-    let output = Command::new(ffmpeg)
-        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(input)
         .args(["-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k"])
         .arg(out)
         .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
+        .kill_on_drop(true);
+    let output = crate::proc::output_with_busy_retry(&mut cmd)
         .await
         .map_err(|e| format!("failed to run ffmpeg: {e}"))?;
     check(&output, "ffmpeg", out)

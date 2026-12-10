@@ -243,7 +243,19 @@ pub struct BotSandboxConfig {
 }
 
 /// Supported interactive messaging channel platforms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+)]
 #[cfg_attr(
     feature = "ts",
     derive(ts_rs::TS),
@@ -692,7 +704,14 @@ pub struct VoiceConfig {
 }
 
 /// Text-to-speech backend for spoken chat replies.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "lowercase")]
 pub enum SpeakBackend {
     /// First available: endpoint, `piper`, macOS `say`, `espeak-ng` / `espeak`.
@@ -710,7 +729,14 @@ pub enum SpeakBackend {
 }
 
 /// What a spoken reply contains when the text is longer than `max_chars`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LongReplyMode {
     /// The first `max_chars` characters, cut at a sentence boundary.
@@ -724,7 +750,12 @@ pub enum LongReplyMode {
 }
 
 /// OpenAI-compatible `/v1/audio/speech` endpoint.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SpeakEndpointConfig {
     /// Base URL ending in `/v1`.
     #[serde(default)]
@@ -741,7 +772,12 @@ pub struct SpeakEndpointConfig {
 }
 
 /// OpenAI-compatible chat endpoint used to summarize long replies before speaking them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SpeakSummaryConfig {
     pub base_url: String,
     pub model: String,
@@ -750,7 +786,12 @@ pub struct SpeakSummaryConfig {
 }
 
 /// `[voice.speak]`: spoken replies in Telegram (voice notes), Discord and Slack (audio files).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SpeakConfig {
     #[serde(default)]
     pub backend: SpeakBackend,
@@ -1011,6 +1052,11 @@ impl Default for HespaConfig {
 /// this source.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
 )]
 pub struct SourceTrustConfig {
     /// Keep the bot's permission mode in sessions holding this source's content.

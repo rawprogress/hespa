@@ -5204,6 +5204,8 @@ mod tests {
             audio: None,
             video: None,
             reply_to_message: None,
+            location: None,
+            venue: None,
         };
         // Messages from chats outside the allowlist do not count as inbound activity.
         state.handle_message(text(7)).await;

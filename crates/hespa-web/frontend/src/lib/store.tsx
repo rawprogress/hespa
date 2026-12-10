@@ -3545,8 +3545,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "channel_statuses": {
           const frame = msg;
           setChannelStatuses(normalizeChannelStatuses(frame.channels));
+          break;
+        }
         case "identity_links": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "identity_links" }>;
+          const frame = msg;
           setIdentityGroups(Array.isArray(frame.groups) ? frame.groups : []);
           break;
         }

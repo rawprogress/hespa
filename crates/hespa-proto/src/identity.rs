@@ -11,6 +11,11 @@ use crate::ChannelKind;
 /// One chat identity such as `telegram:123456789`, `discord:1234…` or `slack:U0123ABCD`.
 /// The id is the platform user id (or, for a single chat, its chat/channel id).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct IdentityRef {
     pub channel: ChannelKind,
     pub external_id: String,
@@ -53,6 +58,11 @@ impl std::fmt::Display for IdentityRef {
 
 /// A set of linked identities (always at least two).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct IdentityGroup {
     pub id: Uuid,
     pub identities: Vec<IdentityRef>,

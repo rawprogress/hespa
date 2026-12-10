@@ -373,7 +373,7 @@ auto_merge?: boolean | null,
 /**
  * Start the planned tasks without waiting for plan approval (stored as board settings).
  */
-auto_approve?: boolean | null, } | { "type": "list_playbooks" } | { "type": "init_playbook", name: string, } | { "type": "get_playbook", name: string, } | { "type": "read_playbook_doc", playbook: string, rel_path: string, } | { "type": "search_playbook", playbook: string, query: string, limit?: number, context?: boolean, } | { "type": "ingest_playbook_source", playbook: string, target: string, bot_id?: string | null, lang?: string | null, vision?: boolean | null, text_only?: boolean, max_frames?: number | null, } | { "type": "add_playbook_queue", playbook: string, targets: Array<string>, } | { "type": "run_playbook_queue", playbook: string, bot_id?: string | null, lang?: string | null, synthesize_after?: boolean, } | { "type": "synthesize_playbook", playbook: string, topic?: string | null, bot_id?: string | null, lang?: string | null, min_guide_sources?: number | null, } | { "type": "consult_playbook", playbook: string, question: string, bot_id?: string | null, lang?: string | null, limit?: number | null, } | { "type": "contribute_playbook", playbook: string, title: string, body: string, tags?: Array<string>, stack?: Array<string>, skill_level?: string | null, } | { "type": "set_bot_sandbox", bot_id: string, mode: SandboxMode, image?: string | null, network_none?: boolean, } | { "type": "list_bot_sandboxes" } | { "type": "set_host_auth", host_id: string, auth_token_env?: string | null, } | { "type": "list_pairing_codes" } | { "type": "list_channels" } | { "type": "report_channel_status", report: ChannelStatusReport, } | { "type": "create_pairing_code", channel: ChannelKind, external_id: string, display_name?: string, } | { "type": "approve_pairing_code", code: string, } | { "type": "reject_pairing_code", code: string, } | { "type": "report_outbound_dead_letter", channel: ChannelKind, 
+auto_approve?: boolean | null, } | { "type": "list_playbooks" } | { "type": "init_playbook", name: string, } | { "type": "get_playbook", name: string, } | { "type": "read_playbook_doc", playbook: string, rel_path: string, } | { "type": "search_playbook", playbook: string, query: string, limit?: number, context?: boolean, } | { "type": "ingest_playbook_source", playbook: string, target: string, bot_id?: string | null, lang?: string | null, vision?: boolean | null, text_only?: boolean, max_frames?: number | null, } | { "type": "add_playbook_queue", playbook: string, targets: Array<string>, } | { "type": "run_playbook_queue", playbook: string, bot_id?: string | null, lang?: string | null, synthesize_after?: boolean, } | { "type": "synthesize_playbook", playbook: string, topic?: string | null, bot_id?: string | null, lang?: string | null, min_guide_sources?: number | null, } | { "type": "consult_playbook", playbook: string, question: string, bot_id?: string | null, lang?: string | null, limit?: number | null, } | { "type": "contribute_playbook", playbook: string, title: string, body: string, tags?: Array<string>, stack?: Array<string>, skill_level?: string | null, } | { "type": "set_bot_sandbox", bot_id: string, mode: SandboxMode, image?: string | null, network_none?: boolean, } | { "type": "list_bot_sandboxes" } | { "type": "set_host_auth", host_id: string, auth_token_env?: string | null, } | { "type": "list_pairing_codes" } | { "type": "list_channels" } | { "type": "report_channel_status", report: ChannelStatusReport, } | { "type": "create_pairing_code", channel: ChannelKind, external_id: string, display_name?: string, } | { "type": "approve_pairing_code", code: string, } | { "type": "reject_pairing_code", code: string, } | { "type": "list_identity_links" } | { "type": "link_identities", identities: Array<IdentityRef>, } | { "type": "unlink_identity", identity: IdentityRef, } | { "type": "report_outbound_dead_letter", channel: ChannelKind, 
 /**
  * Channel-specific chat/channel id the message was addressed to.
  */
@@ -585,7 +585,24 @@ push_postfach: boolean,
 /**
  * Polling interval when the server does not support IDLE.
  */
-poll_interval_secs: number, };
+poll_interval_secs: number, 
+/**
+ * The `authserv-id` your receiving mail server writes into `Authentication-Results`
+ * (e.g. `mx.example.org`). Only those headers are evaluated; any others in a mail
+ * could have been added by the sender. Required while `require_authentication` is on.
+ */
+trusted_authserv_id: string | null, 
+/**
+ * Accept mail only when the receiving server verified the sender (`dmarc=pass`, or a
+ * `dkim=pass` aligned with the `From` domain). Default `true`; turning it off makes
+ * the allowlist a plain `From` filter.
+ */
+require_authentication: boolean, 
+/**
+ * Let email threads keep the bot's permission mode (default `false`: threads holding
+ * mail never run with `bypassPermissions` / `acceptEdits`, so the bot asks first).
+ */
+trust_tools: boolean, };
 
 export type EngineAvailability = { engine: EngineKind, available: boolean, version: string | null, logged_in: boolean, models: Array<EngineModelInfo>, 
 /**
@@ -836,7 +853,7 @@ export type GoalStatus = "active" | "paused" | "achieved" | "failed" | "cancelle
 /**
  * External messaging bridge target for `/handoff`.
  */
-export type HandoffTarget = "telegram" | "discord";
+export type HandoffTarget = "telegram" | "discord" | "slack";
 
 /**
  * Persisted user configuration stored at `~/.config/hespa/config.toml`.
@@ -912,6 +929,14 @@ routes?: Array<ChannelRoute>,
  */
 jobs?: JobsConfig, 
 /**
+ * Webhook job turns (`POST /hooks/<job>`, `[webhooks]`).
+ */
+webhooks?: SourceTrustConfig, 
+/**
+ * GitHub events, untrusted Kanban tasks and CI / review follow-ups (`[github]`).
+ */
+github?: SourceTrustConfig, 
+/**
  * Voice transcription for channel voice notes, audio attachments, `hespa transcribe`
  * and Playbook audio ingest (`[voice]`).
  */
@@ -943,6 +968,17 @@ export type HookConfig = { id: string, name: string, enabled: boolean, events: A
 export type HookEvent = "turn_start" | "turn_end" | "tool_pre" | "tool_post" | "memory_write" | "kanban_done" | "goal_achieved";
 
 export type HostNode = { id: string, name: string, ws_url: string, tailscale_name: string | null, created_at: string, };
+
+/**
+ * A set of linked identities (always at least two).
+ */
+export type IdentityGroup = { id: string, identities: Array<IdentityRef>, };
+
+/**
+ * One chat identity such as `telegram:123456789`, `discord:1234…` or `slack:U0123ABCD`.
+ * The id is the platform user id (or, for a single chat, its chat/channel id).
+ */
+export type IdentityRef = { channel: ChannelKind, external_id: string, };
 
 export type InboxMode = "queue" | "steer";
 
@@ -1161,6 +1197,11 @@ export type LibraryItemMeta = { item_id: string, source_url: string | null, pinn
  * True when all `requires_bins` / `requires_env` / `requires_os` checks currently pass.
  */
 eligible: boolean, missing_requirements: Array<string>, };
+
+/**
+ * What a spoken reply contains when the text is longer than `max_chars`.
+ */
+export type LongReplyMode = "excerpt" | "summary" | "text_only";
 
 /**
  * Control action targeting a session's [`SessionLoop`].
@@ -1776,7 +1817,7 @@ config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", b
 /**
  * `false` = record only: channel bridges do not push this item.
  */
-push?: boolean, } | { "type": "channel_delivery", delivery: ChannelDelivery, } | { "type": "channel_statuses", channels: Array<ChannelStatus>, } | { "type": "proposals", proposals: Array<UserCoreProposal>, } | { "type": "proposal_updated", proposal: UserCoreProposal, } | { "type": "knowledge_list", docs: Array<KnowledgeDoc>, } | { "type": "knowledge_search_results", query: string, hits: Array<KnowledgeHit>, } | { "type": "memory_list", facts: Array<MemoryFact>, stats: MemoryStats, } | { "type": "memory_recalled", query: string, hits: Array<RecalledFact>, } | { "type": "memory_updated", fact: MemoryFact, } | { "type": "memory_history_result", subject: string, facts: Array<MemoryFact>, } | { "type": "rooms", rooms: Array<Room>, } | { "type": "room_updated", room: Room, } | { "type": "room_deleted", room_id: string, } | { "type": "room_messages", room_id: string, messages: Array<RoomMessage>, } | { "type": "room_message_added", message: RoomMessage, } | { "type": "worktree_action_result", session_id: string, action: WorktreeActionKind, output: string, } | { "type": "checkpoints", session_id: string, checkpoints: Array<Checkpoint>, } | { "type": "rewind_result", session_id: string, checkpoint_id: string, message: string, } | { "type": "audit_log", entries: Array<AuditEntry>, } | { "type": "library", items: Array<LibraryItem>, } | { "type": "catalog", entries: Array<CatalogEntry>, gallery: Array<GalleryEntry>, } | { "type": "bot_library", bot_id: string, item_ids: Array<string>, } | { "type": "hosts", hosts: Array<HostNode>, } | { "type": "remote_bots", hosts: Array<RemoteHostState>, } | { "type": "remote_sessions", host_name: string, bot_id: string, sessions: Array<Session>, } | { "type": "remote_replay", host_name: string, session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, } | { "type": "remote_event", host_name: string, event: SessionEvent, } | { "type": "quota_stats", stats: QuotaStats, } | { "type": "goal_updated", session_id: string, goal: SessionGoal | null, } | { "type": "loop_updated", session_id: string, session_loop: SessionLoop | null, } | { "type": "kanban_board", board: string, tasks: Array<KanbanTask>, } | { "type": "kanban_task_detail", task: KanbanTask, comments: Array<KanbanComment>, } | { "type": "kanban_task_updated", task: KanbanTask, } | { "type": "kanban_task_deleted", task_id: string, } | { "type": "btw_reply", session_id: string, question: string, answer: string, error: string | null, } | { "type": "background_started", session: Session, } | { "type": "handoff_result", session_id: string, target: HandoffTarget, ok: boolean, detail: string, } | { "type": "session_exported", session_id: string, format: ExportFormat, filename: string, content: string, redacted_count: number, } | { "type": "context_ref_completions", prefix: string, items: Array<ContextRefSuggestion>, } | { "type": "hooks_list", hooks: Array<HookConfig>, } | { "type": "config_issues", issues: Array<ConfigIssue>, } | { "type": "hook_tested", id: string, ok: boolean, detail: string, } | { "type": "worktree_diff_files", session_id: string, branch: string, base_branch: string, files: Array<WorktreeDiffFile>, pr_url: string | null, } | { "type": "worktree_pr_opened", session_id: string, task_id: string | null, pr_url: string, output: string, } | { "type": "epic_planned", session: Session, board: string, } | { "type": "playbooks_list", playbooks: Array<PlaybookSummary>, capabilities: PlaybookCapabilities, } | { "type": "playbook_detail", summary: PlaybookSummary, handbook_md: string, guides: Array<PlaybookGuideSummary>, observations: Array<PlaybookObservationSummary>, queue_lines: Array<string>, } | { "type": "playbook_doc", playbook: string, rel_path: string, content: string, } | { "type": "playbook_search_results", playbook: string, query: string, hits: Array<PlaybookSearchHit>, } | { "type": "playbook_ingest_progress", progress: PlaybookIngestProgress, } | { "type": "playbook_consult_result", playbook: string, question: string, answer: string, citations: Array<PlaybookSearchHit>, } | { "type": "bot_sandboxes", sandboxes: Array<BotSandboxConfig>, } | { "type": "host_auth_updated", host_id: string, auth_token_env: string | null, } | { "type": "pairing_codes", codes: Array<ChannelPairingCode>, } | { "type": "pairing_resolved", code: string, approved: boolean, channel: ChannelKind, external_id: string, 
+push?: boolean, } | { "type": "channel_delivery", delivery: ChannelDelivery, } | { "type": "channel_statuses", channels: Array<ChannelStatus>, } | { "type": "proposals", proposals: Array<UserCoreProposal>, } | { "type": "proposal_updated", proposal: UserCoreProposal, } | { "type": "knowledge_list", docs: Array<KnowledgeDoc>, } | { "type": "knowledge_search_results", query: string, hits: Array<KnowledgeHit>, } | { "type": "memory_list", facts: Array<MemoryFact>, stats: MemoryStats, } | { "type": "memory_recalled", query: string, hits: Array<RecalledFact>, } | { "type": "memory_updated", fact: MemoryFact, } | { "type": "memory_history_result", subject: string, facts: Array<MemoryFact>, } | { "type": "rooms", rooms: Array<Room>, } | { "type": "room_updated", room: Room, } | { "type": "room_deleted", room_id: string, } | { "type": "room_messages", room_id: string, messages: Array<RoomMessage>, } | { "type": "room_message_added", message: RoomMessage, } | { "type": "worktree_action_result", session_id: string, action: WorktreeActionKind, output: string, } | { "type": "checkpoints", session_id: string, checkpoints: Array<Checkpoint>, } | { "type": "rewind_result", session_id: string, checkpoint_id: string, message: string, } | { "type": "audit_log", entries: Array<AuditEntry>, } | { "type": "library", items: Array<LibraryItem>, } | { "type": "catalog", entries: Array<CatalogEntry>, gallery: Array<GalleryEntry>, } | { "type": "bot_library", bot_id: string, item_ids: Array<string>, } | { "type": "hosts", hosts: Array<HostNode>, } | { "type": "remote_bots", hosts: Array<RemoteHostState>, } | { "type": "remote_sessions", host_name: string, bot_id: string, sessions: Array<Session>, } | { "type": "remote_replay", host_name: string, session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, } | { "type": "remote_event", host_name: string, event: SessionEvent, } | { "type": "quota_stats", stats: QuotaStats, } | { "type": "goal_updated", session_id: string, goal: SessionGoal | null, } | { "type": "loop_updated", session_id: string, session_loop: SessionLoop | null, } | { "type": "kanban_board", board: string, tasks: Array<KanbanTask>, } | { "type": "kanban_task_detail", task: KanbanTask, comments: Array<KanbanComment>, } | { "type": "kanban_task_updated", task: KanbanTask, } | { "type": "kanban_task_deleted", task_id: string, } | { "type": "btw_reply", session_id: string, question: string, answer: string, error: string | null, } | { "type": "background_started", session: Session, } | { "type": "handoff_result", session_id: string, target: HandoffTarget, ok: boolean, detail: string, } | { "type": "session_exported", session_id: string, format: ExportFormat, filename: string, content: string, redacted_count: number, } | { "type": "context_ref_completions", prefix: string, items: Array<ContextRefSuggestion>, } | { "type": "hooks_list", hooks: Array<HookConfig>, } | { "type": "config_issues", issues: Array<ConfigIssue>, } | { "type": "hook_tested", id: string, ok: boolean, detail: string, } | { "type": "worktree_diff_files", session_id: string, branch: string, base_branch: string, files: Array<WorktreeDiffFile>, pr_url: string | null, } | { "type": "worktree_pr_opened", session_id: string, task_id: string | null, pr_url: string, output: string, } | { "type": "epic_planned", session: Session, board: string, } | { "type": "playbooks_list", playbooks: Array<PlaybookSummary>, capabilities: PlaybookCapabilities, } | { "type": "playbook_detail", summary: PlaybookSummary, handbook_md: string, guides: Array<PlaybookGuideSummary>, observations: Array<PlaybookObservationSummary>, queue_lines: Array<string>, } | { "type": "playbook_doc", playbook: string, rel_path: string, content: string, } | { "type": "playbook_search_results", playbook: string, query: string, hits: Array<PlaybookSearchHit>, } | { "type": "playbook_ingest_progress", progress: PlaybookIngestProgress, } | { "type": "playbook_consult_result", playbook: string, question: string, answer: string, citations: Array<PlaybookSearchHit>, } | { "type": "bot_sandboxes", sandboxes: Array<BotSandboxConfig>, } | { "type": "host_auth_updated", host_id: string, auth_token_env: string | null, } | { "type": "pairing_codes", codes: Array<ChannelPairingCode>, } | { "type": "identity_links", groups: Array<IdentityGroup>, } | { "type": "chat_retargeted", channel: ChannelKind, chat_id: string, bot_id: string, session_id: string, } | { "type": "pairing_resolved", code: string, approved: boolean, channel: ChannelKind, external_id: string, 
 /**
  * `true` when the daemon saved the approved id into the `config.toml` allowlist.
  */
@@ -1905,6 +1946,73 @@ default_bot: string,
 push_postfach: boolean, };
 
 export type SlashCommandInfo = { name: string, description: string, argument_hint: string, };
+
+/**
+ * Tool trust of an external content source (`[webhooks]`, `[github]`).
+ *
+ * Sessions that ingest external content are tainted. By default a tainted session never
+ * runs with `bypassPermissions` or `acceptEdits`: the bot keeps working, but asks before
+ * it runs commands or edits files. `trust_tools = true` keeps the bot's own mode for
+ * this source.
+ */
+export type SourceTrustConfig = { 
+/**
+ * Keep the bot's permission mode in sessions holding this source's content.
+ */
+trust_tools: boolean, };
+
+/**
+ * Text-to-speech backend for spoken chat replies.
+ */
+export type SpeakBackend = "auto" | "endpoint" | "piper" | "say" | "espeak" | "off";
+
+/**
+ * `[voice.speak]`: spoken replies in Telegram (voice notes), Discord and Slack (audio files).
+ */
+export type SpeakConfig = { backend: SpeakBackend, endpoint: SpeakEndpointConfig, 
+/**
+ * Piper voice model (`.onnx`). Default: `$HESPA_PIPER_MODEL`, then the first `*.onnx`
+ * in `<data_dir>/models/`.
+ */
+piper_model: string | null, 
+/**
+ * Voice for `say` / `espeak` (e.g. `Samantha`, `en-us`).
+ */
+voice: string | null, 
+/**
+ * Replies longer than this many characters use `long_reply`.
+ */
+max_chars: number, long_reply: LongReplyMode, summary: SpeakSummaryConfig | null, 
+/**
+ * Spoken replies for chats that never used `/voice` (default off).
+ */
+default_on: boolean, };
+
+/**
+ * OpenAI-compatible `/v1/audio/speech` endpoint.
+ */
+export type SpeakEndpointConfig = { 
+/**
+ * Base URL ending in `/v1`.
+ */
+base_url: string, 
+/**
+ * Model (default `tts-1`).
+ */
+model: string | null, 
+/**
+ * Voice name (default `alloy`).
+ */
+voice: string | null, 
+/**
+ * Environment variable (or `secret:` reference) holding the API key.
+ */
+api_key_env: string | null, };
+
+/**
+ * OpenAI-compatible chat endpoint used to summarize long replies before speaking them.
+ */
+export type SpeakSummaryConfig = { base_url: string, model: string, api_key_env: string | null, };
 
 /**
  * One entry of an engine task checklist.
@@ -2093,7 +2201,11 @@ echo_transcript: boolean,
 /**
  * Upper bound for one transcription, in seconds.
  */
-timeout_secs: number, };
+timeout_secs: number, 
+/**
+ * Spoken replies (`/voice on` in a chat).
+ */
+speak?: SpeakConfig, };
 
 /**
  * OpenAI-compatible `/v1/audio/transcriptions` endpoint (`[voice.endpoint]`).
