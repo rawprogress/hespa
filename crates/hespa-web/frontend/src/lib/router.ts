@@ -12,6 +12,7 @@
 //
 // Legacy `/?session=<id>` links (push / ntfy notifications) are still understood.
 
+import routes from "./routes.json";
 import type { ActiveView } from "./types";
 
 export type Overlay = "inbox" | "settings" | "channels";
@@ -24,26 +25,17 @@ export type Route =
   | { kind: "view"; view: Exclude<ActiveView, "chat"> }
   | { kind: "overlay"; overlay: Overlay };
 
-/** URL segment for every non-chat workspace view. */
-export const VIEW_PATHS: Record<Exclude<ActiveView, "chat">, string> = {
-  kanban: "kanban",
-  playbooks: "playbooks",
-  memory: "memory",
-  jobs: "jobs",
-  hooks: "hooks",
-  library: "library",
-  knowledge: "knowledge",
-  audit: "audit",
-  quota: "quota",
-  needs_you: "needs",
-  mission_control: "running",
-};
+/**
+ * URL segment for every non-chat workspace view. `routes.json` is the single source for the
+ * Web PWA and the daemon, which serves the app shell for these paths.
+ */
+export const VIEW_PATHS = routes.views satisfies Record<Exclude<ActiveView, "chat">, string>;
 
 const PATH_VIEWS: Record<string, Exclude<ActiveView, "chat">> = Object.fromEntries(
   Object.entries(VIEW_PATHS).map(([view, path]) => [path, view as Exclude<ActiveView, "chat">])
 );
 
-const OVERLAYS: Overlay[] = ["inbox", "settings", "channels"];
+const OVERLAYS = routes.overlays as Overlay[];
 
 function decode(segment: string): string | null {
   try {
@@ -126,7 +118,7 @@ export function buildPath(route: Route): string {
   }
 }
 
-/** Every first path segment the daemon serves the app shell for (kept in sync with the daemon). */
+/** Every first path segment the daemon serves the app shell for (from `routes.json`, shared with the daemon). */
 export const CLIENT_ROUTE_ROOTS = ["b", "room", ...Object.values(VIEW_PATHS), ...OVERLAYS];
 
 /** Whether two routes point at the same place (ignoring the seq anchor). */

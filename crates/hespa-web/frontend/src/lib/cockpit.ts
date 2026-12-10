@@ -10,6 +10,7 @@ import type {
   ClientFrame,
   KanbanShipState,
   MissionShipping,
+  ServerFrame,
   MissionSnapshot,
   NeedsYouAction,
   NeedsYouActionKind,
@@ -236,7 +237,7 @@ export interface CockpitState {
 export interface CockpitController {
   value: CockpitState;
   /** Feeds `needs_you`, `needs_you_updated`, `needs_you_acted` and `mission_control`; returns true when handled. */
-  handleFrame: (msg: Record<string, unknown>) => boolean;
+  handleFrame: (msg: ServerFrame) => boolean;
   /** Call after `hello_ack`: fetches the badge count. */
   onHello: () => void;
   /** Call on every `error` frame: refetches when an answer was in flight. */
@@ -309,7 +310,7 @@ export function useCockpitController(
   }, []);
 
   const handleFrame = useCallback(
-    (msg: Record<string, unknown>): boolean => {
+    (msg: ServerFrame): boolean => {
       switch (msg.type) {
         case "needs_you": {
           const snap = normalizeNeedsYou(msg.snapshot);

@@ -13,6 +13,11 @@ pub const DEFAULT_GATE_TIMEOUT_SECS: u64 = 60;
 /// jobs, loops) survive restarts, rate limits and stalled turns. None of these settings
 /// limit how much work runs; they only decide how interruptions are recovered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct AutopilotConfig {
     /// After a daemon restart, send running Kanban tasks and active goals a continuation
     /// prompt instead of blocking them (default `true`).
@@ -94,6 +99,11 @@ impl AutopilotConfig {
 
 /// `[autopilot.bots.<name>]`: per-bot autopilot overrides.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct AutopilotBotOverride {
     /// Stall timeout for this bot's turns (`0` disables the watchdog for it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +115,11 @@ pub struct AutopilotBotOverride {
 
 /// Why a session is parked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ParkKind {
     /// The engine reported a rate/usage limit; resumes after the reset.
@@ -127,6 +142,11 @@ impl ParkKind {
 
 /// An unattended session waiting to continue automatically at `until`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SessionPark {
     #[serde(default)]
     pub kind: ParkKind,
@@ -167,6 +187,11 @@ impl SessionPark {
 /// Why the autopilot stopped an unattended run and handed it to a person (shown in
 /// Needs-You until the run continues).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AutopilotStopKind {
     /// The turn watchdog gave up after repeated stalls.
@@ -194,6 +219,11 @@ impl AutopilotStopKind {
 
 /// A stopped unattended run waiting for a person.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct AutopilotStop {
     pub kind: AutopilotStopKind,
     pub detail: String,
@@ -203,6 +233,11 @@ pub struct AutopilotStop {
 /// When a shell quality gate runs.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
 )]
 #[serde(rename_all = "snake_case")]
 pub enum GateStage {
@@ -233,6 +268,11 @@ impl GateStage {
 
 /// One shell quality gate with its stage and timeout (`.hespa.toml` `[[gates]]`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct QualityGate {
     pub cmd: String,
     /// Seconds before the gate is killed and reported as timed out (default 60).

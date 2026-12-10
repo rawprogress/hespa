@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 
 /// Lifecycle phase of the daemon's self-updater.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdatePhase {
     /// Update checks are disabled (env opt-out, `[update] check = false`, or a dev build).
@@ -36,6 +41,11 @@ pub enum UpdatePhase {
 
 /// How the running `hespa` binary was installed; decides whether it may self-replace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallMethod {
     /// Release tarball / `install.sh` in a user-writable directory: self-updates.
@@ -53,6 +63,11 @@ pub enum InstallMethod {
 
 /// Details of an update that was applied before the current daemon start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct AppliedUpdate {
     pub from_version: String,
     pub to_version: String,
@@ -65,6 +80,11 @@ pub struct AppliedUpdate {
 
 /// Snapshot of the daemon's self-update state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct UpdateStatus {
     /// Version of the running daemon (clients compare this with their own version).
     pub current_version: String,
@@ -100,6 +120,11 @@ pub struct UpdateStatus {
 
 /// `[update]` section of `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct UpdateConfig {
     /// Download and apply new releases automatically when idle (default `true`).
     #[serde(default = "default_true")]

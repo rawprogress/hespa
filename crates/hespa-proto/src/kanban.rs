@@ -31,6 +31,11 @@ where
 
 /// Workflow column of a [`KanbanTask`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum KanbanStatus {
     /// Part of an epic plan that waits for approval; never dispatched until approved.
@@ -99,6 +104,11 @@ impl KanbanStatus {
 
 /// Execution workspace strategy for a dispatched [`KanbanTask`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum KanbanWorkspaceMode {
     /// Run directly in the assigned bot's configured workspace directory.
@@ -112,6 +122,11 @@ pub enum KanbanWorkspaceMode {
 
 /// A unit of work tracked on a Hespa multi-agent Kanban board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct KanbanTask {
     pub id: Uuid,
     #[serde(default = "default_kanban_board")]
@@ -156,6 +171,11 @@ pub struct KanbanTask {
 
 /// A comment or progress note posted on a [`KanbanTask`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct KanbanComment {
     pub id: i64,
     pub task_id: Uuid,
@@ -167,6 +187,11 @@ pub struct KanbanComment {
 /// How an approved Kanban task leaves the board (`.hespa.toml` `ship`, per-board override).
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
 )]
 #[serde(rename_all = "snake_case")]
 pub enum KanbanShipMode {
@@ -197,6 +222,11 @@ impl KanbanShipMode {
 
 /// Aggregated remote CI state of a shipped task's pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum KanbanCiState {
     /// Not shipped yet, or no checks were observed.
@@ -220,6 +250,11 @@ impl KanbanCiState {
 
 /// Merge-queue state of a shipped task's pull request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum KanbanMergeState {
     #[default]
@@ -246,6 +281,11 @@ impl KanbanMergeState {
 
 /// Ship pipeline bookkeeping persisted with each [`KanbanTask`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct KanbanShipState {
     /// Pull request number, when known.
     #[serde(default)]
@@ -314,6 +354,11 @@ impl KanbanShipState {
 /// Per-board (per-epic) overrides for the ship pipeline. `None` falls back to the
 /// repository's `.hespa.toml`, then to the built-in default.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct KanbanBoardSettings {
     pub board: String,
     #[serde(default)]
@@ -338,6 +383,11 @@ pub struct KanbanBoardSettings {
 
 /// Lifecycle of an epic plan (a DAG of `Planned` tasks on one board).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum KanbanPlanStatus {
     /// The architect is still writing the plan; its tasks wait.
@@ -378,6 +428,11 @@ impl KanbanPlanStatus {
 
 /// An epic plan: the architect's DAG for one board, gated by operator approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct KanbanPlan {
     pub board: String,
     pub status: KanbanPlanStatus,
@@ -396,6 +451,7 @@ pub struct KanbanPlan {
 
 /// Reviewer decision on a task in `Review`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 #[serde(rename_all = "snake_case")]
 pub enum KanbanReviewVerdict {
     /// Ready to ship: the task moves to `Done` or into the ship pipeline.
@@ -423,6 +479,11 @@ impl KanbanReviewVerdict {
 
 /// One task line of an [`EpicReport`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct EpicReportItem {
     pub task_id: Uuid,
     pub title: String,
@@ -446,6 +507,11 @@ pub struct EpicReportItem {
 
 /// Morning digest of one board/epic: PRs, CI state, blockers and decisions needed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct EpicReport {
     /// Board name, or `None` for a report over all boards.
     #[serde(default)]

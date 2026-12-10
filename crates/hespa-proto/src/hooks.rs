@@ -15,6 +15,11 @@ const fn default_enabled() -> bool {
 
 /// Daemon lifecycle event that can trigger a configured [`HookConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum HookEvent {
     TurnStart,
@@ -68,6 +73,11 @@ impl HookEvent {
 
 /// Action executed when a [`HookConfig`] fires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HookAction {
     /// Run a local shell command with event JSON passed on stdin / env.
@@ -94,6 +104,11 @@ pub enum HookAction {
 
 /// Persistent event-hook / outbound webhook definition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct HookConfig {
     pub id: String,
     pub name: String,

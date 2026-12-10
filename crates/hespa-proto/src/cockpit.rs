@@ -25,6 +25,11 @@ pub const FEATURE_NEEDS_YOU: &str = "needs_you";
 
 /// What kind of human attention an item asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsYouKind {
     /// A tool permission prompt is blocking a running turn.
@@ -119,6 +124,11 @@ impl NeedsYouKind {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
 )]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsYouUrgency {
     Low,
@@ -139,6 +149,11 @@ impl NeedsYouUrgency {
 
 /// An action a client can offer for an item (see [`NeedsYouAction`] for the payloads).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsYouActionKind {
     /// Allow a permission prompt once.
@@ -184,6 +199,7 @@ impl NeedsYouActionKind {
 
 /// An answer to a [`NeedsYouItem`], sent with [`crate::ClientFrame::NeedsYouAct`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NeedsYouAction {
     Allow,
@@ -199,6 +215,7 @@ pub enum NeedsYouAction {
     /// For plan reviews: approve and auto-accept edits when `auto_accept` is set.
     Approve {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         auto_accept: bool,
     },
     Reject {
@@ -246,6 +263,11 @@ impl NeedsYouAction {
 
 /// One entry of the Needs-You queue.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct NeedsYouItem {
     /// Stable key (`perm:<session>:<request>`, `inbox:<id>`, `kanban:<id>`, …).
     pub id: String,
@@ -309,6 +331,11 @@ pub fn sort_needs_you(items: &mut [NeedsYouItem]) {
 
 /// Reachability of one peer host while collecting remote items.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct NeedsYouHostStatus {
     pub name: String,
     pub connected: bool,
@@ -320,6 +347,11 @@ pub struct NeedsYouHostStatus {
 
 /// The Needs-You queue as computed by the daemon.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct NeedsYouSnapshot {
     /// Sorted with [`sort_needs_you`].
     pub items: Vec<NeedsYouItem>,
@@ -364,6 +396,11 @@ impl NeedsYouSnapshot {
 
 /// A turn an engine is working on right now.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MissionTurn {
     pub session_id: Uuid,
     pub session_title: String,
@@ -391,6 +428,11 @@ pub struct MissionTurn {
 
 /// A goal being pursued (active or paused).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MissionGoal {
     pub goal: SessionGoal,
     pub bot_name: String,
@@ -399,6 +441,11 @@ pub struct MissionGoal {
 
 /// A recurring session loop (active or paused).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MissionLoop {
     pub session_loop: SessionLoop,
     pub bot_name: String,
@@ -407,6 +454,11 @@ pub struct MissionLoop {
 
 /// A scheduled job run in progress.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MissionJobRun {
     pub run_id: Uuid,
     pub job_id: Uuid,
@@ -419,6 +471,11 @@ pub struct MissionJobRun {
 
 /// A Kanban card in the running column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MissionKanbanTask {
     pub task_id: Uuid,
     pub board: String,
@@ -432,6 +489,11 @@ pub struct MissionKanbanTask {
 
 /// An engine background task (subagent, background shell, monitor).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MissionBackgroundTask {
     pub session_id: Uuid,
     pub session_title: String,
@@ -441,6 +503,11 @@ pub struct MissionBackgroundTask {
 
 /// An unattended run that sits out an engine rate limit and continues by itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MissionParked {
     pub session_id: Uuid,
     pub session_title: String,
@@ -466,6 +533,11 @@ impl MissionParked {
 
 /// A Kanban card shipped as a pull request, waiting for remote CI (`awaiting_ci`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MissionShipping {
     pub task_id: Uuid,
     pub board: String,
@@ -511,6 +583,11 @@ impl MissionShipping {
 
 /// What a client can do with a parked (waiting) run in Mission Control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ParkAction {
     /// Lift the park and continue the run immediately.
@@ -537,6 +614,11 @@ impl ParkAction {
 
 /// Live overview of everything running on one daemon.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MissionSnapshot {
     #[serde(default)]
     pub turns: Vec<MissionTurn>,

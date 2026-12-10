@@ -807,11 +807,10 @@ function UserAttachmentRow({ attachments }: { attachments: Attachment[] }) {
     <div className="mb-1.5 flex flex-wrap gap-1.5">
       {attachments.map((att, idx) => {
         const name =
-          att.kind === "file"
-            ? att.filename
-            : att.filename || att.path.split("/").pop() || "image";
+          att.kind === "file" ? att.filename : att.path.split("/").pop() || "image";
         const badge = att.kind === "image" ? "IMG" : fileKindBadge(name, att.media_type);
-        const sizeStr = att.size_bytes ? ` · ${formatBytes(att.size_bytes)}` : "";
+        const sizeStr =
+          att.kind === "file" && att.size_bytes ? ` · ${formatBytes(att.size_bytes)}` : "";
         return (
           <span
             key={idx}

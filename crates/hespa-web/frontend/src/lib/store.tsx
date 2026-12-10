@@ -22,7 +22,6 @@ import type {
   Bot,
   BotSandboxConfig,
   BtwState,
-  ChannelKind,
   ChannelPairingCode,
   ChannelStatus,
   Checkpoint,
@@ -90,6 +89,7 @@ import type {
   UserCoreProposal,
   WorktreeActionKind,
   WorktreeDiffFile,
+  UpdateBotSpec,
 } from "./types";
 import {
   EMPTY_TASKS_STATE,
@@ -528,7 +528,7 @@ export interface HespaStore extends SelfUpdateState {
   dismissToast: () => void;
 
   // Actions
-  sendFrame: (frame: ClientFrame | Record<string, unknown>, opts?: { silent?: boolean }) => boolean;
+  sendFrame: (frame: ClientFrame, opts?: { silent?: boolean }) => boolean;
   /** Returns `true` when the input was sent or handled, `false` if it must stay in the composer. */
   sendChatInput: (rawText: string, attachments: Attachment[]) => boolean;
   interruptActive: () => void;
@@ -1256,7 +1256,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   }, [showToast]);
 
   const sendFrame = useCallback(
-    (frame: ClientFrame | Record<string, unknown>, opts?: { silent?: boolean }): boolean => {
+    (frame: ClientFrame, opts?: { silent?: boolean }): boolean => {
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(frame));
@@ -1893,7 +1893,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     ) => {
       const botId = activeBotRef.current;
       if (!botId) return;
-      const spec: Record<string, unknown> = {};
+      const spec: UpdateBotSpec = {};
       if ("model" in patch) spec.model = patch.model;
       if ("effort" in patch) spec.effort = patch.effort;
       if ("permissions" in patch) spec.permissions = patch.permissions;
@@ -2937,28 +2937,27 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       });
     };
 
-    const handleFrame = (msg: Record<string, unknown>) => {
-      const type = String(msg.type || "");
-      switch (type) {
+    const handleFrame = (msg: ServerFrame) => {
+      switch (msg.type) {
         case "hello_ack": {
           setHostName(String(msg.host_name || "localhost"));
           setDaemonVersion(String(msg.daemon_version || "0.4.0"));
           noteDaemonVersion(msg.daemon_version);
-          if (Array.isArray(msg.engines)) setEngines(msg.engines as EngineAvailability[]);
+          if (Array.isArray(msg.engines)) setEngines(msg.engines);
           if (Array.isArray(msg.active_goals)) {
             const map: Record<string, SessionGoal> = {};
-            for (const g of msg.active_goals as SessionGoal[]) map[g.session_id] = g;
+            for (const g of msg.active_goals) map[g.session_id] = g;
             setGoalsBySession(map);
           }
           if (Array.isArray(msg.active_loops)) {
             const map: Record<string, SessionLoop> = {};
-            for (const l of msg.active_loops as SessionLoop[]) map[l.session_id] = l;
+            for (const l of msg.active_loops) map[l.session_id] = l;
             setLoopsBySession(map);
           }
           if (typeof msg.kanban_open_count === "number") {
             setKanbanOpenCount(msg.kanban_open_count);
           }
-          setConfigIssues(Array.isArray(msg.config_issues) ? (msg.config_issues as ConfigIssue[]) : []);
+          setConfigIssues(Array.isArray(msg.config_issues) ? (msg.config_issues) : []);
           sendFrame({ type: "list_bots" }, { silent: true });
           sendFrame({ type: "list_rooms" }, { silent: true });
           sendFrame({ type: "list_hosts" }, { silent: true });
@@ -3024,7 +3023,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "bots": {
-          const list = (msg.bots as Bot[]) || [];
+          const list = msg.bots || [];
           setBots(list);
           botsRef.current = list;
           sessionsLoadedRef.current = new Set();
@@ -3051,8 +3050,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "bot_created": {
-          const bot = msg.bot as Bot;
-          const mainSess = msg.main_session as Session;
+          const bot = msg.bot;
+          const mainSess = msg.main_session;
           setBots((prev) => (prev.some((b) => b.id === bot.id) ? prev : [...prev, bot]));
           if (mainSess) {
             setSessionsByBot((prev) => ({
@@ -3067,7 +3066,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "bot_updated": {
-          const bot = msg.bot as Bot;
+          const bot = msg.bot;
           setBots((prev) => prev.map((b) => (b.id === bot.id ? bot : b)));
           setEditingBot((cur) => (cur && cur.id === bot.id ? bot : cur));
           break;
@@ -3100,7 +3099,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "sessions": {
           const bid = String(msg.bot_id);
-          const list = sortSessions((msg.sessions as Session[]) || []);
+          const list = sortSessions(msg.sessions || []);
           setSessionsByBot((prev) => ({ ...prev, [bid]: list }));
           sessionsLoadedRef.current.add(bid);
           if (routeApiRef.current.resolvePendingRoute(bid, list)) break;
@@ -3119,7 +3118,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "session_updated": {
-          const s = msg.session as Session;
+          const s = msg.session;
           let fallbackMainId: string | null = null;
           setSessionsByBot((prev) => {
             const list = prev[s.bot_id] || [];
@@ -3171,8 +3170,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "replay": {
           const sid = String(msg.session_id);
           if (sid !== activeSessionRef.current) break;
-          const evs = (msg.events as SessionEvent[]) || [];
-          const perms = (msg.pending_permissions as PendingPermission[]) || [];
+          const evs = msg.events || [];
+          const perms = msg.pending_permissions || [];
           const isIncremental = incrementalReplaySessionRef.current === sid;
           incrementalReplaySessionRef.current = null;
           foldReplayTasks(sid, evs);
@@ -3205,7 +3204,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "event": {
-          const ev = msg.event as SessionEvent;
+          const ev = msg.event;
           if (
             ev.payload.kind === "user_message" &&
             pendingSteersRef.current.delete(ev.payload.delivery_id)
@@ -3224,12 +3223,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "search_results": {
           setSearchQuery(String(msg.query || ""));
-          setSearchHits((msg.hits as SearchHit[]) || []);
+          setSearchHits(msg.hits || []);
           setSearchLoading(false);
           break;
         }
         case "rooms": {
-          const list = (msg.rooms as Room[]) || [];
+          const list = msg.rooms || [];
           setRooms(list);
           const pending = pendingRouteRef.current;
           if (pending?.kind === "room" && list.some((r) => r.id === pending.room)) {
@@ -3240,7 +3239,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "room_updated": {
-          const r = msg.room as Room;
+          const r = msg.room;
           setRooms((prev) =>
             prev.some((x) => x.id === r.id) ? prev.map((x) => (x.id === r.id ? r : x)) : [...prev, r]
           );
@@ -3254,11 +3253,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "room_messages": {
           const rid = String(msg.room_id);
-          setRoomMessages((prev) => ({ ...prev, [rid]: (msg.messages as RoomMessage[]) || [] }));
+          setRoomMessages((prev) => ({ ...prev, [rid]: msg.messages || [] }));
           break;
         }
         case "room_message_added": {
-          const m = msg.message as RoomMessage;
+          const m = msg.message;
           setRoomMessages((prev) => ({
             ...prev,
             [m.room_id]: [...(prev[m.room_id] || []), m],
@@ -3266,7 +3265,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "hosts": {
-          const nextHosts = (msg.hosts as HostNode[]) || [];
+          const nextHosts = msg.hosts || [];
           setHosts(nextHosts);
           // Apply any pending auth_token_env attached during Add Host
           const pending = pendingHostAuthRef.current;
@@ -3286,12 +3285,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "remote_bots":
-          setRemoteHosts((msg.hosts as RemoteHostState[]) || []);
+          setRemoteHosts(msg.hosts || []);
           break;
         case "remote_sessions": {
           const hName = String(msg.host_name || "");
           const bid = String(msg.bot_id || "");
-          const sessions = (msg.sessions as Session[]) || [];
+          const sessions = msg.sessions || [];
           const key = `${hName}:${bid}`;
           setRemoteSessionsByBot((prev) => ({ ...prev, [key]: sessions }));
 
@@ -3333,8 +3332,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const rem = activeRemoteRef.current;
           const sid = String(msg.session_id || "");
           if (!rem || rem.sessionId !== sid) break;
-          const evs = (msg.events as SessionEvent[]) || [];
-          const perms = (msg.pending_permissions as PendingPermission[]) || [];
+          const evs = msg.events || [];
+          const perms = msg.pending_permissions || [];
           const isIncremental = incrementalRemoteSessionRef.current === sid;
           incrementalRemoteSessionRef.current = null;
           foldReplayTasks(sid, evs);
@@ -3362,7 +3361,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "remote_event": {
           const rem = activeRemoteRef.current;
-          const ev = msg.event as SessionEvent;
+          const ev = msg.event;
           if (!rem || rem.sessionId !== ev.session_id) break;
           if (ev.seq > lastRemoteEventSeqRef.current) {
             lastRemoteEventSeqRef.current = ev.seq;
@@ -3372,7 +3371,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "goal_updated": {
           const sid = String(msg.session_id);
-          const goal = msg.goal as SessionGoal | null;
+          const goal = msg.goal;
           setGoalsBySession((prev) => {
             const next = { ...prev };
             if (goal) next[sid] = goal;
@@ -3383,7 +3382,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "loop_updated": {
           const sid = String(msg.session_id);
-          const lp = msg.session_loop as SessionLoop | null;
+          const lp = msg.session_loop;
           setLoopsBySession((prev) => {
             const next = { ...prev };
             if (lp) next[sid] = lp;
@@ -3393,7 +3392,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "kanban_board": {
-          const tasks = (msg.tasks as KanbanTask[]) || [];
+          const tasks = msg.tasks || [];
           setKanbanTasks(tasks);
           setKanbanOpenCount(
             tasks.filter((t) => t.status !== "done" && t.status !== "archived").length
@@ -3402,13 +3401,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "kanban_task_detail": {
           setSelectedKanbanTask({
-            task: msg.task as KanbanTask,
-            comments: (msg.comments as KanbanComment[]) || [],
+            task: msg.task,
+            comments: msg.comments || [],
           });
           break;
         }
         case "kanban_task_updated": {
-          const task = msg.task as KanbanTask;
+          const task = msg.task;
           const prevList = kanbanTasksRef.current;
           const nextList = prevList.some((t) => t.id === task.id)
             ? prevList.map((t) => (t.id === task.id ? task : t))
@@ -3441,14 +3440,14 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "memory_list":
-          setMemoryFacts((msg.facts as MemoryFact[]) || []);
-          if (msg.stats) setMemoryStats(msg.stats as MemoryStats);
+          setMemoryFacts(msg.facts || []);
+          if (msg.stats) setMemoryStats(msg.stats);
           break;
         case "memory_recalled":
-          setMemoryRecalled((msg.hits as RecalledFact[]) || []);
+          setMemoryRecalled(msg.hits || []);
           break;
         case "memory_updated": {
-          const fact = msg.fact as MemoryFact;
+          const fact = msg.fact;
           setMemoryFacts((prev) =>
             prev.some((f) => f.id === fact.id)
               ? prev.map((f) => (f.id === fact.id ? fact : f))
@@ -3462,14 +3461,14 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "memory_history_result":
           setMemoryHistory({
             subject: String(msg.subject || ""),
-            facts: (msg.facts as MemoryFact[]) || [],
+            facts: msg.facts || [],
           });
           break;
         case "jobs":
-          setJobs((msg.jobs as Job[]) || []);
+          setJobs(msg.jobs || []);
           break;
         case "job_updated": {
-          const j = msg.job as Job;
+          const j = msg.job;
           setJobs((prev) =>
             prev.some((x) => x.id === j.id)
               ? prev.map((x) => (x.id === j.id ? j : x))
@@ -3498,7 +3497,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "job_runs": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "job_runs" }>;
+          const frame = msg;
           const runs = Array.isArray(frame.runs) ? frame.runs : [];
           if (frame.job_id) {
             const targetJobId = frame.job_id;
@@ -3516,7 +3515,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "job_run_updated": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "job_run_updated" }>;
+          const frame = msg;
           const run = frame.run;
           if (!run) break;
           setJobRuns((prev) => {
@@ -3561,10 +3560,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "hooks_list":
-          setHooks((msg.hooks as HookConfig[]) || []);
+          setHooks(msg.hooks || []);
           break;
         case "config_issues":
-          setConfigIssues(Array.isArray(msg.issues) ? (msg.issues as ConfigIssue[]) : []);
+          setConfigIssues(Array.isArray(msg.issues) ? (msg.issues) : []);
           break;
         case "hook_tested": {
           const id = String(msg.id);
@@ -3581,40 +3580,40 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "library":
-          setLibraryItems((msg.items as LibraryItem[]) || []);
+          setLibraryItems(msg.items || []);
           break;
         case "bot_library": {
           const bid = String(msg.bot_id);
-          setBotLibraryMap((prev) => ({ ...prev, [bid]: (msg.item_ids as string[]) || [] }));
+          setBotLibraryMap((prev) => ({ ...prev, [bid]: msg.item_ids || [] }));
           break;
         }
         case "knowledge_list":
-          setKnowledgeDocs((msg.docs as KnowledgeDoc[]) || []);
+          setKnowledgeDocs(msg.docs || []);
           break;
         case "knowledge_search_results":
-          setKnowledgeHits((msg.hits as KnowledgeHit[]) || []);
+          setKnowledgeHits(msg.hits || []);
           break;
         case "audit_log":
-          setAuditEntries((msg.entries as AuditEntry[]) || []);
+          setAuditEntries(msg.entries || []);
           break;
         case "quota_stats":
-          setQuotaStats((msg.stats as QuotaStats) || null);
+          setQuotaStats(msg.stats || null);
           break;
         case "postfach":
-          setPostfach((msg.items as PostfachItem[]) || []);
+          setPostfach(msg.items || []);
           break;
         case "postfach_added": {
-          const item = msg.item as PostfachItem;
+          const item = msg.item;
           setPostfach((prev) => [item, ...prev.filter((x) => x.id !== item.id)]);
           // `push: false` = recorded quietly (e.g. for a later digest): list it, no toast.
           if (msg.push !== false) showToast(`Inbox: ${item.title}`, true);
           break;
         }
         case "proposals":
-          setProposals((msg.proposals as UserCoreProposal[]) || []);
+          setProposals(msg.proposals || []);
           break;
         case "proposal_updated": {
-          const p = msg.proposal as UserCoreProposal;
+          const p = msg.proposal;
           setProposals((prev) =>
             prev.some((x) => x.id === p.id)
               ? prev.map((x) => (x.id === p.id ? p : x))
@@ -3626,7 +3625,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setWorktreeResult({
             title: `Worktree · ${String(msg.action || "result")}`,
             output: String(msg.output || "(no output)"),
-            action: msg.action as WorktreeActionKind,
+            action: msg.action,
           });
           break;
         case "worktree_diff_files": {
@@ -3638,7 +3637,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
                   loading: false,
                   branch: String(msg.branch || ""),
                   baseBranch: String(msg.base_branch || "main"),
-                  files: (msg.files as WorktreeDiffFile[]) || [],
+                  files: msg.files || [],
                   prUrl: msg.pr_url ? String(msg.pr_url) : null,
                 }
               : prev
@@ -3655,7 +3654,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "epic_planned": {
-          const sess = msg.session as Session;
+          const sess = msg.session;
           const board = String(msg.board || "default");
           if (sess) {
             setSessionsByBot((prev) => {
@@ -3673,7 +3672,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "checkpoints":
-          setCheckpoints((msg.checkpoints as Checkpoint[]) || []);
+          setCheckpoints(msg.checkpoints || []);
           setCheckpointsLoading(false);
           break;
         case "rewind_result":
@@ -3689,7 +3688,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           });
           break;
         case "background_started": {
-          const sess = msg.session as Session;
+          const sess = msg.session;
           setSessionsByBot((prev) => {
             const list = prev[sess.bot_id] || [];
             return {
@@ -3729,13 +3728,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "context_ref_completions":
-          setContextRefItems((msg.items as ContextRefSuggestion[]) || []);
+          setContextRefItems(msg.items || []);
           break;
         case "playbooks_list": {
-          const list = (msg.playbooks as PlaybookSummary[]) || [];
+          const list = msg.playbooks || [];
           setPlaybooks(list);
           if (msg.capabilities) {
-            setPlaybookCapabilities(msg.capabilities as PlaybookCapabilities);
+            setPlaybookCapabilities(msg.capabilities);
           }
           const cur = activePlaybookRef.current;
           const next = cur && list.some((p) => p.slug === cur) ? cur : list[0]?.slug || null;
@@ -3749,11 +3748,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "playbook_detail": {
           const detail: PlaybookDetailData = {
-            summary: msg.summary as PlaybookSummary,
+            summary: msg.summary,
             handbook_md: String(msg.handbook_md || ""),
-            guides: (msg.guides as PlaybookDetailData["guides"]) || [],
-            observations: (msg.observations as PlaybookDetailData["observations"]) || [],
-            queue_lines: (msg.queue_lines as string[]) || [],
+            guides: msg.guides || [],
+            observations: msg.observations || [],
+            queue_lines: msg.queue_lines || [],
           };
           setActivePlaybook(detail.summary.slug);
           setPlaybookDetail(detail);
@@ -3773,10 +3772,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           });
           break;
         case "playbook_search_results":
-          setPlaybookSearchHits((msg.hits as PlaybookSearchHit[]) || []);
+          setPlaybookSearchHits(msg.hits || []);
           break;
         case "playbook_ingest_progress": {
-          const prog = msg.progress as PlaybookIngestProgress;
+          const prog = msg.progress;
           if (prog) {
             setPlaybookProgress(prog);
             if (prog.stage === "done") {
@@ -3793,11 +3792,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             playbook: String(msg.playbook || ""),
             question: String(msg.question || ""),
             answer: String(msg.answer || ""),
-            citations: (msg.citations as PlaybookSearchHit[]) || [],
+            citations: msg.citations || [],
           });
           break;
         case "bot_sandboxes": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "bot_sandboxes" }>;
+          const frame = msg;
           const map: Record<string, BotSandboxConfig> = {};
           for (const sb of frame.sandboxes || []) {
             map[sb.bot_id] = sb;
@@ -3806,7 +3805,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "host_auth_updated": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "host_auth_updated" }>;
+          const frame = msg;
           const hid = String(frame.host_id);
           const envVal = frame.auth_token_env ? String(frame.auth_token_env) : null;
           setHostAuthByHost((prev) => ({ ...prev, [hid]: envVal }));
@@ -3817,20 +3816,20 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "channel_statuses": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "channel_statuses" }>;
+          const frame = msg;
           setChannelStatuses(normalizeChannelStatuses(frame.channels));
           break;
         }
         case "pairing_codes": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "pairing_codes" }>;
+          const frame = msg;
           setPairingCodes(Array.isArray(frame.codes) ? frame.codes : []);
           break;
         }
         case "pairing_resolved": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "pairing_resolved" }>;
+          const frame = msg;
           const code = String(frame.code || "");
           const approved = Boolean(frame.approved);
-          const channel = (frame.channel as ChannelKind) || "telegram";
+          const channel = frame.channel || "telegram";
           setPairingCodes((prev) => prev.filter((c) => c.code !== code));
           const persistError = frame.persist_error ? String(frame.persist_error) : "";
           const saved = !approved
@@ -3847,13 +3846,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "catalog": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "catalog" }>;
+          const frame = msg;
           setCatalogEntries(frame.entries || []);
           setGalleryEntries(frame.gallery || []);
           break;
         }
         case "library_meta": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "library_meta" }>;
+          const frame = msg;
           const map: Record<string, LibraryItemMeta> = {};
           for (const item of frame.items || []) {
             map[item.item_id] = item;
@@ -3862,14 +3861,14 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "job_scratch": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "job_scratch" }>;
+          const frame = msg;
           const jid = String(frame.job_id);
           setJobScratches((prev) => ({ ...prev, [jid]: String(frame.scratch ?? "") }));
           setJobScratchLoading((prev) => ({ ...prev, [jid]: false }));
           break;
         }
         case "kanban_board_settings": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "kanban_board_settings" }>;
+          const frame = msg;
           const settings = frame.settings;
           if (settings && typeof settings.board === "string") {
             setKanbanBoardSettings((prev) => ({ ...prev, [settings.board]: settings }));
@@ -3877,7 +3876,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "kanban_plans": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "kanban_plans" }>;
+          const frame = msg;
           const map: Record<string, KanbanPlan> = {};
           for (const plan of Array.isArray(frame.plans) ? frame.plans : []) {
             if (plan && typeof plan.board === "string") map[plan.board] = plan;
@@ -3886,13 +3885,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "epic_report": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "epic_report" }>;
+          const frame = msg;
           if (frame.report) setEpicReport(frame.report);
           setEpicReportLoading(false);
           break;
         }
         case "kanban_contracts": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "kanban_contracts" }>;
+          const frame = msg;
           const map: Record<string, string> = {};
           for (const pair of frame.contracts || []) {
             if (Array.isArray(pair) && pair.length >= 2 && pair[0] && pair[1]) {
@@ -3903,7 +3902,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "evolution_snapshot": {
-          const frame = msg as unknown as Extract<ServerFrame, { type: "evolution_snapshot" }>;
+          const frame = msg;
           setEvolutionEpisodes(Array.isArray(frame.episodes) ? frame.episodes : []);
           const cands = Array.isArray(frame.candidates) ? frame.candidates : [];
           evolutionCandidatesRef.current = cands;
@@ -3918,10 +3917,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "evolution_candidate_updated": {
-          const frame = msg as unknown as Extract<
-            ServerFrame,
-            { type: "evolution_candidate_updated" }
-          >;
+          const frame = msg;
           const cand = frame.candidate;
           if (!cand) break;
           const prevList = evolutionCandidatesRef.current;
@@ -3949,10 +3945,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "evolution_variant_updated": {
-          const frame = msg as unknown as Extract<
-            ServerFrame,
-            { type: "evolution_variant_updated" }
-          >;
+          const frame = msg;
           const variant = frame.variant;
           if (!variant) break;
           const prevList = evolutionVariantsRef.current;
@@ -3991,10 +3984,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "evolution_summary_updated": {
-          const frame = msg as unknown as Extract<
-            ServerFrame,
-            { type: "evolution_summary_updated" }
-          >;
+          const frame = msg;
           if (frame.summary) {
             setEvolutionSummary(frame.summary);
           }
@@ -4019,10 +4009,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "auto_confirm_settings": {
-          const frame = msg as unknown as Extract<
-            ServerFrame,
-            { type: "auto_confirm_settings" }
-          >;
+          const frame = msg;
           if (typeof frame.memory === "boolean") {
             autoConfirmMemoryRef.current = frame.memory;
             setAutoConfirmMemory(frame.memory);

@@ -52,8 +52,18 @@ For Web PWA changes (`crates/hespa-web/frontend/`), also run typecheck and rebui
 
 ```bash
 pnpm --dir crates/hespa-web/frontend typecheck
+pnpm --dir crates/hespa-web/frontend test
 pnpm --dir crates/hespa-web/frontend build
 ```
+
+The Web PWA's wire types are generated from `hespa-proto` with [ts-rs](https://github.com/Aleph-Alpha/ts-rs) into `crates/hespa-web/frontend/src/lib/proto/` (committed; `src/lib/types.ts` re-exports them and adds UI-only types). After changing any `hespa-proto` type, regenerate them; `make check` and CI fail when they are stale:
+
+```bash
+scripts/gen-ts-types.sh           # regenerate
+scripts/gen-ts-types.sh --check   # verify (what CI runs)
+```
+
+Every serializable `hespa-proto` type carries `#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts"))]`. 64-bit integers are exported as `number` (`.cargo/config.toml`). Types only sent by clients (`ClientFrame` and its specs) use `optional_fields = nullable`, and their non-`Option` fields with `#[serde(default)]` get `#[cfg_attr(feature = "ts", ts(as = "Option<T>", optional))]`, so the PWA may omit them. The client routes the daemon serves the app shell for live in `crates/hespa-web/frontend/src/lib/routes.json`, read by both the frontend router and `hespa-web`.
 
 For TUI changes, also verify offline demo rendering interactively:
 

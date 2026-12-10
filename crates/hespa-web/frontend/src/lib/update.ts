@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import type { ClientFrame, InstallMethod, UpdatePhase, UpdateStatus } from "./types";
+import type { ClientFrame, ServerFrame, InstallMethod, UpdatePhase, UpdateStatus } from "./types";
 
 type SendFrame = (frame: ClientFrame, opts?: { silent?: boolean }) => boolean;
 
@@ -22,7 +22,7 @@ export interface SelfUpdateState {
 
 export interface SelfUpdateInternals extends SelfUpdateState {
   /** Feed every `update_status` server frame. */
-  handleUpdateFrame: (msg: Record<string, unknown>) => void;
+  handleUpdateFrame: (msg: ServerFrame) => void;
   /** Feed the daemon version from every `hello_ack` (first value = version that served this page). */
   noteDaemonVersion: (version: unknown) => void;
 }
@@ -98,21 +98,8 @@ export function hasNewerRelease(status: UpdateStatus | null): boolean {
   return normalizeVersion(status.latest_version) !== normalizeVersion(status.current_version);
 }
 
-function parseUpdateStatus(msg: Record<string, unknown>): UpdateStatus | null {
-  // Accept both `{ type, status: {...} }` and a flattened `{ type, ...status }` frame.
-  const raw =
-    msg.status && typeof msg.status === "object"
-      ? (msg.status as Record<string, unknown>)
-      : msg;
-  if (typeof raw.current_version !== "string") return null;
-  // Mirror serde defaults of `hespa_proto::UpdateStatus` for minimal payloads.
-  return {
-    phase: "idle",
-    install_method: "standalone",
-    auto_update: false,
-    can_self_update: false,
-    ...(raw as Partial<UpdateStatus>),
-  } as UpdateStatus;
+function parseUpdateStatus(msg: ServerFrame): UpdateStatus | null {
+  return msg.type === "update_status" ? msg.status : null;
 }
 
 const RELOAD_GUARD_MS = 1500;
@@ -159,7 +146,7 @@ export function useSelfUpdate(sendFrame: SendFrame): SelfUpdateInternals {
   const sendFrameRef = useRef(sendFrame);
   sendFrameRef.current = sendFrame;
 
-  const handleUpdateFrame = useCallback((msg: Record<string, unknown>) => {
+  const handleUpdateFrame = useCallback((msg: ServerFrame) => {
     const status = parseUpdateStatus(msg);
     if (status) setUpdateStatus(status);
   }, []);

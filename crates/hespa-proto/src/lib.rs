@@ -103,6 +103,11 @@ pub const MIN_PROTOCOL_VERSION: u32 = 1;
 
 /// Optional Telegram channel configuration in `~/.config/hespa/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct TelegramConfig {
     /// Environment variable holding the Telegram bot token (never store raw tokens in TOML).
     pub bot_token_env: String,
@@ -127,6 +132,11 @@ pub struct TelegramConfig {
 
 /// Optional Discord channel configuration in `~/.config/hespa/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct DiscordConfig {
     /// Environment variable holding the Discord bot token.
     pub bot_token_env: String,
@@ -147,6 +157,11 @@ pub struct DiscordConfig {
 
 /// Optional Slack channel configuration (Socket Mode) in `~/.config/hespa/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SlackConfig {
     /// Environment variable holding the Slack Bot User OAuth token (`xoxb-...`).
     pub bot_token_env: String,
@@ -170,6 +185,11 @@ pub struct SlackConfig {
 /// Optional container sandboxing backend for executing official engine CLIs in isolated
 /// ephemeral containers (fail-closed — never silently falls back to host execution).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
     #[default]
@@ -199,6 +219,11 @@ impl SandboxMode {
 
 /// Per-bot container sandbox configuration stored by the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct BotSandboxConfig {
     pub bot_id: Uuid,
     #[serde(default)]
@@ -213,6 +238,11 @@ pub struct BotSandboxConfig {
 
 /// Supported interactive messaging channel platforms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelKind {
     Telegram,
@@ -272,6 +302,11 @@ impl ChannelKind {
 
 /// Short-lived (1-hour TTL) DM pairing code replacing manual numeric chat/channel ID lookup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct ChannelPairingCode {
     pub code: String,
     pub channel: ChannelKind,
@@ -283,6 +318,11 @@ pub struct ChannelPairingCode {
 
 /// Extended portable `agentskills.io` metadata & deterministic curation state for a `LibraryItem`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct LibraryItemMeta {
     pub item_id: Uuid,
     #[serde(default)]
@@ -312,6 +352,11 @@ pub struct LibraryItemMeta {
 
 /// Native desktop & phone push notification settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct NotificationConfig {
     /// Emit native OS notifications (macOS Notification Center / notify-send on Linux).
     #[serde(default = "default_true")]
@@ -413,6 +458,11 @@ pub(crate) const fn default_true() -> bool {
 
 /// User preferences for the Ratatui TUI (`[tui]` in `config.toml`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct TuiUserConfig {
     /// Play the 4-phase `HESPA` startup intro animation on launch.
     #[serde(default = "default_true_tui")]
@@ -445,6 +495,11 @@ const fn default_config_version() -> u32 {
 
 /// Persisted user configuration stored at `~/.config/hespa/config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct HespaConfig {
     /// Format version of this file (see [`CONFIG_VERSION`]). Files without it are read
     /// as version 1; a newer version than this build understands is reported by
@@ -544,6 +599,11 @@ pub struct HespaConfig {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "lowercase")]
 pub enum VoiceBackend {
     /// Detect: custom `command`, then local whisper.cpp, then the HTTP endpoint, then
@@ -560,6 +620,11 @@ pub enum VoiceBackend {
 
 /// OpenAI-compatible `/v1/audio/transcriptions` endpoint (`[voice.endpoint]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct VoiceEndpointConfig {
     /// Base URL including the API prefix, e.g. `http://127.0.0.1:8000/v1` or
     /// `https://api.openai.com/v1`. Empty disables the endpoint.
@@ -575,6 +640,11 @@ pub struct VoiceEndpointConfig {
 
 /// `[voice]` section of `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct VoiceConfig {
     #[serde(default)]
     pub backend: VoiceBackend,
@@ -638,6 +708,11 @@ impl VoiceConfig {
 
 /// `[engine]` section of `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct EngineSettings {
     /// Extra daemon environment variable names passed to engine CLIs, their sandbox
     /// container runtime and host shell commands (quality gates, job pre-checks,
@@ -669,6 +744,11 @@ impl Default for EngineSettings {
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct CodexEngineSettings {
     /// How Hespa talks to Codex CLI (`"app-server"` by default, `"exec"` to force the
     /// per-turn `codex exec --json` transport).
@@ -685,6 +765,11 @@ impl CodexEngineSettings {
 /// Transport used for Codex CLI sessions.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum CodexTransport {
@@ -736,6 +821,11 @@ const fn default_quota_throttle() -> f64 {
 
 /// Outbound fetch settings (`[network]` in `config.toml`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct NetworkConfig {
     /// Route `hespa library install` and Playbook URL fetches through the system
     /// HTTP(S) proxy (`HTTPS_PROXY` / `ALL_PROXY`). Default `false`: fetches connect
@@ -788,6 +878,11 @@ impl Default for HespaConfig {
 
 /// Untouched native CLI engine backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineKind {
     #[default]
@@ -841,6 +936,11 @@ impl EngineKind {
 /// Explicit authentication mode per bot. Hespa never silently falls back
 /// across providers or reads credentials from keychains.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AuthMode {
     #[default]
@@ -856,6 +956,11 @@ pub enum AuthMode {
 
 /// Permission policy passed directly to the engine CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionMode {
     #[default]
@@ -884,6 +989,11 @@ impl PermissionMode {
 
 /// Reasoning effort level passed directly to the engine CLI (`--effort` on Claude Code).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningEffort {
     #[default]
@@ -941,6 +1051,11 @@ impl ReasoningEffort {
 
 /// Multimodal attachment submitted alongside a user message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Attachment {
     Image {
@@ -1101,6 +1216,11 @@ impl Attachment {
 
 /// A configured bot managed by Hespa.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct Bot {
     pub id: Uuid,
     pub name: String,
@@ -1120,20 +1240,26 @@ pub struct Bot {
 
 /// Specification to create a new bot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct CreateBotSpec {
     pub name: String,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<EngineKind>", optional))]
     pub engine: EngineKind,
     pub workspace_path: String,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
     pub persona: String,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<ReasoningEffort>", optional))]
     pub effort: ReasoningEffort,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<AuthMode>", optional))]
     pub auth_mode: AuthMode,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<PermissionMode>", optional))]
     pub permissions: PermissionMode,
     /// ACP agent launch settings (required for `EngineKind::Acp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1142,6 +1268,7 @@ pub struct CreateBotSpec {
 
 /// Fields editable on an existing bot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct UpdateBotSpec {
     #[serde(default)]
     pub engine: Option<EngineKind>,
@@ -1163,6 +1290,11 @@ pub struct UpdateBotSpec {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionKind {
     Main,
@@ -1179,6 +1311,11 @@ impl SessionKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
     #[default]
@@ -1202,6 +1339,11 @@ impl SessionStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct Session {
     pub id: Uuid,
     pub bot_id: Uuid,
@@ -1229,6 +1371,7 @@ pub struct Session {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 #[serde(rename_all = "snake_case")]
 pub enum InboxMode {
     #[default]
@@ -1237,6 +1380,11 @@ pub enum InboxMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PermissionBehavior {
     AllowOnce,
@@ -1245,6 +1393,11 @@ pub enum PermissionBehavior {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PendingPermission {
     pub request_id: String,
     pub session_id: Uuid,
@@ -1260,6 +1413,11 @@ pub struct PendingPermission {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct TurnUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -1275,6 +1433,11 @@ pub struct TurnUsage {
 
 /// How full a session's engine context window is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct ContextUsage {
     /// Tokens currently occupying the context window (prompt + cache + last output).
     pub used_tokens: u64,
@@ -1343,6 +1506,11 @@ pub fn compact_token_count(n: u64) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct RateLimitStatus {
     pub status: String,
     pub rate_limit_type: Option<String>,
@@ -1351,6 +1519,11 @@ pub struct RateLimitStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SlashCommandInfo {
     pub name: String,
     #[serde(default)]
@@ -1360,6 +1533,11 @@ pub struct SlashCommandInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EventPayload {
     UserMessage {
@@ -1565,6 +1743,11 @@ pub enum EventPayload {
 
 /// Status of one [`TaskListItem`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskListStatus {
     #[default]
@@ -1592,6 +1775,11 @@ impl TaskListStatus {
 
 /// One entry of an engine task checklist.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct TaskListItem {
     pub content: String,
     #[serde(default)]
@@ -1639,6 +1827,11 @@ pub fn tool_image_label(filename: &str, width: Option<u32>, height: Option<u32>)
 
 /// A running engine background task as reported in `BackgroundTasksChanged`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct BackgroundTaskInfo {
     pub task_id: String,
     pub task_type: String,
@@ -1653,6 +1846,11 @@ pub struct BackgroundTaskInfo {
 
 /// Resource usage of an engine task, as far as the engine reports it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct TaskUsage {
     #[serde(default)]
     pub total_tokens: Option<u64>,
@@ -1724,6 +1922,11 @@ impl EventPayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SessionEvent {
     pub seq: i64,
     pub session_id: Uuid,
@@ -1732,6 +1935,11 @@ pub struct SessionEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SearchHit {
     pub session_id: Uuid,
     pub bot_id: Uuid,
@@ -1746,6 +1954,11 @@ pub struct SearchHit {
 
 /// Epistemic governance state of a semantic memory fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EpistemicState {
     /// Explicitly verified by the user or direct authoritative observation.
@@ -1775,6 +1988,11 @@ impl EpistemicState {
 /// A bi-temporal semantic memory triple `(subject, predicate, object)` with
 /// full episodic provenance and non-destructive contradiction invalidation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MemoryFact {
     pub id: Uuid,
     /// `None` = shared across all bots; `Some(id)` = scoped to a specific bot.
@@ -1801,6 +2019,7 @@ pub struct MemoryFact {
 
 /// Input spec to record a new bi-temporal fact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct RememberFactSpec {
     pub bot_id: Option<Uuid>,
     pub subject: String,
@@ -1813,6 +2032,7 @@ pub struct RememberFactSpec {
     #[serde(default)]
     pub source_seq: Option<i64>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<EpistemicState>", optional))]
     pub epistemic: EpistemicState,
     #[serde(default)]
     pub base_salience: Option<f64>,
@@ -1820,6 +2040,11 @@ pub struct RememberFactSpec {
 
 /// A recalled fact with its combined BM25 + ACT-R + spreading activation score.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct RecalledFact {
     pub fact: MemoryFact,
     pub score: f64,
@@ -1829,6 +2054,11 @@ pub struct RecalledFact {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct MemoryStats {
     pub active_facts: u64,
     pub invalidated_facts: u64,
@@ -1842,6 +2072,11 @@ pub struct MemoryStats {
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct Room {
     pub id: Uuid,
     pub name: String,
@@ -1851,6 +2086,11 @@ pub struct Room {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct RoomMessage {
     pub id: i64,
     pub room_id: Uuid,
@@ -1866,6 +2106,11 @@ pub struct RoomMessage {
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum WorktreeActionKind {
     Diff,
@@ -1877,6 +2122,11 @@ pub enum WorktreeActionKind {
 
 /// Structured per-file diff entry for file-by-file worktree & Kanban code review.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct WorktreeDiffFile {
     pub path: String,
     /// Git status indicator (`M`, `A`, `D`, `R`, `??`).
@@ -1888,6 +2138,7 @@ pub struct WorktreeDiffFile {
 
 /// An inline review comment anchored to a file (and optional line number) in a worktree diff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct DiffReviewComment {
     pub file: String,
     #[serde(default)]
@@ -1896,6 +2147,11 @@ pub struct DiffReviewComment {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct Checkpoint {
     pub id: Uuid,
     pub session_id: Uuid,
@@ -1912,6 +2168,11 @@ pub struct Checkpoint {
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct AuditEntry {
     pub id: i64,
     pub ts: DateTime<Utc>,
@@ -1927,6 +2188,11 @@ pub struct AuditEntry {
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum JobKind {
     Cron,
@@ -1962,6 +2228,11 @@ impl JobKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum JobTarget {
     Main,
@@ -1979,6 +2250,11 @@ impl JobTarget {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum QuotaPolicy {
     Run,
@@ -2004,6 +2280,11 @@ impl QuotaPolicy {
 
 /// Action executed when a scheduled Job / Routine fires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum JobAction {
     /// Classic bot turn dispatching `job.prompt` to `job.target` (`Main` or `Thread`).
@@ -2073,6 +2354,11 @@ impl JobAction {
 
 /// Delivery policy controlling how routine outputs reach Inbox and messaging bridges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum JobDelivery {
     /// Record run history only; never push to Inbox or channels.
@@ -2114,6 +2400,11 @@ impl JobDelivery {
 
 /// Recorded outcome for a single execution of a Job / Routine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum JobRunOutcome {
     Running,
@@ -2156,6 +2447,11 @@ impl JobRunOutcome {
 
 /// Durable execution log entry for a Job / Routine run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct JobRun {
     pub id: Uuid,
     pub job_id: Uuid,
@@ -2174,6 +2470,11 @@ pub struct JobRun {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct Job {
     pub id: Uuid,
     pub bot_id: Uuid,
@@ -2209,6 +2510,7 @@ pub struct Job {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct CreateJobSpec {
     pub bot_id: Uuid,
     pub name: String,
@@ -2216,29 +2518,37 @@ pub struct CreateJobSpec {
     pub spec: String,
     pub prompt: String,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<JobTarget>", optional))]
     pub target: JobTarget,
     #[serde(default)]
     pub active_hours: Option<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub idle_only: bool,
     #[serde(default)]
     pub pre_check_cmd: Option<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<QuotaPolicy>", optional))]
     pub quota_policy: QuotaPolicy,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<JobAction>", optional))]
     pub action: JobAction,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<JobDelivery>", optional))]
     pub delivery: JobDelivery,
     #[serde(default = "default_true")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub use_local_tz: bool,
     #[serde(default)]
     pub timezone: Option<String>,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<DeliveryTarget>>", optional))]
     pub deliver_to: Vec<DeliveryTarget>,
 }
 
 /// Editable fields for updating an existing Job / Routine in place.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct UpdateJobSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -2285,6 +2595,11 @@ pub struct UpdateJobSpec {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PostfachItem {
     pub id: Uuid,
     pub bot_id: Uuid,
@@ -2300,6 +2615,11 @@ pub struct PostfachItem {
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ProposalStatus {
     Pending,
@@ -2318,6 +2638,11 @@ impl ProposalStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct UserCoreProposal {
     pub id: Uuid,
     pub bot_id: Uuid,
@@ -2329,6 +2654,11 @@ pub struct UserCoreProposal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct KnowledgeDoc {
     pub name: String,
     pub content: String,
@@ -2336,6 +2666,11 @@ pub struct KnowledgeDoc {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct KnowledgeHit {
     pub name: String,
     pub snippet: String,
@@ -2346,6 +2681,11 @@ pub struct KnowledgeHit {
 // ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryItemKind {
     Skill,
@@ -2362,6 +2702,11 @@ impl LibraryItemKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct LibraryItem {
     pub id: Uuid,
     pub kind: LibraryItemKind,
@@ -2372,10 +2717,12 @@ pub struct LibraryItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct CreateLibraryItemSpec {
     pub kind: LibraryItemKind,
     pub name: String,
     #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
     pub description: String,
     pub content: String,
 }
@@ -2385,6 +2732,11 @@ pub struct CreateLibraryItemSpec {
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct HostNode {
     pub id: Uuid,
     pub name: String,
@@ -2394,6 +2746,11 @@ pub struct HostNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct RemoteHostState {
     pub host: HostNode,
     pub connected: bool,
@@ -2401,6 +2758,11 @@ pub struct RemoteHostState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct BotCostSummary {
     pub bot_id: Uuid,
     pub bot_name: String,
@@ -2412,6 +2774,11 @@ pub struct BotCostSummary {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct QuotaStats {
     pub utilization_pct: Option<f64>,
     pub throttle_pct: f64,
@@ -2422,12 +2789,22 @@ pub struct QuotaStats {
 
 /// Model descriptor discovered natively from an installed CLI engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct EngineModelInfo {
     pub id: String,
     pub display_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct EngineAvailability {
     pub engine: EngineKind,
     pub available: bool,
@@ -2445,6 +2822,7 @@ pub struct EngineAvailability {
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientFrame {
     Hello {
@@ -2454,6 +2832,7 @@ pub enum ClientFrame {
         /// Optional capabilities the client understands (e.g. [`FEATURE_UPDATE_STATUS`]).
         /// The daemon only sends frames gated on a feature to clients advertising it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
         features: Vec<String>,
     },
     Ping,
@@ -2475,6 +2854,7 @@ pub enum ClientFrame {
         bot_id: Uuid,
         title: String,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         worktree: bool,
         /// Client-chosen session id (lets bridges match the `session_updated` broadcast
         /// without comparing titles). Not supported together with `worktree`.
@@ -2482,6 +2862,7 @@ pub enum ClientFrame {
         id: Option<Uuid>,
         /// Taint the thread from the start (it will hold external, untrusted content).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         untrusted: bool,
     },
     ForkSession {
@@ -2519,12 +2900,15 @@ pub enum ClientFrame {
         delivery_id: Uuid,
         text: String,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<InboxMode>", optional))]
         mode: InboxMode,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Attachment>>", optional))]
         attachments: Vec<Attachment>,
         /// External, untrusted content (e.g. email): the daemon taints the session before
         /// the message is enqueued and refuses it for a bot's Main session.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         untrusted: bool,
     },
     Interrupt {
@@ -2551,6 +2935,7 @@ pub enum ClientFrame {
         query: String,
         bot_id: Option<Uuid>,
         #[serde(default = "default_search_limit")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
         limit: u32,
     },
     MarkRead {
@@ -2574,6 +2959,7 @@ pub enum ClientFrame {
         #[serde(default)]
         job_id: Option<Uuid>,
         #[serde(default = "default_job_runs_limit")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
         limit: u32,
     },
     DeleteJob {
@@ -2585,6 +2971,7 @@ pub enum ClientFrame {
     },
     ListPostfach {
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         unread_only: bool,
     },
     MarkPostfachRead {
@@ -2608,8 +2995,10 @@ pub enum ClientFrame {
     ListMemory {
         bot_id: Option<Uuid>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         include_invalidated: bool,
         #[serde(default = "default_memory_limit")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
         limit: u32,
     },
     RecallMemory {
@@ -2618,6 +3007,7 @@ pub enum ClientFrame {
         #[serde(default)]
         as_of: Option<DateTime<Utc>>,
         #[serde(default = "default_recall_limit")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
         limit: u32,
     },
     RememberMemory {
@@ -2670,6 +3060,7 @@ pub enum ClientFrame {
         #[serde(default)]
         kind: Option<String>,
         #[serde(default = "default_audit_limit")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
         limit: u32,
     },
     // Skill & MCP Library
@@ -2749,12 +3140,16 @@ pub enum ClientFrame {
         session_id: Uuid,
         objective: String,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<GoalContract>", optional))]
         contract: GoalContract,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
         subgoals: Vec<String>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
         quality_gates: Vec<String>,
         #[serde(default = "default_goal_max_turns")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
         max_turns: u32,
     },
     GoalAction {
@@ -2767,6 +3162,7 @@ pub enum ClientFrame {
         #[serde(default)]
         interval_secs: Option<u64>,
         #[serde(default = "default_loop_max_ticks")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
         max_ticks: u32,
     },
     LoopAction {
@@ -2786,16 +3182,20 @@ pub enum ClientFrame {
         board: Option<String>,
         title: String,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
         body: String,
         #[serde(default)]
         assignee_bot_id: Option<Uuid>,
         #[serde(default)]
         reviewer_bot_id: Option<Uuid>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<KanbanWorkspaceMode>", optional))]
         workspace_mode: KanbanWorkspaceMode,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<Uuid>>", optional))]
         parent_ids: Vec<Uuid>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         goal_mode: bool,
         #[serde(default)]
         quality_gate_cmd: Option<String>,
@@ -2834,6 +3234,7 @@ pub enum ClientFrame {
         task_id: Uuid,
         message: String,
         #[serde(default = "default_true")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         resume: bool,
     },
     DeleteKanbanTask {
@@ -2848,6 +3249,7 @@ pub enum ClientFrame {
         task_id: Uuid,
         verdict: KanbanReviewVerdict,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
         findings: Vec<String>,
         #[serde(default)]
         summary: Option<String>,
@@ -2907,8 +3309,10 @@ pub enum ClientFrame {
     ExportSession {
         session_id: Uuid,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<ExportFormat>", optional))]
         format: ExportFormat,
         #[serde(default = "default_true")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         redact_secrets: bool,
     },
     CompleteContextRef {
@@ -2939,6 +3343,7 @@ pub enum ClientFrame {
         task_id: Option<Uuid>,
         comments: Vec<DiffReviewComment>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
         summary: String,
     },
     OpenWorktreePr {
@@ -2985,8 +3390,10 @@ pub enum ClientFrame {
         playbook: String,
         query: String,
         #[serde(default = "default_playbook_search_limit")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
         limit: u32,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         context: bool,
     },
     IngestPlaybookSource {
@@ -2999,6 +3406,7 @@ pub enum ClientFrame {
         #[serde(default)]
         vision: Option<bool>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         text_only: bool,
         #[serde(default)]
         max_frames: Option<u32>,
@@ -3014,6 +3422,7 @@ pub enum ClientFrame {
         #[serde(default)]
         lang: Option<String>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         synthesize_after: bool,
     },
     SynthesizePlaybook {
@@ -3042,8 +3451,10 @@ pub enum ClientFrame {
         title: String,
         body: String,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
         tags: Vec<String>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
         stack: Vec<String>,
         #[serde(default)]
         skill_level: Option<String>,
@@ -3055,6 +3466,7 @@ pub enum ClientFrame {
         #[serde(default)]
         image: Option<String>,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         network_none: bool,
     },
     ListBotSandboxes,
@@ -3074,6 +3486,7 @@ pub enum ClientFrame {
         channel: ChannelKind,
         external_id: String,
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
         display_name: String,
     },
     ApprovePairingCode {
@@ -3197,6 +3610,7 @@ pub enum ClientFrame {
     /// `include_remote`, registered mesh hosts are queried too (best effort).
     ListNeedsYou {
         #[serde(default)]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         include_remote: bool,
     },
     /// Answers or acknowledges one Needs-You item (replies with `needs_you_acted`).
@@ -3243,6 +3657,11 @@ const fn default_audit_limit() -> u32 {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerFrame {
     HelloAck {

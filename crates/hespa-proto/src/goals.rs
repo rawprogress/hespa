@@ -20,6 +20,11 @@ pub(crate) const fn default_loop_max_ticks() -> u32 {
 
 /// Lifecycle state of a session-scoped autonomous [`SessionGoal`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum GoalStatus {
     #[default]
@@ -61,6 +66,7 @@ impl GoalStatus {
 
 /// Structured acceptance contract attached to a [`SessionGoal`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct GoalContract {
     /// How completion should be verified (e.g. test command or acceptance check).
     #[serde(default)]
@@ -115,6 +121,11 @@ impl SessionGoal {
 
 /// Persistent Ralph-loop goal state bound to a single session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SessionGoal {
     pub id: Uuid,
     pub session_id: Uuid,
@@ -143,6 +154,7 @@ pub struct SessionGoal {
 
 /// Control action targeting an existing session's [`SessionGoal`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GoalActionKind {
     Status,
@@ -158,6 +170,11 @@ pub enum GoalActionKind {
 
 /// Lifecycle state of a recurring [`SessionLoop`] (`/loop`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LoopStatus {
     #[default]
@@ -196,6 +213,11 @@ impl LoopStatus {
 
 /// Persistent recurring prompt loop attached to a session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct SessionLoop {
     pub id: Uuid,
     pub session_id: Uuid,
@@ -220,6 +242,7 @@ pub struct SessionLoop {
 
 /// Control action targeting a session's [`SessionLoop`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 #[serde(rename_all = "snake_case")]
 pub enum LoopActionKind {
     Status,

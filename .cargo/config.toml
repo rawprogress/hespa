@@ -1,0 +1,4 @@
+# ts-rs export settings for `cargo test -p hespa-proto --features ts` (see scripts/gen-ts-types.sh).
+[env]
+TS_RS_EXPORT_DIR = { value = "crates/hespa-web/frontend/src/lib/proto", relative = true }
+TS_RS_LARGE_INT = "number"

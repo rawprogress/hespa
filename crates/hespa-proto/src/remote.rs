@@ -21,6 +21,11 @@ pub const DEFAULT_LONG_TURN_SECS: u64 = 120;
 
 /// `[remote]` section of `config.toml`: how phones and other browsers reach the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct RemoteConfig {
     /// Base URL other devices use to reach the daemon, e.g.
     /// `https://workstation.tailnet-name.ts.net` behind `tailscale serve`. Used for pairing
@@ -62,6 +67,11 @@ const fn is_default_web_session_days(days: &u32) -> bool {
 
 /// How a Web PWA device session was created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum WebSessionOrigin {
     /// Opened with `?token=<daemon auth token>`.
@@ -83,6 +93,11 @@ impl WebSessionOrigin {
 /// One signed-in browser (phone, tablet, other computer) as listed in device settings.
 /// Never carries the session secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct WebSessionInfo {
     /// Short public id used to revoke the session (`hespa auth revoke <id>`).
     pub id: String,
@@ -100,6 +115,11 @@ pub struct WebSessionInfo {
 
 /// Where the URL inside a pairing QR code comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ReachableUrlSource {
     /// `[remote] public_url` from `config.toml`.
@@ -129,6 +149,11 @@ impl ReachableUrlSource {
 
 /// A freshly created one-time pairing code with the URL and QR code to scan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct PairingInfo {
     /// One-time code (8 characters, shown grouped as `XXXX-XXXX`).
     pub code: String,
@@ -172,6 +197,11 @@ pub fn format_pairing_code(code: &str) -> String {
 
 /// Phone notification state shown next to the device list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct RemoteNotifyStatus {
     /// Web Push is enabled and the daemon's VAPID key is ready.
     #[serde(default)]
@@ -207,6 +237,11 @@ pub struct RemoteNotifyStatus {
     Deserialize,
     Default,
     schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
 )]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyKind {
@@ -274,6 +309,11 @@ impl NotifyKind {
     Deserialize,
     Default,
     schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
 )]
 #[serde(rename_all = "snake_case")]
 pub enum NotifyPriority {

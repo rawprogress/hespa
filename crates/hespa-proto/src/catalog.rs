@@ -20,6 +20,11 @@ use uuid::Uuid;
 
 /// One curated catalog recipe (an MCP server or a skill) that can be added to the library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct CatalogRecipe {
     /// Stable id used by `hespa library add <id>` (also the library item name).
     pub id: String,
@@ -47,6 +52,11 @@ pub struct CatalogRecipe {
 
 /// A catalog recipe together with its live availability on the daemon host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct CatalogEntry {
     pub recipe: CatalogRecipe,
     #[serde(default)]
@@ -61,6 +71,11 @@ pub struct CatalogEntry {
 
 /// One onboarding gallery recipe: a ready-made routine (job) for an existing bot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct GalleryRecipe {
     pub id: String,
     pub name: String,
@@ -104,6 +119,11 @@ impl GalleryRecipe {
 
 /// A gallery recipe together with its live availability on the daemon host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct GalleryEntry {
     pub recipe: GalleryRecipe,
     #[serde(default)]

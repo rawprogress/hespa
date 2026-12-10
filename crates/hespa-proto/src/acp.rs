@@ -15,19 +15,23 @@ use serde::{Deserialize, Serialize};
 /// or `command` names the agent binary. When both are set, `command`/`args` win and the
 /// preset only contributes its environment allowlist.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts", optional_fields = nullable))]
 pub struct AcpAgentConfig {
     /// Built-in preset name (`gemini`, `agy`, `opencode`, `goose`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// Agent binary (name on `PATH` or absolute path). Empty when `preset` is used.
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<String>", optional))]
     pub command: String,
     /// Arguments that start the agent in ACP stdio mode (e.g. `["acp"]`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
     pub args: Vec<String>,
     /// Extra environment variables set on the agent process. Do not store secrets here:
     /// list secret variable names in `[engine] env_passthrough` or use the bot's auth mode.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<BTreeMap<String, String>>", optional))]
     pub env: BTreeMap<String, String>,
 }
 
@@ -89,6 +93,11 @@ impl AcpAgentConfig {
 
 /// A built-in ACP agent preset and whether its binary was found on `PATH`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
 pub struct AcpPresetInfo {
     /// Preset name used in `AcpAgentConfig::preset` (`gemini`, `agy`, ...).
     pub name: String,
