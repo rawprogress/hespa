@@ -19,6 +19,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
+use hespa_proto::ws_close::{CLOSE_WAIT, close_handshake};
 use hespa_proto::{
     ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_CHANNEL_DELIVERY,
     FEATURE_CHANNEL_STATUS, FEATURE_HUB, FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS,
@@ -677,10 +678,14 @@ async fn handle_socket(
                 }
             }
         }
+        ws_tx
     });
 
     let mut forwarder: Option<JoinHandle<()>> = None;
     let mut greeted = false;
+    // Whether the client ended the connection (close frame, EOF, read error); otherwise the
+    // daemon did (handshake rejected, token revoked) and closes with a handshake below.
+    let mut client_closed = false;
     let mut bridge_channel: Option<hespa_proto::ChannelKind> = None;
 
     loop {
@@ -696,12 +701,14 @@ async fn handle_socket(
             }
         };
         let Some(msg_res) = next else {
+            client_closed = true;
             break;
         };
         let msg = match msg_res {
             Ok(m) => m,
             Err(err) => {
                 debug!(error = %err, "websocket read ended");
+                client_closed = true;
                 break;
             }
         };
@@ -866,7 +873,10 @@ async fn handle_socket(
                 )
                 .await;
             }
-            Message::Close(_) => break,
+            Message::Close(_) => {
+                client_closed = true;
+                break;
+            }
             _ => {}
         }
     }
@@ -884,7 +894,14 @@ async fn handle_socket(
         manager.channel_bridge_connection(channel, false);
     }
     drop(out_tx);
-    let _ = writer.await;
+    // The writer flushed every queued frame (such as a `protocol_too_old` error). Close with a
+    // handshake so a client that still sends frames does not turn our close into a TCP reset
+    // that discards those last frames before it read them.
+    if let Ok(mut ws_tx) = writer.await
+        && !client_closed
+    {
+        close_handshake(&mut ws_tx, &mut ws_rx, Message::Close(None), CLOSE_WAIT).await;
+    }
 }
 
 enum GateError {

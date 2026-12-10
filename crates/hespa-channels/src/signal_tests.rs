@@ -12,7 +12,6 @@ use axum::extract::{Query, State};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use futures_util::Stream;
 use hespa_proto::{ChannelKind, ChannelState, ClientFrame, ServerFrame, SignalConfig};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -938,6 +937,8 @@ struct Mock {
     accounts: Vec<String>,
     sse_clients: usize,
     sse_queries: Vec<HashMap<String, String>>,
+    /// The event stream refuses accounts missing from `accounts` (400).
+    reject_unknown_accounts: bool,
     /// `Last-Event-ID` header of each event stream request.
     sse_last_ids: Vec<Option<String>>,
     /// Every pushed event with its id (signal-cli keeps the last 1000 for resuming clients).
@@ -996,7 +997,18 @@ async fn events_handler(
     State(st): State<MockState>,
     Query(query): Query<HashMap<String, String>>,
     headers: axum::http::HeaderMap,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+) -> Response {
+    // Like signal-cli in multi-account mode: an unknown account's stream is a 400.
+    {
+        let m = mock(&st.mock);
+        if m.reject_unknown_accounts
+            && !query
+                .get("account")
+                .is_some_and(|a| m.accounts.iter().any(|x| x == a))
+        {
+            return axum::http::StatusCode::BAD_REQUEST.into_response();
+        }
+    }
     let rx = st.events.subscribe();
     let last_id = headers
         .get("last-event-id")
@@ -1019,10 +1031,12 @@ async fn events_handler(
         }
     };
     let event = |seq: u64, data: String| {
-        Ok(Event::default()
-            .id(seq.to_string())
-            .event("receive")
-            .data(data))
+        Ok::<_, Infallible>(
+            Event::default()
+                .id(seq.to_string())
+                .event("receive")
+                .data(data),
+        )
     };
     let stream =
         futures_util::stream::unfold((replay, rx), move |(mut replay, mut rx)| async move {
@@ -1038,7 +1052,7 @@ async fn events_handler(
                 }
             }
         });
-    Sse::new(stream)
+    Sse::new(stream).into_response()
 }
 
 struct MockDaemon {
@@ -1528,4 +1542,34 @@ async fn http_event_stream_reconnects_and_unknown_accounts_are_fatal() {
         matches!(result, Err(ChannelError::Config(ref m)) if m.contains("not registered")),
         "{result:?}"
     );
+
+    // A multi-account daemon without any account lists `[]` and refuses the event stream
+    // with 400 (seen with signal-cli 0.14): also a clean configuration failure.
+    let empty = MockDaemon::start().await;
+    {
+        let mut m = empty.m();
+        m.accounts.clear();
+        m.reject_unknown_accounts = true;
+    }
+    let (daemon3, _, _) = FakeDaemon::start("coder").await;
+    let tmp3 = TempDir::new().unwrap();
+    let mut running = start_bridge(&daemon3, &tmp3, config(Some(&empty.url)), None);
+    let result = tokio::time::timeout(WAIT, &mut running.task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(result, Err(ChannelError::Config(ref m)) if m.contains("not registered")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn account_missing_needs_proof() {
+    let list = json!([{ "number": "+15550001111" }]);
+    assert!(!account_missing(&list, "+1 555 000-1111", false));
+    assert!(account_missing(&list, "+15550002222", false));
+    assert!(!account_missing(&json!([]), ME, false));
+    assert!(account_missing(&json!([]), ME, true));
+    assert!(!account_missing(&json!({ "error": 1 }), ME, true));
 }

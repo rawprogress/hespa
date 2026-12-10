@@ -123,29 +123,15 @@ pub(crate) async fn connect_daemon_ws(
     tokio_tungstenite::connect_async(req).await
 }
 
-/// How long [`close_daemon_ws`] waits for the daemon to answer the close handshake.
-pub(crate) const DAEMON_WS_CLOSE_WAIT: Duration = Duration::from_secs(1);
-
-/// Closes a daemon WebSocket with a full close handshake: sends `Close`, then reads and
-/// discards whatever the daemon still sends until its `Close` reply or EOF (at most
-/// [`DAEMON_WS_CLOSE_WAIT`]).
-///
-/// Dropping the socket right after the last write loses frames: closing a TCP socket that still
-/// holds unread daemon data (a `hello_ack`, a reply to the last request) resets the connection,
-/// and the reset discards whatever was not transmitted yet — such as the final `failed` channel
-/// status, held back by Nagle until the daemon acknowledged an earlier frame. Reading until the
-/// daemon's `Close` reply avoids the reset, and the daemon only sends that reply after it read
-/// every frame sent before our `Close`.
+/// Closes a daemon WebSocket with a full close handshake (see [`hespa_proto::ws_close`]): sends
+/// `Close`, then reads and discards whatever the daemon still sends until its `Close` reply or
+/// EOF, so the frames written last (such as the final `failed` channel status) reach the daemon
+/// instead of being discarded by a TCP reset.
 pub(crate) async fn close_daemon_ws(ws: &mut WebSocketStream<MaybeTlsStream<TcpStream>>) {
-    use futures_util::StreamExt;
-
     if ws.close(None).await.is_err() {
         return;
     }
-    let _ = tokio::time::timeout(DAEMON_WS_CLOSE_WAIT, async {
-        while let Some(Ok(_)) = ws.next().await {}
-    })
-    .await;
+    hespa_proto::ws_close::drain_until_closed(ws, hespa_proto::ws_close::CLOSE_WAIT).await;
 }
 
 /// Removes timestamped waiter entries older than `PENDING_WAITER_TTL`.
