@@ -461,7 +461,7 @@
           "type": "string"
         },
         "homeserver_url": {
-          "description": "Homeserver base URL, e.g. `https://matrix.example.org`.",
+          "description": "Homeserver base URL, e.g. `https://matrix.example.org`. Plain `http://` is only\naccepted for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`).",
           "type": "string"
         },
         "password_env": {

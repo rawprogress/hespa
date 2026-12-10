@@ -114,6 +114,8 @@ const QUEUE_FALLBACK_CHUNK: usize = 4_000;
 
 /// Time the core waits for queued daemon frames / sends to flush on shutdown.
 const SHUTDOWN_FLUSH: Duration = Duration::from_secs(2);
+/// How long a bridge that failed before reaching the daemon waits to report `failed`.
+const FATAL_REPORT_WAIT: Duration = Duration::from_secs(10);
 
 const DISCONNECTED: &str = "Hespa daemon is currently disconnected.";
 
@@ -142,6 +144,10 @@ pub struct TransportCaps {
     /// Collect the assistant text of a turn and send it as one message when the turn ends
     /// (Email). `false`: every assistant text block is sent as soon as it arrives.
     pub reply_per_turn: bool,
+    /// The platform can quote a message ([`OutboundMessage::reply_to`] = the inbound
+    /// message's `message_ref`). The first reply of a turn then quotes the user's message in
+    /// shared chats, and in direct chats when newer messages arrived meanwhile.
+    pub quote_replies: bool,
 }
 
 impl Default for TransportCaps {
@@ -153,6 +159,7 @@ impl Default for TransportCaps {
             pairing: true,
             remote_control: true,
             reply_per_turn: false,
+            quote_replies: false,
         }
     }
 }
@@ -179,8 +186,9 @@ pub struct OutboundMessage {
     /// Platform chat id (room id, phone number / `group.<id>`, email address).
     pub chat: String,
     pub text: String,
-    /// Opaque reference of the message this replies to (a conversation's `reply_ref`, e.g.
-    /// the email threading data). `None` for plain chat messages.
+    /// Opaque reference of the message this replies to: a conversation's `reply_ref` (e.g.
+    /// the email threading data), or the quoted inbound message's `message_ref` (see
+    /// [`TransportCaps::quote_replies`]; only the first chunk of a reply carries it).
     pub reply_to: Option<String>,
     /// Subject-like title for transports that have one (Inbox items, job deliveries).
     pub title: Option<String>,
@@ -554,8 +562,21 @@ pub async fn run_until<T: ChatTransport>(
     let mut status_tick = tokio::time::interval(STATUS_TICK);
     status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut result = Ok(());
+    // A fatal error that arrived before the daemon connection: the core keeps running until
+    // the `failed` status reached the daemon (or this deadline passes), then stops.
+    let mut fatal_deadline: Option<tokio::time::Instant> = None;
+    let mut events_closed = false;
 
     loop {
+        if fatal_deadline.is_some() && state.failure_reported() {
+            break;
+        }
+        let fatal_wait = async {
+            match fatal_deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         let debounce_sleep = async {
             match state.debouncer.next_deadline() {
                 Some(deadline) => {
@@ -571,19 +592,31 @@ pub async fn run_until<T: ChatTransport>(
                 }
             }
             () = debounce_sleep => state.flush_debounced(Instant::now()).await,
+            () = fatal_wait => {
+                warn!(
+                    channel = kind.as_str(),
+                    "stopping without reaching the daemon to report the failure"
+                );
+                break;
+            }
             maybe_ws = ws_ev_rx.recv() => match maybe_ws {
                 Some(ev) => state.handle_ws_event(ev).await,
                 None => break,
             },
-            maybe_ev = events.rx.recv() => match maybe_ev {
+            maybe_ev = events.rx.recv(), if !events_closed => match maybe_ev {
                 Some(CoreEvent::Fatal(err)) => {
                     warn!(channel = kind.as_str(), error = %err, "channel bridge failed");
                     state.status.set(ChannelState::Failed, Some(err.to_string()));
                     state.report_status(true).await;
                     result = Err(err);
-                    break;
+                    if state.failure_reported() {
+                        break;
+                    }
+                    fatal_deadline = Some(tokio::time::Instant::now() + FATAL_REPORT_WAIT);
                 }
                 Some(ev) => state.handle_core_event(ev).await,
+                // The transport is gone; with a pending failure keep going until it is reported.
+                None if fatal_deadline.is_some() => events_closed = true,
                 None => break,
             },
             maybe_internal = internal_rx.recv() => {
@@ -695,6 +728,8 @@ struct Dispatch {
     text: String,
     attachments: Vec<Attachment>,
     conversation: Option<ConvSpec>,
+    /// `message_ref` of the user message the turn's first reply quotes.
+    quote: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1015,6 +1050,10 @@ pub(crate) struct CoreState<T: ChatTransport> {
     subscribed: HashSet<Uuid>,
     last_seq: HashMap<Uuid, i64>,
     origin: HashMap<Uuid, ChatTarget>,
+    /// Session → `(chat, message_ref)` the next reply quotes ([`TransportCaps::quote_replies`]).
+    pending_quote: HashMap<Uuid, (String, String)>,
+    /// Chat → `message_ref` of its newest authorized inbound message.
+    last_inbound_ref: HashMap<String, String>,
     active_thread: HashMap<(String, Uuid), Uuid>,
     sent_text_in_turn: HashSet<Uuid>,
     turn_buffer: HashMap<Uuid, String>,
@@ -1076,6 +1115,8 @@ impl<T: ChatTransport> CoreState<T> {
             subscribed: HashSet::new(),
             last_seq: HashMap::new(),
             origin: HashMap::new(),
+            pending_quote: HashMap::new(),
+            last_inbound_ref: HashMap::new(),
             active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
             turn_buffer: HashMap::new(),
@@ -1164,6 +1205,14 @@ impl<T: ChatTransport> CoreState<T> {
     }
 
     // ---------------------------------------------------------------- status
+
+    /// Whether the daemon has been told that the bridge failed (`failed` status sent).
+    fn failure_reported(&self) -> bool {
+        self.status
+            .last_sent
+            .as_ref()
+            .is_some_and(|r| r.state == ChannelState::Failed)
+    }
 
     pub(crate) async fn report_status(&mut self, force: bool) {
         if !self.connected {
@@ -1652,13 +1701,35 @@ impl<T: ChatTransport> CoreState<T> {
             }
             buf.push_str(text.trim());
         } else {
-            self.reply(target, text).await;
+            let target = self.quoted_target(session_id, target);
+            self.reply(&target, text).await;
         }
     }
 
     async fn flush_turn(&mut self, session_id: Uuid, target: &ChatTarget) {
         if let Some(buf) = self.turn_buffer.remove(&session_id) {
-            self.reply(target, buf).await;
+            let target = self.quoted_target(session_id, target);
+            self.reply(&target, buf).await;
+        }
+    }
+
+    /// `target`, quoting the user's message for the first reply of a turn (see
+    /// [`TransportCaps::quote_replies`]). In a direct chat the quote is left out while the
+    /// quoted message is still the newest one there (the context is obvious).
+    fn quoted_target(&mut self, session_id: Uuid, target: &ChatTarget) -> ChatTarget {
+        let Some((chat, message_ref)) = self.pending_quote.remove(&session_id) else {
+            return target.clone();
+        };
+        if target.reply_to.is_some() || chat != target.chat {
+            return target.clone();
+        }
+        let newest = self.last_inbound_ref.get(&chat) == Some(&message_ref);
+        if newest && self.transport.is_direct_chat(&chat) {
+            return target.clone();
+        }
+        ChatTarget {
+            chat,
+            reply_to: Some(message_ref),
         }
     }
 
@@ -1680,7 +1751,8 @@ impl<T: ChatTransport> CoreState<T> {
             } else {
                 text
             };
-            self.reply(target, text).await;
+            let target = self.quoted_target(session_id, target);
+            self.reply(&target, text).await;
         }
     }
 
@@ -2278,6 +2350,10 @@ impl<T: ChatTransport> CoreState<T> {
 
     async fn process_authorized(&mut self, msg: InboundMessage) {
         let chat = msg.chat.trim().to_owned();
+        if let Some(message_ref) = msg.message_ref.as_ref().filter(|r| !r.trim().is_empty()) {
+            self.last_inbound_ref
+                .insert(chat.clone(), message_ref.clone());
+        }
         let target = self.inbound_target(&msg);
         let conversation = self.conversation_of(&msg);
         let scope = match &conversation {
@@ -2288,7 +2364,8 @@ impl<T: ChatTransport> CoreState<T> {
 
         if let Some(cmd) = parse_command(&text) {
             if let Some((buffered, attachments)) = self.debouncer.flush_key(&scope) {
-                self.dispatch_plain(&chat, &buffered, attachments).await;
+                self.dispatch_plain(&chat, &buffered, attachments, None)
+                    .await;
             }
             if !self.caps.remote_control && !cmd.is_read_only() {
                 self.notice(&target, "Commands are not available on this channel.")
@@ -2328,6 +2405,7 @@ impl<T: ChatTransport> CoreState<T> {
                     title,
                     untrusted: msg.untrusted,
                 }),
+                quote: None,
             };
             self.dispatch(d).await;
             return;
@@ -2338,16 +2416,26 @@ impl<T: ChatTransport> CoreState<T> {
                 .push(scope, text, msg.attachments, Instant::now());
             return;
         }
-        self.dispatch_plain(&chat, &text, msg.attachments).await;
+        let quote = msg.message_ref.clone();
+        self.dispatch_plain(&chat, &text, msg.attachments, quote)
+            .await;
     }
 
     pub(crate) async fn flush_debounced(&mut self, now: Instant) {
         for (chat, text, attachments) in self.debouncer.drain_ready(now) {
-            self.dispatch_plain(&chat, &text, attachments).await;
+            // A coalesced burst quotes its newest message.
+            let quote = self.last_inbound_ref.get(&chat).cloned();
+            self.dispatch_plain(&chat, &text, attachments, quote).await;
         }
     }
 
-    async fn dispatch_plain(&mut self, chat: &str, text: &str, attachments: Vec<Attachment>) {
+    async fn dispatch_plain(
+        &mut self,
+        chat: &str,
+        text: &str,
+        attachments: Vec<Attachment>,
+        quote: Option<String>,
+    ) {
         let target = ChatTarget::chat(chat);
         let default_bot = self.default_bot_for(chat);
         let (bot_name, body) = parse_bot_routing(text, &default_bot);
@@ -2365,6 +2453,7 @@ impl<T: ChatTransport> CoreState<T> {
             text: body.to_owned(),
             attachments,
             conversation: None,
+            quote: quote.filter(|_| self.caps.quote_replies),
         };
         self.dispatch(d).await;
     }
@@ -2478,6 +2567,15 @@ impl<T: ChatTransport> CoreState<T> {
         }
         self.note_request_target(&d.target);
         self.origin.insert(session.id, d.target.clone());
+        match d.quote {
+            Some(message_ref) => {
+                self.pending_quote
+                    .insert(session.id, (d.target.chat.clone(), message_ref));
+            }
+            None => {
+                self.pending_quote.remove(&session.id);
+            }
+        }
         if self.subscribed.insert(session.id) {
             let after_seq = self.last_seq.get(&session.id).copied().unwrap_or(0);
             self.send_ws(ClientFrame::Subscribe {
@@ -3043,7 +3141,12 @@ async fn send_chunks<T: ChatTransport>(
             .send(OutboundMessage {
                 chat: target.chat.clone(),
                 text: chunk.clone(),
-                reply_to: target.reply_to.clone(),
+                // A quote belongs on the first chunk only; conversation references (email
+                // threading) go on every message.
+                reply_to: target
+                    .reply_to
+                    .clone()
+                    .filter(|_| i == 0 || !transport.caps().quote_replies),
                 title: title.map(str::to_owned),
                 kind,
             })

@@ -1177,3 +1177,30 @@ async fn missing_credentials_fail_fast() {
     cfg.user_id = None;
     assert!(MatrixApi::new(&cfg.homeserver_url).is_err());
 }
+
+#[test]
+fn plain_http_is_only_accepted_for_loopback_homeservers() {
+    for ok in [
+        "https://matrix.example.org",
+        "http://127.0.0.1:8008",
+        "http://localhost:6167/",
+        "http://[::1]:8008",
+        "http://127.10.0.1",
+    ] {
+        assert!(MatrixApi::new(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "http://matrix.example.org",
+        "http://192.168.1.10:8008",
+        "http://localhost.evil.example",
+        "http://[::ffff:8.8.8.8]",
+    ] {
+        let err = MatrixApi::new(bad)
+            .err()
+            .unwrap_or_else(|| panic!("{bad} accepted"));
+        assert!(
+            matches!(err, ChannelError::Config(ref m) if m.contains("https://")),
+            "{bad}: {err:?}"
+        );
+    }
+}

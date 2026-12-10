@@ -20,7 +20,8 @@ pub const FEATURE_CHANNEL_STATUS: &str = "channel_status";
     ts(export, export_to = "proto.gen.ts")
 )]
 pub struct MatrixConfig {
-    /// Homeserver base URL, e.g. `https://matrix.example.org`.
+    /// Homeserver base URL, e.g. `https://matrix.example.org`. Plain `http://` is only
+    /// accepted for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`).
     pub homeserver_url: String,
     /// Bot account MXID (`@hespa:example.org`). Required for password login; with an access
     /// token it is read from `/account/whoami` when omitted.
