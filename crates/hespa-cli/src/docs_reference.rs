@@ -508,6 +508,62 @@ fn docs_site_links_resolve() {
     assert!(broken.is_empty(), "broken links:\n{}", broken.join("\n"));
 }
 
+/// Every relative link and image in the README (Markdown links and the `src`, `srcset` and
+/// `href` attributes of its HTML blocks) points at an existing file.
+#[test]
+fn readme_links_and_images_resolve() {
+    let root = repo_root();
+    let text = std::fs::read_to_string(root.join("README.md")).unwrap();
+    let mut broken = Vec::new();
+    let mut checked = 0;
+    let mut in_fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let mut targets = link_targets(line);
+        targets.extend(html_targets(line));
+        for target in targets {
+            let file = target.split('#').next().unwrap_or_default();
+            if file.is_empty() {
+                continue;
+            }
+            checked += 1;
+            if !root.join(file).exists() {
+                broken.push(target);
+            }
+        }
+    }
+    assert!(checked > 10, "README link scan found only {checked} links");
+    assert!(
+        broken.is_empty(),
+        "broken README links:\n{}",
+        broken.join("\n")
+    );
+}
+
+/// Relative targets of `src="…"`, `srcset="…"` and `href="…"` attributes on one line.
+fn html_targets(line: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    for attr in [" src=\"", " srcset=\"", " href=\""] {
+        let mut rest = line;
+        while let Some(start) = rest.find(attr) {
+            rest = &rest[start + attr.len()..];
+            let end = rest.find('"').unwrap_or(rest.len());
+            let target = rest[..end].split_whitespace().next().unwrap_or_default();
+            if !target.contains("://") && !target.starts_with('#') && !target.is_empty() {
+                targets.push(target.to_string());
+            }
+            rest = &rest[end..];
+        }
+    }
+    targets
+}
+
 fn collect_markdown(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
