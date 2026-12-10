@@ -361,7 +361,7 @@ untrusted?: boolean, } | { "type": "fork_session", session_id: string, title: st
  * External, untrusted content (e.g. email): the daemon taints the session before
  * the message is enqueued and refuses it for a bot's Main session.
  */
-untrusted?: boolean, } | { "type": "interrupt", session_id: string, } | { "type": "clear_session", session_id: string, } | { "type": "respond_permission", session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "answer_question", session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "search_history", query: string, bot_id?: string | null, limit?: number, } | { "type": "mark_read", session_id: string, } | { "type": "list_jobs", bot_id?: string | null, } | { "type": "create_job", spec: CreateJobSpec, } | { "type": "update_job", job_id: string, spec: UpdateJobSpec, } | { "type": "run_job_now", job_id: string, } | { "type": "list_job_runs", job_id?: string | null, limit?: number, } | { "type": "delete_job", job_id: string, } | { "type": "toggle_job", job_id: string, enabled: boolean, } | { "type": "list_postfach", unread_only?: boolean, } | { "type": "mark_postfach_read", item_id: string, } | { "type": "list_proposals" } | { "type": "resolve_proposal", proposal_id: string, approve: boolean, } | { "type": "list_knowledge" } | { "type": "search_knowledge", query: string, } | { "type": "save_knowledge", name: string, content: string, } | { "type": "read_knowledge", name: string, } | { "type": "list_memory", bot_id?: string | null, include_invalidated?: boolean, limit?: number, } | { "type": "recall_memory", query: string, bot_id?: string | null, as_of?: string | null, limit?: number, } | { "type": "remember_memory", spec: RememberFactSpec, } | { "type": "confirm_memory", fact_id: string, } | { "type": "invalidate_memory", fact_id: string, reason?: string | null, } | { "type": "memory_history", subject: string, predicate?: string | null, } | { "type": "list_rooms" } | { "type": "create_room", name: string, bot_ids: Array<string>, } | { "type": "delete_room", room_id: string, } | { "type": "list_room_messages", room_id: string, } | { "type": "send_room_message", room_id: string, text: string, } | { "type": "worktree_action", session_id: string, action: WorktreeActionKind, } | { "type": "list_checkpoints", session_id: string, } | { "type": "rewind_checkpoint", session_id: string, checkpoint_id: string, } | { "type": "list_audit", bot_id?: string | null, kind?: string | null, limit?: number, } | { "type": "list_library" } | { "type": "create_library_item", spec: CreateLibraryItemSpec, } | { "type": "delete_library_item", item_id: string, } | { "type": "assign_library_item", bot_id: string, item_id: string, assigned: boolean, } | { "type": "list_catalog" } | { "type": "add_catalog_recipe", recipe_id: string, } | { "type": "list_bot_library", bot_id: string, } | { "type": "list_hosts" } | { "type": "add_host", name: string, ws_url: string, tailscale_name?: string | null, } | { "type": "remove_host", host_id: string, } | { "type": "list_remote_bots" } | { "type": "send_remote_message", host_name: string, bot_name: string, text: string, } | { "type": "remote_list_sessions", host_name: string, bot_id: string, } | { "type": "remote_subscribe", host_name: string, session_id: string, after_seq: number, } | { "type": "remote_send_message", host_name: string, session_id: string, delivery_id: string, text: string, } | { "type": "remote_interrupt", host_name: string, session_id: string, } | { "type": "remote_respond_permission", host_name: string, session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "remote_answer_question", host_name: string, session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "get_quota_stats" } | { "type": "set_goal", session_id: string, objective: string, contract?: GoalContract, subgoals?: Array<string>, quality_gates?: Array<string>, max_turns?: number, } | { "type": "goal_action", session_id: string, action: GoalActionKind, } | { "type": "set_loop", session_id: string, prompt: string, interval_secs?: number | null, max_ticks?: number, } | { "type": "loop_action", session_id: string, action: LoopActionKind, } | { "type": "list_kanban", board?: string | null, } | { "type": "get_kanban_task", task_id: string, } | { "type": "create_kanban_task", board?: string | null, title: string, body?: string, assignee_bot_id?: string | null, reviewer_bot_id?: string | null, workspace_mode?: KanbanWorkspaceMode, parent_ids?: Array<string>, goal_mode?: boolean, quality_gate_cmd?: string | null, } | { "type": "update_kanban_task", task_id: string, status?: KanbanStatus | null, assignee_bot_id?: string | null | null, reviewer_bot_id?: string | null | null, title?: string | null, body?: string | null, comment?: string | null, } | { "type": "add_kanban_comment", task_id: string, author: string, body: string, } | { "type": "reply_kanban_task", task_id: string, message: string, resume?: boolean, } | { "type": "delete_kanban_task", task_id: string, } | { "type": "dispatch_kanban", board?: string | null, } | { "type": "kanban_review_verdict", task_id: string, verdict: KanbanReviewVerdict, findings?: Array<string>, summary?: string | null, } | { "type": "ship_kanban_task", task_id: string, } | { "type": "recheck_kanban_ci", task_id: string, } | { "type": "merge_kanban_task", task_id: string, } | { "type": "get_kanban_board_settings", board: string, } | { "type": "set_kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "get_epic_report", board?: string | null, } | { "type": "list_kanban_plans" } | { "type": "approve_kanban_plan", board: string, } | { "type": "reject_kanban_plan", board: string, feedback?: string | null, } | { "type": "ask_btw", session_id: string, question: string, } | { "type": "run_background", bot_id: string, prompt: string, title?: string | null, } | { "type": "handoff_session", session_id: string, target: HandoffTarget, chat_id?: string | null, } | { "type": "export_session", session_id: string, format?: ExportFormat, redact_secrets?: boolean, } | { "type": "complete_context_ref", session_id: string, prefix: string, } | { "type": "list_config_issues" } | { "type": "list_hooks" } | { "type": "upsert_hook", hook: HookConfig, } | { "type": "delete_hook", id: string, } | { "type": "test_hook", id: string, } | { "type": "worktree_diff_files", session_id: string, } | { "type": "submit_review_comments", session_id: string, task_id?: string | null, comments: Array<DiffReviewComment>, summary?: string, } | { "type": "open_worktree_pr", session_id: string, task_id?: string | null, title?: string | null, body?: string | null, } | { "type": "plan_epic", bot_id: string, coder_bot_id?: string | null, reviewer_bot_id?: string | null, board?: string | null, spec: string, 
+untrusted?: boolean, } | { "type": "interrupt", session_id: string, } | { "type": "clear_session", session_id: string, } | { "type": "respond_permission", session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "answer_question", session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "search_history", query: string, bot_id?: string | null, limit?: number, } | { "type": "mark_read", session_id: string, } | { "type": "list_jobs", bot_id?: string | null, } | { "type": "create_job", spec: CreateJobSpec, } | { "type": "update_job", job_id: string, spec: UpdateJobSpec, } | { "type": "run_job_now", job_id: string, } | { "type": "list_job_runs", job_id?: string | null, limit?: number, } | { "type": "delete_job", job_id: string, } | { "type": "toggle_job", job_id: string, enabled: boolean, } | { "type": "list_postfach", unread_only?: boolean, } | { "type": "mark_postfach_read", item_id: string, } | { "type": "list_proposals" } | { "type": "resolve_proposal", proposal_id: string, approve: boolean, } | { "type": "list_knowledge" } | { "type": "search_knowledge", query: string, } | { "type": "save_knowledge", name: string, content: string, } | { "type": "read_knowledge", name: string, } | { "type": "list_memory", bot_id?: string | null, include_invalidated?: boolean, limit?: number, } | { "type": "recall_memory", query: string, bot_id?: string | null, as_of?: string | null, limit?: number, } | { "type": "remember_memory", spec: RememberFactSpec, } | { "type": "confirm_memory", fact_id: string, } | { "type": "invalidate_memory", fact_id: string, reason?: string | null, } | { "type": "memory_history", subject: string, predicate?: string | null, } | { "type": "export_memory", bot_id?: string | null, include_invalidated: boolean, format: MemoryExportFormat, } | { "type": "forget_memory", fact_id: string, confirm: boolean, } | { "type": "review_memory", bot_id?: string | null, } | { "type": "compact_memory" } | { "type": "list_rooms" } | { "type": "create_room", name: string, bot_ids: Array<string>, } | { "type": "delete_room", room_id: string, } | { "type": "list_room_messages", room_id: string, } | { "type": "send_room_message", room_id: string, text: string, } | { "type": "worktree_action", session_id: string, action: WorktreeActionKind, } | { "type": "list_checkpoints", session_id: string, } | { "type": "rewind_checkpoint", session_id: string, checkpoint_id: string, } | { "type": "list_audit", bot_id?: string | null, kind?: string | null, limit?: number, } | { "type": "list_library" } | { "type": "create_library_item", spec: CreateLibraryItemSpec, } | { "type": "delete_library_item", item_id: string, } | { "type": "assign_library_item", bot_id: string, item_id: string, assigned: boolean, } | { "type": "list_catalog" } | { "type": "add_catalog_recipe", recipe_id: string, } | { "type": "list_bot_library", bot_id: string, } | { "type": "list_hosts" } | { "type": "add_host", name: string, ws_url: string, tailscale_name?: string | null, } | { "type": "remove_host", host_id: string, } | { "type": "list_remote_bots" } | { "type": "send_remote_message", host_name: string, bot_name: string, text: string, } | { "type": "remote_list_sessions", host_name: string, bot_id: string, } | { "type": "remote_subscribe", host_name: string, session_id: string, after_seq: number, } | { "type": "remote_send_message", host_name: string, session_id: string, delivery_id: string, text: string, } | { "type": "remote_interrupt", host_name: string, session_id: string, } | { "type": "remote_respond_permission", host_name: string, session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "remote_answer_question", host_name: string, session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "get_quota_stats" } | { "type": "set_goal", session_id: string, objective: string, contract?: GoalContract, subgoals?: Array<string>, quality_gates?: Array<string>, max_turns?: number, } | { "type": "goal_action", session_id: string, action: GoalActionKind, } | { "type": "set_loop", session_id: string, prompt: string, interval_secs?: number | null, max_ticks?: number, } | { "type": "loop_action", session_id: string, action: LoopActionKind, } | { "type": "list_kanban", board?: string | null, } | { "type": "get_kanban_task", task_id: string, } | { "type": "create_kanban_task", board?: string | null, title: string, body?: string, assignee_bot_id?: string | null, reviewer_bot_id?: string | null, workspace_mode?: KanbanWorkspaceMode, parent_ids?: Array<string>, goal_mode?: boolean, quality_gate_cmd?: string | null, } | { "type": "update_kanban_task", task_id: string, status?: KanbanStatus | null, assignee_bot_id?: string | null | null, reviewer_bot_id?: string | null | null, title?: string | null, body?: string | null, comment?: string | null, } | { "type": "add_kanban_comment", task_id: string, author: string, body: string, } | { "type": "reply_kanban_task", task_id: string, message: string, resume?: boolean, } | { "type": "delete_kanban_task", task_id: string, } | { "type": "dispatch_kanban", board?: string | null, } | { "type": "kanban_review_verdict", task_id: string, verdict: KanbanReviewVerdict, findings?: Array<string>, summary?: string | null, } | { "type": "ship_kanban_task", task_id: string, } | { "type": "recheck_kanban_ci", task_id: string, } | { "type": "merge_kanban_task", task_id: string, } | { "type": "get_kanban_board_settings", board: string, } | { "type": "set_kanban_board_settings", settings: KanbanBoardSettings, } | { "type": "get_epic_report", board?: string | null, } | { "type": "list_kanban_plans" } | { "type": "approve_kanban_plan", board: string, } | { "type": "reject_kanban_plan", board: string, feedback?: string | null, } | { "type": "ask_btw", session_id: string, question: string, } | { "type": "run_background", bot_id: string, prompt: string, title?: string | null, } | { "type": "handoff_session", session_id: string, target: HandoffTarget, chat_id?: string | null, } | { "type": "export_session", session_id: string, format?: ExportFormat, redact_secrets?: boolean, } | { "type": "complete_context_ref", session_id: string, prefix: string, } | { "type": "list_config_issues" } | { "type": "list_hooks" } | { "type": "upsert_hook", hook: HookConfig, } | { "type": "delete_hook", id: string, } | { "type": "test_hook", id: string, } | { "type": "worktree_diff_files", session_id: string, } | { "type": "submit_review_comments", session_id: string, task_id?: string | null, comments: Array<DiffReviewComment>, summary?: string, } | { "type": "open_worktree_pr", session_id: string, task_id?: string | null, title?: string | null, body?: string | null, } | { "type": "plan_epic", bot_id: string, coder_bot_id?: string | null, reviewer_bot_id?: string | null, board?: string | null, spec: string, 
 /**
  * Optional per-epic ship override stored as board settings.
  */
@@ -812,7 +812,11 @@ requires_bins: Array<string>,
 /**
  * Human-readable schedule label, e.g. `weekdays 08:00`.
  */
-schedule_label: string, };
+schedule_label: string, 
+/**
+ * What the routine runs (`bot_prompt` unless the recipe needs no LLM turn).
+ */
+action: JobAction, };
 
 /**
  * When a shell quality gate runs.
@@ -948,7 +952,11 @@ voice?: VoiceConfig,
 /**
  * Shared knowledge settings (`[knowledge]`): an optional read-only external vault.
  */
-knowledge?: KnowledgeConfig, };
+knowledge?: KnowledgeConfig, 
+/**
+ * Cognitive memory maintenance and optional embeddings (`[memory]`).
+ */
+memory?: MemoryConfig, };
 
 /**
  * Action executed when a [`HookConfig`] fires.
@@ -1012,7 +1020,7 @@ deliver_to: Array<DeliveryTarget>, enabled: boolean, webhook_secret: string | nu
 /**
  * Action executed when a scheduled Job / Routine fires.
  */
-export type JobAction = { "kind": "bot_prompt" } | { "kind": "evolve_layer_a" } | { "kind": "evolve_layer_b", campaign_id: string, } | { "kind": "backup", dest_dir: string | null, keep_last: number | null, } | { "kind": "playbook_queue", playbook: string, } | { "kind": "epic_report", board: string | null, } | { "kind": "reminder" } | { "kind": "digest", summarize: boolean, };
+export type JobAction = { "kind": "bot_prompt" } | { "kind": "evolve_layer_a" } | { "kind": "evolve_layer_b", campaign_id: string, } | { "kind": "backup", dest_dir: string | null, keep_last: number | null, } | { "kind": "playbook_queue", playbook: string, } | { "kind": "epic_report", board: string | null, } | { "kind": "reminder" } | { "kind": "digest", summarize: boolean, } | { "kind": "memory_review" };
 
 /**
  * Delivery policy controlling how routine outputs reach Inbox and messaging bridges.
@@ -1309,6 +1317,94 @@ push_postfach: boolean,
 auto_join: boolean, };
 
 /**
+ * Outcome of an access-log compaction run.
+ */
+export type MemoryCompaction = { 
+/**
+ * Facts whose older accesses were folded into their compacted summary.
+ */
+facts_compacted: number, 
+/**
+ * `memory_access_log` rows removed.
+ */
+rows_removed: number, };
+
+/**
+ * `[memory]` section of `config.toml`.
+ */
+export type MemoryConfig = { 
+/**
+ * Current facts not recalled for this many days are flagged as stale by the memory
+ * review (`memory_review` routine, `hespa memory review`).
+ */
+stale_after_days: number, 
+/**
+ * Optional semantic recall through an OpenAI-compatible `/v1/embeddings` endpoint.
+ */
+embeddings?: MemoryEmbeddingsConfig, };
+
+/**
+ * Embedding index state reported with the memory stats.
+ */
+export type MemoryEmbeddingStatus = { enabled: boolean, model?: string | null, 
+/**
+ * Current facts with a vector for the configured model.
+ */
+embedded_facts: number, 
+/**
+ * Current facts still waiting for a vector.
+ */
+pending_facts: number, 
+/**
+ * Last endpoint error (cleared by the next successful request).
+ */
+last_error?: string | null, };
+
+/**
+ * `[memory.embeddings]`: off by default. When enabled, Hespa sends fact texts and recall
+ * queries to `base_url` (Ollama, LM Studio, vLLM, llama.cpp, oMLX or a cloud API) and
+ * blends cosine similarity into recall ranking. Lexical recall keeps working whenever
+ * the endpoint is unreachable.
+ */
+export type MemoryEmbeddingsConfig = { enabled: boolean, 
+/**
+ * Base URL of the OpenAI-compatible API, e.g. `http://127.0.0.1:11434/v1`.
+ * `/embeddings` is appended unless the URL already ends with it.
+ */
+base_url: string, 
+/**
+ * Embedding model name, e.g. `nomic-embed-text`.
+ */
+model: string, 
+/**
+ * Environment variable holding the API key (`secret:` references are resolved via
+ * `secret_cmd`). Local endpoints usually need none.
+ */
+api_key_env?: string | null, 
+/**
+ * Request timeout in seconds.
+ */
+timeout_secs: number, 
+/**
+ * Facts embedded per request while backfilling.
+ */
+batch_size: number, };
+
+/**
+ * A rendered memory export (reply to `ExportMemory`).
+ */
+export type MemoryExport = { format: MemoryExportFormat, 
+/**
+ * Suggested file name, e.g. `hespa-memory-2026-12-10.md`.
+ */
+filename: string, content: string, fact_count: number, };
+
+/**
+ * File format of `hespa memory export`.
+ */
+export type MemoryExportFormat = "json" | "markdown";
+
+/**
  * A bi-temporal semantic memory triple `(subject, predicate, object)` with
  * full episodic provenance and non-destructive contradiction invalidation.
  */
@@ -1338,7 +1434,54 @@ source_session_id: string | null, source_seq: number | null, epistemic: Epistemi
  */
 base_salience: number, access_count: number, superseded_by: string | null, invalidation_reason: string | null, };
 
-export type MemoryStats = { active_facts: number, invalidated_facts: number, confirmed_facts: number, inferred_facts: number, total_recalls: number, };
+/**
+ * One fact flagged by the memory review.
+ */
+export type MemoryReviewItem = { reason: MemoryReviewReason, fact: MemoryFact, 
+/**
+ * Plain-language explanation, e.g. `not recalled for 93 days`.
+ */
+detail: string, 
+/**
+ * The other side of a contradiction.
+ */
+related?: MemoryFact | null, 
+/**
+ * Most recent recall or reinforcement.
+ */
+last_access_at?: string | null, };
+
+/**
+ * Why a fact was flagged by the memory review.
+ */
+export type MemoryReviewReason = "contradiction" | "low_confidence" | "stale";
+
+/**
+ * Result of a memory review: current facts that deserve a human look.
+ */
+export type MemoryReviewReport = { generated_at: string, 
+/**
+ * Current facts inspected.
+ */
+scanned_facts: number, 
+/**
+ * Threshold used for `stale` items.
+ */
+stale_after_days: number, items: Array<MemoryReviewItem>, };
+
+export type MemoryStats = { active_facts: number, invalidated_facts: number, confirmed_facts: number, inferred_facts: number, 
+/**
+ * Recalls and reinforcements, including those folded into compacted summaries.
+ */
+total_recalls: number, 
+/**
+ * Rows currently held in the access log (bounded by compaction).
+ */
+access_log_rows: number, 
+/**
+ * Embedding index state (`None` when the daemon did not report it).
+ */
+embeddings?: MemoryEmbeddingStatus | null, };
 
 /**
  * An engine background task (subagent, background shell, monitor).
@@ -1860,7 +2003,7 @@ config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", b
 /**
  * `false` = record only: channel bridges do not push this item.
  */
-push?: boolean, } | { "type": "channel_delivery", delivery: ChannelDelivery, } | { "type": "channel_statuses", channels: Array<ChannelStatus>, } | { "type": "proposals", proposals: Array<UserCoreProposal>, } | { "type": "proposal_updated", proposal: UserCoreProposal, } | { "type": "knowledge_list", docs: Array<KnowledgeDoc>, } | { "type": "knowledge_search_results", query: string, hits: Array<KnowledgeHit>, } | { "type": "knowledge_document", doc: KnowledgeDoc, } | { "type": "memory_list", facts: Array<MemoryFact>, stats: MemoryStats, } | { "type": "memory_recalled", query: string, hits: Array<RecalledFact>, } | { "type": "memory_updated", fact: MemoryFact, } | { "type": "memory_history_result", subject: string, facts: Array<MemoryFact>, } | { "type": "rooms", rooms: Array<Room>, } | { "type": "room_updated", room: Room, } | { "type": "room_deleted", room_id: string, } | { "type": "room_messages", room_id: string, messages: Array<RoomMessage>, } | { "type": "room_message_added", message: RoomMessage, } | { "type": "worktree_action_result", session_id: string, action: WorktreeActionKind, output: string, } | { "type": "checkpoints", session_id: string, checkpoints: Array<Checkpoint>, } | { "type": "rewind_result", session_id: string, checkpoint_id: string, message: string, } | { "type": "audit_log", entries: Array<AuditEntry>, } | { "type": "library", items: Array<LibraryItem>, } | { "type": "catalog", entries: Array<CatalogEntry>, gallery: Array<GalleryEntry>, } | { "type": "bot_library", bot_id: string, item_ids: Array<string>, } | { "type": "hosts", hosts: Array<HostNode>, } | { "type": "remote_bots", hosts: Array<RemoteHostState>, } | { "type": "remote_sessions", host_name: string, bot_id: string, sessions: Array<Session>, } | { "type": "remote_replay", host_name: string, session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, } | { "type": "remote_event", host_name: string, event: SessionEvent, } | { "type": "quota_stats", stats: QuotaStats, } | { "type": "goal_updated", session_id: string, goal: SessionGoal | null, } | { "type": "loop_updated", session_id: string, session_loop: SessionLoop | null, } | { "type": "kanban_board", board: string, tasks: Array<KanbanTask>, } | { "type": "kanban_task_detail", task: KanbanTask, comments: Array<KanbanComment>, } | { "type": "kanban_task_updated", task: KanbanTask, } | { "type": "kanban_task_deleted", task_id: string, } | { "type": "btw_reply", session_id: string, question: string, answer: string, error: string | null, } | { "type": "background_started", session: Session, } | { "type": "handoff_result", session_id: string, target: HandoffTarget, ok: boolean, detail: string, } | { "type": "session_exported", session_id: string, format: ExportFormat, filename: string, content: string, redacted_count: number, } | { "type": "context_ref_completions", prefix: string, items: Array<ContextRefSuggestion>, } | { "type": "hooks_list", hooks: Array<HookConfig>, } | { "type": "config_issues", issues: Array<ConfigIssue>, } | { "type": "hook_tested", id: string, ok: boolean, detail: string, } | { "type": "worktree_diff_files", session_id: string, branch: string, base_branch: string, files: Array<WorktreeDiffFile>, pr_url: string | null, } | { "type": "worktree_pr_opened", session_id: string, task_id: string | null, pr_url: string, output: string, } | { "type": "epic_planned", session: Session, board: string, } | { "type": "playbooks_list", playbooks: Array<PlaybookSummary>, capabilities: PlaybookCapabilities, } | { "type": "playbook_detail", summary: PlaybookSummary, handbook_md: string, guides: Array<PlaybookGuideSummary>, observations: Array<PlaybookObservationSummary>, queue_lines: Array<string>, } | { "type": "playbook_doc", playbook: string, rel_path: string, content: string, } | { "type": "playbook_search_results", playbook: string, query: string, hits: Array<PlaybookSearchHit>, } | { "type": "playbook_ingest_progress", progress: PlaybookIngestProgress, } | { "type": "playbook_consult_result", playbook: string, question: string, answer: string, citations: Array<PlaybookSearchHit>, } | { "type": "bot_sandboxes", sandboxes: Array<BotSandboxConfig>, } | { "type": "host_auth_updated", host_id: string, auth_token_env: string | null, } | { "type": "pairing_codes", codes: Array<ChannelPairingCode>, } | { "type": "identity_links", groups: Array<IdentityGroup>, } | { "type": "chat_retargeted", channel: ChannelKind, chat_id: string, bot_id: string, session_id: string, } | { "type": "pairing_resolved", code: string, approved: boolean, channel: ChannelKind, external_id: string, 
+push?: boolean, } | { "type": "channel_delivery", delivery: ChannelDelivery, } | { "type": "channel_statuses", channels: Array<ChannelStatus>, } | { "type": "proposals", proposals: Array<UserCoreProposal>, } | { "type": "proposal_updated", proposal: UserCoreProposal, } | { "type": "knowledge_list", docs: Array<KnowledgeDoc>, } | { "type": "knowledge_search_results", query: string, hits: Array<KnowledgeHit>, } | { "type": "knowledge_document", doc: KnowledgeDoc, } | { "type": "memory_list", facts: Array<MemoryFact>, stats: MemoryStats, } | { "type": "memory_recalled", query: string, hits: Array<RecalledFact>, } | { "type": "memory_updated", fact: MemoryFact, } | { "type": "memory_history_result", subject: string, facts: Array<MemoryFact>, } | { "type": "memory_exported", export: MemoryExport, } | { "type": "memory_forgotten", fact_ids: Array<string>, } | { "type": "memory_review", report: MemoryReviewReport, } | { "type": "memory_compacted", report: MemoryCompaction, } | { "type": "rooms", rooms: Array<Room>, } | { "type": "room_updated", room: Room, } | { "type": "room_deleted", room_id: string, } | { "type": "room_messages", room_id: string, messages: Array<RoomMessage>, } | { "type": "room_message_added", message: RoomMessage, } | { "type": "worktree_action_result", session_id: string, action: WorktreeActionKind, output: string, } | { "type": "checkpoints", session_id: string, checkpoints: Array<Checkpoint>, } | { "type": "rewind_result", session_id: string, checkpoint_id: string, message: string, } | { "type": "audit_log", entries: Array<AuditEntry>, } | { "type": "library", items: Array<LibraryItem>, } | { "type": "catalog", entries: Array<CatalogEntry>, gallery: Array<GalleryEntry>, } | { "type": "bot_library", bot_id: string, item_ids: Array<string>, } | { "type": "hosts", hosts: Array<HostNode>, } | { "type": "remote_bots", hosts: Array<RemoteHostState>, } | { "type": "remote_sessions", host_name: string, bot_id: string, sessions: Array<Session>, } | { "type": "remote_replay", host_name: string, session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, } | { "type": "remote_event", host_name: string, event: SessionEvent, } | { "type": "quota_stats", stats: QuotaStats, } | { "type": "goal_updated", session_id: string, goal: SessionGoal | null, } | { "type": "loop_updated", session_id: string, session_loop: SessionLoop | null, } | { "type": "kanban_board", board: string, tasks: Array<KanbanTask>, } | { "type": "kanban_task_detail", task: KanbanTask, comments: Array<KanbanComment>, } | { "type": "kanban_task_updated", task: KanbanTask, } | { "type": "kanban_task_deleted", task_id: string, } | { "type": "btw_reply", session_id: string, question: string, answer: string, error: string | null, } | { "type": "background_started", session: Session, } | { "type": "handoff_result", session_id: string, target: HandoffTarget, ok: boolean, detail: string, } | { "type": "session_exported", session_id: string, format: ExportFormat, filename: string, content: string, redacted_count: number, } | { "type": "context_ref_completions", prefix: string, items: Array<ContextRefSuggestion>, } | { "type": "hooks_list", hooks: Array<HookConfig>, } | { "type": "config_issues", issues: Array<ConfigIssue>, } | { "type": "hook_tested", id: string, ok: boolean, detail: string, } | { "type": "worktree_diff_files", session_id: string, branch: string, base_branch: string, files: Array<WorktreeDiffFile>, pr_url: string | null, } | { "type": "worktree_pr_opened", session_id: string, task_id: string | null, pr_url: string, output: string, } | { "type": "epic_planned", session: Session, board: string, } | { "type": "playbooks_list", playbooks: Array<PlaybookSummary>, capabilities: PlaybookCapabilities, } | { "type": "playbook_detail", summary: PlaybookSummary, handbook_md: string, guides: Array<PlaybookGuideSummary>, observations: Array<PlaybookObservationSummary>, queue_lines: Array<string>, } | { "type": "playbook_doc", playbook: string, rel_path: string, content: string, } | { "type": "playbook_search_results", playbook: string, query: string, hits: Array<PlaybookSearchHit>, } | { "type": "playbook_ingest_progress", progress: PlaybookIngestProgress, } | { "type": "playbook_consult_result", playbook: string, question: string, answer: string, citations: Array<PlaybookSearchHit>, } | { "type": "bot_sandboxes", sandboxes: Array<BotSandboxConfig>, } | { "type": "host_auth_updated", host_id: string, auth_token_env: string | null, } | { "type": "pairing_codes", codes: Array<ChannelPairingCode>, } | { "type": "identity_links", groups: Array<IdentityGroup>, } | { "type": "chat_retargeted", channel: ChannelKind, chat_id: string, bot_id: string, session_id: string, } | { "type": "pairing_resolved", code: string, approved: boolean, channel: ChannelKind, external_id: string, 
 /**
  * `true` when the daemon saved the approved id into the `config.toml` allowlist.
  */
