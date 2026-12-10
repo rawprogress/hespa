@@ -23,8 +23,8 @@ use hespa_proto::ws_close::{CLOSE_WAIT, close_handshake};
 use hespa_proto::{
     ClientFrame, DEFAULT_KANBAN_BOARD, DeliverableKind, FEATURE_CHANNEL_DELIVERY,
     FEATURE_CHANNEL_STATUS, FEATURE_HUB, FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS,
-    FEATURE_NEEDS_YOU, FEATURE_UPDATE_STATUS, GoalActionKind, InboxMode, LoopActionKind,
-    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
+    FEATURE_NEEDS_YOU, FEATURE_PAGED_HISTORY, FEATURE_UPDATE_STATUS, GoalActionKind, InboxMode,
+    LoopActionKind, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerFrame,
 };
 use serde_json::json;
 use tokio::net::TcpListener;

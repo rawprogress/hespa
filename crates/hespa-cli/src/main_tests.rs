@@ -2459,6 +2459,24 @@ fn parses_rewind_follow_and_copy() -> Result<()> {
         Some(Commands::Follow { history: 0, .. })
     ));
 
+    let history = Cli::try_parse_from(["hespa", "history", "coder"])?;
+    assert!(matches!(
+        history.command,
+        Some(Commands::History { limit, before: None, .. })
+            if limit == commands_session::DEFAULT_HISTORY_LIMIT
+    ));
+    let history = Cli::try_parse_from([
+        "hespa", "history", "coder", "--before", "120", "--limit", "10",
+    ])?;
+    assert!(matches!(
+        history.command,
+        Some(Commands::History {
+            limit: 10,
+            before: Some(120),
+            ..
+        })
+    ));
+
     let copy = Cli::try_parse_from(["hespa", "copy", "coder", "--print"])?;
     assert!(matches!(
         copy.command,

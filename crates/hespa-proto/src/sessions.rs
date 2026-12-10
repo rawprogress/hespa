@@ -645,6 +645,30 @@ pub struct SessionEvent {
     pub payload: EventPayload,
 }
 
+/// Paging metadata of a `replay` that was cut to a tail window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct ReplayWindow {
+    /// First seq covered by the window: the lowest seq in `events`, or `after_seq + 1`
+    /// when `events` is empty. Older history loads with `load_older_events` before it.
+    pub start_seq: i64,
+    /// Durable events older than `start_seq` exist.
+    pub has_older: bool,
+    /// The window skipped events after the subscribe's `after_seq`: events a client
+    /// cached up to `after_seq` are not contiguous with `events` (drop them). Always set
+    /// for a cut window with `after_seq = 0`.
+    #[serde(default)]
+    pub reset: bool,
+    /// The latest `session_init` from before the window (model, slash commands), so a
+    /// client knows them without loading the whole history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context: Vec<SessionEvent>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "ts",

@@ -430,6 +430,7 @@ async fn open_session(
             .send(ClientFrame::Subscribe {
                 session_id,
                 after_seq,
+                tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
             })
             .await;
         let _ = tx.send(ClientFrame::MarkRead { session_id }).await;

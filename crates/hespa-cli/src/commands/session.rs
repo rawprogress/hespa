@@ -460,6 +460,7 @@ pub async fn run_send(
         &ClientFrame::Subscribe {
             session_id: target.id,
             after_seq: target.last_seq,
+            tail: None,
         },
     )
     .await?;

@@ -7,6 +7,7 @@ pub(super) async fn dispatch_frame(
     remote_proxies: &RemoteProxies,
     out_tx: &mpsc::Sender<ServerFrame>,
     peer: Option<&PeerGrant>,
+    paged_history: bool,
 ) {
     let result: Result<Option<ServerFrame>, String> = match frame {
         ClientFrame::Hello { .. } => Ok(None),
@@ -89,13 +90,35 @@ pub(super) async fn dispatch_frame(
         ClientFrame::Subscribe {
             session_id,
             after_seq,
+            tail,
         } => {
             subscriptions
                 .write()
                 .await
                 .insert(session_id, DeliveredSeqs::new(after_seq));
-            match manager.replay(session_id, after_seq).await {
-                Ok((events, pending_permissions)) => {
+            // Clients without the feature always get the full replay.
+            let replayed = match tail.filter(|_| paged_history) {
+                Some(tail) => {
+                    manager
+                        .replay_tail(session_id, after_seq, tail)
+                        .await
+                        .map(|(w, perms)| {
+                            let window = hespa_proto::ReplayWindow {
+                                start_seq: w.start_seq,
+                                has_older: w.has_older,
+                                reset: w.reset,
+                                context: w.context,
+                            };
+                            (w.events, perms, Some(window))
+                        })
+                }
+                None => manager
+                    .replay(session_id, after_seq)
+                    .await
+                    .map(|(events, perms)| (events, perms, None)),
+            };
+            match replayed {
+                Ok((events, pending_permissions, window)) => {
                     if let Some(last_seq) = events.iter().map(|e| e.seq).max()
                         && let Some(seqs) = subscriptions.write().await.get_mut(&session_id)
                     {
@@ -106,6 +129,7 @@ pub(super) async fn dispatch_frame(
                             session_id,
                             events,
                             pending_permissions,
+                            window,
                         })
                         .await;
                     // Background tasks are ephemeral (never replayed): follow the replay
@@ -125,6 +149,22 @@ pub(super) async fn dispatch_frame(
                 Err(e) => Err(e.to_string()),
             }
         }
+        ClientFrame::LoadOlderEvents {
+            session_id,
+            before_seq,
+            limit,
+            down_to_seq,
+        } => manager
+            .older_events(session_id, before_seq, limit, down_to_seq)
+            .map(|(events, has_older)| {
+                Some(ServerFrame::OlderEvents {
+                    session_id,
+                    before_seq,
+                    events,
+                    has_older,
+                })
+            })
+            .map_err(|e| e.to_string()),
         ClientFrame::Unsubscribe { session_id } => {
             subscriptions.write().await.remove(&session_id);
             let mut proxies = remote_proxies.write().await;
@@ -489,6 +529,7 @@ pub(super) async fn dispatch_frame(
                                 session_id,
                                 events,
                                 pending_permissions,
+                                ..
                             } => {
                                 if out_relay
                                     .send(ServerFrame::RemoteReplay {

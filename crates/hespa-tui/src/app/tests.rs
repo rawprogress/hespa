@@ -1325,6 +1325,7 @@ fn snapshot_after_replay_is_the_source_of_truth_for_background_tasks() {
         session_id: sid,
         events: vec![started("bg_agent")],
         pending_permissions: Vec::new(),
+        window: None,
     });
     // History without `TaskFinished` and without a snapshot is "status unknown", not running.
     assert_eq!(app.running_task_counts(sid), (0, 0));

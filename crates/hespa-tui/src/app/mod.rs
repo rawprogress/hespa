@@ -12,6 +12,7 @@ pub mod config_issues;
 mod demo;
 pub mod devices;
 mod events;
+pub mod history;
 pub mod hub;
 pub mod identity;
 pub mod kanban_ship;
@@ -486,6 +487,10 @@ pub struct AppState {
     pub chat_jump_scroll: Cell<Option<u16>>,
     /// Status notice resolved by the renderer for a jump (applied by the main loop).
     pub chat_jump_notice: RefCell<Option<String>>,
+    /// Paging state of each session whose history arrived as a tail window.
+    pub history_windows: HashMap<Uuid, history::HistoryWindow>,
+    /// Older history the main loop should request next (see [`Self::take_history_request`]).
+    pub history_request: Option<history::HistoryRequest>,
 }
 
 impl AppState {
@@ -695,6 +700,8 @@ impl AppState {
             last_max_scroll: Cell::new(0),
             chat_cache: RefCell::new(ChatRenderCache::default()),
             pending_chat_jump: Cell::new(None),
+            history_windows: HashMap::new(),
+            history_request: None,
             chat_highlight: Cell::new(None),
             chat_jump_scroll: Cell::new(None),
             chat_jump_notice: RefCell::new(None),

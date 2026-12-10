@@ -683,6 +683,7 @@ async fn open_acp_session(
         &ClientFrame::Subscribe {
             session_id: session.id,
             after_seq: session.last_seq,
+            tail: None,
         },
     )
     .await?;

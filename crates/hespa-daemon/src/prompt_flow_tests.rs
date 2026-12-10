@@ -199,6 +199,7 @@ async fn subscribed_client(h: &Harness, features: Vec<String>) -> Ws {
         &ClientFrame::Subscribe {
             session_id: h.session_id,
             after_seq: 0,
+            tail: None,
         },
     )
     .await;
@@ -407,6 +408,7 @@ async fn engine_cancel_retires_the_prompt_and_is_gated_by_feature() {
         &ClientFrame::Subscribe {
             session_id: h.session_id,
             after_seq: 0,
+            tail: None,
         },
     )
     .await;

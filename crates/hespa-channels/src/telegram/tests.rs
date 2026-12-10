@@ -1491,6 +1491,7 @@ async fn telegram_replay_stop_error_and_permission_markup_clear() {
             session_id: sid,
             events: vec![ev],
             pending_permissions: Vec::new(),
+            window: None,
         })
         .await;
     assert!(matches!(
@@ -2578,6 +2579,7 @@ async fn telegram_replay_withdraws_prompts_the_daemon_forgot() {
             session_id: sid,
             events: Vec::new(),
             pending_permissions: Vec::new(),
+            window: None,
         })
         .await;
     assert!(matches!(

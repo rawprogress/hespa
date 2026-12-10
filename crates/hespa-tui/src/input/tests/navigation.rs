@@ -866,6 +866,7 @@ async fn search_hit_opens_the_session_and_jumps_to_the_message_after_replay() {
         session_id,
         events,
         pending_permissions: Vec::new(),
+        window: None,
     });
     draw_frame(100, 24, &state);
     state.apply_chat_jump_results();

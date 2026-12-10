@@ -365,6 +365,10 @@ impl AppState {
         } else {
             self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max_scroll);
         }
+        // Scrolling at the top of a paged transcript loads the next older page.
+        if self.scroll_offset >= max_scroll {
+            self.want_older_history();
+        }
     }
 
     pub fn scroll_down(&mut self, lines: u16) {

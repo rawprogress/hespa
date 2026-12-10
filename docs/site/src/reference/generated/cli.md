@@ -19,6 +19,7 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa pr`](#hespa-pr) | Open a GitHub pull request for a worktree thread and print its URL (needs `gh` on the daemon host) |
 | [`hespa rewind`](#hespa-rewind) | List a session's turn checkpoints or rewind its files to one (asks for confirmation) |
 | [`hespa follow`](#hespa-follow) | Tail a session live (replies, tool calls, prompts, turn summaries) until Ctrl+C |
+| [`hespa history`](#hespa-history) | Print a page of a session's history, oldest first |
 | [`hespa copy`](#hespa-copy) | Copy a session's last assistant reply to the clipboard (pbcopy, wl-copy, xclip or xsel; prints it when none is available) |
 | [`hespa search`](#hespa-search) | Full-text search across persisted session history (SQLite FTS5) |
 | [`hespa job`](#hespa-job) | Manage proactive routines, schedules, zero-token pre-checks, heartbeats, webhooks, and file watchers |
@@ -82,6 +83,7 @@ Commands:
   pr          Open a GitHub pull request for a worktree thread and print its URL (needs `gh` on the daemon host)
   rewind      List a session's turn checkpoints or rewind its files to one (asks for confirmation)
   follow      Tail a session live (replies, tool calls, prompts, turn summaries) until Ctrl+C
+  history     Print a page of a session's history, oldest first
   copy        Copy a session's last assistant reply to the clipboard (pbcopy, wl-copy, xclip or xsel; prints it when none is available)
   search      Full-text search across persisted session history (SQLite FTS5)
   job         Manage proactive routines, schedules, zero-token pre-checks, heartbeats, webhooks, and file watchers [alias: routine]
@@ -879,6 +881,32 @@ Options:
 
   -h, --help
           Print help
+```
+
+### `hespa history`
+
+```text
+Print a page of a session's history, oldest first.
+
+Shows the newest `--limit` events before `--before` and the `--before` value that loads the page before it.
+
+Usage: hespa history [OPTIONS] <SESSION>
+
+Arguments:
+  <SESSION>
+          Session UUID, unique id prefix, title or bot name
+
+Options:
+      --limit <LIMIT>
+          Events per page
+
+          [default: 50]
+
+      --before <BEFORE>
+          Only events older than this seq (default: the newest events)
+
+  -h, --help
+          Print help (see a summary with '-h')
 ```
 
 ### `hespa copy`

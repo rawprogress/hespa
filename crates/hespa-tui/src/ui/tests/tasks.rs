@@ -152,6 +152,7 @@ fn subagent_steps_render_after_history_replay() {
         session_id: sid,
         events: subagent_transcript(sid),
         pending_permissions: Vec::new(),
+        window: None,
     });
     state.toggle_tool_card("toolu_agent");
     let rendered = render_rows(124, 40, &state).join("\n");
@@ -383,6 +384,7 @@ fn lost_tasks_render_as_muted_warning_and_unlisted_background_agents_as_unknown(
         session_id: sid,
         events,
         pending_permissions: Vec::new(),
+        window: None,
     });
     // Daemon sends an empty snapshot after the replay: the agent is not running.
     state.apply_server_frame(hespa_proto::ServerFrame::Event {

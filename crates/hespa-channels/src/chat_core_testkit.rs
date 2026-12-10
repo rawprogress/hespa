@@ -214,6 +214,7 @@ fn auto_reply(model: &Mutex<DaemonModel>, frame: &ClientFrame) -> Vec<ServerFram
             session_id: *session_id,
             events: Vec::new(),
             pending_permissions: Vec::new(),
+            window: None,
         }],
         _ => Vec::new(),
     }

@@ -169,6 +169,7 @@ pub(super) async fn handle_v03_modal_key(
                                     .send(ClientFrame::Subscribe {
                                         session_id: sid,
                                         after_seq,
+                                        tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
                                     })
                                     .await;
                                 let _ = tx.send(ClientFrame::MarkRead { session_id: sid }).await;

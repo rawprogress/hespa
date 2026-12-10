@@ -1187,6 +1187,7 @@ pub(super) async fn select_bot_by_idx(
                     .send(ClientFrame::Subscribe {
                         session_id: sid,
                         after_seq,
+                        tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
                     })
                     .await;
                 let _ = tx.send(ClientFrame::MarkRead { session_id: sid }).await;
@@ -1245,6 +1246,7 @@ pub(super) async fn activate_sidebar_entry(
                         .send(ClientFrame::Subscribe {
                             session_id,
                             after_seq,
+                            tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
                         })
                         .await;
                     let _ = tx.send(ClientFrame::MarkRead { session_id }).await;

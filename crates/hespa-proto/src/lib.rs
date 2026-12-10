@@ -135,6 +135,19 @@ pub const FEATURE_IDENTITY_LINKS: &str = "identity_links";
 /// Client capability: understands unsolicited `hub_request_updated` server frames.
 pub const FEATURE_HUB: &str = "hub";
 
+/// Client capability: pages long histories. `subscribe` honours `tail` (a `replay` with a
+/// [`ReplayWindow`]) only for clients advertising it; older clients get the full replay.
+pub const FEATURE_PAGED_HISTORY: &str = "paged_history";
+
+/// Events a client asks for on open (`subscribe.tail`) in the bundled TUI and Web PWA.
+pub const DEFAULT_HISTORY_TAIL: u32 = 400;
+
+/// Default page size of `load_older_events`.
+pub const DEFAULT_HISTORY_PAGE: u32 = 400;
+
+/// Largest `tail` / `limit` the daemon serves in one frame.
+pub const MAX_HISTORY_PAGE: u32 = 5_000;
+
 /// Minimum wire protocol version accepted by the daemon.
 pub const MIN_PROTOCOL_VERSION: u32 = 1;
 

@@ -74,6 +74,24 @@ pub enum ClientFrame {
     Subscribe {
         session_id: Uuid,
         after_seq: i64,
+        /// Replay only the newest events after `after_seq` (about `tail`, widened back to
+        /// the start of the turn they belong to) and describe the rest in `Replay::window`.
+        /// Honoured for clients advertising [`FEATURE_PAGED_HISTORY`]; others (and `None`)
+        /// get the full replay.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tail: Option<u32>,
+    },
+    /// Loads a page of durable events older than `before_seq` (answered with
+    /// `OlderEvents`): the newest `limit` of them, extended down to `down_to_seq` when set
+    /// (used to reach a search hit outside the loaded window).
+    LoadOlderEvents {
+        session_id: Uuid,
+        before_seq: i64,
+        #[serde(default = "default_history_page")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
+        limit: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        down_to_seq: Option<i64>,
     },
     Unsubscribe {
         session_id: Uuid,
@@ -899,6 +917,10 @@ pub(super) const fn default_playbook_search_limit() -> u32 {
     10
 }
 
+pub(super) const fn default_history_page() -> u32 {
+    DEFAULT_HISTORY_PAGE
+}
+
 pub(super) const fn default_search_limit() -> u32 {
     25
 }
@@ -977,6 +999,17 @@ pub enum ServerFrame {
         session_id: Uuid,
         events: Vec<SessionEvent>,
         pending_permissions: Vec<PendingPermission>,
+        /// Set when the subscribe asked for a `tail` window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<ReplayWindow>,
+    },
+    /// A page of older history (answer to `LoadOlderEvents`), ascending by `seq`.
+    OlderEvents {
+        session_id: Uuid,
+        before_seq: i64,
+        events: Vec<SessionEvent>,
+        /// Even older events exist before the first one in `events`.
+        has_older: bool,
     },
     Event {
         event: SessionEvent,

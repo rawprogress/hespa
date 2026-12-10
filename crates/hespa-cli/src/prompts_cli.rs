@@ -346,6 +346,7 @@ pub async fn run_answer(
         &ClientFrame::Subscribe {
             session_id,
             after_seq: i64::MAX,
+            tail: None,
         },
     )
     .await?;
@@ -407,6 +408,7 @@ pub async fn run_answer(
         &ClientFrame::Subscribe {
             session_id,
             after_seq: i64::MAX,
+            tail: None,
         },
     )
     .await?;
