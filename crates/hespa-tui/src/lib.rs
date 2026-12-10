@@ -20,9 +20,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    EventStream, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+    EnableFocusChange, EnableMouseCapture, Event, EventStream, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
     BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
@@ -110,6 +110,10 @@ pub async fn run_tui(config: TuiConfig) -> Result<(), TuiError> {
         EnableMouseCapture,
         EnableBracketedPaste
     )?;
+    // Focus reports let the TUI repaint fully when the window comes back: the terminal may
+    // have cleared its screen in the meantime (menu or shortcut) without telling the app.
+    // Terminals without focus reporting ignore the request.
+    let _ = execute!(stdout, EnableFocusChange);
     // Ask terminals that support it (kitty keyboard protocol: kitty, Ghostty, WezTerm, iTerm2,
     // Alacritty, foot, recent VS Code) to report modifiers on Enter, so Shift+Enter can insert
     // a newline. Other terminals keep working; Alt+Enter, Ctrl+J and `\`+Enter cover them.
@@ -142,7 +146,8 @@ pub async fn run_tui(config: TuiConfig) -> Result<(), TuiError> {
         terminal.backend_mut(),
         LeaveAlternateScreen,
         DisableMouseCapture,
-        DisableBracketedPaste
+        DisableBracketedPaste,
+        DisableFocusChange
     );
     let _ = terminal.show_cursor();
 
@@ -197,9 +202,7 @@ async fn event_loop(
 
         // Flicker-free atomic frame paint via DECSET 2026 Synchronized Output.
         let _ = queue!(terminal.backend_mut(), BeginSynchronizedUpdate);
-        terminal.draw(|f| ui::draw(f, state))?;
-        // A search jump resolved while drawing: apply its scroll offset and notice.
-        state.apply_chat_jump_results();
+        render_frame(terminal, state)?;
         let _ = queue!(terminal.backend_mut(), EndSynchronizedUpdate);
         let _ = terminal.backend_mut().flush();
 
@@ -258,7 +261,7 @@ async fn event_loop(
                     Some(Ok(Event::Mouse(mouse))) => {
                         handle_mouse(mouse, state, client_tx).await;
                     }
-                    Some(Ok(_)) => {}
+                    Some(Ok(ev)) => note_terminal_event(&ev, state),
                     Some(Err(err)) => return Err(TuiError::Io(err)),
                     None => break,
                 }
@@ -380,6 +383,30 @@ async fn event_loop(
     }
 
     Ok(())
+}
+
+/// Draws one frame. A pending full-repaint request first clears the screen and ratatui's
+/// previous buffer, so every cell is written again instead of only the ones that changed.
+pub fn render_frame<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+    state: &mut AppState,
+) -> Result<(), B::Error> {
+    if state.take_full_redraw() {
+        terminal.clear()?;
+    }
+    terminal.draw(|f| ui::draw(f, state))?;
+    // A search jump resolved while drawing: apply its scroll offset and notice.
+    state.apply_chat_jump_results();
+    Ok(())
+}
+
+/// Reacts to terminal events that are not input: regaining focus or a resize may follow a
+/// screen wipe the app was not told about (e.g. the terminal's clear-screen shortcut), so
+/// both repaint every cell on the next frame.
+pub fn note_terminal_event(event: &Event, state: &mut AppState) {
+    if matches!(event, Event::FocusGained | Event::Resize(..)) {
+        state.request_full_redraw();
+    }
 }
 
 /// Invokes the optional theme-change persistence hook when `state.theme.name` changes.

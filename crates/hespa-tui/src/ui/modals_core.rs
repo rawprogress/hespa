@@ -1144,7 +1144,7 @@ fn draw_bot_switcher(
 
 fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
     let t = &state.theme;
-    let popup_h = area.height.saturating_sub(2).clamp(19, 24);
+    let popup_h = area.height.saturating_sub(2).clamp(19, 25);
     let popup = centered_rect(84, popup_h, area);
     state.last_floating_modal_rect.set(popup);
     frame.render_widget(Clear, popup);
@@ -1167,6 +1167,7 @@ fn draw_help_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         help_row("Ctrl+K", "Main menu", t),
         help_row("Ctrl+T / /bots", "Switch bot / thread", t),
         help_row("Ctrl+L / Ctrl+G", "Model / effort", t),
+        help_row("Ctrl+L (any view)", "Redraw screen (after Cmd+K)", t),
         help_row("Shift+Tab", "Cycle mode (input)", t),
         help_row("Ctrl+P", "Inbox & proposals", t),
         help_row("Ctrl+R / Ctrl+X", "Needs you · running (/needs /ps)", t),
