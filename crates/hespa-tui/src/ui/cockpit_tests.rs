@@ -188,3 +188,23 @@ fn needs_you_view_shows_stalled_runs() {
     assert!(row.contains("Stalled"), "{out}");
     assert!(out.contains("Turn watchdog"), "{out}");
 }
+
+#[test]
+fn config_problems_show_in_the_header_and_their_view() {
+    let mut state = demo_state();
+    let header = render_lines(160, 40, &state).join("\n");
+    assert!(header.contains("! 1 config"), "{header}");
+    state.modal = Modal::ConfigIssues { selected: 0 };
+    let out = render_lines(160, 40, &state).join("\n");
+    assert!(out.contains("CONFIG PROBLEMS"), "{out}");
+    assert!(out.contains("Unknown key"), "{out}");
+    assert!(out.contains("config.toml:14:1"), "{out}");
+    assert!(
+        out.contains("did you mean `autopilot.max_restart_resumes`?"),
+        "{out}"
+    );
+    state.config_issues.clear();
+    let clean = render_lines(160, 40, &state).join("\n");
+    assert!(clean.contains("No configuration problems"), "{clean}");
+    assert!(!clean.contains("! 1 config"));
+}

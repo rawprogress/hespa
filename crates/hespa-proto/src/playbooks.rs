@@ -17,7 +17,7 @@ pub const DEFAULT_PLAYBOOK_FRAME_WIDTH: u32 = 1280;
 
 /// Optional generic OpenAI-compatible HTTP endpoint for Playbook observation, synthesis, and consult.
 /// Compatible with Ollama, oMLX, LM Studio, vLLM, llama.cpp, OpenRouter, or cloud APIs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PlaybookLlmConfig {
     /// Base URL ending in `/v1` (e.g. `"http://127.0.0.1:11434/v1"`).
     pub base_url: String,
@@ -38,7 +38,7 @@ pub struct PlaybookLlmConfig {
 }
 
 /// Optional `[playbooks]` configuration block in `~/.config/hespa/config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PlaybookConfig {
     /// Optional custom Playbooks root directory (defaults to `<data_dir>/playbooks`).
     #[serde(default)]

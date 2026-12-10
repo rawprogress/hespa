@@ -1,0 +1,963 @@
+{
+  "$defs": {
+    "AutopilotBotOverride": {
+      "description": "`[autopilot.bots.<name>]`: per-bot autopilot overrides.",
+      "properties": {
+        "turn_stall_minutes": {
+          "description": "Stall timeout for this bot's turns (`0` disables the watchdog for it).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "watchdog_interactive": {
+          "description": "Also watch this bot's interactive turns.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AutopilotConfig": {
+      "description": "`[autopilot]` section of `config.toml`: how unattended runs (Kanban tasks, goals,\njobs, loops) survive restarts, rate limits and stalled turns. None of these settings\nlimit how much work runs; they only decide how interruptions are recovered.",
+      "properties": {
+        "bots": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AutopilotBotOverride"
+          },
+          "description": "Per-bot overrides, keyed by bot name (`[autopilot.bots.<name>]`).",
+          "type": "object"
+        },
+        "max_restart_resumes": {
+          "default": 3,
+          "description": "Consecutive restart resumes of one session before its task is blocked instead\n(guards against a turn that crashes the daemon every time; default `3`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_stall_retries": {
+          "default": 2,
+          "description": "Consecutive stalls of one session that are retried before the run is escalated\nto the inbox (task blocked, goal paused; default `2`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rate_limit_fallback_minutes": {
+          "default": 15,
+          "description": "Wait used when an engine reports a limit without a reset time (default `15`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rate_limit_jitter_secs": {
+          "default": 90,
+          "description": "Upper bound of the random delay added after a reported reset, so parked sessions\ndo not all resume in the same second (default `90`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resume_after_restart": {
+          "default": true,
+          "description": "After a daemon restart, send running Kanban tasks and active goals a continuation\nprompt instead of blocking them (default `true`).",
+          "type": "boolean"
+        },
+        "sit_out_rate_limits": {
+          "default": true,
+          "description": "Park unattended work that hits an engine rate/usage limit until the limit resets,\nthen continue automatically, without consuming Kanban retries or goal turns\n(default `true`).",
+          "type": "boolean"
+        },
+        "turn_stall_minutes": {
+          "default": 20,
+          "description": "Interrupt an autonomous turn that produced no engine event for this many minutes\nand send a continuation prompt (`0` disables the watchdog; default `20`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "watchdog_interactive": {
+          "default": false,
+          "description": "Also watch interactive turns started by a person (default `false`).",
+          "type": "boolean"
+        },
+        "worktree_port_base": {
+          "default": 20000,
+          "description": "First port of the per-worktree port blocks (default `20000`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "worktree_port_block": {
+          "default": 10,
+          "description": "Ports reserved for each worktree (default `10`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ChannelKind": {
+      "description": "Supported interactive messaging channel platforms.",
+      "enum": [
+        "telegram",
+        "discord",
+        "slack"
+      ],
+      "type": "string"
+    },
+    "ChannelRoute": {
+      "description": "One `[[routes]]` entry: which bot (and optionally which session) answers a chat, and\nwhether Inbox items are pushed there.\n\n```toml\n[[routes]]\nchannel = \"telegram\"\nchat = \"-1001234567890\"\nbot = \"research\"\nsession = \"main\"\ninbox = true\n```",
+      "properties": {
+        "bot": {
+          "description": "Bot answering plain messages in this chat (an `@bot` prefix still wins).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channel": {
+          "$ref": "#/$defs/ChannelKind"
+        },
+        "chat": {
+          "description": "Chat / channel id (Telegram chat id, Discord channel id, Slack channel id).\nTOML integers are accepted for Telegram ids.",
+          "type": "string"
+        },
+        "inbox": {
+          "description": "Push Inbox items to this chat. When any route of a channel sets it, Inbox pushes\ngo only to those chats; otherwise they go to direct messages only.",
+          "type": "boolean"
+        },
+        "session": {
+          "description": "Session the chat talks to: `main`, a thread title or a session id. Defaults to the\nchat's active thread, then the bot's Main session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user": {
+          "description": "Optional sender id: the route only applies to messages from this user.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "channel",
+        "chat"
+      ],
+      "type": "object"
+    },
+    "CodexEngineSettings": {
+      "description": "`[engine.codex]` section of `config.toml`.",
+      "properties": {
+        "transport": {
+          "$ref": "#/$defs/CodexTransport",
+          "default": "app-server",
+          "description": "How Hespa talks to Codex CLI (`\"app-server\"` by default, `\"exec\"` to force the\nper-turn `codex exec --json` transport)."
+        }
+      },
+      "type": "object"
+    },
+    "CodexTransport": {
+      "description": "Transport used for Codex CLI sessions.",
+      "oneOf": [
+        {
+          "const": "app-server",
+          "description": "One warm `codex app-server` process per session (JSON-RPC over stdio) with\nsteering, interactive approvals and questions. Falls back to `exec` with a\nnotice when the app-server cannot be started or its handshake fails.",
+          "type": "string"
+        },
+        {
+          "const": "exec",
+          "description": "One `codex exec --json` process per turn (no approvals, no steering).",
+          "type": "string"
+        }
+      ]
+    },
+    "DiscordConfig": {
+      "description": "Optional Discord channel configuration in `~/.config/hespa/config.toml`.",
+      "properties": {
+        "allowed_channel_ids": {
+          "default": [],
+          "description": "Strict allowlist of Discord channel/thread IDs permitted to interact with Hespa.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed_user_ids": {
+          "default": [],
+          "description": "Optional allowlist of Discord user IDs allowed to act in allowed shared channels (send\nprompts, run commands, answer permission buttons). Empty keeps channel-level\nauthorization. Direct messages are authorized by `allowed_channel_ids` alone.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bot_token_env": {
+          "description": "Environment variable holding the Discord bot token.",
+          "type": "string"
+        },
+        "default_bot": {
+          "description": "Default bot name when no `@bot` prefix is given.",
+          "type": "string"
+        },
+        "push_postfach": {
+          "default": true,
+          "description": "Push Postfach notifications to the first allowed channel automatically.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bot_token_env",
+        "default_bot"
+      ],
+      "type": "object"
+    },
+    "EngineSettings": {
+      "description": "`[engine]` section of `config.toml`.",
+      "properties": {
+        "codex": {
+          "$ref": "#/$defs/CodexEngineSettings",
+          "description": "Codex CLI settings (`[engine.codex]`)."
+        },
+        "env_passthrough": {
+          "description": "Extra daemon environment variable names passed to engine CLIs, their sandbox\ncontainer runtime and host shell commands (quality gates, job pre-checks,\n`worktree_setup`) on top of Hespa's built-in allowlist. `HESPA_*` names are\nnever passed through.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "native_acp": {
+          "default": true,
+          "description": "Run the `gemini` and `antigravity` engines over the Agent Client Protocol when the\ninstalled CLI supports it (warm process, interactive approvals, per-session MCP\nconfig). `false` keeps the per-turn headless adapters.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "JobsConfig": {
+      "description": "`[jobs]` section of `config.toml`.",
+      "properties": {
+        "archive_nothing_to_do": {
+          "default": true,
+          "description": "Archive the fresh thread of a job run that ended with `nothing_to_do` (default\n`true`), so a 30-minute heartbeat does not leave dozens of empty threads a day.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "NetworkConfig": {
+      "description": "Outbound fetch settings (`[network]` in `config.toml`).",
+      "properties": {
+        "fetch_via_proxy": {
+          "default": false,
+          "description": "Route `hespa library install` and Playbook URL fetches through the system\nHTTP(S) proxy (`HTTPS_PROXY` / `ALL_PROXY`). Default `false`: fetches connect\ndirectly and are pinned to the validated, public DNS answer. When `true`, the\nproxy resolves host names itself, so DNS pinning cannot apply; the URL host\nand every redirect hop are still validated.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "NotificationConfig": {
+      "description": "Native desktop & phone push notification settings.",
+      "properties": {
+        "desktop": {
+          "default": true,
+          "description": "Emit native OS notifications (macOS Notification Center / notify-send on Linux).",
+          "type": "boolean"
+        },
+        "long_turn_secs": {
+          "description": "Push \"turn finished\" only for turns that ran at least this many seconds\n(default 120; `0` disables these notifications).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ntfy_actions": {
+          "description": "Add `Click` deep links and Allow/Deny `Actions` to ntfy messages (default `true`).\nAction URLs carry a short-lived, single-prompt action token, never the daemon\nauth token; they pass through the ntfy server.",
+          "type": "boolean"
+        },
+        "ntfy_token_env": {
+          "default": null,
+          "description": "Optional env var holding a Bearer token for self-hosted ntfy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ntfy_url": {
+          "default": null,
+          "description": "Optional ntfy topic URL (e.g. `https://ntfy.sh/my-private-topic` or self-hosted).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "additionalProperties": {
+            "$ref": "#/$defs/NotifyPriority"
+          },
+          "description": "Per-kind priority overrides (`[notifications.priority]`, e.g. `inbox = \"low\"`).",
+          "type": "object"
+        },
+        "quiet_hours": {
+          "description": "Quiet hours as `\"HH:MM-HH:MM\"` (may wrap midnight, e.g. `\"22:00-07:00\"`). During\nquiet hours phone notifications arrive silently and desktop notifications are\nskipped, except for kinds in `quiet_hours_bypass`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quiet_hours_bypass": {
+          "description": "Notification kinds that still alert during quiet hours (default: `[\"permission\"]`).",
+          "items": {
+            "$ref": "#/$defs/NotifyKind"
+          },
+          "type": "array"
+        },
+        "timezone": {
+          "description": "IANA time zone for `quiet_hours` (e.g. `\"Europe/Berlin\"`); defaults to the\ndaemon's local time zone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "web_push": {
+          "description": "Send Web Push notifications to subscribed Web PWA devices (default `true`).",
+          "type": "boolean"
+        },
+        "web_push_subject": {
+          "description": "VAPID `sub` claim (a `mailto:` or `https:` contact for push services). Defaults to\nthe Hespa project URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "NotifyKind": {
+      "description": "Category of a notification; drives priority, quiet-hours bypass and actions.",
+      "oneOf": [
+        {
+          "const": "permission",
+          "description": "A tool permission prompt (Allow / Deny actions).",
+          "type": "string"
+        },
+        {
+          "const": "question",
+          "description": "An `AskUserQuestion` prompt.",
+          "type": "string"
+        },
+        {
+          "const": "plan",
+          "description": "A plan waiting for review.",
+          "type": "string"
+        },
+        {
+          "const": "turn_finished",
+          "description": "A long turn finished.",
+          "type": "string"
+        },
+        {
+          "const": "failure",
+          "description": "A failed turn or an undeliverable channel message.",
+          "type": "string"
+        },
+        {
+          "const": "inbox",
+          "description": "A new Inbox entry.",
+          "type": "string"
+        },
+        {
+          "const": "update",
+          "description": "Self-update notices.",
+          "type": "string"
+        }
+      ]
+    },
+    "NotifyPriority": {
+      "description": "Notification priority (maps to ntfy priorities 1–5 and Web Push `Urgency`).",
+      "enum": [
+        "min",
+        "low",
+        "default",
+        "high",
+        "urgent"
+      ],
+      "type": "string"
+    },
+    "PlaybookConfig": {
+      "description": "Optional `[playbooks]` configuration block in `~/.config/hespa/config.toml`.",
+      "properties": {
+        "default_bot": {
+          "default": null,
+          "description": "Optional default Hespa bot name when `[playbooks.llm]` is not configured.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_lang": {
+          "default": "en",
+          "description": "Default output language (`\"en\"` or `\"de\"`).",
+          "type": "string"
+        },
+        "dir": {
+          "default": null,
+          "description": "Optional custom Playbooks root directory (defaults to `<data_dir>/playbooks`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "llm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlaybookLlmConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional generic OpenAI-compatible LLM endpoint."
+        }
+      },
+      "type": "object"
+    },
+    "PlaybookLlmConfig": {
+      "description": "Optional generic OpenAI-compatible HTTP endpoint for Playbook observation, synthesis, and consult.\nCompatible with Ollama, oMLX, LM Studio, vLLM, llama.cpp, OpenRouter, or cloud APIs.",
+      "properties": {
+        "api_key_env": {
+          "default": null,
+          "description": "Optional environment variable holding a Bearer API key (never store raw secrets in TOML).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "description": "Base URL ending in `/v1` (e.g. `\"http://127.0.0.1:11434/v1\"`).",
+          "type": "string"
+        },
+        "max_frame_width": {
+          "default": 1280,
+          "description": "Maximum pixel width for resized visual frames.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_frames_per_chapter": {
+          "default": 8,
+          "description": "Maximum frames per chapter sent in a single multimodal turn.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "description": "Model identifier exposed by the endpoint.",
+          "type": "string"
+        },
+        "supports_vision": {
+          "default": false,
+          "description": "Whether the endpoint accepts multimodal `image_url` blocks (for video keyframes, PDF renders, images).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "base_url",
+        "model"
+      ],
+      "type": "object"
+    },
+    "RemoteConfig": {
+      "description": "`[remote]` section of `config.toml`: how phones and other browsers reach the daemon.",
+      "properties": {
+        "public_url": {
+          "description": "Base URL other devices use to reach the daemon, e.g.\n`https://workstation.tailnet-name.ts.net` behind `tailscale serve`. Used for pairing\nQR codes and notification links/actions. When unset the daemon picks the best\nreachable URL itself (Tailscale MagicDNS name, then LAN address, then loopback).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_days": {
+          "description": "Days a Web PWA device session stays valid without being used (sliding expiry).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "SlackConfig": {
+      "description": "Optional Slack channel configuration (Socket Mode) in `~/.config/hespa/config.toml`.",
+      "properties": {
+        "allowed_channel_ids": {
+          "default": [],
+          "description": "Strict allowlist of Slack channel IDs permitted to interact with Hespa.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "allowed_user_ids": {
+          "default": [],
+          "description": "Optional allowlist of Slack user IDs allowed to act in allowed shared channels (send\nprompts, run commands, answer permission buttons). Empty keeps channel-level\nauthorization. Direct messages are authorized by `allowed_channel_ids` alone.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "app_token_env": {
+          "description": "Environment variable holding the Slack App-Level token (`xapp-...`) for Socket Mode.",
+          "type": "string"
+        },
+        "bot_token_env": {
+          "description": "Environment variable holding the Slack Bot User OAuth token (`xoxb-...`).",
+          "type": "string"
+        },
+        "default_bot": {
+          "description": "Default bot name when no `@bot` prefix is given.",
+          "type": "string"
+        },
+        "push_postfach": {
+          "default": true,
+          "description": "Push Inbox notifications to the first allowed Slack channel automatically.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bot_token_env",
+        "app_token_env",
+        "default_bot"
+      ],
+      "type": "object"
+    },
+    "TelegramConfig": {
+      "description": "Optional Telegram channel configuration in `~/.config/hespa/config.toml`.",
+      "properties": {
+        "allowed_chat_ids": {
+          "default": [],
+          "description": "Strict allowlist of Telegram chat IDs permitted to interact with Hespa.",
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "allowed_user_ids": {
+          "default": [],
+          "description": "Optional allowlist of Telegram user IDs allowed to act in allowed *group* chats (send\nprompts, run commands, answer permission buttons). Empty keeps chat-level authorization.\nPrivate chats are authorized by `allowed_chat_ids` alone.",
+          "items": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "bot_token_env": {
+          "description": "Environment variable holding the Telegram bot token (never store raw tokens in TOML).",
+          "type": "string"
+        },
+        "default_bot": {
+          "description": "Default bot name receiving messages when no `@bot` prefix is given.",
+          "type": "string"
+        },
+        "push_postfach": {
+          "default": true,
+          "description": "Push Postfach notifications to allowed Telegram chats automatically.",
+          "type": "boolean"
+        },
+        "whisper_cmd": {
+          "default": null,
+          "description": "Deprecated: custom transcription command; use `[voice] command` instead. Still\nhonored when `[voice] command` is unset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "bot_token_env",
+        "default_bot"
+      ],
+      "type": "object"
+    },
+    "TuiUserConfig": {
+      "description": "User preferences for the Ratatui TUI (`[tui]` in `config.toml`).",
+      "properties": {
+        "animations": {
+          "default": true,
+          "description": "Enable smooth 60 FPS motion, view sweeps, backdrop scrims, and shimmers.",
+          "type": "boolean"
+        },
+        "intro": {
+          "default": true,
+          "description": "Play the 4-phase `HESPA` startup intro animation on launch.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "UpdateConfig": {
+      "description": "`[update]` section of `config.toml`.",
+      "properties": {
+        "api_base_url": {
+          "description": "Optional GitHub-compatible API base URL for release lookups (mirrors,\nair-gapped setups; default `https://api.github.com`). Plain `http://` is\nonly accepted for loopback hosts. `HESPA_UPDATE_API_URL` overrides it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "auto": {
+          "default": true,
+          "description": "Download and apply new releases automatically when idle (default `true`).",
+          "type": "boolean"
+        },
+        "check": {
+          "default": true,
+          "description": "Periodically check GitHub Releases for new versions (default `true`).\nWhen `false`, the daemon never contacts the network for updates.",
+          "type": "boolean"
+        },
+        "repo": {
+          "description": "Optional `owner/name` GitHub repository to pull releases from (for forks).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "VoiceBackend": {
+      "description": "Which transcription backend `[voice]` uses.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect: custom `command`, then local whisper.cpp, then the HTTP endpoint, then\nOpenAI's Python `whisper`. Later candidates are tried when an earlier one fails.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "Local `whisper-cli` (whisper.cpp) or Python `whisper` only.",
+          "type": "string"
+        },
+        {
+          "const": "http",
+          "description": "The OpenAI-compatible `[voice.endpoint]` only.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Transcription disabled.",
+          "type": "string"
+        }
+      ]
+    },
+    "VoiceConfig": {
+      "description": "`[voice]` section of `config.toml`.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/VoiceBackend",
+          "default": "auto"
+        },
+        "command": {
+          "default": null,
+          "description": "Custom command (argv, no shell). `{input}` is replaced by the audio path, otherwise\nthe path is appended; the transcript is read from stdout. Replaces the deprecated\n`[telegram] whisper_cmd`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "echo_transcript": {
+          "default": true,
+          "description": "Reply \"Heard: …\" in the chat before the bot answers a voice note.",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/VoiceEndpointConfig",
+          "default": {
+            "api_key_env": null,
+            "base_url": "",
+            "model": null
+          }
+        },
+        "ffmpeg_bin": {
+          "default": null,
+          "description": "`ffmpeg` binary used to convert input to 16 kHz mono WAV (default: `ffmpeg` on `PATH`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "language": {
+          "default": "auto",
+          "description": "Spoken language (`auto` detects it).",
+          "type": "string"
+        },
+        "model": {
+          "default": null,
+          "description": "ggml model for whisper.cpp. Default: `$HESPA_WHISPER_MODEL`, then the first\n`ggml-*.bin` in `<data_dir>/models/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_secs": {
+          "default": 300,
+          "description": "Upper bound for one transcription, in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "whisper_bin": {
+          "default": null,
+          "description": "whisper.cpp binary (default: `whisper-cli`, then `whisper-cpp` on `PATH`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "VoiceEndpointConfig": {
+      "description": "OpenAI-compatible `/v1/audio/transcriptions` endpoint (`[voice.endpoint]`).",
+      "properties": {
+        "api_key_env": {
+          "default": null,
+          "description": "Environment variable holding the API key (optional; also `secret:<ref>`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "default": "",
+          "description": "Base URL including the API prefix, e.g. `http://127.0.0.1:8000/v1` or\n`https://api.openai.com/v1`. Empty disables the endpoint.",
+          "type": "string"
+        },
+        "model": {
+          "default": null,
+          "description": "Model name sent with each request (default `whisper-1`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/rawprogress/hespa/main/docs/config.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Persisted user configuration stored at `~/.config/hespa/config.toml`.",
+  "properties": {
+    "agy_bin": {
+      "default": "agy",
+      "type": "string"
+    },
+    "allow_cross_bot_history": {
+      "default": false,
+      "description": "Let MCP `history_search` with `all_bots: true` read other bots' chat history\n(default `false`: a bot only ever searches its own history). Tainted sessions\nare always restricted to their own bot.",
+      "type": "boolean"
+    },
+    "auto_confirm_evolution": {
+      "default": true,
+      "description": "Automatically promote trusted Layer-A Evolution candidates & `skill_propose` skills (default `true`).\nGEPA Pareto auto-rollback still retires any active skill that regresses.",
+      "type": "boolean"
+    },
+    "auto_confirm_memory": {
+      "default": true,
+      "description": "Automatically confirm trusted bot `memory_remember` writes and `USER.md` proposals (default `true`).\nUntrusted webhook turns always remain blocked.",
+      "type": "boolean"
+    },
+    "autopilot": {
+      "$ref": "#/$defs/AutopilotConfig",
+      "default": {
+        "max_restart_resumes": 3,
+        "max_stall_retries": 2,
+        "rate_limit_fallback_minutes": 15,
+        "rate_limit_jitter_secs": 90,
+        "resume_after_restart": true,
+        "sit_out_rate_limits": true,
+        "turn_stall_minutes": 20,
+        "watchdog_interactive": false,
+        "worktree_port_base": 20000,
+        "worktree_port_block": 10
+      },
+      "description": "Resilience of unattended runs (`[autopilot]`): restart resume, rate-limit\nsit-out, turn watchdog and per-worktree resources."
+    },
+    "bots_dir": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "claude_bin": {
+      "default": "claude",
+      "type": "string"
+    },
+    "codex_bin": {
+      "default": "codex",
+      "type": "string"
+    },
+    "collect_debounce_ms": {
+      "default": 0,
+      "description": "Optional debounce window (ms) merging rapid consecutive chat messages into one turn (`0` = off).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "config_version": {
+      "default": 1,
+      "description": "Format version of this file (see [`CONFIG_VERSION`]). Files without it are read\nas version 1; a newer version than this build understands is reported by\n`hespa config validate` and at daemon start.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "daemon_bind": {
+      "default": "127.0.0.1:7420",
+      "type": "string"
+    },
+    "discord": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DiscordConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "engine": {
+      "$ref": "#/$defs/EngineSettings",
+      "default": {
+        "native_acp": true
+      },
+      "description": "Engine subprocess settings (`[engine]`; `[engines]` is accepted as an alias)."
+    },
+    "gemini_bin": {
+      "default": "gemini",
+      "type": "string"
+    },
+    "jobs": {
+      "$ref": "#/$defs/JobsConfig",
+      "description": "Scheduled job behavior (`[jobs]`)."
+    },
+    "network": {
+      "$ref": "#/$defs/NetworkConfig",
+      "default": {
+        "fetch_via_proxy": false
+      },
+      "description": "Outbound fetch behavior for library and Playbook sources (`[network]`)."
+    },
+    "notifications": {
+      "$ref": "#/$defs/NotificationConfig",
+      "default": {
+        "desktop": true,
+        "ntfy_token_env": null,
+        "ntfy_url": null
+      }
+    },
+    "pin_claude_version": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "playbooks": {
+      "$ref": "#/$defs/PlaybookConfig",
+      "default": {
+        "default_bot": null,
+        "default_lang": "en",
+        "dir": null,
+        "llm": null
+      }
+    },
+    "quota_throttle_pct": {
+      "default": 80.0,
+      "description": "Pause/skip low-priority proactive jobs once rate-limit utilization crosses this percentage (0–100).",
+      "format": "double",
+      "type": "number"
+    },
+    "remote": {
+      "$ref": "#/$defs/RemoteConfig",
+      "description": "Remote access for phones and other browsers (`[remote]`)."
+    },
+    "routes": {
+      "description": "Channel routes (`[[routes]]`): which bot answers which chat, and where Inbox items\nare pushed.",
+      "items": {
+        "$ref": "#/$defs/ChannelRoute"
+      },
+      "type": "array"
+    },
+    "sandbox_image": {
+      "default": null,
+      "description": "Optional default container image used when a bot enables `SandboxMode::Docker` or `Podman`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "secret_cmd": {
+      "default": null,
+      "description": "Optional external secret-manager resolver command (e.g. `\"op read {ref}\"` or `\"bws secret get {ref}\"`).\nWhen set, `*_env` fields starting with `secret:` are resolved via this command at startup.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "slack": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SlackConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "telegram": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TelegramConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "theme": {
+      "default": "neutral",
+      "type": "string"
+    },
+    "tui": {
+      "$ref": "#/$defs/TuiUserConfig",
+      "default": {
+        "animations": true,
+        "intro": true
+      }
+    },
+    "update": {
+      "$ref": "#/$defs/UpdateConfig",
+      "default": {
+        "auto": true,
+        "check": true
+      },
+      "description": "Self-update behavior (`[update]`): automatic updates are on by default."
+    },
+    "voice": {
+      "$ref": "#/$defs/VoiceConfig",
+      "description": "Voice transcription for channel voice notes, audio attachments, `hespa transcribe`\nand Playbook audio ingest (`[voice]`)."
+    }
+  },
+  "title": "Hespa config.toml",
+  "type": "object"
+}

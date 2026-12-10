@@ -715,6 +715,7 @@ async fn handle_socket(
                                     active_loops,
                                     kanban_open_count,
                                     hooks_count,
+                                    config_issues: crate::config_validate::current_issues(),
                                 })
                                 .await;
                             // Older clients (and peers) break on unknown pushes: only
@@ -2209,6 +2210,14 @@ async fn dispatch_frame(
             .map(|items| Some(ServerFrame::ContextRefCompletions { prefix, items }))
             .map_err(|e| e.to_string()),
         // Event-Hooks & Outbound Webhooks
+        ClientFrame::ListConfigIssues => {
+            if let Some(path) = manager.config_path() {
+                crate::config_validate::check_and_record_config(path);
+            }
+            Ok(Some(ServerFrame::ConfigIssues {
+                issues: crate::config_validate::current_issues(),
+            }))
+        }
         ClientFrame::ListHooks => manager
             .list_hooks()
             .map(|hooks| Some(ServerFrame::HooksList { hooks }))

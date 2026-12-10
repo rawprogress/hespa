@@ -12,6 +12,7 @@ mod composer;
 mod header;
 mod modals_catalog;
 mod modals_cockpit;
+mod modals_config;
 mod modals_core;
 mod modals_devices;
 mod modals_evo;

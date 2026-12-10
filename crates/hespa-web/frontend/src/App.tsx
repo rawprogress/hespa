@@ -12,6 +12,7 @@ import { WorkspaceModals } from "@/components/Modals";
 import { OnboardingWizard } from "@/components/OnboardingWizard";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { GlobalRecipeGallery } from "@/components/RecipeGallery";
+import { ConfigIssuesDialog } from "@/components/ConfigIssuesDialog";
 import { SidebarContent } from "@/components/Sidebar";
 import { Timeline } from "@/components/Timeline";
 import { Topbar } from "@/components/Topbar";
@@ -138,6 +139,7 @@ function WorkspaceShell() {
       <GlobalRecipeGallery />
       <DevicesDialog />
       <ShortcutsDialog />
+      <ConfigIssuesDialog />
       <WorkspaceModals />
       <RemindDialog />
       <UpdatesDialog />

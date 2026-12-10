@@ -25,7 +25,7 @@ pub const FEATURE_CHANNEL_DELIVERY: &str = "channel_delivery";
 /// session = "main"
 /// inbox = true
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChannelRoute {
     pub channel: ChannelKind,
     /// Chat / channel id (Telegram chat id, Discord channel id, Slack channel id).
@@ -242,7 +242,7 @@ pub struct ChannelDelivery {
 }
 
 /// `[jobs]` section of `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct JobsConfig {
     /// Archive the fresh thread of a job run that ended with `nothing_to_do` (default
     /// `true`), so a 30-minute heartbeat does not leave dozens of empty threads a day.

@@ -932,7 +932,11 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<Job> {
         JobTarget::Thread
     };
 
-    let action = serde_json::from_str::<JobAction>(&action_json).unwrap_or_default();
+    let action: JobAction = crate::config_validate::parse_stored_or_default(
+        &format!("job:{name}"),
+        "action",
+        &action_json,
+    );
 
     Ok(Job {
         id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),

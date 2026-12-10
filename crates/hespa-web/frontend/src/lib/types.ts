@@ -1273,6 +1273,7 @@ export type ClientFrame =
       network_none?: boolean;
     }
   | { type: "list_bot_sandboxes" }
+  | { type: "list_config_issues" }
   | {
       type: "set_host_auth";
       host_id: string;
@@ -1668,4 +1669,21 @@ export interface MissionSnapshot {
   waiting: MissionParked[];
   shipping: MissionShipping[];
   generated_at: string;
+}
+
+/** Kind of configuration problem (`hespa_proto::ConfigIssueKind`). */
+export type ConfigIssueKind = "unknown_key" | "invalid" | "newer_version" | "unreadable";
+
+/** A problem in `config.toml`, a `.hespa.toml` or a stored bot / job / hook setting. */
+export interface ConfigIssue {
+  kind: ConfigIssueKind;
+  /** File path, or a label such as `bot:coder` for stored settings. */
+  file: string;
+  line?: number | null;
+  column?: number | null;
+  /** Dotted key path (`telegram.allowed_user_ids`, `gates[0].stage`). */
+  key: string;
+  message: string;
+  /** Closest known key, for unknown keys. */
+  suggestion?: string | null;
 }

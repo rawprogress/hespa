@@ -99,7 +99,7 @@ pub struct UpdateStatus {
 }
 
 /// `[update]` section of `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct UpdateConfig {
     /// Download and apply new releases automatically when idle (default `true`).
     #[serde(default = "default_true")]

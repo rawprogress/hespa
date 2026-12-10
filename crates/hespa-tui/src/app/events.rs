@@ -154,6 +154,7 @@ impl AppState {
                 active_loops,
                 kanban_open_count,
                 hooks_count,
+                config_issues,
                 ..
             } => {
                 self.connected = true;
@@ -171,7 +172,13 @@ impl AppState {
                 }
                 self.kanban_open_count = kanban_open_count;
                 self.hooks_count = hooks_count;
-                self.status_banner = None;
+                self.status_banner = (!config_issues.is_empty()).then(|| {
+                    format!(
+                        "{} — /config-issues to review",
+                        super::config_issues::count_label(config_issues.len())
+                    )
+                });
+                self.config_issues = config_issues;
             }
             ServerFrame::Pong => {}
             ServerFrame::Bots { bots } => {
@@ -770,6 +777,20 @@ impl AppState {
             ServerFrame::ContextRefCompletions { prefix, items } => {
                 self.last_context_ref_prefix = prefix;
                 self.context_ref_suggestions = items;
+            }
+            ServerFrame::ConfigIssues { issues } => {
+                self.status_banner = Some(if issues.is_empty() {
+                    "Config re-checked: no problems".to_owned()
+                } else {
+                    format!(
+                        "Config re-checked: {}",
+                        super::config_issues::count_label(issues.len())
+                    )
+                });
+                self.config_issues = issues;
+                if let Modal::ConfigIssues { selected } = &mut self.modal {
+                    *selected = (*selected).min(self.config_issues.len().saturating_sub(1));
+                }
             }
             ServerFrame::HooksList { hooks } => {
                 self.hooks_count = hooks.len();

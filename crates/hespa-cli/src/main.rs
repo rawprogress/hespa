@@ -14,6 +14,7 @@ mod commands_evo;
 mod commands_session;
 mod commands_v04;
 mod config;
+mod config_check;
 mod daemon_ctl;
 mod import;
 mod ops;
@@ -546,8 +547,12 @@ enum Commands {
         stop_daemon: bool,
     },
 
-    /// Show Hespa config, data directory, Web UI URL, and shared paths.
-    Config,
+    /// Show Hespa config, data directory, Web UI URL, and shared paths; `validate` checks
+    /// the config strictly, `schema` prints its JSON Schema.
+    Config {
+        #[command(subcommand)]
+        action: Option<config_check::ConfigAction>,
+    },
 
     /// Check all engine CLIs (Claude Code, Codex, Gemini, Antigravity), auth status, Tailscale, and daemon health.
     Doctor,
@@ -600,7 +605,7 @@ fn is_readonly_command(cli: &Cli) -> bool {
     match &cli.command {
         Some(
             Commands::Doctor
-            | Commands::Config
+            | Commands::Config { .. }
             | Commands::Backup { .. }
             | Commands::Update { .. }
             | Commands::Transcribe { .. },
@@ -627,6 +632,14 @@ async fn main() -> Result<()> {
 
     let readonly = is_readonly_command(&cli);
     let config_path = config::resolve_config_path()?;
+    // `config validate` / `config schema` must work on a config that does not load.
+    if let Some(Commands::Config {
+        action: Some(action),
+    }) = &cli.command
+    {
+        let code = config_check::run_config_action(action, &config_path, cli.json)?;
+        std::process::exit(code);
+    }
     let config_existed_before = config_path.exists();
     let mut cfg = if readonly {
         config::load_config_readonly(&config_path)?
@@ -1025,7 +1038,7 @@ async fn main() -> Result<()> {
             .await
             .map(|_| ())
         }
-        Some(Commands::Config) => {
+        Some(Commands::Config { .. }) => {
             config::print_config(&config_path, &data_dir, &bots_dir, &cfg, json_output)
         }
         Some(Commands::Transcribe { file }) => {

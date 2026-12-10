@@ -241,21 +241,12 @@ pub fn build_handoff_recap(bot: &Bot, session: &Session, events: &[SessionEvent]
     format!("{header}{safe_body}")
 }
 
-/// Loads `HespaConfig` from `~/.config/hespa/config.toml` if present.
-pub fn load_default_hespa_config() -> HespaConfig {
-    let path = directories::ProjectDirs::from("dev", "hespa", "hespa")
-        .map(|d| d.config_dir().join("config.toml"))
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(|h| std::path::PathBuf::from(h).join(".config/hespa/config.toml"))
-        });
-    let Some(cfg_path) = path else {
-        return HespaConfig::default();
-    };
-    let Ok(raw) = std::fs::read_to_string(cfg_path) else {
-        return HespaConfig::default();
-    };
-    toml::from_str::<HespaConfig>(&raw).unwrap_or_default()
+/// Re-reads the daemon's `config.toml`. A missing file means defaults; an unreadable or
+/// invalid one is an error (with `file:line`) instead of silently falling back.
+pub fn load_hespa_config(path: &std::path::Path) -> Result<HespaConfig, String> {
+    crate::config_validate::check_config_file(path)
+        .map(|checked| checked.value)
+        .map_err(|issue| issue.display_line())
 }
 
 /// Delivers a `/handoff` recap via Telegram or Discord HTTP API.

@@ -151,6 +151,10 @@ pub async fn run_daemon(
         error!(error = %err, exe = %exe.display(), "failed to exec rolled-back binary");
     }
 
+    // Unknown keys and a too-new `config_version` are warnings here (logged with
+    // `file:line` and a suggestion, shown in the clients); `hespa config validate` fails.
+    hespa_daemon::config_validate::check_and_record_config(config_path);
+
     // Engine CLIs, sandbox runtimes and host shell commands inherit only allowlisted
     // daemon environment variables plus `[engine] env_passthrough`.
     hespa_engine::env::set_env_passthrough(cfg.engine.env_passthrough.clone());
@@ -746,6 +750,11 @@ pub async fn run_doctor(
         &cfg.update,
     ));
 
+    let config_issues = match hespa_daemon::config_validate::check_config_file(config_path) {
+        Ok(checked) => checked.issues,
+        Err(issue) => vec![issue],
+    };
+
     if json_output {
         let engines_json: Vec<serde_json::Value> = visible_engines
             .iter()
@@ -768,6 +777,7 @@ pub async fn run_doctor(
         let report = json!({
             "version": env!("CARGO_PKG_VERSION"),
             "config_path": config_path.display().to_string(),
+            "config_issues": config_issues,
             "data_dir": data_dir.display().to_string(),
             "web_ui": format!("http://{connect_addr}/"),
             "engines": engines_json,
@@ -824,6 +834,18 @@ pub async fn run_doctor(
 
     println!("Hespa v{}", env!("CARGO_PKG_VERSION"));
     println!("Config file    : {}", config_path.display());
+    if config_issues.is_empty() {
+        println!("Config check   : ok");
+    } else {
+        println!(
+            "Config check   : {} problem{} (run `hespa config validate`)",
+            config_issues.len(),
+            if config_issues.len() == 1 { "" } else { "s" }
+        );
+        for issue in &config_issues {
+            println!("  {}", issue.display_line());
+        }
+    }
     println!("Data directory : {}", data_dir.display());
     println!("Web PWA        : http://{connect_addr}/");
 

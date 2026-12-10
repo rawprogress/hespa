@@ -278,6 +278,13 @@ hespa import hermes ~/backup/hermes --apply --include-secrets --engine codex
 
 Hespa honors `HESPA_CONFIG`, then `$XDG_CONFIG_HOME/hespa/config.toml`, then `~/.config/hespa/config.toml`. Read-only commands (`hespa doctor`, `hespa config`, `hespa --demo`) never write a default config file.
 
+**Strict validation.** Unknown keys are ignored by the parser, so a typo would silently keep the default. Hespa reports them instead:
+
+- At daemon start each unknown key is logged with `file:line:col` and the closest known key (`did you mean …`). The TUI (header badge, `/config-issues`), the Web PWA (top-bar chip, command palette) and `hespa doctor` show the same list. This also covers repository `.hespa.toml` files the daemon reads, and stored bot, job and hook settings that no longer parse (they fall back to the default, visibly).
+- `hespa config validate [--repo <dir>]` checks `config.toml` and the repository's `.hespa.toml` strictly and exits with code 1 on any problem (unknown key, wrong type, invalid TOML, `config_version` newer than the build).
+- Renamed keys keep working through aliases (for example `[engines]` for `[engine]`) and are never reported. `config_version` (currently `1`) marks the file format.
+- Editor completion: JSON Schemas are committed at [`docs/config.schema.json`](docs/config.schema.json) and [`docs/hespa-toml.schema.json`](docs/hespa-toml.schema.json) (`hespa config schema [--repo]` prints them). With Taplo / Even Better TOML, add `#:schema https://raw.githubusercontent.com/rawprogress/hespa/main/docs/config.schema.json` as the first line.
+
 ```toml
 theme = "neutral"                 # neutral (dark), obsidian, slate, forest, light, sand, or custom TOML path
 daemon_bind = "127.0.0.1:7420"    # or Tailscale IP for private Tailnet access
@@ -676,6 +683,8 @@ hespa acp --bot coder
 hespa backup ./hespa-snapshot.tar.gz        # VACUUM INTO via the running daemon, or offline
 hespa restore ./hespa-snapshot.tar.gz       # refuses while the daemon runs; add --stop-daemon
 hespa config --json
+hespa config validate                      # strict check of config.toml + ./.hespa.toml (exit 1 on problems)
+hespa config schema > config.schema.json   # JSON Schema for editor completion (--repo: .hespa.toml)
 hespa doctor --json
 hespa update              # check, show release notes, confirm, install
 hespa update --check      # only check (add --json for machine-readable status)
