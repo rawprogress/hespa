@@ -51,6 +51,7 @@ Automatic updates are on by default for installs from the installer script or th
 - **Verifying**: the release's `SHA256SUMS.txt` must carry a valid minisign signature from the Hespa release key built into the binary, and the archive must match its checksum. The new binary must report the expected version before it is staged.
 - **Applying**: only when idle (no running turn, pending prompt, job, loop, War-Room turn or Kanban dispatch). Before the swap, both databases are copied to `<data_dir>/backups/pre-update-v<version>/`. The daemon restarts in place; sessions continue with the next message.
 - **Release notes** are shown once in the TUI, the Web PWA and as a desktop notification.
+- **Tested upgrades**: before a release is published, an upgrade smoke test starts the new build on a data directory written by the previous signed release (migrations, existing bots, sessions, Kanban, routines, Inbox and memory, a new turn). To try it against your own data, run `make upgrade-smoke UPGRADE_ARGS="--db <path to hespa.db>"` from a source checkout; it upgrades a copy.
 
 ### Update by hand
 
