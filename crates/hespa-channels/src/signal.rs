@@ -1661,6 +1661,7 @@ impl ChatTransport for SignalTransport {
             pairing: true,
             remote_control: true,
             reply_per_turn: false,
+            quote_replies: true,
         }
     }
 

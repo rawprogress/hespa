@@ -1113,6 +1113,7 @@ impl ChatTransport for MatrixTransport {
             pairing: true,
             remote_control: true,
             reply_per_turn: false,
+            quote_replies: true,
         }
     }
 

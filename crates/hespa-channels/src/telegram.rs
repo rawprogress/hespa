@@ -793,18 +793,20 @@ impl TelegramApi {
         text: &str,
         reply_markup: Option<&Value>,
     ) -> Result<Option<i64>, ChannelError> {
-        self.send_chunks(chat_id, &telegram_chunks(text), reply_markup)
+        self.send_chunks(chat_id, &telegram_chunks(text), reply_markup, None)
             .await
             .map_err(|e| e.error)
     }
 
-    /// Sends pre-split chunks in order (markup on the last one) and returns the last
-    /// message id. On failure reports how many chunks were already delivered.
+    /// Sends pre-split chunks in order (markup on the last one, `quote` = the message id the
+    /// first one replies to) and returns the last message id. On failure reports how many
+    /// chunks were already delivered.
     async fn send_chunks(
         &self,
         chat_id: i64,
         chunks: &[String],
         reply_markup: Option<&Value>,
+        mut quote: Option<i64>,
     ) -> Result<Option<i64>, ChunkSendError> {
         let last_idx = chunks.len().saturating_sub(1);
         let mut last_msg_id: Option<i64> = None;
@@ -821,6 +823,15 @@ impl TelegramApi {
                 "text": markdown_to_telegram_html(trimmed),
                 "parse_mode": "HTML",
             });
+            if let Some(message_id) = quote.take()
+                && let Some(obj) = body.as_object_mut()
+            {
+                // A deleted original must not make the reply fail.
+                obj.insert(
+                    "reply_parameters".to_owned(),
+                    json!({ "message_id": message_id, "allow_sending_without_reply": true }),
+                );
+            }
             if idx == last_idx
                 && let Some(markup) = reply_markup
                 && let Some(obj) = body.as_object_mut()
@@ -1132,6 +1143,8 @@ enum TgOutbound {
         text: String,
         reply_markup: Option<InlineKeyboardMarkup>,
         perm_request_id: Option<String>,
+        /// Message id the reply quotes (first delivery only; a retry is sent unquoted).
+        quote: Option<i64>,
     },
     ClearReplyMarkup {
         chat_id: i64,
@@ -1470,6 +1483,10 @@ struct BridgeState {
     session_origin_chat: HashMap<Uuid, i64>,
     chat_active_thread: HashMap<(i64, Uuid), Uuid>,
     sent_text_in_turn: HashSet<Uuid>,
+    /// Session → `(chat_id, message_id)` the next assistant reply quotes.
+    pending_quote: HashMap<Uuid, (i64, i64)>,
+    /// Chat → id of its newest authorized inbound message.
+    last_inbound_message: HashMap<i64, i64>,
     router: ChatRouter,
 
     pending_bot_dispatches: Vec<(Instant, PendingDispatch)>,
@@ -1535,6 +1552,8 @@ impl BridgeState {
             session_origin_chat: HashMap::new(),
             chat_active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
+            pending_quote: HashMap::new(),
+            last_inbound_message: HashMap::new(),
             router: ChatRouter::new(ChannelKind::Telegram, Vec::new()),
             pending_bot_dispatches: Vec::new(),
             pending_session_dispatches: HashMap::new(),
@@ -1761,6 +1780,31 @@ impl BridgeState {
                 text: text.into(),
                 reply_markup: None,
                 perm_request_id: None,
+                quote: None,
+            })
+            .await;
+    }
+
+    /// Sends assistant output of `session_id`; the first reply of a turn quotes the user's
+    /// message in groups, and in private chats when newer messages arrived meanwhile.
+    async fn reply_for_session(&mut self, session_id: Uuid, chat_id: i64, text: String) {
+        let quote = self
+            .pending_quote
+            .remove(&session_id)
+            .filter(|(chat, _)| *chat == chat_id)
+            .map(|(_, message_id)| message_id)
+            .filter(|message_id| {
+                // Telegram: private chats have positive ids, groups and channels negative.
+                chat_id < 0 || self.last_inbound_message.get(&chat_id) != Some(message_id)
+            });
+        let _ = self
+            .tg_out_tx
+            .send(TgOutbound::SendMessage {
+                chat_id,
+                text,
+                reply_markup: None,
+                perm_request_id: None,
+                quote,
             })
             .await;
     }
@@ -1779,6 +1823,7 @@ impl BridgeState {
                 text: text.into(),
                 reply_markup: Some(markup),
                 perm_request_id,
+                quote: None,
             })
             .await;
     }
@@ -2571,7 +2616,8 @@ impl BridgeState {
                     if self.voice_on(chat_id) {
                         self.voice_turns.push(event.session_id, &text);
                     }
-                    self.reply(chat_id, text).await;
+                    self.reply_for_session(event.session_id, chat_id, text)
+                        .await;
                 }
             }
             EventPayload::PermissionRequest {
@@ -2618,10 +2664,16 @@ impl BridgeState {
                     && !already_sent
                     && let Some(text) = result_text.filter(|t| !t.trim().is_empty())
                 {
-                    self.reply(chat_id, format!("Turn error: {text}")).await;
+                    self.reply_for_session(
+                        event.session_id,
+                        chat_id,
+                        format!("Turn error: {text}"),
+                    )
+                    .await;
                 } else if !is_error && let Some(text) = spoken {
                     self.spawn_voice_reply(chat_id, text);
                 }
+                self.pending_quote.remove(&event.session_id);
             }
             EventPayload::GoalStatusChanged {
                 status,
@@ -3172,6 +3224,9 @@ impl BridgeState {
         self.router
             .note_sender(&chat_id.to_string(), sender.as_deref());
         self.platform_status.note_inbound();
+        if let Some(message_id) = msg.message_id {
+            self.last_inbound_message.insert(chat_id, message_id);
+        }
 
         // Photo message
         if let Some(photos) = msg.photo
@@ -4091,6 +4146,16 @@ impl BridgeState {
         self.note_request_chat(chat_id);
         self.session_origin_chat.insert(session.id, chat_id);
         self.continuity.note_sent(session.id, &chat_id.to_string());
+        // The turn's first reply quotes the message that started it (the newest one; for a
+        // debounced burst, its last message).
+        match self.last_inbound_message.get(&chat_id) {
+            Some(&message_id) => {
+                self.pending_quote.insert(session.id, (chat_id, message_id));
+            }
+            None => {
+                self.pending_quote.remove(&session.id);
+            }
+        }
         self.ensure_subscribed(session.id, session.last_seq).await;
         self.sent_text_in_turn.remove(&session.id);
         self.send_typing(chat_id).await;
@@ -4503,13 +4568,14 @@ async fn send_or_enqueue_telegram(
     queue: &mut OutboundQueue,
     internal_tx: &mpsc::Sender<BridgeInternal>,
     item: OutboundItem,
+    quote: Option<i64>,
 ) {
     let Ok(chat_id) = item.target.parse::<i64>() else {
         return;
     };
     let chunks = telegram_chunks(&item.text);
     match api
-        .send_chunks(chat_id, &chunks, item.markup.as_ref())
+        .send_chunks(chat_id, &chunks, item.markup.as_ref(), quote)
         .await
     {
         Ok(message_id) => {
@@ -4548,7 +4614,7 @@ async fn retry_due_telegram_entries(
             continue;
         };
         match api
-            .send_chunks(chat_id, &entry.pending_chunks, entry.markup.as_ref())
+            .send_chunks(chat_id, &entry.pending_chunks, entry.markup.as_ref(), None)
             .await
         {
             Ok(message_id) => {
@@ -4627,6 +4693,7 @@ fn spawn_telegram_sender(
                     text,
                     reply_markup,
                     perm_request_id,
+                    quote,
                 } => {
                     let markup = reply_markup
                         .as_ref()
@@ -4644,12 +4711,14 @@ fn spawn_telegram_sender(
                             ..OutboundItem::message(chat_id.to_string(), None, text)
                         },
                     };
-                    send_or_enqueue_telegram(&api, &mut outbound_queue, &internal_tx, item).await;
+                    send_or_enqueue_telegram(&api, &mut outbound_queue, &internal_tx, item, quote)
+                        .await;
                     status.set_outbound_pending(outbound_queue.len());
                 }
                 TgOutbound::InboxDigest { chat_id, text } => {
                     let item = OutboundItem::inbox_digest(chat_id.to_string(), None, text);
-                    send_or_enqueue_telegram(&api, &mut outbound_queue, &internal_tx, item).await;
+                    send_or_enqueue_telegram(&api, &mut outbound_queue, &internal_tx, item, None)
+                        .await;
                     status.set_outbound_pending(outbound_queue.len());
                 }
                 TgOutbound::DropPermissionPrompt { request_id } => {
@@ -6848,6 +6917,7 @@ mod tests {
             &mut queue,
             &internal_tx,
             OutboundItem::message("42", None, text.clone()),
+            None,
         )
         .await;
         assert_eq!(queue.len(), 1);
@@ -6891,6 +6961,7 @@ mod tests {
             &mut queue,
             &internal_tx,
             OutboundItem::permission_prompt("42", None, "Allow Bash?", "req-9", markup.clone()),
+            None,
         )
         .await;
         assert_eq!(queue.len(), 1);
@@ -7151,6 +7222,7 @@ mod tests {
             text,
             reply_markup: Some(markup),
             perm_request_id: Some(request_id),
+            ..
         }) = tg_out_rx.try_recv().ok()
         else {
             panic!("expected a prompt with an inline keyboard");
@@ -7833,6 +7905,84 @@ mod tests {
             })
             .await;
         continuity::set_groups(&[]);
+    }
+
+    #[tokio::test]
+    async fn telegram_replies_quote_the_message_that_started_the_turn() {
+        use crate::chat_core::testkit::assistant_text;
+        use crate::common::route_fixtures::{bot, session};
+        let (mut state, mut ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42, -500], false);
+        state.handle_ws_event(WsBridgeEvent::Connected).await;
+        let b = bot("coder");
+        let main = session(b.id, "main", "Main");
+        state
+            .handle_server_frame(ServerFrame::BotCreated {
+                bot: b,
+                main_session: main.clone(),
+            })
+            .await;
+        state.bots_loaded = true;
+        let with_id = |chat_id: i64, id: i64, text: &str| TgMessage {
+            message_id: Some(id),
+            ..tg_text(chat_id, chat_id.abs(), text)
+        };
+        let quotes = |state_rx: &mut mpsc::Receiver<TgOutbound>| {
+            let mut out = Vec::new();
+            while let Ok(item) = state_rx.try_recv() {
+                if let TgOutbound::SendMessage { quote, .. } = item {
+                    out.push(quote);
+                }
+            }
+            out
+        };
+
+        // Group: the first reply quotes the question, the second block does not.
+        state.handle_message(with_id(-500, 10, "question")).await;
+        assert_eq!(next_sent_session(&mut ws_out_rx), Some(main.id));
+        let _ = quotes(&mut tg_out_rx);
+        let mut seq = 0;
+        for text in ["Part one.", "Part two."] {
+            seq += 1;
+            state
+                .handle_session_event(assistant_text(main.id, seq, text))
+                .await;
+        }
+        assert_eq!(quotes(&mut tg_out_rx), vec![Some(10), None]);
+
+        // Private chat: no quote while the question is the newest message …
+        state.handle_message(with_id(42, 20, "hi")).await;
+        let _ = quotes(&mut tg_out_rx);
+        seq += 1;
+        state
+            .handle_session_event(assistant_text(main.id, seq, "Hello."))
+            .await;
+        assert_eq!(quotes(&mut tg_out_rx), vec![None]);
+        // … but a late reply after newer messages says what it answers.
+        state.handle_message(with_id(42, 21, "first")).await;
+        state.handle_message(with_id(42, 22, "/status")).await;
+        let _ = quotes(&mut tg_out_rx);
+        seq += 1;
+        state
+            .handle_session_event(assistant_text(main.id, seq, "Answer to first."))
+            .await;
+        assert_eq!(quotes(&mut tg_out_rx), vec![Some(21)]);
+    }
+
+    #[tokio::test]
+    async fn telegram_quote_goes_on_the_first_chunk_only() {
+        let (base, bodies, server) = scripted_http_server(vec![TG_OK, TG_OK]).await;
+        let api = TelegramApi::with_base_url("tok".to_owned(), base).expect("api");
+        let chunks = vec!["one".to_owned(), "two".to_owned()];
+        api.send_chunks(42, &chunks, None, Some(7))
+            .await
+            .expect("sent");
+        server.await.expect("server");
+        let bodies = bodies.lock().expect("lock").clone();
+        assert_eq!(
+            bodies[0]["reply_parameters"],
+            json!({ "message_id": 7, "allow_sending_without_reply": true })
+        );
+        assert!(bodies[1].get("reply_parameters").is_none());
     }
 
     #[tokio::test]

@@ -1418,3 +1418,83 @@ async fn a_fatal_error_before_the_daemon_connection_is_still_reported() {
         .expect("the core stops once the failure is reported");
     assert!(matches!(result, Err(ChannelError::Config(ref m)) if m == "bad homeserver"));
 }
+
+#[tokio::test]
+async fn first_reply_of_a_turn_quotes_the_user_message_where_it_helps() {
+    let quoting = TransportCaps {
+        quote_replies: true,
+        ..caps()
+    };
+    let mut h = harness_with(quoting, |_| {});
+    h.connect().await;
+    let reply = |id: &str| InboundMessage {
+        message_ref: Some(id.to_owned()),
+        ..msg(GROUP, "question")
+    };
+
+    // Shared chat: the first reply quotes the question, later blocks and the result don't.
+    h.inbound(reply("$q1")).await;
+    h.state
+        .handle_session_event(assistant_text(h.main.id, 1, "Part one."))
+        .await;
+    h.state
+        .handle_session_event(assistant_text(h.main.id, 2, "Part two."))
+        .await;
+    h.state
+        .handle_session_event(turn_complete(h.main.id, 3, None))
+        .await;
+    let quotes: Vec<Option<String>> = h.texts().into_iter().map(|t| t.1).collect();
+    assert_eq!(quotes, vec![Some("$q1".to_owned()), None]);
+
+    // Direct chat: no quote while the question is still the newest message …
+    h.inbound(InboundMessage {
+        message_ref: Some("$d1".to_owned()),
+        ..msg(DM, "hi")
+    })
+    .await;
+    h.state
+        .handle_session_event(turn_complete(h.main.id, 4, Some("Hello.")))
+        .await;
+    assert_eq!(h.texts()[0].1, None);
+
+    // … but once the user wrote again, the late reply says what it answers.
+    h.inbound(InboundMessage {
+        message_ref: Some("$d2".to_owned()),
+        ..msg(DM, "first")
+    })
+    .await;
+    h.inbound(InboundMessage {
+        message_ref: Some("$d3".to_owned()),
+        text: "/status".to_owned(),
+        ..msg(DM, "")
+    })
+    .await;
+    let _ = h.texts();
+    h.state
+        .handle_session_event(assistant_text(h.main.id, 5, "Answer to first."))
+        .await;
+    assert_eq!(h.texts()[0].1.as_deref(), Some("$d2"));
+
+    // Transports without quoting never get a reply reference for plain chats.
+    let mut plain = harness();
+    plain.connect().await;
+    plain.inbound(reply("$q9")).await;
+    plain
+        .state
+        .handle_session_event(assistant_text(plain.main.id, 1, "Hi."))
+        .await;
+    assert_eq!(plain.texts()[0].1, None);
+
+    // Only the first chunk of a long reply carries the quote.
+    let (transport, mut outbox) = FakeTransport::new(ChannelKind::Matrix, quoting);
+    let target = ChatTarget {
+        chat: GROUP.to_owned(),
+        reply_to: Some("$q1".to_owned()),
+    };
+    let chunks = vec!["a".to_owned(), "b".to_owned()];
+    send_chunks(&*transport, &target, &chunks, MessageKind::Reply, None)
+        .await
+        .unwrap();
+    let refs: Vec<Option<String>> = outbox.drain().into_iter().map(|m| m.reply_to).collect();
+    assert_eq!(refs, vec![Some("$q1".to_owned()), None]);
+}

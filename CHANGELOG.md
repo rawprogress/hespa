@@ -108,6 +108,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - A failing quality gate reports the tail of its output (last 4,000 characters) instead of the head, and a timed-out gate suggests `timeout_secs`.
 - Inbox pushes to Telegram, Discord and Slack go only to direct-message chats (Telegram private chats, Slack `D…` channels, Discord DMs) or, when a route sets `inbox = true`, only to those chats. Before, Telegram pushed every Inbox item to every allowed chat including groups, and Discord/Slack to the first allowed channel. To keep pushing into a group or channel, add `[[routes]] channel = "…" chat = "…" inbox = true`.
 - Web routine form: switching the trigger replaces an untouched example spec with the new trigger's example (empty for one-shot `at`), so `1800` is no longer submitted as an `at` time.
+- **Reply quoting** on Telegram, Matrix and Signal: the first reply of a turn quotes the user's message (Telegram `reply_parameters`, Matrix `m.in_reply_to`, Signal quote) in group chats, and in direct chats when newer messages arrived while the agent was working. Follow-up blocks and the rest of a long reply are not quoted; Email keeps its `In-Reply-To` threading.
 - `channel_push` now delivers straight to the channels (`deliver_to`, or each bridge's Inbox chats, regardless of `push_postfach`) and records the output quietly in the Inbox, instead of relying on the generic Inbox push with a `[ChannelPush]` prefix. Output delivered to explicit targets is recorded quietly too, so it is never sent twice.
 
 ### Fixed
@@ -117,6 +118,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - Web PWA: image attachments in user messages show the file name from their path; the UI no longer reads fields (`filename`, `size_bytes`) that image attachments do not have.
 - The Web PWA onboarding dialog sent `auth_mode` as a plain string, so creating the first bot always failed (`invalid type: string "subscription"`). It now sends `{ kind: "subscription" }`; step 3 offers Back when the bot was not created.
 - `/handoff` read `config.toml` from a different path than the daemon on macOS and fell back to defaults on any parse error; it now uses the daemon's config file and reports errors.
+- Signal (`http_url` mode): the event stream resumes with `Last-Event-ID` after a reconnect, so messages that arrive meanwhile are replayed by `signal-cli` instead of being lost (checked against the signal-cli source; versions without the event buffer ignore the header).
+- Matrix, Signal and Email bridges that fail before the daemon connection is up (bad config, unknown account) still report `failed` with the reason to `hespa channels`; the core waits up to 10 s for the connection instead of each bridge sleeping before it stops.
 - Removed unused dependencies flagged by Cargo's new lints (`tokio-stream`, `tracing` in `hespa-tui`, the `workspace.package.authors` field).
 
 ## [0.4.4] - 2026-12-10

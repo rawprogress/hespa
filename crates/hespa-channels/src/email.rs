@@ -983,6 +983,8 @@ impl ChatTransport for EmailTransport {
             pairing: false,
             remote_control: false,
             reply_per_turn: true,
+            // Replies already thread via In-Reply-To / References (conversation reply refs).
+            quote_replies: false,
         }
     }
 
