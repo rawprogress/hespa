@@ -28,6 +28,7 @@ import {
   QrCode,
   Radar,
   RadioTower,
+  Send,
   Repeat,
   RotateCcw,
   Search,
@@ -345,6 +346,14 @@ export function CommandPalette() {
               >
                 <RadioTower className="h-4 w-4 text-muted-foreground" />
                 Channels
+              </Command.Item>
+              <Command.Item
+                onSelect={() => run(() => sendChatInput("/send", []))}
+                keywords={["send", "telegram", "discord", "slack", "matrix", "signal", "email", "forward", "share", "reply"]}
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+              >
+                <Send className="h-4 w-4 text-muted-foreground" />
+                Send to Channel…
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setIdentityOpen(true))}

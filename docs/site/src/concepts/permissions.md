@@ -71,7 +71,8 @@ Autopilot tasks born from untrusted input are never shipped or merged without yo
 approval.
 
 To keep the bot's own mode for one source, set `trust_tools = true` under `[email]`,
-`[webhooks]`, `[github]` or `[watch]`; the MCP allowlist still applies. The full model,
+`[webhooks]`, `[github]` or `[watch]`; the MCP allowlist still applies, except that such
+sessions may also send to a chat with `channel_send`. The full model,
 including which sources count as trusted, is on the [Security](../project/security.md#trust-model)
 page.
 

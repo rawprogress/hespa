@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Circle,
   Copy,
+  Send,
   Download,
   GitBranch,
   Kanban,
@@ -699,6 +700,7 @@ const AssistantMessage = React.memo(function AssistantMessage({
   streaming?: boolean;
 }) {
   const [copied, setCopied] = useState(false);
+  const { openSendToChannel } = useHespa();
   const renderedHtml = useMemo(() => renderMarkdown(text), [text]);
 
   const handleCopy = async () => {
@@ -724,6 +726,15 @@ const AssistantMessage = React.memo(function AssistantMessage({
           >
             {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
             {copied ? "copied" : "copy"}
+          </button>
+          <button
+            type="button"
+            onClick={() => openSendToChannel(text)}
+            title="Send to a chat channel"
+            className="inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0"
+          >
+            <Send className="h-3 w-3" />
+            send
           </button>
         </div>
       )}

@@ -288,7 +288,11 @@ export type ChannelDelivery = { id: string, channel: ChannelKind,
 /**
  * Target chat; `None` = the bridge's Inbox targets.
  */
-chat: string | null, bot_id: string, session_id: string | null, title: string, text: string, created_at: string, };
+chat: string | null, bot_id: string, session_id: string | null, title: string, text: string, created_at: string, 
+/**
+ * Registered files to upload after the text (`channel_send`).
+ */
+files?: Array<DeliverableFile>, };
 
 /**
  * Supported interactive messaging channel platforms.
@@ -344,6 +348,27 @@ inbox?: boolean,
  * message that started it came from.
  */
 mirror?: boolean, };
+
+/**
+ * What a direct channel send (`channel_send`, `send_to_channel`) did.
+ */
+export type ChannelSendReport = { 
+/**
+ * The requested target (`telegram:42`).
+ */
+target: string, 
+/**
+ * Chats it went to, as `channel:chat`.
+ */
+delivered_to: Array<string>, 
+/**
+ * Files attached to each message.
+ */
+files: number, 
+/**
+ * Why nothing was sent (bridge not connected, chat not allowlisted, …).
+ */
+error?: string | null, };
 
 /**
  * Lifecycle state of one channel bridge.
@@ -435,7 +460,15 @@ auto_merge?: boolean | null,
 /**
  * Start the planned tasks without waiting for plan approval (stored as board settings).
  */
-auto_approve?: boolean | null, } | { "type": "list_playbooks" } | { "type": "init_playbook", name: string, } | { "type": "get_playbook", name: string, } | { "type": "read_playbook_doc", playbook: string, rel_path: string, } | { "type": "search_playbook", playbook: string, query: string, limit?: number, context?: boolean, } | { "type": "ingest_playbook_source", playbook: string, target: string, bot_id?: string | null, lang?: string | null, vision?: boolean | null, text_only?: boolean, max_frames?: number | null, } | { "type": "add_playbook_queue", playbook: string, targets: Array<string>, } | { "type": "run_playbook_queue", playbook: string, bot_id?: string | null, lang?: string | null, synthesize_after?: boolean, } | { "type": "synthesize_playbook", playbook: string, topic?: string | null, bot_id?: string | null, lang?: string | null, min_guide_sources?: number | null, } | { "type": "consult_playbook", playbook: string, question: string, bot_id?: string | null, lang?: string | null, limit?: number | null, } | { "type": "contribute_playbook", playbook: string, title: string, body: string, tags?: Array<string>, stack?: Array<string>, skill_level?: string | null, } | { "type": "set_bot_sandbox", bot_id: string, mode: SandboxMode, image?: string | null, network_none?: boolean, } | { "type": "list_bot_sandboxes" } | { "type": "set_host_auth", host_id: string, auth_token_env?: string | null, } | { "type": "list_pairing_codes" } | { "type": "list_channels" } | { "type": "report_channel_status", report: ChannelStatusReport, } | { "type": "create_pairing_code", channel: ChannelKind, external_id: string, display_name?: string, } | { "type": "approve_pairing_code", code: string, } | { "type": "reject_pairing_code", code: string, } | { "type": "list_identity_links" } | { "type": "link_identities", identities: Array<IdentityRef>, } | { "type": "unlink_identity", identity: IdentityRef, } | { "type": "report_outbound_dead_letter", channel: ChannelKind, 
+auto_approve?: boolean | null, } | { "type": "list_playbooks" } | { "type": "init_playbook", name: string, } | { "type": "get_playbook", name: string, } | { "type": "read_playbook_doc", playbook: string, rel_path: string, } | { "type": "search_playbook", playbook: string, query: string, limit?: number, context?: boolean, } | { "type": "ingest_playbook_source", playbook: string, target: string, bot_id?: string | null, lang?: string | null, vision?: boolean | null, text_only?: boolean, max_frames?: number | null, } | { "type": "add_playbook_queue", playbook: string, targets: Array<string>, } | { "type": "run_playbook_queue", playbook: string, bot_id?: string | null, lang?: string | null, synthesize_after?: boolean, } | { "type": "synthesize_playbook", playbook: string, topic?: string | null, bot_id?: string | null, lang?: string | null, min_guide_sources?: number | null, } | { "type": "consult_playbook", playbook: string, question: string, bot_id?: string | null, lang?: string | null, limit?: number | null, } | { "type": "contribute_playbook", playbook: string, title: string, body: string, tags?: Array<string>, stack?: Array<string>, skill_level?: string | null, } | { "type": "set_bot_sandbox", bot_id: string, mode: SandboxMode, image?: string | null, network_none?: boolean, } | { "type": "list_bot_sandboxes" } | { "type": "set_host_auth", host_id: string, auth_token_env?: string | null, } | { "type": "list_pairing_codes" } | { "type": "list_channels" } | { "type": "report_channel_status", report: ChannelStatusReport, } | { "type": "send_to_channel", target: string, text: string, 
+/**
+ * Absolute path of a file on the daemon host to attach.
+ */
+file?: string | null, 
+/**
+ * Bot named as the sender (shown as `@bot`); omitted = Hespa.
+ */
+bot_id?: string | null, } | { "type": "channel_delivery_result", id: string, chats?: Array<string>, error?: string | null, } | { "type": "create_pairing_code", channel: ChannelKind, external_id: string, display_name?: string, } | { "type": "approve_pairing_code", code: string, } | { "type": "reject_pairing_code", code: string, } | { "type": "list_identity_links" } | { "type": "link_identities", identities: Array<IdentityRef>, } | { "type": "unlink_identity", identity: IdentityRef, } | { "type": "report_outbound_dead_letter", channel: ChannelKind, 
 /**
  * Channel-specific chat/channel id the message was addressed to.
  */
@@ -2496,7 +2529,7 @@ push?: boolean,
 /**
  * Notification priority of the item (channel bridges badge high / urgent).
  */
-priority?: NotifyPriority, } | { "type": "channel_delivery", delivery: ChannelDelivery, } | { "type": "channel_statuses", channels: Array<ChannelStatus>, } | { "type": "proposals", proposals: Array<UserCoreProposal>, } | { "type": "proposal_updated", proposal: UserCoreProposal, } | { "type": "knowledge_list", docs: Array<KnowledgeDoc>, } | { "type": "knowledge_search_results", query: string, hits: Array<KnowledgeHit>, } | { "type": "knowledge_document", doc: KnowledgeDoc, } | { "type": "memory_list", facts: Array<MemoryFact>, stats: MemoryStats, } | { "type": "memory_recalled", query: string, hits: Array<RecalledFact>, } | { "type": "memory_updated", fact: MemoryFact, } | { "type": "memory_history_result", subject: string, facts: Array<MemoryFact>, } | { "type": "memory_exported", export: MemoryExport, } | { "type": "memory_forgotten", fact_ids: Array<string>, } | { "type": "memory_review", report: MemoryReviewReport, } | { "type": "memory_compacted", report: MemoryCompaction, } | { "type": "rooms", rooms: Array<Room>, } | { "type": "room_updated", room: Room, } | { "type": "room_deleted", room_id: string, } | { "type": "room_messages", room_id: string, messages: Array<RoomMessage>, } | { "type": "room_message_added", message: RoomMessage, } | { "type": "worktree_action_result", session_id: string, action: WorktreeActionKind, output: string, } | { "type": "checkpoints", session_id: string, checkpoints: Array<Checkpoint>, } | { "type": "rewind_result", session_id: string, checkpoint_id: string, message: string, } | { "type": "audit_log", entries: Array<AuditEntry>, } | { "type": "library", items: Array<LibraryItem>, } | { "type": "catalog", entries: Array<CatalogEntry>, gallery: Array<GalleryEntry>, } | { "type": "bot_library", bot_id: string, item_ids: Array<string>, } | { "type": "hosts", hosts: Array<HostNode>, } | { "type": "remote_bots", hosts: Array<RemoteHostState>, } | { "type": "remote_sessions", host_name: string, bot_id: string, sessions: Array<Session>, } | { "type": "remote_replay", host_name: string, session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, 
+priority?: NotifyPriority, } | { "type": "channel_delivery", delivery: ChannelDelivery, } | { "type": "channel_sent", report: ChannelSendReport, } | { "type": "channel_statuses", channels: Array<ChannelStatus>, } | { "type": "proposals", proposals: Array<UserCoreProposal>, } | { "type": "proposal_updated", proposal: UserCoreProposal, } | { "type": "knowledge_list", docs: Array<KnowledgeDoc>, } | { "type": "knowledge_search_results", query: string, hits: Array<KnowledgeHit>, } | { "type": "knowledge_document", doc: KnowledgeDoc, } | { "type": "memory_list", facts: Array<MemoryFact>, stats: MemoryStats, } | { "type": "memory_recalled", query: string, hits: Array<RecalledFact>, } | { "type": "memory_updated", fact: MemoryFact, } | { "type": "memory_history_result", subject: string, facts: Array<MemoryFact>, } | { "type": "memory_exported", export: MemoryExport, } | { "type": "memory_forgotten", fact_ids: Array<string>, } | { "type": "memory_review", report: MemoryReviewReport, } | { "type": "memory_compacted", report: MemoryCompaction, } | { "type": "rooms", rooms: Array<Room>, } | { "type": "room_updated", room: Room, } | { "type": "room_deleted", room_id: string, } | { "type": "room_messages", room_id: string, messages: Array<RoomMessage>, } | { "type": "room_message_added", message: RoomMessage, } | { "type": "worktree_action_result", session_id: string, action: WorktreeActionKind, output: string, } | { "type": "checkpoints", session_id: string, checkpoints: Array<Checkpoint>, } | { "type": "rewind_result", session_id: string, checkpoint_id: string, message: string, } | { "type": "audit_log", entries: Array<AuditEntry>, } | { "type": "library", items: Array<LibraryItem>, } | { "type": "catalog", entries: Array<CatalogEntry>, gallery: Array<GalleryEntry>, } | { "type": "bot_library", bot_id: string, item_ids: Array<string>, } | { "type": "hosts", hosts: Array<HostNode>, } | { "type": "remote_bots", hosts: Array<RemoteHostState>, } | { "type": "remote_sessions", host_name: string, bot_id: string, sessions: Array<Session>, } | { "type": "remote_replay", host_name: string, session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, 
 /**
  * Set when the peer answered `RemoteSubscribe::tail` with a window.
  */

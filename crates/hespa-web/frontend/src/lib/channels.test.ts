@@ -3,8 +3,10 @@ import {
   DELIVER_TO_HELP,
   channelLabel,
   channelStateVariant,
+  channelSendSummary,
   channelSummary,
   normalizeChannelStatuses,
+  parseSendCommand,
   relativeTime,
 } from "./channels";
 import type { ChannelStatus } from "./types";
@@ -86,5 +88,26 @@ describe("channels", () => {
     for (const t of ["matrix[:room]", "signal[:number]", "email[:address]"]) {
       expect(DELIVER_TO_HELP).toContain(t);
     }
+  });
+});
+
+describe("channel send", () => {
+  it("parses /send targets and text", () => {
+    expect(parseSendCommand("telegram:42 build is green")).toEqual({
+      target: "telegram:42",
+      text: "build is green",
+    });
+    expect(parseSendCommand("slack")).toEqual({ target: "slack", text: "" });
+    expect(parseSendCommand("pigeon hi")).toBeNull();
+    expect(parseSendCommand("")).toBeNull();
+  });
+
+  it("summarises reports like the TUI and CLI", () => {
+    expect(
+      channelSendSummary({ target: "telegram", delivered_to: ["telegram:42", "telegram:77"], files: 1, error: null })
+    ).toBe("Sent to telegram:42, telegram:77 (1 file).");
+    expect(
+      channelSendSummary({ target: "discord", delivered_to: [], files: 0, error: "bridge not running" })
+    ).toBe("Not sent to discord: bridge not running");
   });
 });

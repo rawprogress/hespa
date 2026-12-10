@@ -19,6 +19,7 @@ it offers:
 | `job_scratch_read` / `job_scratch_write` | Read or update a recurring job's persistent 64 KiB private scratchpad (write blocked on untrusted turns) |
 | `skill_propose` | Propose a reusable `SKILL.md` into the Library; auto-activated by default (`auto_confirm_evolution`), otherwise held `archived` for operator approval in the Inbox |
 | `user_core_propose` | Propose an addition to `shared/USER.md`; appended right away by default (`auto_confirm_memory`), otherwise held in the Inbox for operator approval |
+| `channel_send` | Send text and optionally one workspace file to a chat channel now (`telegram[:chat]`, `discord[:channel]`, `slack[:channel]`, `matrix[:room]`, `signal[:number]`, `email[:address]`); an explicit chat must be allowlisted, no chat = the bridge's Inbox chats. Returns where it was delivered. Blocked on untrusted turns unless the source has `trust_tools = true` |
 | `nothing_to_do` | Signal that a heartbeat or periodic check needs no user attention (terminal tool) |
 | `bot_list` / `bot_create` | Inspect existing bots or provision a new bot workspace conversationally |
 
