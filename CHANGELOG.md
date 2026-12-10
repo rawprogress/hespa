@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-10
+
+### Upgrade notes
+- **Jobs that read outside content now ask before acting.** Webhook, GitHub, feed and calendar jobs, threads that read mail and untrusted Kanban tasks run with `manual` permissions even if their bot uses `bypassPermissions` or `acceptEdits`; their prompts appear in Needs-You. To keep the bot's mode for a source you trust, set `trust_tools = true` in `[webhooks]`, `[github]`, `[watch]` or `[email]`.
+- **Quiet hours now hold notifications** and deliver one summary when they end. Set `[notifications] quiet_hours_mode = "silent"` for the previous behaviour.
+- **The new email channel needs `[email] trusted_authserv_id`** (the authserv-id your own mail server writes into `Authentication-Results`), or set `require_authentication = false`.
+- Databases migrate automatically on first start (`hespa.db` v26, `memory.db` v3), with a backup of each file taken before migrating.
+
 ### Security
 - **Sessions holding external content no longer run with `bypassPermissions` or `acceptEdits`.** Threads with mail, webhook job turns, GitHub events, untrusted Kanban tasks and CI / review follow-ups run with `manual` instead: the engine asks before it runs commands or edits files, and the prompts appear in Needs-You. **Behaviour change for existing webhook and GitHub jobs** that relied on an elevated mode. To keep the bot's mode for a source, set `[email] trust_tools = true`, `[webhooks] trust_tools = true` or `[github] trust_tools = true`; the untrusted MCP tool allowlist still applies, and `hespa config validate`, `hespa doctor` and the daemon log warn about each opt-in. Untrusted channel messages are always queued.
 - **Email requires authentication by the operator's own mail server.** New `[email] trusted_authserv_id` (required while `require_authentication = true`, the default): only `Authentication-Results` headers with that authserv-id count, and a mail needs `dmarc=pass` or an aligned `dkim=pass`; mail without them is dropped. Mail with more than one `From` header or address is rejected. `require_authentication = false` restores address-only filtering (with a warning). **Existing `[email]` setups must add `trusted_authserv_id`**, or the bridge does not start.
