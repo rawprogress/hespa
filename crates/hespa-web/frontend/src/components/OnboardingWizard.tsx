@@ -128,7 +128,7 @@ export function OnboardingWizard() {
         engine,
         model: null,
         effort: "default",
-        auth_mode: "subscription",
+        auth_mode: { kind: "subscription" },
         workspace_path: trimmedWs,
         persona: "",
         permissions,
@@ -345,9 +345,18 @@ export function OnboardingWizard() {
           <div className="space-y-4">
             <RecipeList entries={galleryEntries} picked={picked} onToggle={togglePick} />
             {!createdBot && (
-              <div className="text-[11.5px] text-muted-foreground">Waiting for the bot to be created…</div>
+              <div className="text-[11.5px] text-muted-foreground">
+                Waiting for the bot to be created… If the daemon reported an error, go back and
+                adjust the bot.
+              </div>
             )}
             <DialogFooter>
+              {!createdBot && (
+                <Button type="button" variant="ghost" onClick={() => setStep(1)}>
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Back
+                </Button>
+              )}
               <Button type="button" variant="ghost" onClick={dismiss}>
                 Skip
               </Button>

@@ -192,6 +192,7 @@ pub(super) fn draw_recipe_gallery(
     ];
     let w = usize::from(inner.width).saturating_sub(10).max(10);
     let selected = selected.min(recipes.len().saturating_sub(1));
+    let target_id = state.gallery_target_bot(bot_name).map(|(id, _)| id);
     for (i, entry) in recipes.iter().enumerate() {
         let is_sel = i == selected;
         let bg = if is_sel { t.surface_active } else { t.bg };
@@ -219,7 +220,12 @@ pub(super) fn draw_recipe_gallery(
                 Style::default().fg(t.text_muted).bg(bg),
             ),
         ];
-        if !entry.available {
+        if target_id.is_some_and(|id| state.has_recipe_job(id, &entry.recipe.id)) {
+            spans.push(Span::styled(
+                "  added",
+                Style::default().fg(t.success).bg(bg),
+            ));
+        } else if !entry.available {
             spans.push(Span::styled(
                 format!("  needs {}", entry.missing_bins.join(", ")),
                 Style::default().fg(t.warning).bg(bg),

@@ -58,6 +58,13 @@ impl AppState {
     }
 
     /// Resolves the bot a gallery pick applies to.
+    /// True when `bot_id` already has the routine created from `recipe_id`.
+    pub fn has_recipe_job(&self, bot_id: Uuid, recipe_id: &str) -> bool {
+        self.jobs
+            .iter()
+            .any(|j| j.bot_id == bot_id && j.name == recipe_id)
+    }
+
     pub fn gallery_target_bot(&self, bot_name: Option<&str>) -> Option<(Uuid, String)> {
         match bot_name {
             Some(name) => self

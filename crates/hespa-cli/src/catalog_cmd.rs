@@ -176,11 +176,35 @@ pub fn format_gallery(entries: &[GalleryEntry]) -> String {
 }
 
 /// Creates the routine for `recipe` on `bot_id` and waits for the daemon's confirmation.
+/// Creates the routine for `recipe` on `bot_id`, or returns the existing one (same bot and
+/// name) with `false`.
 pub async fn apply_gallery_recipe(
     ws: &mut WsStream,
     recipe: &GalleryRecipe,
     bot_id: Uuid,
-) -> Result<Job> {
+) -> Result<(Job, bool)> {
+    send_frame(
+        ws,
+        &ClientFrame::ListJobs {
+            bot_id: Some(bot_id),
+        },
+    )
+    .await?;
+    loop {
+        match recv_frame(ws).await? {
+            ServerFrame::Jobs { jobs } => {
+                if let Some(job) = jobs
+                    .into_iter()
+                    .find(|j| j.bot_id == bot_id && j.name == recipe.id)
+                {
+                    return Ok((job, false));
+                }
+                break;
+            }
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
+        }
+    }
     send_frame(
         ws,
         &ClientFrame::CreateJob {
@@ -191,7 +215,7 @@ pub async fn apply_gallery_recipe(
     loop {
         match recv_frame(ws).await? {
             ServerFrame::JobUpdated { job } if job.name == recipe.id && job.bot_id == bot_id => {
-                return Ok(job);
+                return Ok((job, true));
             }
             ServerFrame::Error { message, .. } => bail!("{message}"),
             _ => {}
@@ -200,9 +224,14 @@ pub async fn apply_gallery_recipe(
 }
 
 /// One-line confirmation for a created routine (plus webhook details when relevant).
-pub fn format_created_job(job: &Job, bot_name: &str) -> String {
+pub fn format_created_job(job: &Job, bot_name: &str, created: bool) -> String {
+    let verb = if created {
+        "Created routine"
+    } else {
+        "Kept existing routine"
+    };
     let mut out = format!(
-        "Created routine `{}` for `{bot_name}` (id={}, {} {})\n",
+        "{verb} `{}` for `{bot_name}` (id={}, {} {})\n",
         job.name,
         job.id,
         job.kind.as_str(),
@@ -246,11 +275,11 @@ pub async fn run_job_from_recipe(
     })?;
     let mut ws = connect_and_hello(url).await?;
     let bot_obj = crate::client::find_bot_by_name(&mut ws, bot).await?;
-    let job = apply_gallery_recipe(&mut ws, &recipe, bot_obj.id).await?;
+    let (job, created) = apply_gallery_recipe(&mut ws, &recipe, bot_obj.id).await?;
     if json_output {
         println!("{}", serde_json::to_string_pretty(&job)?);
     } else {
-        print!("{}", format_created_job(&job, &bot_obj.name));
+        print!("{}", format_created_job(&job, &bot_obj.name, created));
     }
     Ok(())
 }

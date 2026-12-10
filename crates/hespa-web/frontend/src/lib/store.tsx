@@ -1960,7 +1960,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const applyGalleryRecipes = useCallback(
     (botId: string, recipes: GalleryRecipe[]): number => {
       let created = 0;
+      const existing = new Set(jobs.filter((j) => j.bot_id === botId).map((j) => j.name));
       for (const r of recipes) {
+        if (existing.has(r.id)) continue;
         const sent = sendFrame({
           type: "create_job",
           spec: {
@@ -1977,12 +1979,16 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         });
         if (sent) created += 1;
       }
-      if (created > 0) {
-        showToast(`Created ${created} routine${created === 1 ? "" : "s"}`, true);
+      const kept = recipes.length - created;
+      if (created > 0 || kept > 0) {
+        const parts = [];
+        if (created > 0) parts.push(`Created ${created} routine${created === 1 ? "" : "s"}`);
+        if (kept > 0) parts.push(`${kept} already there`);
+        showToast(parts.join(" · "), true);
       }
       return created;
     },
-    [sendFrame, showToast]
+    [jobs, sendFrame, showToast]
   );
 
   const curateLibraryItem = useCallback(

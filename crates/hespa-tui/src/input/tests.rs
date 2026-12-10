@@ -1046,6 +1046,10 @@ async fn recipe_gallery_creates_picked_routines_for_the_target_bot() {
 
     super::modals_catalog::open_recipes(&mut state, Some(bot.name.clone()), Some(&tx)).await;
     assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListCatalog)));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListJobs { bot_id: None })
+    ));
     // Pick the first and third recipe, then create.
     for code in [
         KeyCode::Char(' '),
@@ -1114,11 +1118,25 @@ async fn onboarding_submit_opens_recipe_gallery_for_the_new_bot() {
         handle_key(KeyEvent::new(code, KeyModifiers::NONE), &mut state, None).await;
     }
     let bot_id = state.bots.iter().find(|b| b.name == "main").unwrap().id;
-    assert!(
+    let count = |state: &AppState| {
         state
             .jobs
             .iter()
-            .any(|j| j.bot_id == bot_id && j.name == "morning-briefing")
+            .filter(|j| j.bot_id == bot_id && j.name == "morning-briefing")
+            .count()
+    };
+    assert_eq!(count(&state), 1);
+    // Picking the same recipe again keeps the existing routine.
+    state.open_recipe_gallery(Some("main".to_owned()));
+    for code in [KeyCode::Char(' '), KeyCode::Enter] {
+        handle_key(KeyEvent::new(code, KeyModifiers::NONE), &mut state, None).await;
+    }
+    assert_eq!(count(&state), 1);
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("already there: morning-briefing"))
     );
 }
 

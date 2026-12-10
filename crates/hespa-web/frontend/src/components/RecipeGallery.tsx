@@ -19,10 +19,13 @@ export function RecipeList({
   entries,
   picked,
   onToggle,
+  existing = [],
 }: {
   entries: GalleryEntry[];
   picked: string[];
   onToggle: (id: string) => void;
+  /** Recipe ids that already exist as routines on the target bot. */
+  existing?: string[];
 }) {
   if (entries.length === 0) {
     return (
@@ -32,14 +35,16 @@ export function RecipeList({
   return (
     <div className="divide-y divide-border rounded-lg border border-border bg-card">
       {entries.map((e) => {
-        const on = picked.includes(e.recipe.id);
+        const added = existing.includes(e.recipe.id);
+        const on = added || picked.includes(e.recipe.id);
         return (
           <button
             key={e.recipe.id}
             type="button"
             onClick={() => onToggle(e.recipe.id)}
             aria-pressed={on}
-            className="flex w-full cursor-pointer items-start gap-2.5 px-3 py-2.5 text-left hover:bg-accent/50"
+            disabled={added}
+            className="flex w-full cursor-pointer items-start gap-2.5 px-3 py-2.5 text-left hover:bg-accent/50 disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
           >
             <span
               className={cn(
@@ -56,7 +61,12 @@ export function RecipeList({
                   <Clock className="h-3 w-3" />
                   {e.recipe.schedule_label}
                 </span>
-                {!e.available && (
+                {added && (
+                  <span className="text-[10.5px] text-emerald-600 dark:text-emerald-400">
+                    added
+                  </span>
+                )}
+                {!added && !e.available && (
                   <span className="inline-flex items-center gap-1 text-[10.5px] text-amber-600 dark:text-amber-400">
                     <AlertTriangle className="h-3 w-3" />
                     needs {e.missing_bins.join(", ")}
@@ -84,22 +94,27 @@ export function RecipeGalleryDialog({
   onOpenChange: (open: boolean) => void;
   initialBotId?: string;
 }) {
-  const { bots, galleryEntries, refreshCatalog, applyGalleryRecipes } = useHespa();
+  const { bots, jobs, galleryEntries, refreshCatalog, applyGalleryRecipes, sendFrame } =
+    useHespa();
   const [botId, setBotId] = useState(initialBotId || bots[0]?.id || "");
   const [picked, setPicked] = useState<string[]>([]);
 
   useEffect(() => {
     if (!open) return;
     refreshCatalog();
+    sendFrame({ type: "list_jobs", bot_id: null }, { silent: true });
     setPicked([]);
     setBotId(initialBotId || bots[0]?.id || "");
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const existing = jobs.filter((j) => j.bot_id === botId).map((j) => j.name);
+  const fresh = picked.filter((id) => !existing.includes(id));
 
   const toggle = (id: string) =>
     setPicked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
 
   const create = () => {
-    const recipes = galleryEntries.filter((e) => picked.includes(e.recipe.id)).map((e) => e.recipe);
+    const recipes = galleryEntries.filter((e) => fresh.includes(e.recipe.id)).map((e) => e.recipe);
     if (botId && recipes.length > 0) applyGalleryRecipes(botId, recipes);
     onOpenChange(false);
   };
@@ -127,13 +142,18 @@ export function RecipeGalleryDialog({
             ))}
           </NativeSelect>
         </div>
-        <RecipeList entries={galleryEntries} picked={picked} onToggle={toggle} />
+        <RecipeList
+          entries={galleryEntries}
+          picked={picked}
+          onToggle={toggle}
+          existing={existing}
+        />
         <DialogFooter>
           <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="button" onClick={create} disabled={!botId || picked.length === 0}>
-            Create {picked.length > 0 ? picked.length : ""} routine{picked.length === 1 ? "" : "s"}
+          <Button type="button" onClick={create} disabled={!botId || fresh.length === 0}>
+            Create {fresh.length > 0 ? fresh.length : ""} routine{fresh.length === 1 ? "" : "s"}
           </Button>
         </DialogFooter>
       </DialogContent>

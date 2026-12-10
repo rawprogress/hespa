@@ -742,8 +742,13 @@ fn handle(state: &mut MockState, frame: &ClientFrame) -> Vec<ServerFrame> {
                 item_ids: ids.clone(),
             }]
         }
-        ClientFrame::ListJobs { .. } => vec![ServerFrame::Jobs {
-            jobs: state.jobs.clone(),
+        ClientFrame::ListJobs { bot_id } => vec![ServerFrame::Jobs {
+            jobs: state
+                .jobs
+                .iter()
+                .filter(|j| bot_id.is_none_or(|b| j.bot_id == b))
+                .cloned()
+                .collect(),
         }],
         ClientFrame::CreateJob { spec } => {
             let job = Job {
@@ -1021,4 +1026,32 @@ fn secrets_env_with_open_permissions_is_ignored() {
         Some("1")
     );
     assert_eq!(crate::config::lookup_secrets_env(&path, "B"), None);
+}
+
+#[tokio::test]
+async fn gallery_recipe_is_created_once_per_bot() {
+    let (url, state) = mock_daemon().await;
+    let bot_id = Uuid::new_v4();
+    let recipe = hespa_proto::find_gallery_recipe("ci-triage").unwrap();
+    let mut ws = connect_and_hello(&url).await.unwrap();
+    let (job, created) = crate::catalog_cmd::apply_gallery_recipe(&mut ws, &recipe, bot_id)
+        .await
+        .unwrap();
+    assert!(created);
+    assert_eq!((job.name.as_str(), job.bot_id), ("ci-triage", bot_id));
+    let (again, created) = crate::catalog_cmd::apply_gallery_recipe(&mut ws, &recipe, bot_id)
+        .await
+        .unwrap();
+    assert!(!created);
+    assert_eq!(again.id, job.id);
+    assert!(
+        crate::catalog_cmd::format_created_job(&again, "coder", false)
+            .starts_with("Kept existing routine `ci-triage`")
+    );
+    // Another bot gets its own routine.
+    let (_, created) = crate::catalog_cmd::apply_gallery_recipe(&mut ws, &recipe, Uuid::new_v4())
+        .await
+        .unwrap();
+    assert!(created);
+    assert_eq!(state.lock().unwrap().jobs.len(), 2);
 }

@@ -1047,12 +1047,14 @@ async fn onboard_recipe_gallery(
             continue;
         };
         match crate::catalog_cmd::apply_gallery_recipe(ws, recipe, bot.id).await {
-            Ok(job) => {
+            Ok((job, is_new)) => {
                 print!(
                     "  ✓ {}",
-                    crate::catalog_cmd::format_created_job(&job, &bot.name)
+                    crate::catalog_cmd::format_created_job(&job, &bot.name, is_new)
                 );
-                created.push(job.name);
+                if is_new {
+                    created.push(job.name);
+                }
             }
             Err(err) => println!("  ⚠ Could not create routine `{id}`: {err}"),
         }

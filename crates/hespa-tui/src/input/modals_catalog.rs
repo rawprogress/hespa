@@ -35,6 +35,7 @@ pub(super) async fn open_recipes(
         && let Some(tx) = client_tx
     {
         let _ = tx.send(ClientFrame::ListCatalog).await;
+        let _ = tx.send(ClientFrame::ListJobs { bot_id: None }).await;
     }
 }
 
@@ -160,6 +161,9 @@ pub(super) async fn handle_recipe_gallery_key(
                 });
                 return;
             };
+            let (kept, chosen): (Vec<_>, Vec<_>) = chosen
+                .into_iter()
+                .partition(|r| state.has_recipe_job(bot_id, &r.id));
             let names: Vec<String> = chosen.iter().map(|r| r.id.clone()).collect();
             for recipe in chosen {
                 let spec = recipe.job_spec(bot_id);
@@ -169,10 +173,16 @@ pub(super) async fn handle_recipe_gallery_key(
                     let _ = tx.send(ClientFrame::CreateJob { spec }).await;
                 }
             }
-            state.status_banner = Some(format!(
-                "Created routines for `{bot_label}`: {}",
-                names.join(", ")
-            ));
+            let mut banner = if names.is_empty() {
+                format!("No new routines for `{bot_label}`")
+            } else {
+                format!("Created routines for `{bot_label}`: {}", names.join(", "))
+            };
+            if !kept.is_empty() {
+                let kept: Vec<String> = kept.into_iter().map(|r| r.id).collect();
+                banner.push_str(&format!(" · already there: {}", kept.join(", ")));
+            }
+            state.status_banner = Some(banner);
             state.modal = Modal::None;
             state.focus = Focus::Composer;
         }
