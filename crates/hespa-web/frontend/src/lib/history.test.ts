@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { SID, ev } from "./testFixtures";
 import {
+  HISTORY_AROUND,
   HISTORY_PAGE,
+  HISTORY_TAIL,
+  LATEST_SEQ,
+  type HistoryWindow,
+  applyNewerPage,
   applyOlderPage,
-  jumpNeedsOlderHistory,
+  aroundRequest,
+  jumpHistoryLoad,
+  lastDurableSeq,
   mergeEvents,
+  newerPageRequest,
   olderPageRequest,
+  windowFromAround,
   windowFromReplay,
 } from "./history";
 import { buildTimelineFromReplay } from "./timeline";
@@ -41,7 +50,16 @@ describe("history window", () => {
       has_older: true,
       reset: true,
     });
-    expect(win).toEqual({ sessionId: SID, startSeq: 85, hasOlder: true, loading: false });
+    expect(win).toEqual({
+      sessionId: SID,
+      startSeq: 85,
+      hasOlder: true,
+      loading: false,
+      hasNewer: false,
+      loadingNewer: false,
+      endSeq: null,
+      hostName: null,
+    });
   });
 
   it("requests pages back to the start without duplicate requests in flight", () => {
@@ -64,12 +82,15 @@ describe("history window", () => {
     expect(applyOlderPage({ ...win, startSeq: 3, hasOlder: true }, 3, [], false).hasOlder).toBe(false);
   });
 
-  it("loads down to a search hit outside the window, even while a page is loading", () => {
-    const win = { sessionId: SID, startSeq: 500, hasOlder: true, loading: true };
-    expect(jumpNeedsOlderHistory(win, SID, 100)).toBe(true);
-    expect(jumpNeedsOlderHistory(win, SID, 500)).toBe(false);
-    expect(jumpNeedsOlderHistory(win, "other", 100)).toBe(false);
-    expect(jumpNeedsOlderHistory(null, SID, 1)).toBe(false);
+  it("loads down to a search hit close before the window, even while a page is loading", () => {
+    const win: HistoryWindow = {
+      ...windowFromAround(SID, [reply(500, "x")], 500, true, false),
+      loading: true,
+    };
+    expect(jumpHistoryLoad(win, SID, 300)).toEqual({ kind: "older", downToSeq: 280 });
+    expect(jumpHistoryLoad(win, SID, 500)).toEqual({ kind: "none" });
+    expect(jumpHistoryLoad(win, "other", 100)).toEqual({ kind: "none" });
+    expect(jumpHistoryLoad(null, SID, 1)).toEqual({ kind: "none" });
     expect(olderPageRequest(win, 80)).toEqual({
       type: "load_older_events",
       session_id: SID,
@@ -79,6 +100,64 @@ describe("history window", () => {
     });
     expect(olderPageRequest(win, 600)).toBeNull();
     expect(olderPageRequest(win, -5)?.down_to_seq).toBe(0);
+  });
+
+  it("loads a window around a search hit far back and pages forward to the tail", () => {
+    const tail = windowFromAround(SID, [reply(5000, "t")], 5000, true, false);
+    expect(tail.endSeq).toBeNull();
+    expect(jumpHistoryLoad(tail, SID, 100)).toEqual({ kind: "around", seq: 100 });
+    expect(aroundRequest(SID, 100)).toEqual({
+      type: "load_events_around",
+      session_id: SID,
+      seq: 100,
+      radius: HISTORY_AROUND,
+    });
+
+    let win: HistoryWindow = windowFromAround(
+      SID,
+      [reply(99, "a"), reply(100, "b"), reply(101, "c")],
+      99,
+      true,
+      true
+    );
+    expect(win.endSeq).toBe(101);
+    // A jump to a newer message than the window loads around it too.
+    expect(jumpHistoryLoad(win, SID, 4000)).toEqual({ kind: "around", seq: 4000 });
+    expect(jumpHistoryLoad(win, SID, 100)).toEqual({ kind: "none" });
+
+    const req = newerPageRequest(win);
+    expect(req).toEqual({ type: "load_newer_events", session_id: SID, after_seq: 101, limit: HISTORY_PAGE });
+    expect(newerPageRequest({ ...win, loadingNewer: true })).toBeNull();
+    win = { ...win, loadingNewer: true };
+    // A stale page (the window moved meanwhile) is ignored.
+    expect(applyNewerPage(win, 50, [reply(51, "x")], false)).toBeNull();
+    win = applyNewerPage(win, 101, [reply(102, "d"), reply(501, "e")], true)!;
+    expect(win).toMatchObject({ hasNewer: true, loadingNewer: false, endSeq: 501 });
+    win = applyNewerPage(win, 501, [reply(502, "f")], false)!;
+    expect(win).toMatchObject({ hasNewer: false, endSeq: null });
+    expect(newerPageRequest(win)).toBeNull();
+
+    // "Latest" is a window around the end.
+    expect(aroundRequest(SID, LATEST_SEQ)).toMatchObject({ seq: LATEST_SEQ, radius: HISTORY_TAIL });
+  });
+
+  it("pages remote sessions through the mesh stream", () => {
+    const win = windowFromReplay(SID, [reply(40, "x")], { start_seq: 40, has_older: true, reset: true }, "box");
+    expect(olderPageRequest(win)).toEqual({
+      type: "remote_load_older_events",
+      host_name: "box",
+      session_id: SID,
+      before_seq: 40,
+      limit: HISTORY_PAGE,
+    });
+    // Jumps and newer pages are local only.
+    expect(jumpHistoryLoad(win, SID, 1)).toEqual({ kind: "none" });
+    expect(newerPageRequest({ ...win!, hasNewer: true, endSeq: 40 })).toBeNull();
+  });
+
+  it("finds the newest durable seq", () => {
+    expect(lastDurableSeq([])).toBe(0);
+    expect(lastDurableSeq([reply(4, "a"), ev(0, { kind: "text_delta", text: "x" })])).toBe(4);
   });
 
   it("rebuilds the same timeline from prepended pages as from one full replay", () => {

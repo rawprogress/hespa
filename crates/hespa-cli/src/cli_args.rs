@@ -254,8 +254,9 @@ pub(super) enum Commands {
 
     /// Print a page of a session's history, oldest first.
     ///
-    /// Shows the newest `--limit` events before `--before` and the `--before` value that
-    /// loads the page before it.
+    /// Shows the newest `--limit` events before `--before`, the oldest after `--after`, or
+    /// about `--limit` events around `--around`, plus the `--before` / `--after` values
+    /// that load the neighbouring pages.
     History {
         #[arg(help = SESSION_REF_HELP)]
         session: String,
@@ -265,8 +266,16 @@ pub(super) enum Commands {
         limit: u32,
 
         /// Only events older than this seq (default: the newest events).
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["after", "around"])]
         before: Option<i64>,
+
+        /// Only events newer than this seq.
+        #[arg(long, conflicts_with = "around")]
+        after: Option<i64>,
+
+        /// Events around this seq (e.g. a search hit), half before and half from it on.
+        #[arg(long)]
+        around: Option<i64>,
     },
 
     /// Copy a session's last assistant reply to the clipboard (pbcopy, wl-copy, xclip or

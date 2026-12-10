@@ -153,10 +153,15 @@ import { normalizeChannelStatuses } from "./channels";
 import {
   FEATURE_PAGED_HISTORY,
   HISTORY_TAIL,
+  LATEST_SEQ,
   type HistoryWindow,
+  applyNewerPage,
   applyOlderPage,
+  aroundRequest,
   mergeEvents,
+  newerPageRequest,
   olderPageRequest,
+  windowFromAround,
   windowFromReplay,
 } from "./history";
 
@@ -408,6 +413,12 @@ export interface HespaStore extends SelfUpdateState {
   historyWindow: HistoryWindow | null;
   /** Loads the next older page, or everything down to `downToSeq` (search jumps). */
   loadOlderHistory: (downToSeq?: number) => void;
+  /** Loads the next newer page of a window that does not reach the live tail. */
+  loadNewerHistory: () => void;
+  /** Replaces the loaded events with a window around `seq` (search jumps far back). */
+  loadHistoryAround: (seq: number) => void;
+  /** Replaces a window around an older message with the newest events. */
+  loadLatestHistory: () => void;
   shortcutsOpen: boolean;
   setShortcutsOpen: (v: boolean) => void;
   /** Configuration problems the daemon reported (`hello_ack` / `config_issues`). */
@@ -976,6 +987,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [historyWindow, setHistoryWindow] = useState<HistoryWindow | null>(null);
   const historyWindowRef = useRef<HistoryWindow | null>(null);
   historyWindowRef.current = historyWindow;
+  /** Live events held back while a window around an older message is shown. */
+  const heldLiveEventsRef = useRef<SessionEvent[]>([]);
   const lastRemoteEventSeqRef = useRef<number>(0);
   const incrementalReplaySessionRef = useRef<string | null>(null);
   const incrementalRemoteSessionRef = useRef<string | null>(null);
@@ -1140,6 +1153,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setBtwState(null);
       setTasksBySession((prev) => omitKey(prev, sessionId));
       loadedEventsRef.current = [];
+      heldLiveEventsRef.current = [];
       setHistoryWindow(null);
       sendFrame({ type: "subscribe", session_id: sessionId, after_seq: 0, tail: HISTORY_TAIL });
       sendFrame({ type: "mark_read", session_id: sessionId }, { silent: true });
@@ -1154,6 +1168,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       }
       lastEventSeqRef.current = 0;
       loadedEventsRef.current = [];
+      heldLiveEventsRef.current = [];
       setHistoryWindow(null);
       setActiveSessionId(null);
       setActiveRemote(null);
@@ -1194,6 +1209,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       lastRemoteEventSeqRef.current = 0;
       incrementalRemoteSessionRef.current = null;
       loadedEventsRef.current = [];
+      heldLiveEventsRef.current = [];
       setHistoryWindow(null);
       setActiveSessionId(null);
       setActiveRoomId(null);
@@ -1221,6 +1237,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           host_name: hostNameArg,
           session_id: sessionId,
           after_seq: 0,
+          tail: HISTORY_TAIL,
         });
       }
       sendFrame(
@@ -1617,6 +1634,27 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     },
     [sendFrame]
   );
+
+  const loadNewerHistory = useCallback(() => {
+    const frame = newerPageRequest(historyWindowRef.current);
+    if (!frame) return;
+    setHistoryWindow((cur) => (cur ? { ...cur, loadingNewer: true } : cur));
+    sendFrame(frame, { silent: true });
+  }, [sendFrame]);
+
+  const loadHistoryAround = useCallback(
+    (seq: number) => {
+      const win = historyWindowRef.current;
+      if (!win || win.hostName || win.loadingNewer) return;
+      setHistoryWindow((cur) => (cur ? { ...cur, loadingNewer: true } : cur));
+      sendFrame(aroundRequest(win.sessionId, seq), { silent: true });
+    },
+    [sendFrame]
+  );
+
+  const loadLatestHistory = useCallback(() => {
+    if (historyWindowRef.current?.hasNewer) loadHistoryAround(LATEST_SEQ);
+  }, [loadHistoryAround]);
 
   const recheckConfig = useCallback(() => {
     sendFrame({ type: "list_config_issues" }, { silent: true });
@@ -2810,19 +2848,21 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     let reconnectTimer: number | null = null;
     let pingTimer: number | null = null;
 
-    const applyLiveEvent = (ev: SessionEvent) => {
+    /** Applies a live event; `inTimeline = false` keeps it out of the timeline and the
+     * live stream (a window around an older message is shown). */
+    const applyLiveEvent = (ev: SessionEvent, inTimeline = true) => {
       const fx = inspectEventEffects(ev);
 
-      if (fx.mutatesTimeline) {
+      if (inTimeline && fx.mutatesTimeline) {
         setTimelineItems((prev) => appendEventToTimeline(prev, ev));
       }
-      if (fx.liveDeltaText || fx.clearLiveText) {
+      if (inTimeline && (fx.liveDeltaText || fx.clearLiveText)) {
         setLiveText((t) => nextLiveBuffer(t, fx.liveDeltaText, fx.clearLiveText));
       }
-      if (fx.liveDeltaThinking || fx.clearLiveThinking) {
+      if (inTimeline && (fx.liveDeltaThinking || fx.clearLiveThinking)) {
         setLiveThinking((t) => nextLiveBuffer(t, fx.liveDeltaThinking, fx.clearLiveThinking));
       }
-      if (fx.liveDeltaText || fx.liveDeltaThinking || fx.endStream) {
+      if (inTimeline && (fx.liveDeltaText || fx.liveDeltaThinking || fx.endStream)) {
         setIsStreaming((s) => nextIsStreaming(s, fx));
       }
 
@@ -2905,7 +2945,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           // Re-subscribe active local session, remote stream, or War-Room on reconnect!
           if (activeSessionRef.current) {
             const sid = activeSessionRef.current;
-            const afterSeq = lastEventSeqRef.current;
+            // A window around an older message is not contiguous with the live tail:
+            // start over at the tail instead of continuing after the last live event.
+            const afterSeq = historyWindowRef.current?.hasNewer ? 0 : lastEventSeqRef.current;
             incrementalReplaySessionRef.current = afterSeq > 0 ? sid : null;
             sendFrame(
               { type: "subscribe", session_id: sid, after_seq: afterSeq, tail: HISTORY_TAIL },
@@ -2923,6 +2965,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
                   host_name: rem.hostName,
                   session_id: rem.sessionId,
                   after_seq: afterSeq,
+                  tail: HISTORY_TAIL,
                 },
                 { silent: true }
               );
@@ -3102,6 +3145,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             if (built.rateLimit) setRateLimit(built.rateLimit);
           } else {
             loadedEventsRef.current = evs;
+            heldLiveEventsRef.current = [];
             setHistoryWindow(windowFromReplay(sid, evs, msg.window));
             const built = buildTimelineFromReplay(evs);
             lastEventSeqRef.current = built.maxSeq;
@@ -3117,10 +3161,17 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           break;
         }
-        case "older_events": {
+        case "older_events":
+        case "remote_older_events": {
           const sid = String(msg.session_id);
           const win = historyWindowRef.current;
-          if (sid !== activeSessionRef.current || !win || win.sessionId !== sid) break;
+          const viewed =
+            msg.type === "older_events"
+              ? activeSessionRef.current
+              : activeRemoteRef.current?.hostName === msg.host_name
+                ? activeRemoteRef.current.sessionId
+                : null;
+          if (sid !== viewed || !win || win.sessionId !== sid) break;
           const evs = msg.events || [];
           if (evs.length) {
             loadedEventsRef.current = mergeEvents(evs, loadedEventsRef.current);
@@ -3130,6 +3181,52 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             cur && cur.sessionId === sid
               ? applyOlderPage(cur, msg.before_seq, evs, msg.has_older)
               : cur
+          );
+          break;
+        }
+        case "newer_events": {
+          const sid = String(msg.session_id);
+          const win = historyWindowRef.current;
+          if (sid !== activeSessionRef.current || !win || win.sessionId !== sid) break;
+          const next = applyNewerPage(win, msg.after_seq, msg.events || [], msg.has_newer);
+          if (!next) {
+            setHistoryWindow((cur) => (cur ? { ...cur, loadingNewer: false } : cur));
+            break;
+          }
+          let loaded = mergeEvents(loadedEventsRef.current, msg.events || []);
+          if (!next.hasNewer) {
+            // At the live tail: the live events held back meanwhile follow.
+            loaded = mergeEvents(loaded, heldLiveEventsRef.current);
+            heldLiveEventsRef.current = [];
+          }
+          loadedEventsRef.current = loaded;
+          setTimelineItems(buildTimelineFromReplay(loaded).items);
+          setHistoryWindow(next);
+          break;
+        }
+        case "events_around": {
+          const sid = String(msg.session_id);
+          const win = historyWindowRef.current;
+          if (sid !== activeSessionRef.current || !win || win.sessionId !== sid) break;
+          const contextInit = (msg.context ?? [])
+            .map((e) => e.payload)
+            .find((p) => p.kind === "session_init");
+          if (contextInit?.kind === "session_init") {
+            if (contextInit.model) setSessionModel(contextInit.model);
+            if (contextInit.slash_commands?.length) setSlashCommands(contextInit.slash_commands);
+          }
+          let loaded = msg.events || [];
+          if (!msg.has_newer) {
+            loaded = mergeEvents(loaded, heldLiveEventsRef.current);
+            heldLiveEventsRef.current = [];
+          }
+          loadedEventsRef.current = loaded;
+          setTimelineItems(buildTimelineFromReplay(loaded).items);
+          setLiveText("");
+          setLiveThinking("");
+          setIsStreaming(false);
+          setHistoryWindow(
+            windowFromAround(sid, msg.events || [], msg.start_seq, msg.has_older, msg.has_newer)
           );
           break;
         }
@@ -3145,12 +3242,19 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (ev.seq > lastEventSeqRef.current) {
             lastEventSeqRef.current = ev.seq;
           }
-          if (ev.seq > 0) {
-            const loaded = loadedEventsRef.current;
-            if (!loaded.length || ev.seq > loaded[loaded.length - 1].seq) loaded.push(ev);
-            else loadedEventsRef.current = mergeEvents(loaded, [ev]);
+          if (historyWindowRef.current?.hasNewer) {
+            // A window around an older message is shown: hold the event back until newer
+            // pages reach the live tail.
+            if (ev.seq > 0) heldLiveEventsRef.current.push(ev);
+            applyLiveEvent(ev, false);
+          } else {
+            if (ev.seq > 0) {
+              const loaded = loadedEventsRef.current;
+              if (!loaded.length || ev.seq > loaded[loaded.length - 1].seq) loaded.push(ev);
+              else loadedEventsRef.current = mergeEvents(loaded, [ev]);
+            }
+            applyLiveEvent(ev);
           }
-          applyLiveEvent(ev);
           if (ev.payload.kind === "turn_complete") {
             sendFrame({ type: "get_quota_stats" }, { silent: true });
           }
@@ -3245,6 +3349,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
                   host_name: rem.hostName,
                   session_id: main.id,
                   after_seq: 0,
+                  tail: HISTORY_TAIL,
                 },
                 { silent: true }
               );
@@ -3267,11 +3372,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (!rem || rem.sessionId !== sid) break;
           const evs = msg.events || [];
           const perms = msg.pending_permissions || [];
-          const isIncremental = incrementalRemoteSessionRef.current === sid;
+          const isIncremental =
+            incrementalRemoteSessionRef.current === sid && !msg.window?.reset;
           incrementalRemoteSessionRef.current = null;
           foldReplayTasks(sid, evs);
 
           if (isIncremental) {
+            loadedEventsRef.current = mergeEvents(loadedEventsRef.current, evs);
             const built = buildTimelineFromReplay(evs, []);
             if (built.maxSeq > lastRemoteEventSeqRef.current) {
               lastRemoteEventSeqRef.current = built.maxSeq;
@@ -3281,6 +3388,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             }
             setPendingPermissions(perms);
           } else {
+            loadedEventsRef.current = evs;
+            // The peer pages its history when it answered `tail` with a window.
+            setHistoryWindow(windowFromReplay(sid, evs, msg.window, rem.hostName));
             const built = buildTimelineFromReplay(evs);
             lastRemoteEventSeqRef.current = built.maxSeq;
             setTimelineItems(built.items);
@@ -3299,6 +3409,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (ev.seq > lastRemoteEventSeqRef.current) {
             lastRemoteEventSeqRef.current = ev.seq;
           }
+          if (ev.seq > 0) loadedEventsRef.current = mergeEvents(loadedEventsRef.current, [ev]);
           applyLiveEvent(ev);
           break;
         }
@@ -4296,6 +4407,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       consumeJump,
       historyWindow,
       loadOlderHistory,
+      loadNewerHistory,
+      loadHistoryAround,
+      loadLatestHistory,
       shortcutsOpen,
       setShortcutsOpen,
       configIssues,
@@ -4511,6 +4625,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       consumeJump,
       historyWindow,
       loadOlderHistory,
+      loadNewerHistory,
+      loadHistoryAround,
+      loadLatestHistory,
       shortcutsOpen,
       setShortcutsOpen,
       configIssues,

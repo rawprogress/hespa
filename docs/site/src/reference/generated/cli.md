@@ -888,7 +888,7 @@ Options:
 ```text
 Print a page of a session's history, oldest first.
 
-Shows the newest `--limit` events before `--before` and the `--before` value that loads the page before it.
+Shows the newest `--limit` events before `--before`, the oldest after `--after`, or about `--limit` events around `--around`, plus the `--before` / `--after` values that load the neighbouring pages.
 
 Usage: hespa history [OPTIONS] <SESSION>
 
@@ -904,6 +904,12 @@ Options:
 
       --before <BEFORE>
           Only events older than this seq (default: the newest events)
+
+      --after <AFTER>
+          Only events newer than this seq
+
+      --around <AROUND>
+          Events around this seq (e.g. a search hit), half before and half from it on
 
   -h, --help
           Print help (see a summary with '-h')

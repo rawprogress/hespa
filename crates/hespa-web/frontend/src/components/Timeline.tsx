@@ -67,7 +67,7 @@ import type {
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { pickJumpTarget } from "@/lib/router";
-import { JUMP_CONTEXT_EVENTS, jumpNeedsOlderHistory } from "@/lib/history";
+import { jumpHistoryLoad } from "@/lib/history";
 
 const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem }) {
   const [open, setOpen] = useState(false);
@@ -1070,6 +1070,9 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     showToast,
     historyWindow,
     loadOlderHistory,
+    loadNewerHistory,
+    loadHistoryAround,
+    loadLatestHistory,
   } = useHespa();
 
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -1095,9 +1098,13 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
 
   const viewKey = activeRoomId ?? activeRemote?.sessionId ?? activeSessionId;
   const pagedWindow =
-    historyWindow && !activeRoom && !activeRemote && historyWindow.sessionId === activeSessionId
+    historyWindow &&
+    !activeRoom &&
+    historyWindow.sessionId === (activeRemote ? activeRemote.sessionId : activeSessionId)
       ? historyWindow
       : null;
+  /** The loaded window does not reach the live tail (a window around an older message). */
+  const detached = Boolean(pagedWindow?.hasNewer);
   const renderable = useMemo(() => timelineItems.filter(isRenderedItem), [timelineItems]);
   // Once a view is virtualized it stays so (switching modes would jump the scroll position).
   if (!activeRoom && (renderable.length > VIRTUALIZE_AT || pagedWindow?.hasOlder)) {
@@ -1133,13 +1140,29 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     const el = scrollerRef.current;
     if (!el) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    pinnedRef.current = dist < FOLLOW_BOTTOM_PX;
+    // A detached window never follows the bottom: newer pages append below the view.
+    pinnedRef.current = dist < FOLLOW_BOTTOM_PX && !pagedWindow?.hasNewer;
     prevScrollHeightRef.current = el.scrollHeight;
     setShowJump(dist > FOLLOW_BOTTOM_PX);
     if (el.scrollTop < LOAD_OLDER_AT_PX && pagedWindow?.hasOlder && !pagedWindow.loading) {
       loadOlderHistory();
     }
-  }, [pagedWindow, loadOlderHistory]);
+    if (dist < LOAD_OLDER_AT_PX && pagedWindow?.hasNewer && !pagedWindow.loadingNewer) {
+      loadNewerHistory();
+    }
+  }, [pagedWindow, loadOlderHistory, loadNewerHistory]);
+
+  const jumpToLatest = useCallback(() => {
+    pinnedRef.current = true;
+    if (pagedWindow?.hasNewer) {
+      loadLatestHistory();
+      return;
+    }
+    scrollerRef.current?.scrollTo({
+      top: scrollerRef.current.scrollHeight,
+      behavior: "smooth",
+    });
+  }, [pagedWindow, loadLatestHistory]);
 
   useEffect(() => {
     needsInitialScrollRef.current = true;
@@ -1191,9 +1214,12 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
   useEffect(() => {
     if (!jumpTarget || jumpTarget.sessionId !== activeSessionId || activeRoom || activeRemote) return;
     if (handledJumpRef.current === jumpTarget.nonce) return;
-    if (jumpNeedsOlderHistory(pagedWindow, jumpTarget.sessionId, jumpTarget.seq)) {
-      // The message is older than the loaded window: load down to it, then come back.
-      if (!pagedWindow?.loading) loadOlderHistory(jumpTarget.seq - JUMP_CONTEXT_EVENTS);
+    const load = jumpHistoryLoad(pagedWindow, jumpTarget.sessionId, jumpTarget.seq);
+    if (load.kind !== "none") {
+      // The message is outside the loaded window: load down to it when it is close,
+      // else a window around it, then come back.
+      if (load.kind === "older" && !pagedWindow?.loading) loadOlderHistory(load.downToSeq);
+      if (load.kind === "around" && !pagedWindow?.loadingNewer) loadHistoryAround(load.seq);
       const timer = window.setTimeout(() => {
         consumeJump();
         showToast("Message not found in loaded history", false);
@@ -1248,6 +1274,7 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     renderable,
     pagedWindow,
     loadOlderHistory,
+    loadHistoryAround,
     virtual,
     virtualizer,
     consumeJump,
@@ -1448,22 +1475,36 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
                 ))
               )}
 
-              <LiveStreamTail onGrow={followBottom} />
+              {pagedWindow?.hasNewer && (
+                <div className="flex h-8 items-center justify-center">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={pagedWindow.loadingNewer}
+                    onClick={() => loadNewerHistory()}
+                    className="text-xs text-muted-foreground"
+                  >
+                    {pagedWindow.loadingNewer ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    )}
+                    {pagedWindow.loadingNewer ? "Loading newer messages…" : "Load newer messages"}
+                  </Button>
+                </div>
+              )}
+              {!detached && <LiveStreamTail onGrow={followBottom} />}
             </>
           )}
         </div>
       </div>
 
       {/* Floating Jump-to-Latest Button */}
-      {showJump && (
+      {(showJump || detached) && (
         <button
           type="button"
-          onClick={() => {
-            scrollerRef.current?.scrollTo({
-              top: scrollerRef.current.scrollHeight,
-              behavior: "smooth",
-            });
-          }}
+          data-testid="timeline-latest"
+          onClick={jumpToLatest}
           className="absolute bottom-3 left-1/2 z-20 inline-flex min-h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover px-3.5 py-1 text-xs font-medium text-foreground shadow-lg hover:bg-accent cursor-pointer sm:min-h-0"
         >
           <ArrowDown className="h-3.5 w-3.5" />
