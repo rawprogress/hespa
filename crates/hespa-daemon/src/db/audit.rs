@@ -245,6 +245,7 @@ impl Store {
             total_cost_usd,
             cache_hit_ratio,
             bot_costs,
+            engines: Vec::new(),
         })
     }
 }

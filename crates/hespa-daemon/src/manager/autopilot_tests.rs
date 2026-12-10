@@ -107,6 +107,7 @@ async fn fail_with_limit(r: &Rig, process: usize, resets_at: i64) {
                     rate_limit_type: Some("five_hour".to_owned()),
                     utilization: Some(1.0),
                     resets_at: Some(resets_at),
+                    ..Default::default()
                 },
             },
         )

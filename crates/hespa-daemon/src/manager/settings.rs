@@ -277,14 +277,6 @@ impl SessionManager {
         *self.last_rate_limit_pct.read().await
     }
 
-    pub async fn is_quota_throttled(&self) -> bool {
-        let Some(util_pct) = *self.last_rate_limit_pct.read().await else {
-            return false;
-        };
-        let threshold = *self.quota_throttle_pct.read().await;
-        util_pct >= threshold
-    }
-
     pub async fn set_engines(&self, engines: Vec<EngineAvailability>) {
         *self.engines.write().await = engines;
     }
@@ -484,10 +476,14 @@ impl SessionManager {
     pub async fn quota_stats(&self) -> Result<QuotaStats, ManagerError> {
         let throttle = *self.quota_throttle_pct.read().await;
         let util = *self.last_rate_limit_pct.read().await;
+        let engines = self.engine_quotas().await;
         let store = Arc::clone(&self.store);
-        tokio::task::spawn_blocking(move || store.compute_quota_stats(throttle, util))
-            .await
-            .map_err(|err| ManagerError::Io(std::io::Error::other(err)))?
-            .map_err(ManagerError::Db)
+        let mut stats =
+            tokio::task::spawn_blocking(move || store.compute_quota_stats(throttle, util))
+                .await
+                .map_err(|err| ManagerError::Io(std::io::Error::other(err)))?
+                .map_err(ManagerError::Db)?;
+        stats.engines = engines;
+        Ok(stats)
     }
 }

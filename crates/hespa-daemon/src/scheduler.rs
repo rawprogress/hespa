@@ -9,7 +9,7 @@
 //!   LLM (0 tokens burned). Agent-authored pre-checks never run on the host for a
 //!   tainted session.
 //! - Quota guardrail skips `QuotaPolicy::SkipWhenHigh` jobs once subscription
-//!   rate-limit utilization crosses `quota_throttle_pct`.
+//!   rate-limit utilization of the job's bot's engine crosses `quota_throttle_pct`.
 //! - Respects optional `active_hours` windows (including overnight wrap-around
 //!   like `"22:00-06:00"`) and `idle_only` guards.
 
@@ -436,7 +436,9 @@ pub async fn tick_due_jobs(mgr: &Arc<SessionManager>, now: DateTime<Utc>) {
         };
 
         // Quota guardrail: skip occurrence cleanly without burning quota when utilization is high.
-        if job.quota_policy == QuotaPolicy::SkipWhenHigh && mgr.is_quota_throttled().await {
+        if job.quota_policy == QuotaPolicy::SkipWhenHigh
+            && mgr.is_quota_throttled_for_bot(job.bot_id).await
+        {
             debug!(
                 job_id = %job.id,
                 name = %job.name,
@@ -584,7 +586,9 @@ pub async fn dispatch_file_watch_change(
         );
         return false;
     }
-    if job.quota_policy == QuotaPolicy::SkipWhenHigh && mgr.is_quota_throttled().await {
+    if job.quota_policy == QuotaPolicy::SkipWhenHigh
+        && mgr.is_quota_throttled_for_bot(job.bot_id).await
+    {
         debug!(job_id = %job.id, name = %job.name, "skipping file_watch due to quota guardrail");
         let _ = mgr.record_skipped_job_run(
             job,
@@ -1044,9 +1048,6 @@ mod tests {
         let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
 
         mgr.set_quota_throttle_pct(80.0).await;
-        // 0.85 fraction => 85.0% >= 80.0% => throttled!
-        mgr.set_rate_limit_utilization(Some(0.85)).await;
-        assert!(mgr.is_quota_throttled().await);
 
         let ws = tmp.path().join("bot-quota");
         let (bot, _main) = mgr
@@ -1062,6 +1063,54 @@ mod tests {
                 permissions: PermissionMode::BypassPermissions,
             })
             .unwrap();
+        let (codex_bot, _main) = mgr
+            .create_bot(&CreateBotSpec {
+                acp: None,
+                name: "codexbot".to_owned(),
+                engine: EngineKind::Codex,
+                workspace_path: tmp.path().join("bot-codex").to_string_lossy().into_owned(),
+                persona: "Quota test".to_owned(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+
+        // Claude's 5-hour window at 85% >= 80%: Claude bots are throttled, Codex bots
+        // (whose engine reported nothing) are not.
+        mgr.observe_rate_limit(
+            bot.id,
+            &hespa_proto::RateLimitStatus {
+                status: "allowed_warning".to_owned(),
+                rate_limit_type: Some("five_hour".to_owned()),
+                utilization: Some(0.85),
+                resets_at: Some(Utc::now().timestamp() + 3_600),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(mgr.is_quota_throttled_for_bot(bot.id).await);
+        assert!(!mgr.is_quota_throttled_for_bot(codex_bot.id).await);
+
+        mgr.create_job(&CreateJobSpec {
+            bot_id: codex_bot.id,
+            name: "codex-low-prio".to_owned(),
+            kind: JobKind::Every,
+            spec: "60".to_owned(),
+            prompt: "Background scan".to_owned(),
+            target: JobTarget::Thread,
+            active_hours: None,
+            idle_only: false,
+            pre_check_cmd: None,
+            quota_policy: QuotaPolicy::SkipWhenHigh,
+            action: hespa_proto::JobAction::default(),
+            delivery: hespa_proto::JobDelivery::default(),
+            use_local_tz: true,
+            timezone: None,
+            deliver_to: Vec::new(),
+        })
+        .unwrap();
 
         let throttled_job = mgr
             .create_job(&CreateJobSpec {
@@ -1114,6 +1163,13 @@ mod tests {
         assert!(
             sessions.iter().any(|s| s.title == "job: always-run"),
             "Run policy job must still execute when throttled"
+        );
+        let codex_sessions = store.list_sessions(codex_bot.id).unwrap();
+        assert!(
+            codex_sessions
+                .iter()
+                .any(|s| s.title == "job: codex-low-prio"),
+            "the guardrail reads the utilization of the job's own engine"
         );
         // Skipped job still had its next_run_at advanced so it doesn't spin.
         assert!(

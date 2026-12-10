@@ -146,6 +146,7 @@ impl AppState {
             rate_limit_type: Some("seven_day".to_owned()),
             utilization: Some(0.24),
             resets_at: None,
+            ..Default::default()
         });
 
         let now = Utc::now();

@@ -971,12 +971,16 @@ fn rate_limit(params: &Value) -> Option<EventPayload> {
     } else {
         "allowed"
     };
+    let (windows, plan, _) =
+        crate::quota::codex_snapshot_windows(limits, hespa_proto::QuotaSource::Stream);
     Some(EventPayload::RateLimit {
         info: RateLimitStatus {
             status: status.to_owned(),
             rate_limit_type: window_label(window.get("windowDurationMins").and_then(Value::as_i64)),
             utilization: used.map(|u| (u / 100.0).clamp(0.0, 1.0)),
             resets_at: window.get("resetsAt").and_then(Value::as_i64),
+            windows,
+            plan,
         },
     })
 }

@@ -43,6 +43,15 @@ impl SessionManager {
                 }]
             })
             .unwrap_or_default();
+        let initial_engine_quotas: HashMap<EngineKind, hespa_proto::EngineQuota> = store
+            .list_engine_quotas()
+            .unwrap_or_else(|err| {
+                warn!(error = %err, "failed loading stored engine quotas");
+                Vec::new()
+            })
+            .into_iter()
+            .map(|q| (q.engine, q))
+            .collect();
 
         let memory = match MemoryStore::open(store.data_dir()) {
             Ok(mem) => {
@@ -123,6 +132,8 @@ impl SessionManager {
             host_name,
             quota_throttle_pct: Arc::new(RwLock::new(80.0)),
             last_rate_limit_pct: Arc::new(RwLock::new(None)),
+            engine_quotas: Arc::new(RwLock::new(initial_engine_quotas)),
+            quota_refresh_attempts: Arc::new(std::sync::Mutex::new(HashMap::new())),
             engines: Arc::new(RwLock::new(initial_engines)),
             mesh: MeshClient::new(),
             notifier,

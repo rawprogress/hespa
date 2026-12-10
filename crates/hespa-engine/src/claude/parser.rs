@@ -610,6 +610,8 @@ fn parse_rate_limit(val: &Value) -> Vec<EventPayload> {
             rate_limit_type,
             utilization,
             resets_at,
+            windows: crate::quota::claude_windows(info),
+            plan: None,
         },
     }]
 }

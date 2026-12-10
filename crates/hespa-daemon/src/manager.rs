@@ -51,6 +51,7 @@ mod pairing_sandbox;
 mod playbooks;
 mod processes;
 mod pump;
+mod quota;
 mod remote;
 mod rooms;
 mod session_commands;
@@ -492,6 +493,10 @@ pub struct SessionManager {
     host_name: String,
     quota_throttle_pct: Arc<RwLock<f64>>,
     last_rate_limit_pct: Arc<RwLock<Option<f64>>>,
+    /// Latest observed usage limits per engine (persisted in `engine_quotas`).
+    engine_quotas: Arc<RwLock<HashMap<EngineKind, hespa_proto::EngineQuota>>>,
+    /// When an on-demand quota read was last started per engine (unix seconds).
+    quota_refresh_attempts: Arc<std::sync::Mutex<HashMap<EngineKind, i64>>>,
     engines: Arc<RwLock<Vec<EngineAvailability>>>,
     mesh: MeshClient,
     notifier: Notifier,
@@ -821,6 +826,9 @@ mod engine_control_tests;
 
 #[cfg(test)]
 mod autopilot_tests;
+
+#[cfg(test)]
+mod quota_tests;
 
 mod cockpit;
 mod taint;

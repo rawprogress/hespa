@@ -400,6 +400,9 @@ pub enum ClientFrame {
         answers: std::collections::BTreeMap<String, String>,
     },
     GetQuotaStats,
+    /// Fetches fresh usage limits from every engine that offers an official read call
+    /// (Codex `account/rateLimits/read`, `agy usage`), then replies with `quota_stats`.
+    RefreshEngineQuotas,
     // Goals (`/goal`) & Session Loops (`/loop`)
     SetGoal {
         session_id: Uuid,

@@ -312,7 +312,7 @@ impl SessionManager {
             return Ok(Vec::new());
         }
 
-        if self.is_quota_throttled().await {
+        if self.is_quota_throttled_for_bot(bot_id).await {
             return Err(ManagerError::Evolution(
                 "quota utilization exceeds configured throttle threshold; deferring evolution reflection"
                     .to_owned(),

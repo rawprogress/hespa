@@ -766,6 +766,14 @@ pub(super) async fn dispatch_frame(
             .await
             .map(|stats| Some(ServerFrame::QuotaStats { stats }))
             .map_err(|e| e.to_string()),
+        ClientFrame::RefreshEngineQuotas => {
+            manager.refresh_engine_quotas().await;
+            manager
+                .quota_stats()
+                .await
+                .map(|stats| Some(ServerFrame::QuotaStats { stats }))
+                .map_err(|e| e.to_string())
+        }
         // Goals (`/goal`) & Session Loops (`/loop`)
         ClientFrame::SetGoal {
             session_id,

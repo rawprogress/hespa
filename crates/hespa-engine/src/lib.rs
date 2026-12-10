@@ -13,6 +13,7 @@ pub mod codex;
 pub mod env;
 pub mod gemini;
 pub mod pin;
+pub mod quota;
 pub mod replay;
 pub mod router;
 pub mod sandbox;
@@ -63,6 +64,8 @@ pub enum EngineError {
     Unsupported(&'static str),
     #[error("engine rejected control request `{subtype}`: {message}")]
     ControlRequest { subtype: String, message: String },
+    #[error("engine quota read failed: {0}")]
+    Quota(String),
     #[error("failed to read attachment `{path}`: {source}")]
     AttachmentRead {
         path: String,
@@ -279,5 +282,21 @@ pub trait EngineFactory: Send + Sync {
     /// Discovers models natively exposed by this engine CLI (via CLI subcommand or local cache).
     async fn list_models(&self) -> Vec<EngineModelInfo> {
         Vec::new()
+    }
+
+    /// Whether [`EngineFactory::read_quota`] can fetch `engine`'s usage limits on demand.
+    fn can_read_quota(&self, engine: EngineKind) -> bool {
+        let _ = engine;
+        false
+    }
+
+    /// Fetches `engine`'s account usage limits through an official CLI surface
+    /// (see [`crate::quota`]). `Ok(None)` when the engine has no such surface.
+    async fn read_quota(
+        &self,
+        engine: EngineKind,
+    ) -> Result<Option<hespa_proto::EngineQuota>, EngineError> {
+        let _ = engine;
+        Ok(None)
     }
 }
