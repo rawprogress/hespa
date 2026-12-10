@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-10
+
 ### Added
 - **Paged session history.** Long sessions open on their newest events instead of replaying the whole history in one frame. New protocol feature `paged_history`: `subscribe` takes an optional `tail`, the `replay` carries a `window` (`start_seq`, `has_older`, `reset`, the latest `session_init` as `context`), and `load_older_events` / `older_events` page backwards (with `down_to_seq` to reach a search hit). Older clients keep getting the full replay; no schema migration (served from the existing `(session_id, seq)` index).
   - **Web PWA**: threads open with the newest 400 events, load the next page when scrolled near the top (or via "Load older messages") without moving the rows on screen, and render long transcripts virtualized (`@tanstack/react-virtual`). Search hits and `#seq-<n>` links outside the loaded window load the page that contains them. On a synthetic 20,000-event session the thread opens in ~0.15 s instead of ~1.9 s, with ~470 instead of ~116,000 DOM nodes.
