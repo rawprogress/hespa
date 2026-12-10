@@ -99,6 +99,15 @@ impl McpRegistry {
     }
 }
 
+/// Methods newer MCP clients send to negotiate the protocol revision before falling back
+/// to `initialize`. Current Claude Code probes with `server/discover` (MCP revisions from
+/// 2026-07-28 on); a server speaking an older revision ([`MCP_PROTOCOL_VERSION`]) answers
+/// with the standard JSON-RPC "method not found" error (-32601), which the client takes
+/// as the signal to use the `initialize` handshake.
+fn is_version_probe(method: &str) -> bool {
+    method == "server/discover"
+}
+
 /// Axum handler for `POST /mcp`.
 pub async fn mcp_http_handler(
     State(manager): State<Arc<SessionManager>>,
@@ -202,7 +211,15 @@ pub async fn mcp_http_handler(
             }
         }
         other => {
-            warn!(method = other, "unknown MCP method");
+            if is_version_probe(other) {
+                // Expected from newer clients: the error makes them fall back to `initialize`.
+                debug!(
+                    method = other,
+                    "MCP version probe answered as a pre-2026-07-28 server"
+                );
+            } else {
+                warn!(method = other, "unknown MCP method");
+            }
             json!({
                 "jsonrpc": "2.0",
                 "id": id,

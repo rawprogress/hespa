@@ -2627,3 +2627,81 @@ fn session_mcp_config_is_owner_only_from_creation() {
             .contains("Bearer hsp_secret")
     );
 }
+
+/// Current Claude Code probes `server/discover` before `initialize`: the loopback server
+/// (a 2025-03-26 revision) answers with JSON-RPC -32601 for the request id, so the client
+/// falls back to the `initialize` handshake.
+#[tokio::test]
+async fn server_discover_probe_gets_method_not_found_and_initialize_still_works() {
+    assert!(is_version_probe("server/discover"));
+    assert!(!is_version_probe("tools/list"));
+    assert!(!is_version_probe("server/unknown"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+    let mgr = SessionManager::new(store, engine, None, "test".to_owned());
+    let (bot, main) = mgr
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "probe".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
+            persona: String::new(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+    let app = build_router(Arc::clone(&mgr));
+    let post = |body: Value| {
+        Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let json_of = |resp: axum::response::Response| async move {
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+
+    let resp = app
+        .clone()
+        .oneshot(post(json!({
+            "jsonrpc": "2.0",
+            "id": "server-discover-probe-1",
+            "method": "server/discover",
+            "params": {}
+        })))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let val = json_of(resp).await;
+    assert_eq!(val["jsonrpc"], "2.0");
+    assert_eq!(
+        val["id"], "server-discover-probe-1",
+        "the probe id is echoed"
+    );
+    assert_eq!(val["error"]["code"], -32601);
+    assert!(val.get("result").is_none());
+
+    let resp = app
+        .oneshot(post(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26", "capabilities": {} }
+        })))
+        .await
+        .unwrap();
+    let val = json_of(resp).await;
+    assert_eq!(val["id"], 1);
+    assert_eq!(val["result"]["protocolVersion"], "2025-03-26");
+}
