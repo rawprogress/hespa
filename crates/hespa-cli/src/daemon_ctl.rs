@@ -241,6 +241,7 @@ async fn run_daemon_with(
 
     let mut seed_demo = false;
     let daemon_host_name = engines_setup.host_name();
+    let replay = matches!(engines_setup, EngineSetup::Replay { .. });
     let (multi_factory, engines): (Arc<dyn EngineFactory>, _) = match engines_setup {
         EngineSetup::Real {
             claude_bin,
@@ -289,6 +290,8 @@ async fn run_daemon_with(
         daemon_host_name,
     );
     manager.set_config_path(config_path.to_path_buf());
+    // Demo / replay daemons never probe Tailscale or the LAN for the pairing URL.
+    manager.remote().set_demo(replay);
     manager.set_engines(engines).await;
     manager.set_quota_throttle_pct(cfg.quota_throttle_pct).await;
     manager.set_notifications(cfg.notifications.clone()).await;

@@ -130,6 +130,8 @@ pub struct RemoteAccess {
     config: std::sync::RwLock<RemoteConfig>,
     listen: std::sync::RwLock<Option<SocketAddr>>,
     reach_cache: tokio::sync::Mutex<Option<(Instant, Reachable)>>,
+    /// `--demo` / `--replay`: report [`reach::demo`] instead of probing the network.
+    demo: std::sync::atomic::AtomicBool,
     revoked_tx: broadcast::Sender<String>,
 }
 
@@ -163,6 +165,7 @@ impl RemoteAccess {
             config: std::sync::RwLock::new(RemoteConfig::default()),
             listen: std::sync::RwLock::new(None),
             reach_cache: tokio::sync::Mutex::new(None),
+            demo: std::sync::atomic::AtomicBool::new(false),
             revoked_tx,
         }
     }
@@ -178,6 +181,15 @@ impl RemoteAccess {
 
     pub fn config(&self) -> RemoteConfig {
         self.config.read().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// Demo and replay daemons never run `tailscale` or look up the LAN address: the
+    /// reachable URL (pairing dialog, notification links) is a fixed example instead.
+    pub fn set_demo(&self, demo: bool) {
+        self.demo.store(demo, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut cache) = self.reach_cache.try_lock() {
+            *cache = None;
+        }
     }
 
     pub fn set_listen_addr(&self, addr: SocketAddr) {
@@ -262,8 +274,12 @@ impl RemoteAccess {
         {
             return cached.clone();
         }
-        let cfg = self.config();
-        let detected = reach::detect(cfg.public_url.as_deref(), self.listen_addr()).await;
+        let detected = if self.demo.load(std::sync::atomic::Ordering::Relaxed) {
+            reach::demo(self.listen_addr())
+        } else {
+            let cfg = self.config();
+            reach::detect(cfg.public_url.as_deref(), self.listen_addr()).await
+        };
         *cache = Some((Instant::now(), detected.clone()));
         detected
     }
@@ -432,6 +448,24 @@ mod tests {
         assert!(rows.iter().all(|r| r.chars().all(|c| c == '0' || c == '1')));
         // Finder pattern in the top-left corner.
         assert!(rows[0].starts_with("1111111"));
+    }
+
+    #[tokio::test]
+    async fn demo_mode_reports_the_example_url_without_probing() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote = RemoteAccess::open(dir.path());
+        remote.set_demo(true);
+        remote.set_listen_addr("127.0.0.1:7430".parse().unwrap());
+        let reach = remote.reachable(true).await;
+        assert_eq!(reach, reach::demo(Some("127.0.0.1:7430".parse().unwrap())));
+        let pairing = remote.create_pairing(None).await;
+        assert!(
+            pairing
+                .url
+                .starts_with("http://macbook-pro.tail-example.ts.net:7430/"),
+            "{}",
+            pairing.url
+        );
     }
 
     #[tokio::test]
