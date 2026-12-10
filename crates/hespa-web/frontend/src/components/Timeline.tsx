@@ -763,8 +763,8 @@ const BtwPanel = React.memo(function BtwPanel({
   );
 
   return (
-    <div className="mx-auto w-full max-w-[780px] px-4 pb-2 sm:px-6">
-      <div className="rounded-xl border border-border bg-card p-3 shadow-md space-y-2">
+    <div className="w-full px-3 pb-2 sm:px-6">
+      <div className="mx-auto max-w-[780px] rounded-xl border border-border bg-card p-3 shadow-md space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <Badge variant="info">/btw</Badge>
@@ -1032,7 +1032,7 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
         ref={scrollerRef}
         onScroll={updateJumpVisibility}
         onClick={handleMarkdownCopyClick}
-        className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6"
+        className="min-h-0 flex-1 overflow-y-auto px-3 py-6 sm:px-6"
       >
         <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
           {/* Room Mode */}

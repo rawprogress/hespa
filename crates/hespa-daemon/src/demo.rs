@@ -1,19 +1,38 @@
 //! Demo data for `hespa daemon run --demo`: a replay daemon with bots for every engine,
-//! a conversation waiting on a permission prompt, Kanban cards in several states and a
-//! review waiting in Needs-You. Everything lives in the demo's own data directory.
+//! a conversation waiting on a permission prompt, Kanban cards in several states, a
+//! review waiting in Needs-You, memory facts, a routine, Inbox items, a shared knowledge
+//! doc and a small read-only knowledge vault ([`DEMO_VAULT_DIR`]). Everything lives in the
+//! demo's own data directory.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use hespa_proto::{
-    AuthMode, CreateBotSpec, EngineKind, InboxMode, KanbanStatus, KanbanWorkspaceMode,
-    PermissionMode, ReasoningEffort,
+    AuthMode, CreateBotSpec, CreateJobSpec, EngineKind, EpistemicState, InboxMode, JobAction,
+    JobDelivery, JobKind, JobTarget, KanbanStatus, KanbanWorkspaceMode, PermissionMode,
+    QuotaPolicy, ReasoningEffort, RememberFactSpec,
 };
 use tracing::info;
 use uuid::Uuid;
 
 use crate::db::{CreateKanbanSpec, UpdateKanbanPatch};
 use crate::manager::{ManagerError, SessionManager};
+
+/// Folder (inside the demo data directory) of the demo's read-only knowledge vault; the
+/// demo daemon points `[knowledge] vault_path` at it.
+pub const DEMO_VAULT_DIR: &str = "vault";
+
+/// Notes in the demo vault: (relative path, content).
+const DEMO_VAULT_NOTES: &[(&str, &str)] = &[
+    (
+        "Projects/Rate limiter.md",
+        "# Rate limiter\n\nToken bucket per API key: burst 20, refill 5/s.\nOwner: platform team.\n",
+    ),
+    (
+        "Runbooks/Key rotation.md",
+        "# Key rotation\n\n1. Drain the worker pool.\n2. Rotate the signing key.\n3. Restart workers.\n",
+    ),
+];
 
 /// Bots created by the demo: (name, engine, persona).
 const DEMO_BOTS: &[(&str, EngineKind, &str)] = &[
@@ -135,7 +154,96 @@ pub async fn seed_demo(mgr: &Arc<SessionManager>, root: &Path) -> Result<(), Man
             },
         )?;
     }
+    seed_workspace_data(mgr, root, claude.id, claude_main.id)?;
     info!(bots = bots.len(), "demo data seeded");
+    Ok(())
+}
+
+/// Memory facts, a routine, Inbox items, a shared knowledge doc and the vault notes.
+fn seed_workspace_data(
+    mgr: &Arc<SessionManager>,
+    root: &Path,
+    bot_id: Uuid,
+    main_id: Uuid,
+) -> Result<(), ManagerError> {
+    for (rel, content) in DEMO_VAULT_NOTES {
+        let path = root.join(DEMO_VAULT_DIR).join(rel);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(ManagerError::Io)?;
+        }
+        std::fs::write(path, content).map_err(ManagerError::Io)?;
+    }
+    mgr.save_knowledge(
+        "api-conventions",
+        "# API conventions\n\n- Errors are `{ code, message }` JSON.\n- Rate-limited requests get `429` with `Retry-After`.\n",
+    )?;
+
+    for (bot, subject, predicate, object, epistemic) in [
+        (
+            None,
+            "deploy",
+            "target_region",
+            "eu-central-1",
+            EpistemicState::Confirmed,
+        ),
+        (
+            Some(bot_id),
+            "api",
+            "error_format",
+            "code + message JSON",
+            EpistemicState::Confirmed,
+        ),
+        (
+            Some(bot_id),
+            "rate_limiter",
+            "algorithm",
+            "token bucket",
+            EpistemicState::Inferred,
+        ),
+    ] {
+        mgr.remember_memory(&RememberFactSpec {
+            bot_id: bot,
+            subject: subject.to_owned(),
+            predicate: predicate.to_owned(),
+            object: object.to_owned(),
+            valid_from: None,
+            source_session_id: None,
+            source_seq: None,
+            epistemic,
+            base_salience: None,
+        })?;
+    }
+
+    mgr.create_job(&CreateJobSpec {
+        bot_id,
+        name: "Weekday dependency audit".to_owned(),
+        kind: JobKind::Cron,
+        spec: "0 8 * * 1-5".to_owned(),
+        prompt: "Check for outdated or vulnerable dependencies and summarize.".to_owned(),
+        target: JobTarget::Thread,
+        active_hours: None,
+        idle_only: false,
+        pre_check_cmd: None,
+        quota_policy: QuotaPolicy::Run,
+        action: JobAction::BotPrompt,
+        delivery: JobDelivery::InboxOnOutput,
+        use_local_tz: true,
+        timezone: None,
+        deliver_to: Vec::new(),
+    })?;
+
+    mgr.add_postfach(
+        bot_id,
+        Some(main_id),
+        "Nightly build green",
+        "All 412 tests passed in 3m 12s.",
+    )?;
+    mgr.add_postfach(
+        bot_id,
+        None,
+        "Dependency audit",
+        "2 minor updates available; no known vulnerabilities.",
+    )?;
     Ok(())
 }
 
@@ -166,6 +274,17 @@ mod tests {
         seed_demo(&mgr, tmp.path()).await.unwrap();
         assert_eq!(mgr.list_bots().unwrap().len(), DEMO_BOTS.len());
         assert_eq!(mgr.store.list_kanban_tasks(None).unwrap().len(), 4);
+        assert_eq!(mgr.list_jobs(None).unwrap().len(), 1);
+        assert_eq!(mgr.list_postfach(true).unwrap().len(), 2);
+        mgr.set_knowledge_vault(Some(&tmp.path().join(DEMO_VAULT_DIR).to_string_lossy()));
+        let docs = mgr.list_knowledge().unwrap();
+        assert!(docs.iter().any(|d| d.name == "api-conventions"), "{docs:?}");
+        assert_eq!(
+            docs.iter()
+                .filter(|d| d.name.starts_with(hespa_proto::KNOWLEDGE_VAULT_PREFIX))
+                .count(),
+            DEMO_VAULT_NOTES.len()
+        );
 
         let mut kinds = Vec::new();
         for _ in 0..200 {

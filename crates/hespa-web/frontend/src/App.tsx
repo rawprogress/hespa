@@ -18,6 +18,7 @@ import { ConfigIssuesDialog } from "@/components/ConfigIssuesDialog";
 import { SidebarContent } from "@/components/Sidebar";
 import { Timeline } from "@/components/Timeline";
 import { Topbar } from "@/components/Topbar";
+import { ConnectionBanner } from "@/components/ConnectionBanner";
 import {
   UpdateReloadNotice,
   UpdatesDialog,
@@ -71,6 +72,7 @@ function WorkspaceShell() {
       {/* Main Content Column */}
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         <Topbar />
+        <ConnectionBanner />
 
         {/* Toast Stack: persistent reload notice + transient toast. Mobile: top, below the
             topbar (clear of the composer and keyboard); desktop: bottom-right, above the

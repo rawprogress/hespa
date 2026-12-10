@@ -794,10 +794,14 @@ async fn main() -> Result<()> {
                     let _ = std::fs::remove_dir_all(&dir);
                     dir
                 };
-                (
-                    dir,
-                    daemon_ctl::replay_config(&hespa_proto::HespaConfig::default()),
-                )
+                // The demo's sample notes are its knowledge vault.
+                let mut cfg = daemon_ctl::replay_config(&hespa_proto::HespaConfig::default());
+                cfg.knowledge.vault_path = Some(
+                    dir.join(hespa_daemon::demo::DEMO_VAULT_DIR)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+                (dir, cfg)
             } else {
                 if !explicit_data_dir {
                     bail!(
