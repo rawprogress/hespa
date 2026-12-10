@@ -588,6 +588,15 @@ impl AppState {
             ServerFrame::Library { items } => {
                 self.library_items = items;
             }
+            ServerFrame::Catalog { entries, gallery } => {
+                self.catalog_entries = entries;
+                if let Modal::RecipeGallery { picked, .. } = &mut self.modal
+                    && picked.len() != gallery.len()
+                {
+                    picked.resize(gallery.len(), false);
+                }
+                self.gallery_entries = gallery;
+            }
             ServerFrame::BotLibrary { bot_id, item_ids } => {
                 self.bot_library.insert(bot_id, item_ids);
             }

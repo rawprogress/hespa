@@ -10,6 +10,7 @@ mod chat_tasks;
 mod cockpit_tests;
 mod composer;
 mod header;
+mod modals_catalog;
 mod modals_cockpit;
 mod modals_core;
 mod modals_devices;

@@ -50,6 +50,9 @@ import type {
   KnowledgeHit,
   LibraryItem,
   LibraryItemMeta,
+  CatalogEntry,
+  GalleryEntry,
+  GalleryRecipe,
   MemoryFact,
   MemoryStats,
   PendingPermission,
@@ -136,6 +139,8 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/routines", hint: "", desc: "Open routines, schedules & run history" },
   { name: "/jobs", hint: "", desc: "Open routines & scheduled jobs" },
   { name: "/library", hint: "", desc: "Open skills & MCP library" },
+  { name: "/catalog", hint: "", desc: "Open the curated MCP & skill catalog" },
+  { name: "/recipes", hint: "", desc: "Ready-made routines (briefing, CI triage, audits…)" },
   { name: "/evolve", hint: "", desc: "Open Recursive Self-Improvement (Skills & Code Archive)" },
   { name: "/knowledge", hint: "", desc: "Open shared knowledge docs" },
   { name: "/audit", hint: "", desc: "Open live audit trail" },
@@ -275,6 +280,12 @@ export interface HespaStore extends SelfUpdateState {
   // Modals & Confirmations
   onboardingOpen: boolean;
   setOnboardingOpen: (v: boolean) => void;
+  /** Routine recipe gallery dialog (`/recipes`). */
+  recipesOpen: boolean;
+  setRecipesOpen: (v: boolean) => void;
+  /** Set by `/catalog`: the Library view opens its catalog panel and clears it. */
+  libraryCatalogRequested: boolean;
+  setLibraryCatalogRequested: (v: boolean) => void;
   createBotOpen: boolean;
   setCreateBotOpen: (v: boolean) => void;
   editingBot: Bot | null;
@@ -402,6 +413,13 @@ export interface HespaStore extends SelfUpdateState {
   hookTestResults: Record<string, { ok: boolean; detail: string }>;
   libraryItems: LibraryItem[];
   botLibraryMap: Record<string, string[]>;
+  /** Curated MCP / skill catalog with availability on the daemon host. */
+  catalogEntries: CatalogEntry[];
+  /** Onboarding recipe gallery (ready-made routines). */
+  galleryEntries: GalleryEntry[];
+  refreshCatalog: () => boolean;
+  addCatalogRecipe: (recipeId: string) => boolean;
+  applyGalleryRecipes: (botId: string, recipes: GalleryRecipe[]) => number;
   knowledgeDocs: KnowledgeDoc[];
   knowledgeHits: KnowledgeHit[] | null;
   clearKnowledgeHits: () => void;
@@ -875,6 +893,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [libraryCatalogRequested, setLibraryCatalogRequested] = useState(false);
   const onboardingCheckedRef = useRef(false);
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [editingBot, setEditingBot] = useState<Bot | null>(null);
@@ -976,6 +996,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   >({});
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [botLibraryMap, setBotLibraryMap] = useState<Record<string, string[]>>({});
+  const [catalogEntries, setCatalogEntries] = useState<CatalogEntry[]>([]);
+  const [galleryEntries, setGalleryEntries] = useState<GalleryEntry[]>([]);
   const [knowledgeDocs, setKnowledgeDocs] = useState<KnowledgeDoc[]>([]);
   const [knowledgeHits, setKnowledgeHits] = useState<KnowledgeHit[] | null>(null);
   const [playbooks, setPlaybooks] = useState<PlaybookSummary[]>([]);
@@ -1496,6 +1518,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "library":
           sendFrame({ type: "list_library" });
           sendFrame({ type: "list_library_meta" }, { silent: true });
+          sendFrame({ type: "list_catalog" }, { silent: true });
           if (activeBotRef.current) {
             sendFrame({ type: "list_bot_library", bot_id: activeBotRef.current });
           }
@@ -1916,6 +1939,58 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     [sendFrame, showToast]
   );
 
+  const refreshCatalog = useCallback(
+    (): boolean => sendFrame({ type: "list_catalog" }, { silent: true }),
+    [sendFrame]
+  );
+
+  const addCatalogRecipe = useCallback(
+    (recipeId: string): boolean => {
+      const sent = sendFrame({ type: "add_catalog_recipe", recipe_id: recipeId });
+      if (sent) {
+        sendFrame({ type: "list_library" }, { silent: true });
+        sendFrame({ type: "list_library_meta" }, { silent: true });
+        showToast(`Added ${recipeId} to the library`, true);
+      }
+      return sent;
+    },
+    [sendFrame, showToast]
+  );
+
+  const applyGalleryRecipes = useCallback(
+    (botId: string, recipes: GalleryRecipe[]): number => {
+      let created = 0;
+      const existing = new Set(jobs.filter((j) => j.bot_id === botId).map((j) => j.name));
+      for (const r of recipes) {
+        if (existing.has(r.id)) continue;
+        const sent = sendFrame({
+          type: "create_job",
+          spec: {
+            bot_id: botId,
+            name: r.id,
+            kind: r.kind,
+            spec: r.spec,
+            prompt: r.prompt,
+            target: "thread",
+            pre_check_cmd: r.pre_check_cmd ?? null,
+            delivery: r.delivery,
+            use_local_tz: true,
+          },
+        });
+        if (sent) created += 1;
+      }
+      const kept = recipes.length - created;
+      if (created > 0 || kept > 0) {
+        const parts = [];
+        if (created > 0) parts.push(`Created ${created} routine${created === 1 ? "" : "s"}`);
+        if (kept > 0) parts.push(`${kept} already there`);
+        showToast(parts.join(" · "), true);
+      }
+      return created;
+    },
+    [jobs, sendFrame, showToast]
+  );
+
   const curateLibraryItem = useCallback(
     (
       itemId: string,
@@ -2214,6 +2289,15 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           return true;
         }
         if (cmd === "/library") { setActiveView("library"); return true; }
+        if (cmd === "/catalog") {
+          setLibraryCatalogRequested(true);
+          setActiveView("library");
+          return true;
+        }
+        if (cmd === "/recipes" || cmd === "/gallery") {
+          setRecipesOpen(true);
+          return true;
+        }
         if (cmd === "/evolve" || cmd === "/evolution") {
           setEvolutionOpenState(true);
           setMobileSidebarOpen(false);
@@ -3602,6 +3686,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           );
           break;
         }
+        case "catalog": {
+          const frame = msg as unknown as Extract<ServerFrame, { type: "catalog" }>;
+          setCatalogEntries(frame.entries || []);
+          setGalleryEntries(frame.gallery || []);
+          break;
+        }
         case "library_meta": {
           const frame = msg as unknown as Extract<ServerFrame, { type: "library_meta" }>;
           const map: Record<string, LibraryItemMeta> = {};
@@ -4060,6 +4150,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       setPaletteOpen,
       onboardingOpen,
       setOnboardingOpen,
+      recipesOpen,
+      setRecipesOpen,
+      libraryCatalogRequested,
+      setLibraryCatalogRequested,
       createBotOpen,
       setCreateBotOpen,
       editingBot,
@@ -4162,6 +4256,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       hookTestResults,
       libraryItems,
       botLibraryMap,
+      catalogEntries,
+      galleryEntries,
+      refreshCatalog,
+      addCatalogRecipe,
+      applyGalleryRecipes,
       knowledgeDocs,
       knowledgeHits,
       clearKnowledgeHits,
@@ -4254,6 +4353,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       mobileSidebarOpen,
       paletteOpen,
       onboardingOpen,
+      recipesOpen,
+      libraryCatalogRequested,
       createBotOpen,
       editingBot,
       createThreadModal,
@@ -4341,6 +4442,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       hookTestResults,
       libraryItems,
       botLibraryMap,
+      catalogEntries,
+      galleryEntries,
+      refreshCatalog,
+      addCatalogRecipe,
+      applyGalleryRecipes,
       knowledgeDocs,
       knowledgeHits,
       clearKnowledgeHits,

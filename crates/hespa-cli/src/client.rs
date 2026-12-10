@@ -22,6 +22,11 @@ pub fn set_cli_data_dir(dir: PathBuf) {
     let _ = CLI_DATA_DIR.set(dir);
 }
 
+/// The data directory resolved at startup (`--data-dir` / `HESPA_DATA_DIR` / OS default).
+pub fn cli_data_dir() -> Option<PathBuf> {
+    CLI_DATA_DIR.get().cloned()
+}
+
 /// Resolves the daemon auth token from `HESPA_AUTH_TOKEN` or `<data_dir>/auth.token`.
 pub fn resolve_auth_token(data_dir: Option<&Path>) -> Option<String> {
     if let Ok(tok) = std::env::var("HESPA_AUTH_TOKEN") {

@@ -1,6 +1,7 @@
 //! TUI application state machine (decoupled from terminal I/O so it can be
 //! unit-tested deterministically with `ratatui::backend::TestBackend`).
 
+pub mod catalog;
 pub mod chat_jump;
 pub mod clipboard;
 pub mod cockpit;
@@ -239,6 +240,10 @@ pub struct AppState {
     pub audit_entries: Vec<AuditEntry>,
     pub checkpoints_by_session: HashMap<Uuid, Vec<Checkpoint>>,
     pub library_items: Vec<LibraryItem>,
+    /// Curated catalog evaluated by the daemon (`Catalog` frame); empty until loaded.
+    pub catalog_entries: Vec<hespa_proto::CatalogEntry>,
+    /// Onboarding recipe gallery evaluated by the daemon; empty until loaded.
+    pub gallery_entries: Vec<hespa_proto::GalleryEntry>,
     pub bot_library: HashMap<Uuid, Vec<Uuid>>,
     pub quota_stats: Option<QuotaStats>,
     pub pending_attachments: Vec<Attachment>,
@@ -503,6 +508,8 @@ impl AppState {
             audit_entries: Vec::new(),
             checkpoints_by_session: HashMap::new(),
             library_items: Vec::new(),
+            catalog_entries: Vec::new(),
+            gallery_entries: Vec::new(),
             bot_library: HashMap::new(),
             quota_stats: None,
             pending_attachments: Vec::new(),
@@ -1558,26 +1565,6 @@ impl AppState {
         self.bot_library
             .get(&bot_id)
             .is_some_and(|ids| ids.contains(&item_id))
-    }
-
-    /// Starter template for Playwright MCP.
-    pub fn starter_playwright_mcp() -> CreateLibraryItemSpec {
-        CreateLibraryItemSpec {
-            kind: LibraryItemKind::Mcp,
-            name: "playwright".to_owned(),
-            description: "Browser automation via Playwright MCP".to_owned(),
-            content: r#"{"command":"npx","args":["-y","@playwright/mcp@latest"]}"#.to_owned(),
-        }
-    }
-
-    /// Starter template for GitHub MCP.
-    pub fn starter_github_mcp() -> CreateLibraryItemSpec {
-        CreateLibraryItemSpec {
-            kind: LibraryItemKind::Mcp,
-            name: "github".to_owned(),
-            description: "GitHub repos, PRs & issues via MCP".to_owned(),
-            content: r#"{"command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"${GITHUB_TOKEN}"}}"#.to_owned(),
-        }
     }
 
     /// Resolves the `JobAction` for the currently active `Modal::CreateJob` state.

@@ -450,6 +450,14 @@ async fn onboarding_two_step_flow_creates_bot_and_lands_in_chat() {
     )
     .await;
 
+    // Step 3 (recipe gallery) is optional: Esc skips it.
+    assert!(matches!(state.modal, Modal::RecipeGallery { .. }));
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
     assert_eq!(state.modal, Modal::None);
     assert_eq!(state.focus, Focus::Composer);
     assert_eq!(state.bots.len(), 1);
@@ -462,18 +470,9 @@ async fn onboarding_two_step_flow_creates_bot_and_lands_in_chat() {
 async fn attach_worktree_and_fork_send_v02_client_frames() {
     let mut state = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
     state.open_onboarding();
-    handle_key(
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        &mut state,
-        None,
-    )
-    .await;
-    handle_key(
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        &mut state,
-        None,
-    )
-    .await;
+    for code in [KeyCode::Enter, KeyCode::Enter, KeyCode::Esc] {
+        handle_key(KeyEvent::new(code, KeyModifiers::NONE), &mut state, None).await;
+    }
 
     let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
 
@@ -963,26 +962,182 @@ async fn rewind_diff_create_job_and_library_starters_emit_v4_frames() {
             ..
         })
     ));
+    // `c` opens the curated catalog and asks the daemon for live availability.
     handle_key(
-        KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE),
         &mut state,
         Some(&tx),
     )
     .await;
     assert!(matches!(
-        rx.try_recv(),
-        Ok(ClientFrame::CreateLibraryItem { ref spec }) if spec.name == "playwright"
+        state.modal,
+        Modal::Library {
+            mode: LibraryModalMode::Catalog { selected: 0 },
+            ..
+        }
     ));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListLibrary)));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListCatalog)));
+    // Down + Enter adds the second recipe through the daemon.
+    for code in [KeyCode::Down, KeyCode::Enter] {
+        handle_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::AddCatalogRecipe { ref recipe_id }) if recipe_id == "playwright"
+    ));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListLibrary)));
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListLibraryMeta)));
+    // Esc returns to the library list.
     handle_key(
-        KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE),
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
         &mut state,
         Some(&tx),
     )
     .await;
     assert!(matches!(
-        rx.try_recv(),
-        Ok(ClientFrame::CreateLibraryItem { ref spec }) if spec.name == "github"
+        state.modal,
+        Modal::Library {
+            mode: LibraryModalMode::Browse,
+            ..
+        }
     ));
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn catalog_add_in_demo_mode_records_library_item_once() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    let before = state.library_items.len();
+    state.modal = Modal::Library {
+        selected: 0,
+        mode: LibraryModalMode::Catalog { selected: 0 },
+    };
+    for _ in 0..2 {
+        handle_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut state,
+            None,
+        )
+        .await;
+    }
+    assert_eq!(state.library_items.len(), before + 1);
+    assert!(state.library_items.iter().any(|i| i.name == "github"));
+    let github = state
+        .catalog_view()
+        .into_iter()
+        .find(|e| e.recipe.id == "github")
+        .unwrap();
+    assert!(github.installed);
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn recipe_gallery_creates_picked_routines_for_the_target_bot() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.demo_mode = false;
+    let bot = state.bots[0].clone();
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(16);
+
+    super::modals_catalog::open_recipes(&mut state, Some(bot.name.clone()), Some(&tx)).await;
+    assert!(matches!(rx.try_recv(), Ok(ClientFrame::ListCatalog)));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ListJobs { bot_id: None })
+    ));
+    // Pick the first and third recipe, then create.
+    for code in [
+        KeyCode::Char(' '),
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Char(' '),
+        KeyCode::Enter,
+    ] {
+        handle_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
+    let mut names = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        if let ClientFrame::CreateJob { spec } = frame {
+            assert_eq!(spec.bot_id, bot.id);
+            names.push(spec.name);
+        }
+    }
+    assert_eq!(names, vec!["morning-briefing", "dependency-audit"]);
+    assert!(matches!(state.modal, Modal::None));
+
+    // Enter with nothing picked just closes; an unknown bot keeps the dialog open.
+    state.open_recipe_gallery(Some("not-yet-created".to_owned()));
+    for code in [KeyCode::Char(' '), KeyCode::Enter] {
+        handle_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            &mut state,
+            Some(&tx),
+        )
+        .await;
+    }
+    assert!(matches!(state.modal, Modal::RecipeGallery { .. }));
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("Waiting for bot"))
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+#[allow(clippy::unwrap_used)]
+async fn onboarding_submit_opens_recipe_gallery_for_the_new_bot() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.open_onboarding();
+    if let Modal::Onboarding { step, .. } = &mut state.modal {
+        *step = 1;
+    }
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(matches!(
+        state.modal,
+        Modal::RecipeGallery { bot_name: Some(ref n), .. } if n == "main"
+    ));
+    // Demo flow: pick the first recipe and create it on the new demo bot.
+    for code in [KeyCode::Char(' '), KeyCode::Enter] {
+        handle_key(KeyEvent::new(code, KeyModifiers::NONE), &mut state, None).await;
+    }
+    let bot_id = state.bots.iter().find(|b| b.name == "main").unwrap().id;
+    let count = |state: &AppState| {
+        state
+            .jobs
+            .iter()
+            .filter(|j| j.bot_id == bot_id && j.name == "morning-briefing")
+            .count()
+    };
+    assert_eq!(count(&state), 1);
+    // Picking the same recipe again keeps the existing routine.
+    state.open_recipe_gallery(Some("main".to_owned()));
+    for code in [KeyCode::Char(' '), KeyCode::Enter] {
+        handle_key(KeyEvent::new(code, KeyModifiers::NONE), &mut state, None).await;
+    }
+    assert_eq!(count(&state), 1);
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("already there: morning-briefing"))
+    );
 }
 
 #[tokio::test]

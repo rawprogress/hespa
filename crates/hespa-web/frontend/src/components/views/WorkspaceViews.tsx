@@ -5,6 +5,7 @@ import {
   ArchiveRestore,
   CheckCircle2,
   Download,
+  LayoutGrid,
   Pin,
   PinOff,
   Plus,
@@ -26,29 +27,7 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { formatDateTime, formatTokens } from "@/lib/format";
 import { useHespa } from "@/lib/store";
 import type { LibraryItemKind } from "@/lib/types";
-
-const LIBRARY_STARTERS = [
-  {
-    kind: "mcp" as LibraryItemKind,
-    name: "Playwright MCP",
-    description: "Headless browser automation via @playwright/mcp",
-    content: JSON.stringify(
-      { command: "npx", args: ["-y", "@playwright/mcp@latest"] },
-      null,
-      2
-    ),
-  },
-  {
-    kind: "mcp" as LibraryItemKind,
-    name: "GitHub MCP",
-    description: "GitHub repositories, issues & PRs",
-    content: JSON.stringify(
-      { command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] },
-      null,
-      2
-    ),
-  },
-];
+import { CatalogPanel } from "@/components/views/CatalogPanel";
 
 export function LibraryView() {
   const {
@@ -62,16 +41,27 @@ export function LibraryView() {
     curateLibraryItem,
     confirmAction,
     showToast,
+    refreshCatalog,
+    libraryCatalogRequested,
+    setLibraryCatalogRequested,
   } = useHespa();
   const [selectedBot, setSelectedBot] = useState(activeBotId || bots[0]?.id || "");
   const [createOpen, setCreateOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
+  const [catalogOpen, setCatalogOpen] = useState(libraryCatalogRequested);
   const [installUrl, setInstallUrl] = useState("");
   const [installSha, setInstallSha] = useState("");
   const [kind, setKind] = useState<LibraryItemKind>("skill");
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
   const [content, setContent] = useState("");
+
+  React.useEffect(() => {
+    if (libraryCatalogRequested) {
+      setCatalogOpen(true);
+      setLibraryCatalogRequested(false);
+    }
+  }, [libraryCatalogRequested, setLibraryCatalogRequested]);
 
   const activeBot = selectedBot || bots[0]?.id || "";
   const assignedIds = activeBot ? botLibraryMap[activeBot] || [] : [];
@@ -141,19 +131,17 @@ export function LibraryView() {
           </NativeSelect>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {LIBRARY_STARTERS.map((s) => (
-            <Button
-              key={s.name}
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                sendFrame({ type: "create_library_item", spec: s });
-                showToast(`Added ${s.name}`, true);
-              }}
-            >
-              + {s.name}
-            </Button>
-          ))}
+          <Button
+            variant={catalogOpen ? "secondary" : "outline"}
+            size="sm"
+            onClick={() => {
+              if (!catalogOpen) refreshCatalog();
+              setCatalogOpen((v) => !v);
+            }}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" />
+            Catalog
+          </Button>
           <Button variant="outline" size="sm" onClick={handleRefresh}>
             <RefreshCw className="h-3.5 w-3.5" />
             Refresh
@@ -175,6 +163,7 @@ export function LibraryView() {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
         <div className="mx-auto max-w-4xl space-y-3">
+          {catalogOpen && <CatalogPanel onClose={() => setCatalogOpen(false)} />}
           {installOpen && (
             <form
               onSubmit={handleInstallSkill}

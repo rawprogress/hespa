@@ -94,7 +94,7 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                     Line::from(""),
                     Line::from(vec![
                         Span::styled(
-                            "  Step 1 of 2 · Engines & Theme",
+                            "  Step 1 of 3 · Engines & Theme",
                             Style::default().fg(t.text).add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
@@ -188,7 +188,7 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 let mut lines = vec![
                     Line::from(""),
                     Line::from(Span::styled(
-                        "  Step 2 of 2 · First Bot",
+                        "  Step 2 of 3 · First Bot",
                         Style::default().fg(t.text).add_modifier(Modifier::BOLD),
                     )),
                     Line::from(""),
@@ -727,6 +727,20 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         }
         Modal::Devices { selected } => {
             super::modals_devices::draw_devices_modal(frame, area, state, *selected);
+        }
+        Modal::RecipeGallery {
+            bot_name,
+            selected,
+            picked,
+        } => {
+            super::modals_catalog::draw_recipe_gallery(
+                frame,
+                area,
+                state,
+                bot_name.as_deref(),
+                *selected,
+                picked,
+            );
         }
         Modal::Question(draft) => {
             draw_question_modal(frame, area, state, draft);

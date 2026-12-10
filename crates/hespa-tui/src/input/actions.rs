@@ -957,6 +957,12 @@ pub(super) async fn execute_command_action(
         CommandAction::ViewJobs => open_jobs(state, client_tx).await,
         CommandAction::OpenPostfach => open_postfach(state, client_tx).await,
         CommandAction::OpenLibrary => open_library(state, client_tx).await,
+        CommandAction::OpenCatalog => {
+            super::modals_catalog::open_catalog(state, client_tx).await;
+        }
+        CommandAction::OpenRecipes => {
+            super::modals_catalog::open_recipes(state, None, client_tx).await;
+        }
         CommandAction::OpenKnowledge => open_knowledge(String::new(), state, client_tx).await,
         CommandAction::OpenAudit => open_audit(state, client_tx).await,
         CommandAction::OpenKanban => open_kanban(state, client_tx).await,
@@ -1812,6 +1818,10 @@ pub(super) async fn execute_slash_command(
         SlashCommand::Audit => open_audit(state, client_tx).await,
         SlashCommand::Rewind => open_checkpoints(state, client_tx).await,
         SlashCommand::Library => open_library(state, client_tx).await,
+        SlashCommand::Catalog => super::modals_catalog::open_catalog(state, client_tx).await,
+        SlashCommand::Recipes => {
+            super::modals_catalog::open_recipes(state, None, client_tx).await;
+        }
         SlashCommand::Diff => {
             run_worktree_action(WorktreeActionKind::Diff, state, client_tx).await;
         }

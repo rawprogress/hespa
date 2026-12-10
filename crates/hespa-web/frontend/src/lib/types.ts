@@ -689,6 +689,51 @@ export interface LibraryItem {
   created_at: string;
 }
 
+/** Curated catalog recipe (well-known MCP server or skill). */
+export interface CatalogRecipe {
+  id: string;
+  name: string;
+  kind: LibraryItemKind;
+  category: string;
+  description: string;
+  requires_bins: string[];
+  requires_env: string[];
+  optional_env: string[];
+  install_hint: string;
+  setup_hint: string;
+  homepage: string;
+  content: string;
+}
+
+/** Catalog recipe with live availability on the daemon host. */
+export interface CatalogEntry {
+  recipe: CatalogRecipe;
+  missing_bins: string[];
+  missing_env: string[];
+  available: boolean;
+  installed: boolean;
+}
+
+/** Ready-made routine from the onboarding recipe gallery. */
+export interface GalleryRecipe {
+  id: string;
+  name: string;
+  description: string;
+  kind: JobKind;
+  spec: string;
+  prompt: string;
+  pre_check_cmd?: string | null;
+  delivery: JobDelivery;
+  requires_bins: string[];
+  schedule_label: string;
+}
+
+export interface GalleryEntry {
+  recipe: GalleryRecipe;
+  missing_bins: string[];
+  available: boolean;
+}
+
 export interface HostNode {
   id: string;
   name: string;
@@ -1233,6 +1278,8 @@ export type ClientFrame =
       archived?: boolean | null;
     }
   | { type: "list_library_meta" }
+  | { type: "list_catalog" }
+  | { type: "add_catalog_recipe"; recipe_id: string }
   | { type: "create_job"; spec: CreateJobSpec }
   | { type: "update_job"; job_id: string; spec: UpdateJobSpec }
   | { type: "run_job_now"; job_id: string }
@@ -1304,6 +1351,7 @@ export type ServerFrame =
       persist_error?: string | null;
     }
   | { type: "library_meta"; items: LibraryItemMeta[] }
+  | { type: "catalog"; entries: CatalogEntry[]; gallery: GalleryEntry[] }
   | { type: "job_runs"; job_id?: string | null; runs: JobRun[] }
   | { type: "job_run_updated"; run: JobRun }
   | { type: "job_scratch"; job_id: string; scratch: string }

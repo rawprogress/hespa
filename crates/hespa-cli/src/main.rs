@@ -6,6 +6,7 @@
 
 mod acp;
 mod backup;
+mod catalog_cmd;
 mod client;
 mod cockpit_cli;
 mod commands;
@@ -14,6 +15,7 @@ mod commands_session;
 mod commands_v04;
 mod config;
 mod daemon_ctl;
+mod import;
 mod ops;
 mod prompts_cli;
 mod remote_cmd;
@@ -468,6 +470,11 @@ enum Commands {
         bot: Option<String>,
     },
 
+    /// Switch from OpenClaw or Hermes: import bots/personas, memory, skills, MCP servers,
+    /// cron jobs and channel configs. Dry run by default; `--apply` executes; re-runs are
+    /// idempotent.
+    Import(import::ImportArgs),
+
     /// Interactive first-run onboarding wizard (engine detection, install, auth, config, starter bots, OS service).
     #[command(visible_alias = "setup")]
     Onboard {
@@ -480,6 +487,10 @@ enum Commands {
         /// Do not offer to launch the TUI after completing onboarding.
         #[arg(long)]
         no_launch: bool,
+        /// Create a ready-made routine on the first bot (repeatable): morning-briefing,
+        /// ci-triage, dependency-audit, pr-review, home-server-checks. See `hespa job recipes`.
+        #[arg(long = "recipe", value_name = "ID")]
+        recipes: Vec<String>,
     },
 
     /// Manage pending channel DM pairing codes (Telegram, Discord, Slack).
@@ -655,6 +666,7 @@ async fn main() -> Result<()> {
                         yes: false,
                         skip_install: false,
                         no_launch: true,
+                        recipes: Vec::new(),
                     },
                 )
                 .await?;
@@ -910,7 +922,20 @@ async fn main() -> Result<()> {
             commands::run_audit_command(&ws_url, kind, limit, json_output).await
         }
         Some(Commands::Quota) => commands::run_quota_command(&ws_url, json_output).await,
-        Some(Commands::Library { action }) => commands::run_library_command(&ws_url, action).await,
+        Some(Commands::Import(args)) => {
+            import::run(
+                &ws_url,
+                &config_path,
+                &bots_dir,
+                &data_dir,
+                args,
+                json_output,
+            )
+            .await
+        }
+        Some(Commands::Library { action }) => {
+            commands::run_library_command(&ws_url, action, json_output).await
+        }
         Some(Commands::Host { action }) => commands::run_host_command(&ws_url, action).await,
         Some(Commands::Login) => daemon_ctl::run_login(&claude_bin),
         Some(Commands::Acp { bot }) => acp::run_acp_server(&ws_url, bot).await,
@@ -918,6 +943,7 @@ async fn main() -> Result<()> {
             yes,
             skip_install,
             no_launch,
+            recipes,
         }) => {
             let outcome = ops::run_onboard_wizard(
                 &config_path,
@@ -930,6 +956,7 @@ async fn main() -> Result<()> {
                     yes,
                     skip_install,
                     no_launch,
+                    recipes,
                 },
             )
             .await?;
@@ -2193,7 +2220,69 @@ mod tests {
                 yes: false,
                 skip_install: false,
                 no_launch: false,
+                ref recipes,
+            }) if recipes.is_empty()
+        ));
+
+        let with_recipes = Cli::try_parse_from([
+            "hespa",
+            "onboard",
+            "--yes",
+            "--recipe",
+            "morning-briefing",
+            "--recipe",
+            "ci-triage",
+        ])?;
+        assert!(matches!(
+            with_recipes.command,
+            Some(Commands::Onboard { ref recipes, .. })
+                if recipes == &["morning-briefing".to_owned(), "ci-triage".to_owned()]
+        ));
+
+        let catalog = Cli::try_parse_from(["hespa", "library", "catalog"])?;
+        assert!(matches!(
+            catalog.command,
+            Some(Commands::Library {
+                action: LibraryAction::Catalog
             })
+        ));
+        let add_recipe = Cli::try_parse_from(["hespa", "library", "add", "github"])?;
+        assert!(matches!(
+            add_recipe.command,
+            Some(Commands::Library {
+                action: LibraryAction::Add { recipe: Some(ref r), kind: None, .. }
+            }) if r == "github"
+        ));
+        let add_custom = Cli::try_parse_from([
+            "hespa", "library", "add", "--kind", "mcp", "--name", "x", "--file", "x.json",
+        ])?;
+        assert!(matches!(
+            add_custom.command,
+            Some(Commands::Library {
+                action: LibraryAction::Add {
+                    recipe: None,
+                    kind: Some(_),
+                    ..
+                }
+            })
+        ));
+        assert!(Cli::try_parse_from(["hespa", "library", "add", "github", "--name", "x"]).is_err());
+        assert!(Cli::try_parse_from(["hespa", "library", "add", "--kind", "mcp"]).is_err());
+
+        let recipes = Cli::try_parse_from(["hespa", "job", "recipes"])?;
+        assert!(matches!(
+            recipes.command,
+            Some(Commands::Job {
+                action: JobAction::Recipes
+            })
+        ));
+        let from_recipe =
+            Cli::try_parse_from(["hespa", "job", "from-recipe", "ci-triage", "--bot", "main"])?;
+        assert!(matches!(
+            from_recipe.command,
+            Some(Commands::Job {
+                action: JobAction::FromRecipe { ref recipe, ref bot }
+            }) if recipe == "ci-triage" && bot == "main"
         ));
 
         let setup_alias =
@@ -2204,6 +2293,7 @@ mod tests {
                 yes: true,
                 skip_install: true,
                 no_launch: true,
+                ..
             })
         ));
 

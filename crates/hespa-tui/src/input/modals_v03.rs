@@ -1774,13 +1774,11 @@ async fn handle_library_modal_key(
                         state.status_banner = Some(format!("{verb} `{}`", item.name));
                     }
                 }
-                KeyCode::Char('1') => {
-                    let spec = AppState::starter_playwright_mcp();
-                    add_library_item_now(spec, "Playwright MCP", state, client_tx).await;
-                }
-                KeyCode::Char('2') => {
-                    let spec = AppState::starter_github_mcp();
-                    add_library_item_now(spec, "GitHub MCP", state, client_tx).await;
+                KeyCode::Char('c') => {
+                    super::modals_catalog::open_catalog(state, client_tx).await;
+                    if let Modal::Library { selected, .. } = &mut state.modal {
+                        *selected = clamped;
+                    }
                 }
                 KeyCode::Char('n') => {
                     state.modal = Modal::Library {
@@ -1900,6 +1898,18 @@ async fn handle_library_modal_key(
                 }
                 _ => {}
             }
+        }
+        LibraryModalMode::Catalog {
+            selected: catalog_selected,
+        } => {
+            super::modals_catalog::handle_catalog_key(
+                selected,
+                catalog_selected,
+                key,
+                state,
+                client_tx,
+            )
+            .await;
         }
         LibraryModalMode::Create { .. } => {
             let mut should_submit = false;

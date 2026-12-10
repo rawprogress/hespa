@@ -4,6 +4,7 @@ mod actions;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod cockpit_tests;
+mod modals_catalog;
 mod modals_cockpit;
 mod modals_core;
 mod modals_devices;
@@ -228,7 +229,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
                 1 => pinned_sha.push_str(&single_line),
                 _ => {}
             },
-            LibraryModalMode::Browse => {}
+            LibraryModalMode::Browse | LibraryModalMode::Catalog { .. } => {}
         },
         Modal::Hosts { mode, .. } => match mode {
             HostsModalMode::AddHost {
@@ -408,6 +409,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::Help
         | Modal::Updates { .. }
         | Modal::Devices { .. }
+        | Modal::RecipeGallery { .. }
         | Modal::WhatsNew { .. } => {}
     }
 }

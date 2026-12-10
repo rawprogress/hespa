@@ -157,6 +157,9 @@ const MULTI_VALUED_PREDICATES: &[&str] = &[
     "related_to",
     "allergic_to",
     "follows",
+    // Free-form notes (`hespa memory remember "<note>"`, imports): every note stays current.
+    "note",
+    "notes",
 ];
 
 /// Prefixes of multi-valued predicate families (`likes_food`, `speaks_language`, ...).
@@ -2023,6 +2026,8 @@ mod tests {
             "member of",
             "likes-food",
             "knows_person",
+            "note",
+            "Notes",
         ] {
             assert_eq!(default_cardinality(p), Cardinality::Many, "{p}");
         }

@@ -129,12 +129,71 @@ pub fn library_mcp_servers(
         }
         match serde_json::from_str::<Value>(&item.content) {
             Ok(entry @ Value::Object(_)) => {
-                servers.insert(name.to_owned(), entry);
+                servers.insert(name.to_owned(), expand_env_placeholders(&entry));
             }
             _ => warn!(server = %name, "skipping MCP library item with invalid JSON"),
         }
     }
     servers
+}
+
+/// Evaluates the built-in catalog and onboarding gallery against this host's `PATH` and
+/// environment, marking catalog recipes already present in `items` as installed.
+pub fn catalog_snapshot(
+    items: &[LibraryItem],
+) -> (
+    Vec<hespa_proto::CatalogEntry>,
+    Vec<hespa_proto::GalleryEntry>,
+) {
+    let names: Vec<String> = items.iter().map(|i| i.name.clone()).collect();
+    let has_env = |var: &str| std::env::var(var).is_ok_and(|v| !v.trim().is_empty());
+    let entries = hespa_proto::builtin_catalog()
+        .into_iter()
+        .map(|r| hespa_proto::evaluate_catalog_recipe(r, &binary_in_path, &has_env, &names))
+        .collect();
+    let gallery = hespa_proto::builtin_gallery()
+        .into_iter()
+        .map(|r| hespa_proto::evaluate_gallery_recipe(r, &binary_in_path))
+        .collect();
+    (entries, gallery)
+}
+
+/// Expands `${VAR}` placeholders in every string of an MCP server entry from the daemon
+/// environment. Unset variables are left as written. Used for engines that receive MCP
+/// servers through their own config surface (Codex) and do not expand placeholders.
+pub fn expand_env_placeholders(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(expand_env_in_str(s)),
+        Value::Array(list) => Value::Array(list.iter().map(expand_env_placeholders).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), expand_env_placeholders(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn expand_env_in_str(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        match std::env::var(name) {
+            Ok(val) if valid => out.push_str(&val),
+            _ => out.push_str(&rest[start..start + 2 + end + 1]),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Builds a default `LibraryItemMeta` from `item`'s YAML frontmatter and evaluates live eligibility.
@@ -1152,6 +1211,37 @@ mod tests {
             content: content.to_owned(),
             created_at: Utc::now(),
         }
+    }
+
+    #[test]
+    fn expand_env_placeholders_substitutes_set_vars_and_keeps_unset_ones() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let entry = serde_json::json!({
+            "command": "tool",
+            "args": ["--p=${PATH}", "${HESPA_TEST_SURELY_UNSET_VAR_42}", "${bad-name}", "${open"],
+            "env": {"A": "${PATH}"},
+            "n": 3
+        });
+        let out = expand_env_placeholders(&entry);
+        assert_eq!(out["args"][0], format!("--p={path}"));
+        assert_eq!(out["args"][1], "${HESPA_TEST_SURELY_UNSET_VAR_42}");
+        assert_eq!(out["args"][2], "${bad-name}");
+        assert_eq!(out["args"][3], "${open");
+        assert_eq!(out["env"]["A"], path);
+        assert_eq!(out["n"], 3);
+    }
+
+    #[test]
+    fn catalog_snapshot_marks_installed_recipes() {
+        let item = make_mcp("playwright", r#"{"command":"npx"}"#);
+        let (entries, gallery) = catalog_snapshot(&[item]);
+        let pw = entries
+            .iter()
+            .find(|e| e.recipe.id == "playwright")
+            .expect("playwright entry");
+        assert!(pw.installed);
+        assert!(entries.iter().filter(|e| e.installed).count() == 1);
+        assert!(gallery.iter().any(|g| g.recipe.id == "morning-briefing"));
     }
 
     #[test]
