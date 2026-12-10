@@ -1,7 +1,10 @@
 //! Hespa v0.4 modal overlays: Multi-Agent Kanban Board, Event-Hooks & Outbound Webhooks,
 //! and the dismissible `/btw` side-answer panel.
 
-use hespa_proto::{HookAction, HookEvent, KanbanStatus, KanbanWorkspaceMode};
+use hespa_proto::{
+    HookAction, HookEvent, KanbanCiState, KanbanMergeState, KanbanStatus, KanbanTask,
+    KanbanWorkspaceMode,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -12,6 +15,10 @@ use unicode_width::UnicodeWidthStr;
 use super::widgets::{draw_hairline_h, draw_hairline_v, fill_surface};
 use super::{
     bot_name_for, centered_rect, modal_block, modal_field, modal_hint, modal_selector, truncate,
+};
+use crate::app::kanban_ship::{
+    self, KANBAN_FILTER_TABS, KANBAN_STATUS_CYCLE, ship_choice_at, ship_choice_label, tri_bool_at,
+    tri_bool_label,
 };
 use crate::app::{
     AppState, BtwOverlay, ComposerLayout, HooksModalMode, KanbanDetailInputMode, KanbanModalMode,
@@ -146,15 +153,7 @@ fn draw_kanban_modal(
                 ])
                 .split(inner);
 
-            let filter_tabs: &[(Option<KanbanStatus>, &str)] = &[
-                (None, "All"),
-                (Some(KanbanStatus::Todo), "Todo"),
-                (Some(KanbanStatus::Ready), "Ready"),
-                (Some(KanbanStatus::Running), "Running"),
-                (Some(KanbanStatus::Review), "Review"),
-                (Some(KanbanStatus::Blocked), "Blocked"),
-                (Some(KanbanStatus::Done), "Done"),
-            ];
+            let filter_tabs = KANBAN_FILTER_TABS;
             let mut tab_spans = vec![Span::raw(" ")];
             let mut filter_hits: Vec<(Rect, Option<KanbanStatus>)> = Vec::new();
             let mut tab_x = layout[0].x.saturating_add(1);
@@ -268,54 +267,71 @@ fn draw_kanban_modal(
                     let col_tasks: Vec<_> = tasks
                         .iter()
                         .filter(|tk| {
-                            tk.status == col_status
-                                || (col_status == KanbanStatus::Review
-                                    && tk.status == KanbanStatus::Blocked)
+                            AppState::kanban_board_col(tk.status)
+                                == AppState::kanban_board_col(col_status)
+                                && tk.status != KanbanStatus::Archived
                         })
                         .collect();
 
                     let (col_lbl, col_color) = kanban_status_style(col_status, t);
-                    let blocked_count = if col_status == KanbanStatus::Review {
-                        col_tasks
-                            .iter()
-                            .filter(|tk| tk.status == KanbanStatus::Blocked)
-                            .count()
-                    } else {
-                        0
-                    };
-                    let col_hdr = if col_status == KanbanStatus::Review && blocked_count > 0 {
-                        let review_count = col_tasks.len().saturating_sub(blocked_count);
-                        let (rev_lbl, sep, blk_lbl) = if inner_col.width >= 22 {
-                            (
-                                format!("REVIEW {review_count}"),
-                                " · ",
-                                format!("BLOCKED {blocked_count}"),
-                            )
-                        } else if inner_col.width >= 15 {
-                            (
-                                format!("REV {review_count}"),
-                                " · ",
-                                format!("BLK {blocked_count}"),
-                            )
+                    let count_of = |st: KanbanStatus| {
+                        if col_status == KanbanStatus::Review {
+                            col_tasks.iter().filter(|tk| tk.status == st).count()
                         } else {
-                            (
-                                format!("REV {review_count}"),
-                                "·",
-                                format!("BLK {blocked_count}"),
-                            )
-                        };
-                        Line::from(vec![
+                            0
+                        }
+                    };
+                    let blocked_count = count_of(KanbanStatus::Blocked);
+                    let ci_count = count_of(KanbanStatus::AwaitingCi);
+                    let col_hdr = if col_status == KanbanStatus::Review
+                        && (blocked_count > 0 || ci_count > 0)
+                    {
+                        let review_count = col_tasks
+                            .len()
+                            .saturating_sub(blocked_count)
+                            .saturating_sub(ci_count);
+                        let sep = if inner_col.width >= 15 { " · " } else { "·" };
+                        let mut wide_text = format!("● REVIEW {review_count}");
+                        if ci_count > 0 {
+                            wide_text.push_str(&format!("{sep}CI {ci_count}"));
+                        }
+                        if blocked_count > 0 {
+                            wide_text.push_str(&format!("{sep}BLOCKED {blocked_count}"));
+                        }
+                        let wide = UnicodeWidthStr::width(wide_text.as_str())
+                            <= usize::from(inner_col.width);
+                        let mut spans = vec![
                             Span::styled("● ", Style::default().fg(col_color)),
                             Span::styled(
-                                rev_lbl,
+                                if wide {
+                                    format!("REVIEW {review_count}")
+                                } else {
+                                    format!("REV {review_count}")
+                                },
                                 Style::default().fg(t.text).add_modifier(Modifier::BOLD),
                             ),
-                            Span::styled(sep, Style::default().fg(t.text_muted)),
-                            Span::styled(
-                                blk_lbl,
+                        ];
+                        if ci_count > 0 {
+                            spans.push(Span::styled(sep, Style::default().fg(t.text_muted)));
+                            spans.push(Span::styled(
+                                format!("CI {ci_count}"),
+                                Style::default()
+                                    .fg(t.accent_secondary)
+                                    .add_modifier(Modifier::BOLD),
+                            ));
+                        }
+                        if blocked_count > 0 {
+                            spans.push(Span::styled(sep, Style::default().fg(t.text_muted)));
+                            spans.push(Span::styled(
+                                if wide {
+                                    format!("BLOCKED {blocked_count}")
+                                } else {
+                                    format!("BLK {blocked_count}")
+                                },
                                 Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
-                            ),
-                        ])
+                            ));
+                        }
+                        Line::from(spans)
                     } else {
                         Line::from(vec![
                             Span::styled("● ", Style::default().fg(col_color)),
@@ -371,8 +387,12 @@ fn draw_kanban_modal(
                         };
                         let rail_fg = if is_sel {
                             t.text
-                        } else if tk.status == KanbanStatus::Blocked {
+                        } else if tk.status == KanbanStatus::Blocked
+                            || tk.ship.ci == KanbanCiState::Failing
+                        {
                             t.danger
+                        } else if tk.status == KanbanStatus::AwaitingCi {
+                            t.accent_secondary
                         } else {
                             col_color
                         };
@@ -419,6 +439,13 @@ fn draw_kanban_modal(
                         {
                             let local = park.until.with_timezone(&chrono::Local);
                             meta.push_str(&format!(" ⏸{}", local.format("%H:%M")));
+                        }
+                        if let Some(ship_meta) = card_ship_meta(tk) {
+                            meta = if tk.status == KanbanStatus::AwaitingCi {
+                                ship_meta
+                            } else {
+                                format!("{meta} {ship_meta}")
+                            };
                         }
 
                         let card_lines = vec![
@@ -549,7 +576,12 @@ fn draw_kanban_modal(
                         .kanban_contracts
                         .get(&task.id)
                         .map_or(0, |repo| repo.len() + 5);
-                    let max_title = base_max_title.saturating_sub(ci_extra).max(16);
+                    let ship_summary =
+                        kanban_ship::ship_summary(task, 2).map(|summary| truncate(&summary, 64));
+                    let ship_extra = ship_summary
+                        .as_deref()
+                        .map_or(0, |summary| UnicodeWidthStr::width(summary) + 1);
+                    let max_title = base_max_title.saturating_sub(ci_extra + ship_extra).max(16);
                     let mut spans = vec![
                         Span::styled(
                             if is_sel { " ▎ " } else { "   " },
@@ -605,6 +637,17 @@ fn draw_kanban_modal(
                             Style::default().fg(t.accent_secondary).bg(row_bg),
                         ));
                     }
+                    if let Some(summary) = ship_summary {
+                        let fg = if task.ship.ci == KanbanCiState::Failing {
+                            t.danger
+                        } else {
+                            t.accent_secondary
+                        };
+                        spans.push(Span::styled(
+                            format!(" {summary}"),
+                            Style::default().fg(fg).bg(row_bg),
+                        ));
+                    }
                     if multi_board || task.board != hespa_proto::DEFAULT_KANBAN_BOARD {
                         spans.push(Span::styled(
                             format!(" [{}]", task.board),
@@ -652,7 +695,7 @@ fn draw_kanban_modal(
             }
             frame.render_widget(
                 Paragraph::new(modal_hint(
-                    "←/→/↑/↓ nav  Tab/1-7 filter  b board  Enter detail  a edit  n new  e/E epic  s status  d dispatch  x del",
+                    "←/→/↑/↓ nav  Tab/1-8 filter  b board  Enter detail  a edit  n new  e/E epic  s status  d dispatch  S ship settings  R report  x del",
                     t,
                 )),
                 layout[2],
@@ -742,6 +785,7 @@ fn draw_kanban_modal(
                         ),
                     ]));
                 }
+                push_ship_detail_lines(&mut lines, task, t);
                 if let Some(gate) = &task.quality_gate_cmd {
                     lines.push(Line::from(vec![
                         Span::styled("  Gate: ", Style::default().fg(t.text_muted)),
@@ -863,6 +907,7 @@ fn draw_kanban_modal(
                 draw_kanban_detail_input(frame, layout[1], state, *input_mode, comment_input, lay);
             }
 
+            let detail_task = state.kanban_tasks.iter().find(|tk| tk.id == *task_id);
             let needs_reply = task_status
                 .is_some_and(|st| matches!(st, KanbanStatus::Blocked | KanbanStatus::Review));
             let hint_line = match *input_mode {
@@ -874,6 +919,10 @@ fn draw_kanban_modal(
                     "Enter send & resume bot   Shift/Opt+Enter newline   Esc cancel",
                     t,
                 ),
+                KanbanDetailInputMode::RequestChanges => modal_hint(
+                    "Enter send findings to coder   Shift/Opt+Enter next finding   Esc cancel",
+                    t,
+                ),
                 KanbanDetailInputMode::None => {
                     let reply_style = if needs_reply {
                         Style::default().fg(t.warning).add_modifier(Modifier::BOLD)
@@ -882,14 +931,36 @@ fn draw_kanban_modal(
                             .fg(t.accent_secondary)
                             .add_modifier(Modifier::BOLD)
                     };
-                    Line::from(vec![
-                        Span::raw("  "),
-                        Span::styled("r reply & resume", reply_style),
-                        Span::styled(
-                            "  c comment  ↑/↓ scroll  a edit  s status  g CI contract  v diff  o live  x del  Esc back",
-                            Style::default().fg(t.text_muted),
-                        ),
-                    ])
+                    let ship_style = Style::default()
+                        .fg(t.accent_secondary)
+                        .add_modifier(Modifier::BOLD);
+                    let mut spans = vec![Span::raw("  ")];
+                    if let Some(task) = detail_task {
+                        let mut ship_hints: Vec<&str> = Vec::new();
+                        if kanban_ship::can_review(task) {
+                            ship_hints.push("y approve");
+                            ship_hints.push("n changes");
+                        }
+                        if kanban_ship::can_ship(task) {
+                            ship_hints.push("p ship PR");
+                        }
+                        if kanban_ship::can_recheck_ci(task) {
+                            ship_hints.push("C recheck CI");
+                        }
+                        if kanban_ship::can_merge(task) {
+                            ship_hints.push("m merge");
+                        }
+                        if !ship_hints.is_empty() {
+                            spans.push(Span::styled(ship_hints.join("  "), ship_style));
+                            spans.push(Span::raw("  "));
+                        }
+                    }
+                    spans.push(Span::styled("r reply & resume", reply_style));
+                    spans.push(Span::styled(
+                        "  c comment  ↑/↓ scroll  a edit  s status  g CI contract  v diff  o live  x del  Esc back",
+                        Style::default().fg(t.text_muted),
+                    ));
+                    Line::from(spans)
                 }
             };
             frame.render_widget(
@@ -1004,6 +1075,8 @@ fn draw_kanban_modal(
             spec,
             coder_idx,
             reviewer_idx,
+            ship_idx,
+            auto_merge_idx,
             field,
         } => {
             let layout = Layout::default()
@@ -1038,14 +1111,182 @@ fn draw_kanban_modal(
                 modal_selector("Coder Bot", coder_label, *field == 1, t),
                 Line::from(""),
                 modal_selector("Reviewer", reviewer_label, *field == 2, t),
+                Line::from(""),
+                modal_selector(
+                    "Ship",
+                    ship_choice_label(ship_choice_at(*ship_idx)),
+                    *field == 3,
+                    t,
+                ),
+                Line::from(""),
+                modal_selector(
+                    "Auto-merge",
+                    tri_bool_label(tri_bool_at(*auto_merge_idx)),
+                    *field == 4,
+                    t,
+                ),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  Ship / auto-merge are stored as board settings; inherit uses .hespa.toml.",
+                    Style::default().fg(t.text_muted),
+                )),
             ];
             frame.render_widget(Paragraph::new(lines), layout[0]);
             frame.render_widget(
                 Paragraph::new(modal_hint(
-                    "Tab next   ←/→ bot   Enter launch architect   Esc back",
+                    "Tab next   ←/→ choose   Enter launch architect   Esc back",
                     t,
                 )),
                 layout[1],
+            );
+        }
+        KanbanModalMode::BoardSettings {
+            board,
+            ship_idx,
+            auto_merge_idx,
+            draft_idx,
+            labels,
+            max_review_rounds,
+            max_ci_fix_rounds,
+            field,
+        } => {
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Min(6), Constraint::Length(1)])
+                .split(inner);
+            let inherit_hint = |v: &str, active: bool| {
+                if v.is_empty() && !active {
+                    "(inherit)".to_owned()
+                } else {
+                    v.to_owned()
+                }
+            };
+            let lines = vec![
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("  Ship Settings · board `{board}`"),
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    "  Overrides for approved tasks on this board; inherit falls back to .hespa.toml.",
+                    Style::default().fg(t.text_muted),
+                )),
+                Line::from(""),
+                modal_selector(
+                    "Ship",
+                    ship_choice_label(ship_choice_at(*ship_idx)),
+                    *field == 0,
+                    t,
+                ),
+                modal_selector(
+                    "Auto-merge",
+                    tri_bool_label(tri_bool_at(*auto_merge_idx)),
+                    *field == 1,
+                    t,
+                ),
+                modal_selector(
+                    "Draft PR",
+                    tri_bool_label(tri_bool_at(*draft_idx)),
+                    *field == 2,
+                    t,
+                ),
+                modal_field("Labels", &inherit_hint(labels, *field == 3), *field == 3, t),
+                modal_field(
+                    "Max reviews",
+                    &inherit_hint(max_review_rounds, *field == 4),
+                    *field == 4,
+                    t,
+                ),
+                modal_field(
+                    "Max CI fixes",
+                    &inherit_hint(max_ci_fix_rounds, *field == 5),
+                    *field == 5,
+                    t,
+                ),
+                Line::from(""),
+                Line::from(Span::styled(
+                    "  Labels are comma separated. Round limits: blank = inherit, 0 = never escalate.",
+                    Style::default().fg(t.text_muted),
+                )),
+            ];
+            frame.render_widget(
+                Paragraph::new(lines).style(Style::default().bg(t.bg)),
+                layout[0],
+            );
+            frame.render_widget(
+                Paragraph::new(modal_hint(
+                    "Tab next   ←/→ choose   Enter save   Esc back",
+                    t,
+                )),
+                layout[1],
+            );
+        }
+        KanbanModalMode::EpicReport { board, scroll } => {
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(2),
+                    Constraint::Min(3),
+                    Constraint::Length(1),
+                ])
+                .split(inner);
+            let scope = board
+                .as_deref()
+                .map_or_else(|| "all boards".to_owned(), |b| format!("board `{b}`"));
+            let generated = state
+                .kanban_epic_report
+                .as_ref()
+                .map_or_else(String::new, |r| {
+                    format!(
+                        "  generated {}",
+                        r.generated_at.format("%Y-%m-%d %H:%M UTC")
+                    )
+                });
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        format!("  Epic Report · {scope}"),
+                        Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(generated, Style::default().fg(t.text_muted)),
+                ]))
+                .style(Style::default().bg(t.bg)),
+                Rect {
+                    height: 1,
+                    ..layout[0]
+                },
+            );
+            draw_hairline_h(
+                frame,
+                Rect {
+                    y: layout[0].y.saturating_add(1),
+                    height: 1,
+                    ..layout[0]
+                },
+                t.border,
+                t.bg,
+            );
+            let body: Vec<Line<'static>> = match &state.kanban_epic_report {
+                Some(report) => report
+                    .markdown
+                    .lines()
+                    .map(|l| epic_report_line(l, t))
+                    .collect(),
+                None => vec![Line::from(Span::styled(
+                    "  Loading epic report…",
+                    Style::default().fg(t.text_muted),
+                ))],
+            };
+            frame.render_widget(
+                Paragraph::new(body)
+                    .style(Style::default().bg(t.bg))
+                    .wrap(Wrap { trim: false })
+                    .scroll((*scroll, 0)),
+                layout[1],
+            );
+            frame.render_widget(
+                Paragraph::new(modal_hint("↑/↓ PgUp/PgDn scroll   r refresh   Esc back", t)),
+                layout[2],
             );
         }
         KanbanModalMode::Edit {
@@ -1077,15 +1318,7 @@ fn draw_kanban_modal(
                     .get(*reviewer_idx - 1)
                     .map_or("none", |b| b.name.as_str())
             };
-            const STATUSES: &[KanbanStatus] = &[
-                KanbanStatus::Todo,
-                KanbanStatus::Ready,
-                KanbanStatus::Running,
-                KanbanStatus::Review,
-                KanbanStatus::Blocked,
-                KanbanStatus::Done,
-            ];
-            let status_label = STATUSES
+            let status_label = KANBAN_STATUS_CYCLE
                 .get(*status_idx)
                 .copied()
                 .unwrap_or(KanbanStatus::Todo)
@@ -1397,6 +1630,12 @@ fn draw_kanban_detail_input(
             Style::default().fg(t.text).add_modifier(Modifier::BOLD),
             "Write a comment…",
         ),
+        KanbanDetailInputMode::RequestChanges => (
+            " Request Changes (one finding per line) ",
+            t.warning,
+            Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
+            "Describe each required fix on its own line…",
+        ),
         KanbanDetailInputMode::None => return,
     };
 
@@ -1481,6 +1720,165 @@ fn draw_kanban_detail_input(
     }
 }
 
+/// Compact ship marker for 2-line board cards (`CI failing #42 lint`, `#42 rev 2`).
+fn card_ship_meta(task: &KanbanTask) -> Option<String> {
+    if task.status == KanbanStatus::AwaitingCi {
+        let mut out = format!("CI {}", kanban_ship::ci_state_label(task.ship.ci));
+        if let Some(n) = task.ship.pr_number {
+            out.push_str(&format!(" #{n}"));
+        }
+        if task.ship.ci == KanbanCiState::Failing && !task.ship.failing_checks.is_empty() {
+            out.push(' ');
+            out.push_str(&kanban_ship::summarize_checks(&task.ship.failing_checks, 1));
+        }
+        if task.ship.merge != KanbanMergeState::None {
+            out.push_str(&format!(
+                " · {}",
+                kanban_ship::merge_state_label(task.ship.merge)
+            ));
+        }
+        return Some(out);
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(n) = task.ship.pr_number {
+        parts.push(format!("#{n}"));
+    }
+    if task.ship.review_rounds > 0 {
+        parts.push(format!("rev {}", task.ship.review_rounds));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// Ship pipeline lines in the Kanban detail view (PR, CI, merge, rounds, note).
+fn push_ship_detail_lines(
+    lines: &mut Vec<Line<'static>>,
+    task: &KanbanTask,
+    t: &crate::theme::Theme,
+) {
+    let ship = &task.ship;
+    if let Some(n) = ship.pr_number {
+        let mut spans = vec![
+            Span::styled("  Ship: ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                format!("PR #{n}"),
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if let Some(base) = &ship.base_branch {
+            spans.push(Span::styled(
+                format!(" → {base}"),
+                Style::default().fg(t.text_muted),
+            ));
+        }
+        if let Some(sha) = &ship.head_sha {
+            spans.push(Span::styled(
+                format!(" @ {}", sha.chars().take(8).collect::<String>()),
+                Style::default().fg(t.text_muted),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    if ship.is_shipped() || ship.ci != KanbanCiState::Unknown {
+        let ci_color = match ship.ci {
+            KanbanCiState::Passing => t.success,
+            KanbanCiState::Failing => t.danger,
+            KanbanCiState::Pending => t.warning,
+            KanbanCiState::Unknown => t.text_muted,
+        };
+        let mut spans = vec![
+            Span::styled("  CI: ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                kanban_ship::ci_state_label(ship.ci),
+                Style::default().fg(ci_color).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if !ship.failing_checks.is_empty() {
+            spans.push(Span::styled(
+                format!(
+                    "  failing: {}",
+                    kanban_ship::summarize_checks(&ship.failing_checks, 4)
+                ),
+                Style::default().fg(t.danger),
+            ));
+        }
+        if !ship.pending_checks.is_empty() {
+            spans.push(Span::styled(
+                format!(
+                    "  pending: {}",
+                    kanban_ship::summarize_checks(&ship.pending_checks, 4)
+                ),
+                Style::default().fg(t.text_muted),
+            ));
+        }
+        if let Some(at) = ship.checked_at {
+            spans.push(Span::styled(
+                format!("  checked {}", at.format("%H:%M")),
+                Style::default().fg(t.text_muted),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    if ship.merge != KanbanMergeState::None {
+        let merge_color = match ship.merge {
+            KanbanMergeState::Merged => t.success,
+            KanbanMergeState::Failed => t.danger,
+            _ => t.accent_secondary,
+        };
+        lines.push(Line::from(vec![
+            Span::styled("  Merge: ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                kanban_ship::merge_state_label(ship.merge),
+                Style::default().fg(merge_color),
+            ),
+        ]));
+    }
+    if ship.review_rounds > 0 || ship.ci_fix_rounds > 0 {
+        let mut parts: Vec<String> = Vec::new();
+        if ship.review_rounds > 0 {
+            parts.push(format!("review rounds {}", ship.review_rounds));
+        }
+        if ship.ci_fix_rounds > 0 {
+            parts.push(format!("CI-fix rounds {}", ship.ci_fix_rounds));
+        }
+        lines.push(Line::from(vec![
+            Span::styled("  Rounds: ", Style::default().fg(t.text_muted)),
+            Span::styled(parts.join(" · "), Style::default().fg(t.text)),
+        ]));
+    }
+    if let Some(note) = ship.note.as_deref().filter(|n| !n.trim().is_empty()) {
+        lines.push(Line::from(vec![
+            Span::styled("  Note: ", Style::default().fg(t.text_muted)),
+            Span::styled(note.to_owned(), Style::default().fg(t.text)),
+        ]));
+    }
+}
+
+/// Lightly styles one plain-text / Markdown line of the epic report digest.
+fn epic_report_line(line: &str, t: &crate::theme::Theme) -> Line<'static> {
+    let trimmed = line.trim_start();
+    if let Some(h) = trimmed.strip_prefix("# ") {
+        Line::from(Span::styled(
+            format!("  {h}"),
+            Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+        ))
+    } else if let Some(h) = trimmed
+        .strip_prefix("### ")
+        .or_else(|| trimmed.strip_prefix("## "))
+    {
+        Line::from(Span::styled(
+            format!("  {}", h.to_ascii_uppercase()),
+            Style::default()
+                .fg(t.text_muted)
+                .add_modifier(Modifier::BOLD),
+        ))
+    } else {
+        Line::from(Span::styled(
+            format!("  {line}"),
+            Style::default().fg(t.text),
+        ))
+    }
+}
+
 fn kanban_status_style(
     status: KanbanStatus,
     t: &crate::theme::Theme,
@@ -1490,6 +1888,7 @@ fn kanban_status_style(
         KanbanStatus::Ready => ("Ready", t.accent_secondary),
         KanbanStatus::Running => ("Running", t.accent),
         KanbanStatus::Review => ("Review", t.warning),
+        KanbanStatus::AwaitingCi => ("Awaiting CI", t.accent_secondary),
         KanbanStatus::Blocked => ("Blocked", t.danger),
         KanbanStatus::Done => ("Done", t.success),
         KanbanStatus::Archived => ("Archived", t.text_muted),

@@ -133,6 +133,8 @@ pub enum KanbanDetailInputMode {
     None,
     Comment,
     ReplyAndResume,
+    /// Review verdict `changes`: each non-empty line becomes one finding.
+    RequestChanges,
 }
 
 /// Sub-view inside the Multi-Agent Kanban modal.
@@ -161,7 +163,33 @@ pub enum KanbanModalMode {
         spec: String,
         coder_idx: usize,
         reviewer_idx: usize,
+        /// Index into `KANBAN_SHIP_CHOICES` (`0` = inherit).
+        ship_idx: usize,
+        /// Index into `KANBAN_TRI_BOOL_CHOICES` (`0` = inherit).
+        auto_merge_idx: usize,
         field: usize,
+    },
+    /// Per-board ship pipeline overrides (blank / `inherit` falls back to `.hespa.toml`).
+    BoardSettings {
+        board: String,
+        /// Index into `KANBAN_SHIP_CHOICES`.
+        ship_idx: usize,
+        /// Index into `KANBAN_TRI_BOOL_CHOICES`.
+        auto_merge_idx: usize,
+        /// Index into `KANBAN_TRI_BOOL_CHOICES`.
+        draft_idx: usize,
+        /// Comma-separated PR labels (blank = inherit).
+        labels: String,
+        /// Blank = inherit, `0` = never escalate.
+        max_review_rounds: String,
+        /// Blank = inherit, `0` = never escalate.
+        max_ci_fix_rounds: String,
+        field: usize,
+    },
+    /// Read-only, scrollable epic report digest (`AppState::kanban_epic_report`).
+    EpicReport {
+        board: Option<String>,
+        scroll: u16,
     },
     Edit {
         task_id: Uuid,
@@ -714,9 +742,11 @@ impl Modal {
                     | KanbanModalMode::PlanEpic { .. }
                     | KanbanModalMode::Edit { .. }
                     | KanbanModalMode::Contract { .. }
+                    | KanbanModalMode::BoardSettings { .. }
                     | KanbanModalMode::Detail {
                         input_mode: KanbanDetailInputMode::Comment
-                            | KanbanDetailInputMode::ReplyAndResume,
+                            | KanbanDetailInputMode::ReplyAndResume
+                            | KanbanDetailInputMode::RequestChanges,
                         ..
                     }
             ),

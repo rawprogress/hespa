@@ -915,16 +915,23 @@ impl SessionManager {
                 .store
                 .add_kanban_comment(task.id, "goal", summary.trim());
         }
-        let target_status = if task.reviewer_bot_id.is_some() {
-            let _ = self.store.add_kanban_comment(
-                task.id,
-                "daemon",
-                "Quality gates passed; dispatching automated cross-engine review.",
-            );
-            KanbanStatus::Review
-        } else {
-            KanbanStatus::Done
+        let target_status = self.kanban_goal_target(&task).await;
+        let note = match target_status {
+            KanbanStatus::Review if task.reviewer_bot_id.is_some() => {
+                Some("Quality gates passed; dispatching automated cross-engine review.")
+            }
+            KanbanStatus::Review => {
+                Some("Quality gates passed; waiting for the operator to approve shipping.")
+            }
+            KanbanStatus::AwaitingCi if task.ship.is_shipped() => {
+                Some("Quality gates passed; pushing the fix and re-checking CI.")
+            }
+            KanbanStatus::AwaitingCi => Some("Quality gates passed; shipping pull request."),
+            _ => None,
         };
+        if let Some(note) = note {
+            let _ = self.store.add_kanban_comment(task.id, "daemon", note);
+        }
         // Without a reviewer the goal path goes straight to Done, so it must honor the CI
         // completion contract exactly like `kanban_complete` does.
         let mut blocked_reason = None;
@@ -947,6 +954,9 @@ impl SessionManager {
             task.retries,
             reason.as_deref(),
         );
+        if status == KanbanStatus::AwaitingCi {
+            self.ship_runtime.poke(task.id).await;
+        }
     }
 
     pub(crate) fn maybe_spawn_cross_engine_review(self: &Arc<Self>, session_id: Uuid) {
@@ -2074,6 +2084,9 @@ impl SessionManager {
         if turn_failed && !goal_handled_failure {
             self.on_kanban_task_failed(session_id, "engine turn exited with error");
         }
+
+        // 6. Ship pipeline: a CI/review fix turn on a shipped task goes back to CI.
+        self.on_kanban_turn_finished(session_id, turn_failed).await;
     }
 
     // -----------------------------------------------------------------------

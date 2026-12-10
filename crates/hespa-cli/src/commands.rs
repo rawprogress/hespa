@@ -201,7 +201,7 @@ pub enum JobAction {
         #[arg(long, default_value = "")]
         prompt: String,
 
-        /// Routine action (`bot-prompt`, `evolve-a`, `evolve-b`, `backup`, `playbook-queue`).
+        /// Routine action (`bot-prompt`, `evolve-a`, `evolve-b`, `backup`, `playbook-queue`, `epic-report`).
         #[arg(long, value_enum, default_value_t = CliJobAction::BotPrompt)]
         action: CliJobAction,
 
@@ -212,6 +212,10 @@ pub enum JobAction {
         /// Playbook name (required for `--action playbook-queue`).
         #[arg(long)]
         playbook: Option<String>,
+
+        /// Kanban board for `--action epic-report` (omit for every board with tasks).
+        #[arg(long)]
+        board: Option<String>,
 
         /// Optional backup destination directory (for `--action backup`).
         #[arg(long)]
@@ -620,6 +624,7 @@ pub enum CliJobAction {
     EvolveB,
     Backup,
     PlaybookQueue,
+    EpicReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1693,6 +1698,7 @@ fn build_proto_job_action(
     action: CliJobAction,
     campaign: Option<Uuid>,
     playbook: Option<String>,
+    board: Option<String>,
     backup_dir: Option<PathBuf>,
     keep_last: Option<u32>,
 ) -> Result<ProtoJobAction> {
@@ -1718,6 +1724,9 @@ fn build_proto_job_action(
                 })?;
             Ok(ProtoJobAction::PlaybookQueue { playbook })
         }
+        CliJobAction::EpicReport => Ok(ProtoJobAction::EpicReport {
+            board: board.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        }),
     }
 }
 
@@ -1806,6 +1815,7 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             action,
             campaign,
             playbook,
+            board,
             backup_dir,
             keep_last,
             delivery,
@@ -1817,7 +1827,7 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             quota_policy,
         } => {
             let proto_action =
-                build_proto_job_action(action, campaign, playbook, backup_dir, keep_last)?;
+                build_proto_job_action(action, campaign, playbook, board, backup_dir, keep_last)?;
             if matches!(proto_action, ProtoJobAction::BotPrompt) && prompt.trim().is_empty() {
                 bail!("`--prompt` is required for `--action bot-prompt`");
             }
@@ -3172,5 +3182,27 @@ mod tests {
             tool_image_line(&file, Some(4), Some(3)),
             "[image] image-abc.png 4x3 -> /deliverables/abc (/data/tool-images/s/abc.png)"
         );
+    }
+
+    #[test]
+    fn epic_report_job_action_maps_optional_board() -> Result<()> {
+        assert_eq!(
+            build_proto_job_action(
+                CliJobAction::EpicReport,
+                None,
+                None,
+                Some(" auth ".to_owned()),
+                None,
+                None
+            )?,
+            ProtoJobAction::EpicReport {
+                board: Some("auth".to_owned())
+            }
+        );
+        assert_eq!(
+            build_proto_job_action(CliJobAction::EpicReport, None, None, None, None, None)?,
+            ProtoJobAction::EpicReport { board: None }
+        );
+        Ok(())
     }
 }

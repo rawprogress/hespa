@@ -25,7 +25,6 @@ use tracing::warn;
 use uuid::Uuid;
 
 use super::{DaemonBroadcast, ManagerError, SessionManager};
-use crate::db::UpdateKanbanPatch;
 
 /// Most items listed per kind; the rest only count towards `truncated`.
 const MAX_ITEMS_PER_KIND: usize = 50;
@@ -755,18 +754,30 @@ impl SessionManager {
             }
             (NeedsYouKind::KanbanReview, NeedsYouAction::Approve { .. }) => {
                 let task_id = target("kanban:")?;
-                self.verify_kanban_done_contract(task_id)
-                    .await
-                    .map_err(ManagerError::NeedsYou)?;
-                self.update_kanban_task(
-                    task_id,
-                    &UpdateKanbanPatch {
-                        status: Some(KanbanStatus::Done),
-                        comment: Some("Approved from Needs-You.".to_owned()),
-                        ..UpdateKanbanPatch::default()
-                    },
-                )?;
-                Ok("Card approved and moved to done.".to_owned())
+                let task = self.store.get_kanban_task(task_id)?;
+                if !self.ship_applies(&task) && !task.ship.is_shipped() {
+                    // Completing locally: refuse up front when the CI contract is unmet.
+                    self.verify_kanban_done_contract(task_id)
+                        .await
+                        .map_err(ManagerError::NeedsYou)?;
+                }
+                // The operator's verdict: ships the card with `ship = "pr"`, else completes it.
+                let updated = self
+                    .kanban_review_verdict(
+                        task_id,
+                        hespa_proto::KanbanReviewVerdict::Approve,
+                        &[],
+                        Some("from Needs-You"),
+                        "operator",
+                        crate::ship::VerdictActor::Operator,
+                    )
+                    .await?;
+                Ok(match updated.status {
+                    KanbanStatus::AwaitingCi => "Card approved; shipping the pull request.",
+                    KanbanStatus::Done => "Card approved and moved to done.",
+                    _ => "Card approved.",
+                }
+                .to_owned())
             }
             (
                 NeedsYouKind::KanbanReview | NeedsYouKind::KanbanBlocked | NeedsYouKind::GateFailed,

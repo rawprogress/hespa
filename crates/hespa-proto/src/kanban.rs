@@ -38,6 +38,8 @@ pub enum KanbanStatus {
     Ready,
     Running,
     Review,
+    /// Approved and shipped as a pull request; waiting for remote CI (and the merge queue).
+    AwaitingCi,
     Blocked,
     Done,
     Archived,
@@ -50,6 +52,7 @@ impl KanbanStatus {
         Self::Ready,
         Self::Running,
         Self::Review,
+        Self::AwaitingCi,
         Self::Blocked,
         Self::Done,
         Self::Archived,
@@ -62,6 +65,7 @@ impl KanbanStatus {
             Self::Ready => "ready",
             Self::Running => "running",
             Self::Review => "review",
+            Self::AwaitingCi => "awaiting_ci",
             Self::Blocked => "blocked",
             Self::Done => "done",
             Self::Archived => "archived",
@@ -74,6 +78,7 @@ impl KanbanStatus {
             "ready" => Self::Ready,
             "running" | "in_progress" => Self::Running,
             "review" => Self::Review,
+            "awaiting_ci" | "awaitingci" | "ci" => Self::AwaitingCi,
             "blocked" => Self::Blocked,
             "done" => Self::Done,
             "archived" => Self::Archived,
@@ -137,6 +142,9 @@ pub struct KanbanTask {
     pub max_retries: u32,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Ship pipeline state (pull request, remote CI, review rounds, merge queue).
+    #[serde(default)]
+    pub ship: KanbanShipState,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -149,4 +157,213 @@ pub struct KanbanComment {
     pub author: String,
     pub body: String,
     pub created_at: DateTime<Utc>,
+}
+
+/// How an approved Kanban task leaves the board (`.hespa.toml` `ship`, per-board override).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanShipMode {
+    /// Approval marks the task `Done` (the worktree stays local).
+    #[default]
+    None,
+    /// Approval pushes the worktree branch, opens a pull request and waits for green CI.
+    Pr,
+}
+
+impl KanbanShipMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Pr => "pr",
+        }
+    }
+
+    /// Parses `pr` / `none` (case-insensitive).
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pr" | "pull_request" => Some(Self::Pr),
+            "none" | "off" | "local" => Some(Self::None),
+            _ => None,
+        }
+    }
+}
+
+/// Aggregated remote CI state of a shipped task's pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanCiState {
+    /// Not shipped yet, or no checks were observed.
+    #[default]
+    Unknown,
+    Pending,
+    Passing,
+    Failing,
+}
+
+impl KanbanCiState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Pending => "pending",
+            Self::Passing => "passing",
+            Self::Failing => "failing",
+        }
+    }
+}
+
+/// Merge-queue state of a shipped task's pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanMergeState {
+    #[default]
+    None,
+    /// Waiting for its turn in the serial merge queue (or for green CI).
+    Queued,
+    /// `gh pr merge --auto` is armed; GitHub merges once requirements pass.
+    AutoArmed,
+    Merged,
+    Failed,
+}
+
+impl KanbanMergeState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Queued => "queued",
+            Self::AutoArmed => "auto_armed",
+            Self::Merged => "merged",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Ship pipeline bookkeeping persisted with each [`KanbanTask`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct KanbanShipState {
+    /// Pull request number, when known.
+    #[serde(default)]
+    pub pr_number: Option<u64>,
+    /// Base branch the pull request targets.
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    /// Head commit of the pull request as last observed.
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub ci: KanbanCiState,
+    /// Names of failing checks at `head_sha`.
+    #[serde(default)]
+    pub failing_checks: Vec<String>,
+    /// Names of checks still running at `head_sha`.
+    #[serde(default)]
+    pub pending_checks: Vec<String>,
+    /// Head commit a CI-fix turn was already dispatched for (dedupe).
+    #[serde(default)]
+    pub fix_dispatched_sha: Option<String>,
+    /// CI-fix turns dispatched so far.
+    #[serde(default)]
+    pub ci_fix_rounds: u32,
+    /// `changes` review verdicts fed back to the coder so far.
+    #[serde(default)]
+    pub review_rounds: u32,
+    #[serde(default)]
+    pub merge: KanbanMergeState,
+    /// Last time the daemon polled the pull request.
+    #[serde(default)]
+    pub checked_at: Option<DateTime<Utc>>,
+    /// Short human-readable note about the last pipeline step.
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+impl KanbanShipState {
+    /// Whether this task has been shipped as a pull request.
+    pub const fn is_shipped(&self) -> bool {
+        self.pr_number.is_some()
+    }
+}
+
+/// Per-board (per-epic) overrides for the ship pipeline. `None` falls back to the
+/// repository's `.hespa.toml`, then to the built-in default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct KanbanBoardSettings {
+    pub board: String,
+    #[serde(default)]
+    pub ship: Option<KanbanShipMode>,
+    #[serde(default)]
+    pub auto_merge: Option<bool>,
+    #[serde(default)]
+    pub draft: Option<bool>,
+    #[serde(default)]
+    pub labels: Option<Vec<String>>,
+    #[serde(default)]
+    pub max_review_rounds: Option<u32>,
+    #[serde(default)]
+    pub max_ci_fix_rounds: Option<u32>,
+}
+
+/// Reviewer decision on a task in `Review`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KanbanReviewVerdict {
+    /// Ready to ship: the task moves to `Done` or into the ship pipeline.
+    Approve,
+    /// Findings must be fixed: they go back into the coder's worktree session.
+    Changes,
+}
+
+impl KanbanReviewVerdict {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Changes => "changes",
+        }
+    }
+
+    pub fn parse_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "approve" | "approved" | "lgtm" => Some(Self::Approve),
+            "changes" | "request_changes" | "changes_requested" | "reject" => Some(Self::Changes),
+            _ => None,
+        }
+    }
+}
+
+/// One task line of an [`EpicReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpicReportItem {
+    pub task_id: Uuid,
+    pub title: String,
+    pub status: KanbanStatus,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub ci: KanbanCiState,
+    #[serde(default)]
+    pub failing_checks: Vec<String>,
+    #[serde(default)]
+    pub merge: KanbanMergeState,
+    #[serde(default)]
+    pub review_rounds: u32,
+    #[serde(default)]
+    pub ci_fix_rounds: u32,
+    /// Why a human should look at this task (blocker, escalation, decision), if any.
+    #[serde(default)]
+    pub attention: Option<String>,
+}
+
+/// Morning digest of one board/epic: PRs, CI state, blockers and decisions needed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpicReport {
+    /// Board name, or `None` for a report over all boards.
+    #[serde(default)]
+    pub board: Option<String>,
+    pub generated_at: DateTime<Utc>,
+    /// Task count per status (statuses without tasks are omitted).
+    #[serde(default)]
+    pub counts: Vec<(KanbanStatus, u32)>,
+    #[serde(default)]
+    pub items: Vec<EpicReportItem>,
+    /// Plain-text/Markdown rendering shared by every client and channel.
+    pub markdown: String,
 }

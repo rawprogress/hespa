@@ -6,9 +6,27 @@ use hespa_proto::{
 };
 use uuid::Uuid;
 
-use super::{AppState, BtwOverlay, Focus, Modal};
+use super::{AppState, BtwOverlay, Focus, KanbanModalMode, Modal};
 
 impl AppState {
+    /// Stores board ship settings and refreshes an open settings form for the same board.
+    pub fn apply_kanban_board_settings(&mut self, settings: hespa_proto::KanbanBoardSettings) {
+        if let Modal::Kanban { mode, .. } = &mut self.modal
+            && let KanbanModalMode::BoardSettings { board, field, .. } = mode
+            && *board == settings.board
+        {
+            let keep_field = *field;
+            *mode = super::kanban_ship::board_settings_mode(&settings);
+            if let KanbanModalMode::BoardSettings { field, .. } = mode {
+                *field = keep_field;
+            }
+        } else {
+            self.status_banner = Some(format!("Board `{}` ship settings updated", settings.board));
+        }
+        self.kanban_board_settings
+            .insert(settings.board.clone(), settings);
+    }
+
     /// Last persisted sequence number seen for `session_id` (used for lossless reconnect).
     pub fn last_seq_for_session(&self, session_id: Uuid) -> i64 {
         self.events_by_session
@@ -948,6 +966,21 @@ impl AppState {
             }
             ServerFrame::KanbanContracts { contracts } => {
                 self.kanban_contracts = contracts.into_iter().collect();
+            }
+            ServerFrame::KanbanBoardSettings { settings } => {
+                self.apply_kanban_board_settings(settings);
+            }
+            ServerFrame::EpicReport { report } => {
+                let scope = report.board.clone();
+                self.kanban_epic_report = Some(report);
+                if let Modal::Kanban {
+                    mode: KanbanModalMode::EpicReport { board, .. },
+                    ..
+                } = &mut self.modal
+                {
+                    *board = scope;
+                }
+                self.status_banner = Some("Epic report ready".to_owned());
             }
             ServerFrame::EvolutionSnapshot {
                 episodes,

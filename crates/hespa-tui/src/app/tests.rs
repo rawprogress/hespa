@@ -1607,3 +1607,130 @@ fn pager_falls_back_to_pretty_json_and_marks_errors() {
     let pending = tool_pager_lines("Bash", &serde_json::json!({}), None);
     assert!(pending.iter().any(|l| l.text == "(no result yet)"));
 }
+
+#[test]
+fn epic_slash_subcommands_parse_report_settings_and_plain_specs() {
+    assert_eq!(
+        parse_slash_command("/epic report"),
+        Some(SlashCommand::EpicReport(None))
+    );
+    assert_eq!(
+        parse_slash_command("/epic report  project-x "),
+        Some(SlashCommand::EpicReport(Some("project-x".to_owned())))
+    );
+    assert_eq!(
+        parse_slash_command("/epic settings"),
+        Some(SlashCommand::BoardSettings(None))
+    );
+    assert_eq!(
+        parse_slash_command("/epic settings web"),
+        Some(SlashCommand::BoardSettings(Some("web".to_owned())))
+    );
+    assert_eq!(
+        parse_slash_command("/epic Add OAuth2 PKCE login"),
+        Some(SlashCommand::Epic("Add OAuth2 PKCE login".to_owned()))
+    );
+    assert!(
+        PALETTE_COMMANDS
+            .iter()
+            .any(|c| c.action == CommandAction::EpicReport)
+    );
+    assert!(
+        PALETTE_COMMANDS
+            .iter()
+            .any(|c| c.action == CommandAction::BoardSettings)
+    );
+}
+
+#[test]
+fn epic_report_job_action_resolves_labels_and_round_trips_into_edit_modal() {
+    let app = AppState::new(Theme::neutral(), false, PathBuf::from("/tmp/bots"));
+    let idx = JOB_ACTION_CHOICES
+        .iter()
+        .position(|c| *c == JobActionChoice::EpicReport)
+        .unwrap();
+    assert_eq!(JobActionChoice::EpicReport.label(), "Epic Report");
+    assert_eq!(
+        app.resolve_modal_job_action(idx, "  project-x ", None),
+        Ok(JobAction::EpicReport {
+            board: Some("project-x".to_owned())
+        })
+    );
+    assert_eq!(
+        app.resolve_modal_job_action(idx, "", None),
+        Ok(JobAction::EpicReport { board: None })
+    );
+    assert_eq!(
+        JobActionChoice::from_action(&JobAction::EpicReport { board: None }),
+        idx
+    );
+}
+
+#[test]
+fn kanban_ship_helpers_summarize_state_and_convert_board_settings() {
+    use hespa_proto::{
+        KanbanBoardSettings, KanbanCiState, KanbanMergeState, KanbanShipMode, KanbanStatus,
+        KanbanWorkspaceMode,
+    };
+    use kanban_ship::{
+        board_settings_from_form, board_settings_mode, can_merge, can_review, can_ship,
+        findings_from_input, ship_summary,
+    };
+
+    let now = chrono::Utc::now();
+    let mut task = KanbanTask {
+        id: Uuid::new_v4(),
+        board: "default".to_owned(),
+        title: "Task".to_owned(),
+        body: String::new(),
+        status: KanbanStatus::Review,
+        assignee_bot_id: None,
+        reviewer_bot_id: None,
+        workspace_mode: KanbanWorkspaceMode::Worktree,
+        worktree_path: None,
+        session_id: None,
+        pr_url: None,
+        goal_mode: false,
+        quality_gate_cmd: None,
+        parent_ids: Vec::new(),
+        artifacts: Vec::new(),
+        retries: 0,
+        max_retries: 2,
+        last_error: None,
+        ship: Default::default(),
+        created_at: now,
+        updated_at: now,
+    };
+    assert_eq!(ship_summary(&task, 2), None);
+    assert!(can_review(&task) && can_ship(&task) && !can_merge(&task));
+
+    task.status = KanbanStatus::AwaitingCi;
+    task.ship.pr_number = Some(7);
+    task.ship.ci = KanbanCiState::Failing;
+    task.ship.failing_checks = vec!["lint".to_owned(), "test".to_owned(), "docs".to_owned()];
+    task.ship.merge = KanbanMergeState::Failed;
+    task.ship.review_rounds = 2;
+    assert_eq!(
+        ship_summary(&task, 2).as_deref(),
+        Some("PR #7 · CI failing: lint, test +1 · merge failed · review rounds 2")
+    );
+    assert!(!can_review(&task) && !can_ship(&task) && can_merge(&task));
+
+    assert_eq!(
+        findings_from_input("  - first\n\n* second \n   "),
+        vec!["first".to_owned(), "second".to_owned()]
+    );
+
+    let settings = KanbanBoardSettings {
+        board: "web".to_owned(),
+        ship: Some(KanbanShipMode::None),
+        auto_merge: Some(false),
+        draft: None,
+        labels: Some(vec!["a".to_owned(), "b".to_owned()]),
+        max_review_rounds: Some(0),
+        max_ci_fix_rounds: None,
+    };
+    let mode = board_settings_mode(&settings);
+    assert_eq!(board_settings_from_form(&mode), Some(Ok(settings)));
+    assert_eq!(board_settings_from_form(&KanbanModalMode::Browse), None);
+}

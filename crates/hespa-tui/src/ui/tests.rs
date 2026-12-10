@@ -50,7 +50,7 @@ fn renders_demo_with_top_nav_tool_cards_diffs_engine_tags_and_worktree_badge() {
     // Clickable Workspace Dock items in the borderless Sidebar (including Playbooks, Kanban & Hooks)
     for nav in [
         "Chat",
-        "Kanban 4",
+        "Kanban 6",
         "Playbooks",
         "Memory",
         "Rooms",
@@ -831,7 +831,7 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
     };
     let kb_browse = render_to_string(140, 34, &state);
     assert!(kb_browse.contains("Kanban Board"));
-    assert!(kb_browse.contains("all boards · 4 open"));
+    assert!(kb_browse.contains("all boards · 6 open"));
     // Multi-column architectural Kanban headers on wide terminal
     assert!(kb_browse.contains("TODO"));
     assert!(kb_browse.contains("READY"));
@@ -929,12 +929,18 @@ fn renders_v04_goal_loop_dock_deliverables_btw_kanban_hooks_and_at_ref_popup_cle
             spec: "Add OAuth2 PKCE".to_owned(),
             coder_idx: 1,
             reviewer_idx: 0,
+            ship_idx: 1,
+            auto_merge_idx: 2,
             field: 0,
         },
     };
     let epic_out = render_to_string(124, 34, &state);
     assert!(epic_out.contains("Plan Epic"));
     assert!(epic_out.contains("Add OAuth2 PKCE"));
+    assert!(epic_out.contains("Ship"));
+    assert!(epic_out.contains("pr (push + pull request)"));
+    assert!(epic_out.contains("Auto-merge"));
+    assert!(epic_out.contains("off"));
     assert_clean_macos_ui(&epic_out);
 }
 
@@ -1400,6 +1406,7 @@ fn renders_narrow_bot_pill_rooms_multiline_markdown_and_kanban_column_overflow()
             retries: 0,
             max_retries: 3,
             last_error: None,
+            ship: Default::default(),
             created_at: now,
             updated_at: now,
         });
@@ -1801,6 +1808,7 @@ fn renders_custom_board_kanban_tasks_and_empty_five_column_frame() {
         retries: 0,
         max_retries: 3,
         last_error: None,
+        ship: Default::default(),
         created_at: now,
         updated_at: now,
     }];
@@ -1859,6 +1867,7 @@ fn kanban_detail_wraps_full_comments_scrolls_shows_blocked_header_and_reply_prom
             retries: 0,
             max_retries: 3,
             last_error: None,
+            ship: Default::default(),
             created_at: now,
             updated_at: now,
         },
@@ -1881,6 +1890,7 @@ fn kanban_detail_wraps_full_comments_scrolls_shows_blocked_header_and_reply_prom
             retries: 1,
             max_retries: 3,
             last_error: Some("Choose between Option A and Option B".to_owned()),
+            ship: Default::default(),
             created_at: now,
             updated_at: now,
         },
@@ -3149,4 +3159,195 @@ fn renders_devices_modal_with_scannable_demo_qr_and_device_list() {
     let small = render_to_string(80, 26, &state);
     assert!(small.contains("DEMO-2345"));
     assert!(small.contains("Enlarge the terminal"));
+}
+
+fn demo_task_id(state: &AppState, status: hespa_proto::KanbanStatus) -> Uuid {
+    state
+        .kanban_tasks
+        .iter()
+        .find(|t| t.status == status)
+        .map(|t| t.id)
+        .unwrap()
+}
+
+#[test]
+fn renders_awaiting_ci_in_review_column_with_ci_tab_and_ship_badges() {
+    use crate::app::KanbanModalMode;
+    use hespa_proto::KanbanStatus;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let board = render_to_string(170, 34, &state);
+    // `CI` filter tab sits between Review and Blocked.
+    let review_tab = board.find(" Review ").unwrap();
+    let ci_tab = board.find(" CI ").unwrap();
+    let blocked_tab = board.find(" Blocked ").unwrap();
+    assert!(review_tab < ci_tab && ci_tab < blocked_tab);
+    // Review column header counts the awaiting-CI card separately.
+    assert!(board.contains("REVIEW 1 · CI 1"), "{board}");
+    // The awaiting-CI card carries the compact CI marker instead of the assignee line.
+    assert!(board.contains("CI failing #128"));
+    assert!(board.contains("1-8 filter"));
+    assert!(board.contains("S ship settings"));
+    assert!(board.contains("R report"));
+    assert_clean_macos_ui(&board);
+
+    // AwaitingCi is ordered right after Review in the `All` list (narrow terminal).
+    let order: Vec<KanbanStatus> = state
+        .visible_kanban_tasks(None)
+        .iter()
+        .map(|t| t.status)
+        .collect();
+    let review_pos = order.iter().position(|s| *s == KanbanStatus::Review);
+    let ci_pos = order.iter().position(|s| *s == KanbanStatus::AwaitingCi);
+    assert_eq!(ci_pos, review_pos.map(|p| p + 1));
+    assert_eq!(
+        AppState::kanban_board_col(KanbanStatus::AwaitingCi),
+        AppState::kanban_board_col(KanbanStatus::Review)
+    );
+
+    // `CI` filter list row shows PR number, failing checks, and rounds.
+    state.modal = Modal::Kanban {
+        status_filter: Some(KanbanStatus::AwaitingCi),
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let ci_list = render_to_string(170, 30, &state);
+    assert!(ci_list.contains("AWAITING CI"));
+    assert!(ci_list.contains("PR #128 · CI failing: clippy, test (ubuntu-latest)"));
+
+    // Review list row shows the review round count.
+    state.modal = Modal::Kanban {
+        status_filter: Some(KanbanStatus::Review),
+        selected: 0,
+        mode: KanbanModalMode::Browse,
+    };
+    let review_list = render_to_string(170, 30, &state);
+    assert!(review_list.contains("review rounds 2"));
+}
+
+#[test]
+fn renders_kanban_detail_ship_state_and_context_ship_actions() {
+    use crate::app::{KanbanDetailInputMode, KanbanModalMode};
+    use hespa_proto::KanbanStatus;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    let ci_id = demo_task_id(&state, KanbanStatus::AwaitingCi);
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Detail {
+            task_id: ci_id,
+            comment_input: String::new(),
+            input_mode: KanbanDetailInputMode::None,
+            scroll: 0,
+        },
+    };
+    let detail = render_to_string(180, 34, &state);
+    assert!(detail.contains("[Awaiting CI]"));
+    assert!(detail.contains("PR #128 → main @ 3f9c2a17"));
+    assert!(detail.contains("failing: clippy, test (ubuntu-latest)"));
+    assert!(detail.contains("pending: test (macos-latest)"));
+    assert!(detail.contains("review rounds 1 · CI-fix rounds 1"));
+    assert!(detail.contains("Note: CI-fix turn dispatched for 2 failing checks"));
+    assert!(detail.contains("C recheck CI"));
+    assert!(detail.contains("m merge"));
+    assert!(!detail.contains("y approve"));
+    assert!(!detail.contains("p ship PR"));
+    assert_clean_macos_ui(&detail);
+
+    let review_id = demo_task_id(&state, KanbanStatus::Review);
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Detail {
+            task_id: review_id,
+            comment_input: String::new(),
+            input_mode: KanbanDetailInputMode::None,
+            scroll: 0,
+        },
+    };
+    let review = render_to_string(180, 34, &state);
+    assert!(review.contains("y approve  n changes  p ship PR"));
+    assert!(!review.contains("C recheck CI"));
+    assert!(!review.contains("m merge"));
+
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Detail {
+            task_id: review_id,
+            comment_input: String::new(),
+            input_mode: KanbanDetailInputMode::RequestChanges,
+            scroll: 0,
+        },
+    };
+    let changes = render_to_string(180, 34, &state);
+    assert!(changes.contains("Request Changes (one finding per line)"));
+    assert!(changes.contains("Enter send findings to coder"));
+}
+
+#[test]
+fn renders_board_settings_form_and_scrollable_epic_report() {
+    use crate::app::KanbanModalMode;
+    use crate::app::kanban_ship::board_settings_mode;
+
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    let settings = state.kanban_board_settings.get("default").cloned().unwrap();
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: board_settings_mode(&settings),
+    };
+    let form = render_to_string(140, 30, &state);
+    assert!(form.contains("Ship Settings · board `default`"));
+    assert!(form.contains("pr (push + pull request)"));
+    assert!(form.contains("autopilot"));
+    assert!(form.contains("Draft PR"));
+    assert!(form.contains("(inherit)"));
+    assert!(form.contains("0 = never escalate"));
+    assert_clean_macos_ui(&form);
+
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::EpicReport {
+            board: Some("default".to_owned()),
+            scroll: 0,
+        },
+    };
+    let report = render_to_string(140, 30, &state);
+    assert!(report.contains("Epic Report · board `default`"));
+    assert!(report.contains("NEEDS ATTENTION"));
+    assert!(report.contains("Add retry backoff to webhook sender: CI failing"));
+    assert!(report.contains("r refresh"));
+    assert_clean_macos_ui(&report);
+
+    // Scrolling moves the first markdown line out of view.
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::EpicReport {
+            board: Some("default".to_owned()),
+            scroll: 3,
+        },
+    };
+    let scrolled = render_to_string(140, 30, &state);
+    assert!(!scrolled.contains("Epic report: board `default`"));
+
+    state.kanban_epic_report = None;
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::EpicReport {
+            board: None,
+            scroll: 0,
+        },
+    };
+    let loading = render_to_string(140, 30, &state);
+    assert!(loading.contains("Loading epic report"));
 }

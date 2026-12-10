@@ -8,13 +8,14 @@ use hespa_proto::{
     EvolutionArtifactKind, EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate,
     EvolutionCandidateStatus, EvolutionVariant, EvolutionVariantStatus, FrictionEpisode,
     FrictionKind, GateStage, GoalContract, GoalStatus, HookAction, HookConfig, HookEvent, HostNode,
-    Job, JobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget, KanbanComment,
-    KanbanStatus, KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, LibraryItem, LibraryItemKind,
-    LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission,
-    PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaStats,
-    RateLimitStatus, ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session,
-    SessionEvent, SessionGoal, SessionKind, SessionPark, SessionStatus, TaskListItem,
-    TaskListStatus, TaskUsage, TurnUsage, UserCoreProposal,
+    Job, JobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget, KanbanBoardSettings,
+    KanbanCiState, KanbanComment, KanbanMergeState, KanbanShipMode, KanbanShipState, KanbanStatus,
+    KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, LibraryItem, LibraryItemKind, LibraryItemMeta,
+    MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission, PermissionMode,
+    PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaStats, RateLimitStatus,
+    ReasoningEffort, RemoteHostState, Room, RoomMessage, SandboxMode, Session, SessionEvent,
+    SessionGoal, SessionKind, SessionPark, SessionStatus, TaskListItem, TaskListStatus, TaskUsage,
+    TurnUsage, UserCoreProposal,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -696,6 +697,29 @@ impl AppState {
                 last_run_at: Some(now - ChronoDuration::minutes(15)),
                 created_at: now - ChronoDuration::days(2),
             },
+            Job {
+                id: Uuid::new_v4(),
+                bot_id: bot1_id,
+                name: "morning-epic-report".to_owned(),
+                kind: JobKind::Cron,
+                spec: "0 7 * * 1-5".to_owned(),
+                prompt: String::new(),
+                target: JobTarget::Thread,
+                active_hours: None,
+                idle_only: false,
+                pre_check_cmd: None,
+                quota_policy: QuotaPolicy::Run,
+                action: JobAction::EpicReport {
+                    board: Some(DEFAULT_KANBAN_BOARD.to_owned()),
+                },
+                delivery: JobDelivery::InboxAlways,
+                use_local_tz: true,
+                enabled: true,
+                webhook_secret: None,
+                next_run_at: Some(now + ChronoDuration::hours(10)),
+                last_run_at: Some(now - ChronoDuration::hours(14)),
+                created_at: now - ChronoDuration::days(3),
+            },
         ];
 
         self.job_runs = vec![
@@ -1159,6 +1183,8 @@ impl AppState {
         let kb2 = Uuid::new_v4();
         let kb3 = Uuid::new_v4();
         let kb4 = Uuid::new_v4();
+        let kb5 = Uuid::new_v4();
+        let kb6 = Uuid::new_v4();
         self.kanban_board = DEFAULT_KANBAN_BOARD.to_owned();
         // A goal with a turn gate and a final-stage repository gate (`.hespa.toml`).
         self.goals_by_session.insert(
@@ -1203,6 +1229,7 @@ impl AppState {
                 retries: 0,
                 max_retries: 2,
                 last_error: None,
+                ship: Default::default(),
                 created_at: now - ChronoDuration::hours(2),
                 updated_at: now - ChronoDuration::minutes(5),
             },
@@ -1225,6 +1252,7 @@ impl AppState {
                 retries: 0,
                 max_retries: 2,
                 last_error: None,
+                ship: Default::default(),
                 created_at: now - ChronoDuration::hours(1),
                 updated_at: now - ChronoDuration::minutes(12),
             },
@@ -1247,6 +1275,7 @@ impl AppState {
                 retries: 0,
                 max_retries: 2,
                 last_error: None,
+                ship: Default::default(),
                 created_at: now - ChronoDuration::hours(1),
                 updated_at: now - ChronoDuration::minutes(9),
             },
@@ -1269,8 +1298,73 @@ impl AppState {
                 retries: 0,
                 max_retries: 2,
                 last_error: None,
+                ship: Default::default(),
                 created_at: now - ChronoDuration::minutes(30),
                 updated_at: now - ChronoDuration::minutes(30),
+            },
+            KanbanTask {
+                id: kb5,
+                board: DEFAULT_KANBAN_BOARD.to_owned(),
+                title: "Add retry backoff to webhook sender".to_owned(),
+                body: "Exponential backoff with jitter for outbound webhooks; cap at 60s."
+                    .to_owned(),
+                status: KanbanStatus::AwaitingCi,
+                assignee_bot_id: Some(bot1_id),
+                reviewer_bot_id: Some(bot2_id),
+                workspace_mode: KanbanWorkspaceMode::Worktree,
+                worktree_path: Some("~/hespa/worktrees/webhook-backoff".to_owned()),
+                session_id: None,
+                pr_url: Some("https://github.com/example/app/pull/128".to_owned()),
+                goal_mode: false,
+                quality_gate_cmd: Some("cargo test".to_owned()),
+                parent_ids: Vec::new(),
+                artifacts: Vec::new(),
+                retries: 0,
+                max_retries: 2,
+                last_error: None,
+                ship: KanbanShipState {
+                    pr_number: Some(128),
+                    base_branch: Some("main".to_owned()),
+                    head_sha: Some("3f9c2a17b04e".to_owned()),
+                    ci: KanbanCiState::Failing,
+                    failing_checks: vec!["clippy".to_owned(), "test (ubuntu-latest)".to_owned()],
+                    pending_checks: vec!["test (macos-latest)".to_owned()],
+                    fix_dispatched_sha: Some("3f9c2a17b04e".to_owned()),
+                    ci_fix_rounds: 1,
+                    review_rounds: 1,
+                    merge: KanbanMergeState::None,
+                    checked_at: Some(now - ChronoDuration::minutes(3)),
+                    note: Some("CI-fix turn dispatched for 2 failing checks".to_owned()),
+                },
+                created_at: now - ChronoDuration::hours(5),
+                updated_at: now - ChronoDuration::minutes(3),
+            },
+            KanbanTask {
+                id: kb6,
+                board: DEFAULT_KANBAN_BOARD.to_owned(),
+                title: "Paginate audit log API".to_owned(),
+                body: "Cursor-based pagination for /audit with stable ordering.".to_owned(),
+                status: KanbanStatus::Review,
+                assignee_bot_id: Some(bot1_id),
+                reviewer_bot_id: Some(bot2_id),
+                workspace_mode: KanbanWorkspaceMode::Worktree,
+                worktree_path: Some("~/hespa/worktrees/audit-pagination".to_owned()),
+                session_id: None,
+                pr_url: None,
+                goal_mode: false,
+                quality_gate_cmd: None,
+                parent_ids: Vec::new(),
+                artifacts: Vec::new(),
+                retries: 0,
+                max_retries: 2,
+                last_error: None,
+                ship: KanbanShipState {
+                    review_rounds: 2,
+                    note: Some("Reviewer asked for an index on (ts, id)".to_owned()),
+                    ..KanbanShipState::default()
+                },
+                created_at: now - ChronoDuration::hours(4),
+                updated_at: now - ChronoDuration::minutes(20),
             },
         ];
         self.kanban_open_count = self
@@ -1278,6 +1372,23 @@ impl AppState {
             .iter()
             .filter(|t| t.status.is_open())
             .count();
+        self.kanban_board_settings.insert(
+            DEFAULT_KANBAN_BOARD.to_owned(),
+            KanbanBoardSettings {
+                board: DEFAULT_KANBAN_BOARD.to_owned(),
+                ship: Some(KanbanShipMode::Pr),
+                auto_merge: Some(true),
+                draft: None,
+                labels: Some(vec!["autopilot".to_owned()]),
+                max_review_rounds: Some(3),
+                max_ci_fix_rounds: None,
+            },
+        );
+        self.kanban_epic_report = Some(super::kanban_ship::local_epic_report(
+            &self.kanban_tasks,
+            Some(DEFAULT_KANBAN_BOARD),
+            now,
+        ));
         self.kanban_comments.insert(
             kb1,
             vec![KanbanComment {

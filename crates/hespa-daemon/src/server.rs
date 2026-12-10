@@ -2032,6 +2032,54 @@ async fn dispatch_frame(
             .await
             .map(|(task, comments)| Some(ServerFrame::KanbanTaskDetail { task, comments }))
             .map_err(|e| e.to_string()),
+        ClientFrame::KanbanReviewVerdict {
+            task_id,
+            verdict,
+            findings,
+            summary,
+        } => manager
+            .kanban_review_verdict(
+                task_id,
+                verdict,
+                &findings,
+                summary.as_deref(),
+                "operator",
+                crate::ship::VerdictActor::Operator,
+            )
+            .await
+            .and_then(|_| manager.get_kanban_task_detail(task_id))
+            .map(|(task, comments)| Some(ServerFrame::KanbanTaskDetail { task, comments }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::ShipKanbanTask { task_id } => manager
+            .ship_kanban_task_now(task_id)
+            .await
+            .and_then(|_| manager.get_kanban_task_detail(task_id))
+            .map(|(task, comments)| Some(ServerFrame::KanbanTaskDetail { task, comments }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::RecheckKanbanCi { task_id } => manager
+            .recheck_kanban_ci(task_id)
+            .await
+            .and_then(|_| manager.get_kanban_task_detail(task_id))
+            .map(|(task, comments)| Some(ServerFrame::KanbanTaskDetail { task, comments }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::MergeKanbanTask { task_id } => manager
+            .enqueue_kanban_merge(task_id)
+            .await
+            .and_then(|_| manager.get_kanban_task_detail(task_id))
+            .map(|(task, comments)| Some(ServerFrame::KanbanTaskDetail { task, comments }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::GetKanbanBoardSettings { board } => manager
+            .get_kanban_board_settings(&board)
+            .map(|settings| Some(ServerFrame::KanbanBoardSettings { settings }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::SetKanbanBoardSettings { settings } => manager
+            .set_kanban_board_settings(&settings)
+            .map(|settings| Some(ServerFrame::KanbanBoardSettings { settings }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::GetEpicReport { board } => manager
+            .epic_report(board.as_deref())
+            .map(|report| Some(ServerFrame::EpicReport { report }))
+            .map_err(|e| e.to_string()),
         ClientFrame::DeleteKanbanTask { task_id } => manager
             .delete_kanban_task(task_id)
             .map(|()| None)
@@ -2194,17 +2242,45 @@ async fn dispatch_frame(
             reviewer_bot_id,
             board,
             spec,
-        } => manager
-            .plan_epic(
-                bot_id,
-                coder_bot_id,
-                reviewer_bot_id,
-                board.as_deref(),
-                &spec,
-            )
-            .await
-            .map(|(session, board)| Some(ServerFrame::EpicPlanned { session, board }))
-            .map_err(|e| e.to_string()),
+            ship,
+            auto_merge,
+        } => {
+            let board_name = board
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(DEFAULT_KANBAN_BOARD);
+            let settings_res = if ship.is_some() || auto_merge.is_some() {
+                manager
+                    .get_kanban_board_settings(board_name)
+                    .and_then(|mut settings| {
+                        if ship.is_some() {
+                            settings.ship = ship;
+                        }
+                        if auto_merge.is_some() {
+                            settings.auto_merge = auto_merge;
+                        }
+                        manager.set_kanban_board_settings(&settings)
+                    })
+                    .map(|_| ())
+            } else {
+                Ok(())
+            };
+            match settings_res {
+                Err(e) => Err(e.to_string()),
+                Ok(()) => manager
+                    .plan_epic(
+                        bot_id,
+                        coder_bot_id,
+                        reviewer_bot_id,
+                        board.as_deref(),
+                        &spec,
+                    )
+                    .await
+                    .map(|(session, board)| Some(ServerFrame::EpicPlanned { session, board }))
+                    .map_err(|e| e.to_string()),
+            }
+        }
         ClientFrame::ListPlaybooks => {
             manager
                 .list_playbooks()

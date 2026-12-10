@@ -4,8 +4,8 @@ import {
   Bot as BotIcon,
   Check,
   CheckCircle2,
+  ClipboardList,
   Clock,
-  ExternalLink,
   FileDiff,
   GitBranch,
   GitPullRequest,
@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Reply,
   Send,
+  Settings2,
   ShieldCheck,
   Sparkles,
   Target,
@@ -36,14 +37,28 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { formatDateTime, formatTime, parkStatusLine } from "@/lib/format";
 import { useHespa } from "@/lib/store";
-import type { KanbanStatus, KanbanTask, KanbanWorkspaceMode, SessionPark } from "@/lib/types";
+import type {
+  KanbanShipMode,
+  KanbanStatus,
+  KanbanTask,
+  KanbanWorkspaceMode,
+  SessionPark,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
+import {
+  BoardSettingsDialog,
+  EpicReportDialog,
+  KanbanShipSection,
+  ShipCardBadges,
+  hasShipSection,
+} from "./KanbanShip";
 
 const BOARD_COLUMNS: { id: KanbanStatus; label: string; dot: string }[] = [
   { id: "todo", label: "Todo", dot: "bg-muted-foreground/50" },
   { id: "ready", label: "Ready", dot: "bg-sky-500" },
   { id: "running", label: "Running", dot: "bg-amber-500" },
   { id: "review", label: "Review", dot: "bg-violet-500" },
+  { id: "awaiting_ci", label: "Awaiting CI", dot: "bg-sky-500/60" },
   { id: "blocked", label: "Blocked", dot: "bg-destructive" },
   { id: "done", label: "Done", dot: "bg-emerald-500" },
 ];
@@ -64,6 +79,8 @@ export function KanbanView() {
     openDiffReview,
     confirmAction,
     showToast,
+    kanbanShipDialog,
+    clearKanbanShipDialog,
   } = useHespa();
 
   const [knownBoards, setKnownBoards] = useState<string[]>(["default"]);
@@ -73,6 +90,12 @@ export function KanbanView() {
   const [epicCoderId, setEpicCoderId] = useState(bots[0]?.id || "");
   const [epicReviewerId, setEpicReviewerId] = useState("");
   const [epicSpec, setEpicSpec] = useState("");
+  const [epicShip, setEpicShip] = useState<"" | KanbanShipMode>("");
+  const [epicAutoMerge, setEpicAutoMerge] = useState<"" | "on" | "off">("");
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportBoard, setReportBoard] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsBoard, setSettingsBoard] = useState("default");
 
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
@@ -100,6 +123,25 @@ export function KanbanView() {
   }, [sessionsByBot]);
   const parkOf = (task: KanbanTask): SessionPark | null =>
     task.session_id ? parkedBySession[task.session_id] || null : null;
+
+  const openEpicReport = () => {
+    setReportBoard(kanbanBoardName || null);
+    setReportOpen(true);
+  };
+
+  const openBoardSettings = () => {
+    setSettingsBoard(kanbanBoardName || "default");
+    setSettingsOpen(true);
+  };
+
+  // Palette / slash-command requests to open a ship dialog.
+  useEffect(() => {
+    if (!kanbanShipDialog) return;
+    if (kanbanShipDialog.kind === "report") openEpicReport();
+    else openBoardSettings();
+    clearKanbanShipDialog();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kanbanShipDialog]);
 
   const selectedTaskId = selectedKanbanTask?.task.id || null;
   const selectedTaskContract = selectedTaskId ? kanbanContracts[selectedTaskId] || "" : "";
@@ -201,6 +243,8 @@ export function KanbanView() {
       reviewer_bot_id: epicReviewerId || null,
       board: targetBoard,
       spec: epicSpec.trim(),
+      ship: epicShip || null,
+      auto_merge: epicAutoMerge === "" ? null : epicAutoMerge === "on",
     });
     setEpicSpec("");
     setEpicOpen(false);
@@ -299,7 +343,7 @@ export function KanbanView() {
             {visibleTasks.filter((t) => t.status !== "archived").length} tasks
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -325,9 +369,29 @@ export function KanbanView() {
           <Button
             variant="outline"
             size="sm"
+            title={`Epic report for ${kanbanBoardName ? `board "${kanbanBoardName}"` : "all boards"}`}
+            onClick={openEpicReport}
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            Report
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            title={`Ship settings for board "${kanbanBoardName || "default"}"`}
+            onClick={openBoardSettings}
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            Ship Settings
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => {
               setEpicArchId(bots[0]?.id || "");
               setEpicCoderId(bots[0]?.id || "");
+              setEpicShip("");
+              setEpicAutoMerge("");
               setEpicOpen(true);
             }}
           >
@@ -449,19 +513,8 @@ export function KanbanView() {
                                 </Badge>
                               );
                             })}
-                          {task.pr_url && (
-                            <a
-                              href={task.pr_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-500 hover:underline"
-                            >
-                              PR
-                              <ExternalLink className="h-2.5 w-2.5" />
-                            </a>
-                          )}
                         </div>
+                        <ShipCardBadges task={task} />
                         {(task.status === "blocked" || (task.session_id && task.assignee_bot_id)) && (
                           <div className="flex flex-wrap items-center gap-1.5 pt-1">
                             {task.session_id && task.assignee_bot_id && (
@@ -717,6 +770,36 @@ export function KanbanView() {
                 </NativeSelect>
               </div>
             </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label className="text-xs font-medium" htmlFor="epic-ship">
+                  Ship
+                </label>
+                <NativeSelect
+                  id="epic-ship"
+                  value={epicShip}
+                  onChange={(e) => setEpicShip(e.target.value as "" | KanbanShipMode)}
+                >
+                  <option value="">Inherit</option>
+                  <option value="pr">Pull request</option>
+                  <option value="none">None</option>
+                </NativeSelect>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-medium" htmlFor="epic-auto-merge">
+                  Auto-merge
+                </label>
+                <NativeSelect
+                  id="epic-auto-merge"
+                  value={epicAutoMerge}
+                  onChange={(e) => setEpicAutoMerge(e.target.value as "" | "on" | "off")}
+                >
+                  <option value="">Inherit</option>
+                  <option value="on">On</option>
+                  <option value="off">Off</option>
+                </NativeSelect>
+              </div>
+            </div>
             <div className="space-y-1">
               <label className="text-xs font-medium">Epic Specification</label>
               <Textarea
@@ -739,6 +822,13 @@ export function KanbanView() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <EpicReportDialog open={reportOpen} onOpenChange={setReportOpen} board={reportBoard} />
+      <BoardSettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        board={settingsBoard}
+      />
 
       {/* Task Detail Inspector Sheet */}
       <Sheet
@@ -940,6 +1030,13 @@ export function KanbanView() {
                   </NativeSelect>
                 </div>
 
+                {hasShipSection(selectedKanbanTask.task) && (
+                  <KanbanShipSection
+                    key={selectedKanbanTask.task.id}
+                    task={selectedKanbanTask.task}
+                  />
+                )}
+
                 {selectedKanbanTask.task.session_id && (
                   <div className="flex flex-wrap items-center gap-2">
                     {selectedKanbanTask.task.assignee_bot_id && (
@@ -971,18 +1068,6 @@ export function KanbanView() {
                       <FileDiff className="h-3.5 w-3.5" />
                       Review Diff & PR
                     </Button>
-                    {selectedKanbanTask.task.pr_url && (
-                      <Button variant="ghost" size="sm" asChild>
-                        <a
-                          href={selectedKanbanTask.task.pr_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          GitHub PR
-                        </a>
-                      </Button>
-                    )}
                   </div>
                 )}
 

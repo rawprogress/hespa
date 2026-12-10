@@ -3,6 +3,7 @@ import {
   BookMarked,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Clock,
   Dna,
   ExternalLink,
@@ -150,6 +151,21 @@ const ROUTINE_PRESETS: RoutinePreset[] = [
       "Prepare a concise morning engineering brief covering open tasks, recent commits, and top priorities for today.",
     backupKeepLast: "7",
   },
+  {
+    id: "morning-epic-report",
+    label: "Morning Epic Report",
+    scheduleLabel: "cron · 0 7 * * 1-5",
+    name: "morning-epic-report",
+    kind: "cron",
+    spec: "0 7 * * 1-5",
+    actionKind: "epic_report",
+    delivery: "channel_push",
+    useLocalTz: true,
+    target: "thread",
+    preCheck: "",
+    prompt: "",
+    backupKeepLast: "7",
+  },
 ];
 
 function effectiveAction(job: Job): JobAction {
@@ -184,6 +200,11 @@ function actionBadgeMeta(
     }
     case "playbook_queue":
       return { label: `Playbook · ${action.playbook}`, variant: "warning" };
+    case "epic_report":
+      return {
+        label: action.board ? `Epic Report · ${action.board}` : "Epic Report · all boards",
+        variant: "info",
+      };
   }
 }
 
@@ -247,6 +268,7 @@ export function JobsView() {
     jobRuns,
     bots,
     playbooks,
+    kanbanTasks,
     evolutionCampaigns,
     jobScratches,
     jobScratchLoading,
@@ -281,6 +303,7 @@ export function JobsView() {
   const [backupDestDir, setBackupDestDir] = useState("");
   const [backupKeepLast, setBackupKeepLast] = useState("7");
   const [playbookSlug, setPlaybookSlug] = useState("");
+  const [epicReportBoard, setEpicReportBoard] = useState("");
   const [delivery, setDelivery] = useState<JobDelivery>("inbox_on_output");
   const [quotaPolicy, setQuotaPolicy] = useState<QuotaPolicy>("skip_when_high");
   const [activeHours, setActiveHours] = useState("");
@@ -329,6 +352,15 @@ export function JobsView() {
 
   const enabledCount = useMemo(() => jobs.filter((j) => j.enabled).length, [jobs]);
 
+  const kanbanBoards = useMemo(() => {
+    const set = new Set<string>(["default"]);
+    for (const t of kanbanTasks) {
+      const b = t.board?.trim();
+      if (b) set.add(b);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [kanbanTasks]);
+
   const resetFormForCreate = () => {
     setEditingJob(null);
     setActivePresetId(null);
@@ -344,6 +376,7 @@ export function JobsView() {
     setBackupDestDir("");
     setBackupKeepLast("7");
     setPlaybookSlug(playbooks[0]?.slug || "");
+    setEpicReportBoard("");
     setDelivery("inbox_on_output");
     setQuotaPolicy("skip_when_high");
     setActiveHours("");
@@ -375,6 +408,9 @@ export function JobsView() {
     if (preset.actionKind === "playbook_queue") {
       setPlaybookSlug(playbooks[0]?.slug || "");
     }
+    if (preset.actionKind === "epic_report") {
+      setEpicReportBoard("");
+    }
   };
 
   const openCreateDialog = (preset?: RoutinePreset) => {
@@ -405,6 +441,7 @@ export function JobsView() {
     setPlaybookSlug(
       act.kind === "playbook_queue" ? act.playbook : playbooks[0]?.slug || ""
     );
+    setEpicReportBoard(act.kind === "epic_report" ? act.board || "" : "");
     setDelivery(effectiveDelivery(job));
     setQuotaPolicy(job.quota_policy || "skip_when_high");
     setActiveHours(job.active_hours || "");
@@ -453,6 +490,8 @@ export function JobsView() {
         }
         return { kind: "playbook_queue", playbook: slug };
       }
+      case "epic_report":
+        return { kind: "epic_report", board: epicReportBoard.trim() || null };
     }
   };
 
@@ -779,6 +818,11 @@ export function JobsView() {
                         playbook: {action.playbook}
                       </p>
                     )}
+                    {action.kind === "epic_report" && (
+                      <p className="font-mono text-[11px] text-muted-foreground">
+                        board: {action.board || "all boards"}
+                      </p>
+                    )}
 
                     {/* Metadata & latest run strip */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -1037,6 +1081,8 @@ export function JobsView() {
                           <HardDrive className="h-3 w-3 text-muted-foreground" />
                         ) : preset.actionKind === "playbook_queue" ? (
                           <BookMarked className="h-3 w-3 text-muted-foreground" />
+                        ) : preset.actionKind === "epic_report" ? (
+                          <ClipboardList className="h-3 w-3 text-muted-foreground" />
                         ) : (
                           <MessageSquare className="h-3 w-3 text-muted-foreground" />
                         )}
@@ -1102,6 +1148,7 @@ export function JobsView() {
                   <option value="evolve_layer_b">Evolution · Layer B (Code Archive)</option>
                   <option value="backup">Auto Backup</option>
                   <option value="playbook_queue">Playbook Queue</option>
+                  <option value="epic_report">Epic Report (Kanban digest)</option>
                 </NativeSelect>
               </div>
               <div className="space-y-1">
@@ -1296,6 +1343,33 @@ export function JobsView() {
                     />
                   )}
                 </div>
+              </div>
+            )}
+
+            {actionKind === "epic_report" && (
+              <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-medium" htmlFor="job-epic-report-board">
+                    Kanban Board (optional, blank = all boards)
+                  </label>
+                  <Input
+                    id="job-epic-report-board"
+                    list="job-epic-report-boards"
+                    value={epicReportBoard}
+                    onChange={(e) => setEpicReportBoard(e.target.value)}
+                    className="font-mono text-xs"
+                    placeholder="all boards"
+                  />
+                  <datalist id="job-epic-report-boards">
+                    {kanbanBoards.map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Builds a digest of pull requests, CI state, blockers and decisions needed, and
+                  delivers it to the Inbox, push notifications and channels (0 LLM tokens).
+                </p>
               </div>
             )}
 

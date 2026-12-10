@@ -6,6 +6,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Added
+- **Overnight autopilot ship pipeline**: approved Kanban tasks become reviewed, green pull requests without a human in the loop.
+  - `.hespa.toml` `ship = "pr" | "none"` (plus `ship_draft`, `ship_labels`, `ship_base`, `auto_merge`, `merge_method`, `max_review_rounds`, `max_ci_fix_rounds`), overridable per board/epic (`hespa epic settings`, `hespa epic --ship pr --auto-merge true`, TUI `S`, Web "Ship Settings").
+  - After approval the daemon commits leftover changes, pushes the worktree branch and opens (or adopts) the pull request with `gh pr create`; the task moves to the new **Awaiting CI** status (`awaiting_ci`), shown in the TUI, Web PWA and CLI boards with PR, CI, merge and round information.
+  - A background worker polls `gh pr view` / `gh pr checks` with backoff. Red CI dispatches one CI-fix turn per head commit into the coder's worktree session with the failing job logs (`gh run view --log-failed`, tail-truncated) and pushes the fix; green CI marks the task Done. Escalates to Blocked + Inbox after `max_ci_fix_rounds`.
+  - Opt-in merge queue (`auto_merge = true`, or `hespa kanban merge`): one pull request at a time in DAG order, via `gh pr merge --auto` when the repository allows it, otherwise rebase on the moved base, re-run the gates, push with lease and `gh pr merge` once green.
+  - Operator actions in every client: approve / request changes, ship now, recheck CI, merge (`hespa kanban approve|changes|ship|recheck|merge`).
+- **Review loop**: MCP `kanban_review_verdict { verdict: approve|changes, findings[] }` for the reviewer bot (also from tainted review sessions, where an approval waits for the operator). `changes` sends the findings into the coder's worktree session, reactivates its goal so the gates run again, and re-dispatches the review; after `max_review_rounds` (default 3) the task is escalated. Re-reviews see the previous findings. `kanban_request_review` now also dispatches the configured reviewer.
+- **Morning digest**: `hespa epic report [<board>]`, TUI `R` / `/epic report`, Web "Report", and the schedulable `epic_report` job action (`hespa job create … --action epic-report --board <board>`) list pull requests, CI state, blockers and decisions needed, delivered to the Inbox, push notifications and channels.
 - **Web PWA URLs**: every view has its own URL (`/b/<bot>`, `/b/<bot>/s/<session>#seq-<n>`, `/room/<id>`, `/kanban`, `/needs`, `/running`, `/inbox`, `/settings`, …), so back/forward, reload, bookmarks and the installed PWA restore the view. The daemon serves the app for these paths; legacy `/?session=<id>` notification links are rewritten.
 - **Web keyboard layer**: `⌘/Ctrl+1`–`9` switch bots, `⌘/Ctrl+N` opens a new thread (`Alt+1`–`9` / `Alt+N` in a browser tab, where the browser keeps the `⌘/Ctrl` versions), `⌘/Ctrl+.` interrupts the running turn, `⌘/Ctrl+/` (or `/help`, or the palette) opens a keyboard shortcuts & slash commands overlay.
 - **Prompt history in the Web composer**: `↑` / `↓` in an empty composer walk through the thread's previous prompts (per thread, last 100, stored in the browser's local storage), like the TUI.
@@ -18,8 +26,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - `.hespa.toml` `[[gates]]` with `cmd`, `timeout_secs` and `stage = "turn" | "final"`. Final gates run only when the agent declares the goal complete. Repository gates combine with a Kanban task's own gate; `default_gates` keep working as turn gates. Goal status (TUI, Web, CLI `hespa goal status`, MCP `goal_status`) lists the combined gates.
 - Per-worktree resources: each Hespa worktree gets a port block and identifiers (`HESPA_PORT`, `PORT_BASE`, `PORT`, `HESPA_PORT_COUNT`, `HESPA_WORKTREE`, `HESPA_WORKTREE_ID`, `COMPOSE_PROJECT_NAME`, `HESPA_DB_SUFFIX`) in the engine, `worktree_setup`, quality gates and the preview. Blocks are released on merge or discard.
 - Schema version 19: session park columns, `restart_resumes`, `session_goals.staged_gates_json` and the `worktree_ports` and `parked_job_runs` tables.
+- Schema version 20: `kanban_tasks.ship_json` and the `kanban_board_settings` table (ship pipeline).
 
 ### Changed
+- GitHub CI webhooks (`check_run`, `check_suite`, `workflow_run`) are deduplicated per head commit: tasks in the ship pipeline re-poll and aggregate every check of the commit (one CI-fix turn per commit, with the failed job logs), other worktree tasks get one wakeup per failing commit with the failed logs attached, and tasks that already reached Review or Done are re-opened when their pull request fails again.
+- A goal achieved on a task that is already shipped returns it to CI instead of review; with `ship = "pr"` a goal achieved without a reviewer ships the task (untrusted tasks wait in review for the operator).
 - `.hespa.toml` `preview_cmd` is now started in the background for new worktrees (log in `<data_dir>/run/previews/`) and stopped when the worktree is merged or discarded, instead of only being shown as a hint. Agent-written preview commands follow the same taint rules as other agent-authored host commands.
 - A failing quality gate reports the tail of its output (last 4,000 characters) instead of the head, and a timed-out gate suggests `timeout_secs`.
 

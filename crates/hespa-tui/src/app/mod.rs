@@ -9,6 +9,7 @@ pub mod composer;
 mod demo;
 pub mod devices;
 mod events;
+pub mod kanban_ship;
 pub(crate) use events::steer_outcome_toast;
 pub mod modals;
 pub mod pager;
@@ -26,17 +27,18 @@ use std::path::PathBuf;
 use hespa_proto::{
     AcpAgentConfig, AcpPresetInfo, Attachment, AuditEntry, AuthMode, Bot, BotSandboxConfig,
     ChannelPairingCode, Checkpoint, ContextRefSuggestion, CreateBotSpec, CreateJobSpec,
-    CreateLibraryItemSpec, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind, EventPayload,
-    EvolutionCampaign, EvolutionCandidate, EvolutionCandidateStatus, EvolutionSummary,
-    EvolutionVariant, EvolutionVariantStatus, FrictionEpisode, HookConfig, HostNode, InboxMode,
-    Job, JobAction, JobDelivery, JobKind, JobRun, JobTarget, KanbanComment, KanbanStatus,
-    KanbanTask, KnowledgeDoc, KnowledgeHit, LibraryItem, LibraryItemKind, LibraryItemMeta,
-    MemoryFact, MemoryStats, PendingPermission, PermissionMode, PlaybookCapabilities,
-    PlaybookGuideSummary, PlaybookIngestProgress, PlaybookObservationSummary, PlaybookSearchHit,
-    PlaybookSummary, PostfachItem, ProposalStatus, QuotaPolicy, QuotaStats, RateLimitStatus,
-    ReasoningEffort, RecalledFact, RemoteHostState, Room, RoomMessage, SandboxMode, SearchHit,
-    Session, SessionEvent, SessionGoal, SessionLoop, SlashCommandInfo, UpdateBotSpec,
-    UpdateJobSpec, UpdateStatus, UserCoreProposal, WorktreeDiffFile, acp_config_from_command_line,
+    CreateLibraryItemSpec, DEFAULT_KANBAN_BOARD, EngineAvailability, EngineKind, EpicReport,
+    EventPayload, EvolutionCampaign, EvolutionCandidate, EvolutionCandidateStatus,
+    EvolutionSummary, EvolutionVariant, EvolutionVariantStatus, FrictionEpisode, HookConfig,
+    HostNode, InboxMode, Job, JobAction, JobDelivery, JobKind, JobRun, JobTarget,
+    KanbanBoardSettings, KanbanComment, KanbanStatus, KanbanTask, KnowledgeDoc, KnowledgeHit,
+    LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact, MemoryStats, PendingPermission,
+    PermissionMode, PlaybookCapabilities, PlaybookGuideSummary, PlaybookIngestProgress,
+    PlaybookObservationSummary, PlaybookSearchHit, PlaybookSummary, PostfachItem, ProposalStatus,
+    QuotaPolicy, QuotaStats, RateLimitStatus, ReasoningEffort, RecalledFact, RemoteHostState, Room,
+    RoomMessage, SandboxMode, SearchHit, Session, SessionEvent, SessionGoal, SessionLoop,
+    SlashCommandInfo, UpdateBotSpec, UpdateJobSpec, UpdateStatus, UserCoreProposal,
+    WorktreeDiffFile, acp_config_from_command_line,
 };
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -259,6 +261,10 @@ pub struct AppState {
     pub kanban_tasks: Vec<KanbanTask>,
     pub kanban_comments: HashMap<Uuid, Vec<KanbanComment>>,
     pub kanban_open_count: usize,
+    /// Last known per-board ship settings (reply to `GetKanbanBoardSettings` / demo fixtures).
+    pub kanban_board_settings: HashMap<String, KanbanBoardSettings>,
+    /// Last epic report digest (reply to `GetEpicReport`).
+    pub kanban_epic_report: Option<EpicReport>,
     pub hooks: Vec<HookConfig>,
     pub hooks_count: usize,
     pub last_hook_test: Option<(String, bool, String)>,
@@ -513,6 +519,8 @@ impl AppState {
             kanban_tasks: Vec::new(),
             kanban_comments: HashMap::new(),
             kanban_open_count: 0,
+            kanban_board_settings: HashMap::new(),
+            kanban_epic_report: None,
             hooks: Vec::new(),
             hooks_count: 0,
             last_hook_test: None,
@@ -864,7 +872,7 @@ impl AppState {
             KanbanStatus::Todo => 0,
             KanbanStatus::Ready => 1,
             KanbanStatus::Running => 2,
-            KanbanStatus::Review | KanbanStatus::Blocked => 3,
+            KanbanStatus::Review | KanbanStatus::AwaitingCi | KanbanStatus::Blocked => 3,
             KanbanStatus::Done | KanbanStatus::Archived => 4,
         }
     }
@@ -1080,6 +1088,7 @@ impl AppState {
                 KanbanStatus::Ready => &[KanbanStatus::Ready],
                 KanbanStatus::Running => &[KanbanStatus::Running],
                 KanbanStatus::Review => &[KanbanStatus::Review],
+                KanbanStatus::AwaitingCi => &[KanbanStatus::AwaitingCi],
                 KanbanStatus::Blocked => &[KanbanStatus::Blocked],
                 KanbanStatus::Done => &[KanbanStatus::Done],
                 KanbanStatus::Archived => &[KanbanStatus::Archived],
@@ -1089,6 +1098,7 @@ impl AppState {
                 KanbanStatus::Ready,
                 KanbanStatus::Todo,
                 KanbanStatus::Review,
+                KanbanStatus::AwaitingCi,
                 KanbanStatus::Blocked,
                 KanbanStatus::Done,
             ],
@@ -1614,6 +1624,9 @@ impl AppState {
                     Err("Playbook name required")
                 }
             }
+            JobActionChoice::EpicReport => Ok(JobAction::EpicReport {
+                board: (!arg_trimmed.is_empty()).then(|| arg_trimmed.to_owned()),
+            }),
         }
     }
 
@@ -1655,6 +1668,7 @@ impl AppState {
                 keep_last,
             } => (dest_dir.clone().unwrap_or_default(), *keep_last),
             JobAction::PlaybookQueue { playbook } => (playbook.clone(), Some(7)),
+            JobAction::EpicReport { board } => (board.clone().unwrap_or_default(), Some(7)),
         };
         let delivery_idx = JOB_DELIVERY_CHOICES
             .iter()

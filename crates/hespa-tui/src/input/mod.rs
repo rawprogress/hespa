@@ -301,6 +301,18 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
             KanbanModalMode::Contract { input, .. } => {
                 input.push_str(&single_line);
             }
+            KanbanModalMode::BoardSettings {
+                labels,
+                max_review_rounds,
+                max_ci_fix_rounds,
+                field,
+                ..
+            } => match *field {
+                3 => labels.push_str(&single_line),
+                4 => max_review_rounds.extend(single_line.chars().filter(char::is_ascii_digit)),
+                5 => max_ci_fix_rounds.extend(single_line.chars().filter(char::is_ascii_digit)),
+                _ => {}
+            },
             _ => {}
         },
         Modal::Playbooks { mode, .. } => match mode {
@@ -923,6 +935,22 @@ fn handle_mouse_wheel(col: u16, row: u16, scroll_up: bool, state: &mut AppState)
             );
             if let Modal::Kanban { selected, .. } = &mut state.modal {
                 *selected = next;
+            }
+        }
+        Modal::Kanban {
+            mode: KanbanModalMode::EpicReport { .. },
+            ..
+        } => {
+            if let Modal::Kanban {
+                mode: KanbanModalMode::EpicReport { scroll, .. },
+                ..
+            } = &mut state.modal
+            {
+                *scroll = if scroll_up {
+                    scroll.saturating_sub(3)
+                } else {
+                    scroll.saturating_add(3)
+                };
             }
         }
         Modal::Kanban {

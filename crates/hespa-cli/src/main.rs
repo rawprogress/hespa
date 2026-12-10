@@ -38,8 +38,8 @@ use crate::commands::{
 };
 use crate::commands_evo::EvolveAction;
 use crate::commands_v04::{
-    CliExportFormat, CliHandoffTarget, GoalActionCmd, HookActionCmd, KanbanAction, LoopActionCmd,
-    PlaybookAction,
+    CliExportFormat, CliHandoffTarget, EpicAction, EpicPlanArgs, GoalActionCmd, HookActionCmd,
+    KanbanAction, LoopActionCmd, PlaybookAction,
 };
 use crate::resolve::SESSION_REF_HELP;
 
@@ -368,26 +368,15 @@ enum Commands {
         action: EvolveAction,
     },
 
-    /// Break a high-level feature spec into a parallel Kanban DAG via an Architect bot.
+    /// Break a high-level feature spec into a parallel Kanban DAG via an Architect bot,
+    /// or print an epic report / manage per-board ship settings.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Epic {
-        /// Architect bot name or UUID that decomposes the epic into Kanban tasks.
-        #[arg(long)]
-        bot: String,
+        #[command(subcommand)]
+        action: Option<EpicAction>,
 
-        /// High-level feature specification or architectural brief.
-        spec: String,
-
-        /// Default coder bot name or UUID for generated tasks.
-        #[arg(long)]
-        coder: Option<String>,
-
-        /// Optional cross-engine reviewer bot name or UUID for generated tasks.
-        #[arg(long)]
-        reviewer: Option<String>,
-
-        /// Target Kanban board name (defaults to `default`).
-        #[arg(long)]
-        board: Option<String>,
+        #[command(flatten)]
+        plan: EpicPlanArgs,
     },
 
     /// Manage Shell event hooks and signed outbound webhooks.
@@ -894,12 +883,12 @@ async fn main() -> Result<()> {
             commands_evo::run_evolve_command(&ws_url, action, json_output).await
         }
         Some(Commands::Epic {
-            bot,
-            spec,
-            coder,
-            reviewer,
-            board,
-        }) => commands_v04::run_epic_command(&ws_url, &bot, coder, reviewer, board, spec).await,
+            action: Some(action),
+            ..
+        }) => commands_v04::run_epic_action(&ws_url, action, json_output).await,
+        Some(Commands::Epic { action: None, plan }) => {
+            commands_v04::run_epic_command(&ws_url, plan).await
+        }
         Some(Commands::Hook { action }) => commands_v04::run_hook_command(&ws_url, action).await,
         Some(Commands::Goal { action }) => commands_v04::run_goal_command(&ws_url, action).await,
         Some(Commands::Loop { action }) => commands_v04::run_loop_command(&ws_url, action).await,
@@ -1659,6 +1648,191 @@ mod tests {
     }
 
     #[test]
+    fn parses_epic_ship_flags_and_subcommands() -> Result<()> {
+        use crate::commands_v04::{CliShipMode, SettingPatch};
+        use hespa_proto::KanbanShipMode;
+
+        let plan = Cli::try_parse_from([
+            "hespa",
+            "epic",
+            "--bot",
+            "architect",
+            "Add OAuth2 login flow",
+            "--ship",
+            "pr",
+            "--auto-merge",
+            "false",
+        ])?;
+        assert!(matches!(
+            plan.command,
+            Some(Commands::Epic {
+                action: None,
+                plan: EpicPlanArgs {
+                    bot: Some(ref bot),
+                    spec: Some(ref spec),
+                    ship: Some(CliShipMode::Pr),
+                    auto_merge: Some(false),
+                    ..
+                },
+            }) if bot == "architect" && spec == "Add OAuth2 login flow"
+        ));
+
+        // The planner form still needs both `--bot` and a spec.
+        assert!(Cli::try_parse_from(["hespa", "epic", "Add OAuth2 login flow"]).is_err());
+        assert!(Cli::try_parse_from(["hespa", "epic", "--bot", "architect"]).is_err());
+        assert!(
+            Cli::try_parse_from(["hespa", "epic", "--bot", "a", "spec", "--ship", "x"]).is_err()
+        );
+
+        let report_all = Cli::try_parse_from(["hespa", "epic", "report", "--json"])?;
+        assert!(report_all.json);
+        assert!(matches!(
+            report_all.command,
+            Some(Commands::Epic {
+                action: Some(EpicAction::Report { board: None }),
+                ..
+            })
+        ));
+
+        let report = Cli::try_parse_from(["hespa", "epic", "report", "auth"])?;
+        assert!(matches!(
+            report.command,
+            Some(Commands::Epic {
+                action: Some(EpicAction::Report { board: Some(ref b) }),
+                ..
+            }) if b == "auth"
+        ));
+
+        let show = Cli::try_parse_from(["hespa", "epic", "settings", "auth"])?;
+        match show.command {
+            Some(Commands::Epic {
+                action: Some(EpicAction::Settings { board, patch }),
+                ..
+            }) => {
+                assert_eq!(board, "auth");
+                assert!(patch.is_empty());
+            }
+            other => anyhow::bail!("expected epic settings, got {other:?}"),
+        }
+
+        let set = Cli::try_parse_from([
+            "hespa",
+            "epic",
+            "settings",
+            "auth",
+            "--ship",
+            "pr",
+            "--auto-merge",
+            "inherit",
+            "--draft",
+            "on",
+            "--labels",
+            "autopilot,nightly",
+            "--max-review-rounds",
+            "3",
+            "--max-ci-fix-rounds",
+            "inherit",
+        ])?;
+        match set.command {
+            Some(Commands::Epic {
+                action: Some(EpicAction::Settings { board, patch }),
+                ..
+            }) => {
+                assert_eq!(board, "auth");
+                assert_eq!(patch.ship, Some(SettingPatch::Set(KanbanShipMode::Pr)));
+                assert_eq!(patch.auto_merge, Some(SettingPatch::Inherit));
+                assert_eq!(patch.draft, Some(SettingPatch::Set(true)));
+                assert_eq!(
+                    patch.labels,
+                    Some(SettingPatch::Set(vec![
+                        "autopilot".to_owned(),
+                        "nightly".to_owned()
+                    ]))
+                );
+                assert_eq!(patch.max_review_rounds, Some(SettingPatch::Set(3)));
+                assert_eq!(patch.max_ci_fix_rounds, Some(SettingPatch::Inherit));
+            }
+            other => anyhow::bail!("expected epic settings, got {other:?}"),
+        }
+        assert!(
+            Cli::try_parse_from(["hespa", "epic", "settings", "auth", "--draft", "maybe"]).is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_kanban_ship_pipeline_subcommands() -> Result<()> {
+        let id = Uuid::new_v4();
+        let id_str = id.to_string();
+
+        let approve =
+            Cli::try_parse_from(["hespa", "kanban", "approve", &id_str, "--summary", "LGTM"])?;
+        assert!(matches!(
+            approve.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Approve { task_id, summary: Some(ref s) },
+            }) if task_id == id && s == "LGTM"
+        ));
+
+        let changes = Cli::try_parse_from([
+            "hespa",
+            "kanban",
+            "changes",
+            &id_str,
+            "--finding",
+            "Missing test",
+            "--finding",
+            "Unchecked error",
+        ])?;
+        assert!(matches!(
+            changes.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Changes { task_id, ref findings, summary: None },
+            }) if task_id == id && findings.len() == 2
+        ));
+        // `changes` needs at least one finding.
+        assert!(Cli::try_parse_from(["hespa", "kanban", "changes", &id_str]).is_err());
+
+        for (sub, check) in [("ship", 0_u8), ("recheck", 1), ("merge", 2)] {
+            let parsed = Cli::try_parse_from(["hespa", "kanban", sub, &id_str])?;
+            let ok = match (parsed.command, check) {
+                (
+                    Some(Commands::Kanban {
+                        action: KanbanAction::Ship { task_id },
+                    }),
+                    0,
+                )
+                | (
+                    Some(Commands::Kanban {
+                        action: KanbanAction::Recheck { task_id },
+                    }),
+                    1,
+                )
+                | (
+                    Some(Commands::Kanban {
+                        action: KanbanAction::Merge { task_id },
+                    }),
+                    2,
+                ) => task_id == id,
+                _ => false,
+            };
+            assert!(ok, "failed to parse `hespa kanban {sub}`");
+        }
+
+        let mv = Cli::try_parse_from(["hespa", "kanban", "move", &id_str, "awaiting-ci"])?;
+        assert!(matches!(
+            mv.command,
+            Some(Commands::Kanban {
+                action: KanbanAction::Move {
+                    status: crate::commands_v04::CliKanbanStatus::AwaitingCi,
+                    ..
+                },
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn parses_epic_and_kanban_reviewer_flags() -> Result<()> {
         let epic = Cli::try_parse_from([
             "hespa",
@@ -1676,12 +1850,16 @@ mod tests {
         assert!(matches!(
             epic.command,
             Some(Commands::Epic {
-                bot,
-                coder: Some(coder),
-                reviewer: Some(reviewer),
-                board: Some(board),
-                spec,
-                ..
+                action: None,
+                plan: EpicPlanArgs {
+                    bot: Some(ref bot),
+                    coder: Some(ref coder),
+                    reviewer: Some(ref reviewer),
+                    board: Some(ref board),
+                    spec: Some(ref spec),
+                    ship: None,
+                    auto_merge: None,
+                },
             }) if bot == "architect"
                 && coder == "claude-dev"
                 && reviewer == "codex-rev"
@@ -2631,6 +2809,34 @@ mod tests {
                     ..
                 }
             }) if pb == "rust-systems"
+        ));
+
+        let epic_report = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "create",
+            "--bot",
+            "coder",
+            "--name",
+            "morning-digest",
+            "--kind",
+            "cron",
+            "--spec",
+            "0 7 * * *",
+            "--action",
+            "epic-report",
+            "--board",
+            "auth",
+        ])?;
+        assert!(matches!(
+            epic_report.command,
+            Some(Commands::Job {
+                action: JobAction::Create {
+                    action: commands::CliJobAction::EpicReport,
+                    board: Some(ref b),
+                    ..
+                }
+            }) if b == "auth"
         ));
 
         // `hespa job update` with partial fields, clear flags, enable/disable, and timezone toggle.

@@ -98,6 +98,7 @@ fn sample_kanban_task() -> KanbanTask {
         retries: 1,
         max_retries: 3,
         last_error: Some("clippy warning on first attempt".to_owned()),
+        ship: KanbanShipState::default(),
         created_at: sample_ts(),
         updated_at: sample_ts(),
     }
@@ -364,6 +365,7 @@ fn kanban_types_and_frames_roundtrip() {
         (KanbanStatus::Ready, "ready", true),
         (KanbanStatus::Running, "running", true),
         (KanbanStatus::Review, "review", true),
+        (KanbanStatus::AwaitingCi, "awaiting_ci", true),
         (KanbanStatus::Blocked, "blocked", true),
         (KanbanStatus::Done, "done", false),
         (KanbanStatus::Archived, "archived", false),
@@ -374,7 +376,7 @@ fn kanban_types_and_frames_roundtrip() {
         let val = assert_roundtrip(&status);
         assert_eq!(val, json!(wire));
     }
-    assert_eq!(KanbanStatus::ALL.len(), 7);
+    assert_eq!(KanbanStatus::ALL.len(), 8);
 
     assert_eq!(KanbanWorkspaceMode::default(), KanbanWorkspaceMode::BotCwd);
     for (mode, kind) in [

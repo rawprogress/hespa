@@ -42,6 +42,8 @@ import type {
   Job,
   JobRun,
   JobRunOutcome,
+  EpicReport,
+  KanbanBoardSettings,
   KanbanComment,
   KanbanTask,
   KnowledgeDoc,
@@ -122,7 +124,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/handoff", hint: "telegram | discord", desc: "Push summary to messaging bridge" },
   { name: "/save", hint: "[md | json | html]", desc: "Export transcript with secret redaction" },
   { name: "/kanban", hint: "", desc: "Open multi-agent Kanban board" },
-  { name: "/epic", hint: "[spec]", desc: "Plan an epic into Kanban tasks with the active bot" },
+  { name: "/epic", hint: "[spec] | report | settings [board]", desc: "Plan an epic, show the epic report, or edit board ship settings" },
   { name: "/playbooks", hint: "", desc: "Open multi-media AI Playbooks" },
   { name: "/hooks", hint: "", desc: "Open event hooks & outbound webhooks" },
   { name: "/memory", hint: "", desc: "Open bi-temporal ACT-R memory" },
@@ -376,6 +378,17 @@ export interface HespaStore extends SelfUpdateState {
   kanbanOpenCount: number;
   selectedKanbanTask: { task: KanbanTask; comments: KanbanComment[] } | null;
   setSelectedKanbanTask: (v: { task: KanbanTask; comments: KanbanComment[] } | null) => void;
+  /** Per-board ship settings keyed by board name (from `kanban_board_settings`). */
+  kanbanBoardSettings: Record<string, KanbanBoardSettings>;
+  /** Last epic report received from the daemon. */
+  epicReport: EpicReport | null;
+  epicReportLoading: boolean;
+  /** Requests an epic report for one board (`null` = all boards). */
+  requestEpicReport: (board: string | null) => boolean;
+  /** Pending request (palette / slash command) to open a Kanban ship dialog. */
+  kanbanShipDialog: KanbanShipDialogRequest | null;
+  openKanbanShipDialog: (kind: KanbanShipDialogRequest["kind"], board?: string | null) => void;
+  clearKanbanShipDialog: () => void;
 
   memoryFacts: MemoryFact[];
   memoryStats: MemoryStats;
@@ -540,6 +553,11 @@ export function stripUrlParam(...names: string[]): void {
 
 /** Dispatched on `window` when the daemon no longer accepts this browser's session. */
 export const AUTH_LOST_EVENT = "hespa:auth-lost";
+
+export interface KanbanShipDialogRequest {
+  kind: "report" | "settings";
+  nonce: number;
+}
 
 const HespaContext = createContext<HespaStore | null>(null);
 const StreamingContext = createContext<StreamingState>({ liveText: "", liveThinking: "" });
@@ -927,6 +945,14 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     task: KanbanTask;
     comments: KanbanComment[];
   } | null>(null);
+  const [kanbanBoardSettings, setKanbanBoardSettings] = useState<
+    Record<string, KanbanBoardSettings>
+  >({});
+  const [epicReport, setEpicReport] = useState<EpicReport | null>(null);
+  const [epicReportLoading, setEpicReportLoading] = useState(false);
+  const [kanbanShipDialog, setKanbanShipDialog] = useState<KanbanShipDialogRequest | null>(
+    null
+  );
 
   const [memoryFacts, setMemoryFacts] = useState<MemoryFact[]>([]);
   const [memoryStats, setMemoryStats] = useState<MemoryStats>({
@@ -1421,6 +1447,28 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     },
     [sendFrame]
   );
+
+  const requestEpicReport = useCallback(
+    (board: string | null): boolean => {
+      const clean = board?.trim() || null;
+      setEpicReportLoading(true);
+      const sent = sendFrame({ type: "get_epic_report", board: clean });
+      if (!sent) setEpicReportLoading(false);
+      return sent;
+    },
+    [sendFrame]
+  );
+
+  const openKanbanShipDialog = useCallback(
+    (kind: KanbanShipDialogRequest["kind"], board?: string | null) => {
+      const clean = board?.trim();
+      if (clean) switchKanbanBoard(clean);
+      setKanbanShipDialog({ kind, nonce: Date.now() });
+    },
+    [switchKanbanBoard]
+  );
+
+  const clearKanbanShipDialog = useCallback(() => setKanbanShipDialog(null), []);
 
   const refreshView = useCallback(
     (view: ActiveView) => {
@@ -2111,6 +2159,21 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         const arg = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
 
         if (cmd === "/kanban") { setActiveView("kanban"); return true; }
+        if (cmd === "/epic") {
+          const sub = arg.split(/\s+/, 1)[0]?.toLowerCase() || "";
+          const rest = arg.slice(sub.length).trim() || null;
+          if (sub === "report" || sub === "digest") {
+            setActiveView("kanban");
+            openKanbanShipDialog("report", rest);
+            return true;
+          }
+          if (sub === "settings" || sub === "config") {
+            setActiveView("kanban");
+            openKanbanShipDialog("settings", rest);
+            return true;
+          }
+          // Anything else is an epic spec (handled below with the active bot).
+        }
         if (cmd === "/playbooks" || cmd === "/playbook") { setActiveView("playbooks"); return true; }
         if (cmd === "/hooks" || cmd === "/hook") { setActiveView("hooks"); return true; }
         if (cmd === "/memory") { setActiveView("memory"); return true; }
@@ -2227,7 +2290,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         if (cmd === "/epic") {
           if (!arg || !bid) {
             setActiveView("kanban");
-            if (!arg) showToast("Usage: /epic <spec> (or use Plan Epic on the board)", false);
+            if (!arg) showToast("Usage: /epic <spec>, /epic report [board] or /epic settings [board]", false);
             return true;
           }
           sendFrame({
@@ -2557,6 +2620,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       inboxMode,
       noteRunningSend,
       openDiffReview,
+      openKanbanShipDialog,
       openRewindModal,
       openThreadModal,
       pinSession,
@@ -3554,6 +3618,20 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setJobScratchLoading((prev) => ({ ...prev, [jid]: false }));
           break;
         }
+        case "kanban_board_settings": {
+          const frame = msg as unknown as Extract<ServerFrame, { type: "kanban_board_settings" }>;
+          const settings = frame.settings;
+          if (settings && typeof settings.board === "string") {
+            setKanbanBoardSettings((prev) => ({ ...prev, [settings.board]: settings }));
+          }
+          break;
+        }
+        case "epic_report": {
+          const frame = msg as unknown as Extract<ServerFrame, { type: "epic_report" }>;
+          if (frame.report) setEpicReport(frame.report);
+          setEpicReportLoading(false);
+          break;
+        }
         case "kanban_contracts": {
           const frame = msg as unknown as Extract<ServerFrame, { type: "kanban_contracts" }>;
           const map: Record<string, string> = {};
@@ -3706,6 +3784,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           setPlaybookConsultLoading(false);
           setSearchLoading(false);
           onCockpitError();
+          setEpicReportLoading(false);
           showToast(errMsg, false);
           break;
         }
@@ -4065,6 +4144,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       kanbanOpenCount,
       selectedKanbanTask,
       setSelectedKanbanTask,
+      kanbanBoardSettings,
+      epicReport,
+      epicReportLoading,
+      requestEpicReport,
+      kanbanShipDialog,
+      openKanbanShipDialog,
+      clearKanbanShipDialog,
       memoryFacts,
       memoryStats,
       memoryRecalled,
@@ -4237,6 +4323,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       kanbanTasks,
       kanbanOpenCount,
       selectedKanbanTask,
+      kanbanBoardSettings,
+      epicReport,
+      epicReportLoading,
+      requestEpicReport,
+      kanbanShipDialog,
+      openKanbanShipDialog,
+      clearKanbanShipDialog,
       memoryFacts,
       memoryStats,
       memoryRecalled,

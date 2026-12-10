@@ -625,7 +625,7 @@ pub async fn create_worktree_pr(
     Ok((pr_url, stdout))
 }
 
-async fn commit_dirty_worktree(worktree_dir: &Path, branch: &str) -> Result<(), String> {
+pub(crate) async fn commit_dirty_worktree(worktree_dir: &Path, branch: &str) -> Result<(), String> {
     let status_out = run_git(worktree_dir, &["status", "--porcelain"]).await?;
     let is_dirty = status_out.status.success()
         && !String::from_utf8_lossy(&status_out.stdout)

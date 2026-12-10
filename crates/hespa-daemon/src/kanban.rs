@@ -365,16 +365,33 @@ pub async fn dispatch_cross_engine_review(
         mgr.mark_session_untrusted(session.id).await;
     }
     let verdict_instructions = if untrusted_task {
-        "This task originates from untrusted external input, so `kanban_complete` and `bot_message` are unavailable to you.\n\
-         - Record your verdict with `kanban_comment`: either a brief approval note, or exact file/line findings that MUST be fixed.\n\
-         - If you find blocking issues, also call `kanban_block` with a one-line reason. A human operator finalizes this task."
-            .to_owned()
-    } else {
         format!(
-            "- If the change is solid and ready to ship: call `kanban_comment` with a brief approval note AND call `kanban_complete` on task `{}`.\n\
-             - If you find concrete issues that MUST be fixed: call `kanban_comment` with exact file/line findings and use `bot_message` to notify the coder bot with the fix instructions (leave the task in review or block it with `kanban_block`).",
+            "This task originates from untrusted external input, so `kanban_complete` and `bot_message` are unavailable to you.\n\
+             - Record your verdict with `kanban_review_verdict` on task `{}`: `approve` (a human operator still finalizes this task) or `changes` with exact file/line findings that MUST be fixed.",
             task.id
         )
+    } else {
+        format!(
+            "Record your verdict with the `kanban_review_verdict` tool on task `{}`:\n\
+             - `verdict: \"approve\"` (with a short `summary`) if the change is solid and ready to ship;\n\
+             - `verdict: \"changes\"` with `findings` (one exact file/line finding per entry) if anything MUST be fixed. The findings go straight back to the coder, who fixes them and returns the task for re-review.",
+            task.id
+        )
+    };
+    let previous_round = if task.ship.review_rounds > 0 {
+        let comments = mgr.list_kanban_comments(task.id).unwrap_or_default();
+        let last = comments
+            .iter()
+            .rev()
+            .find(|c| c.body.starts_with("Changes requested"))
+            .map(|c| c.body.clone())
+            .unwrap_or_default();
+        format!(
+            "This is re-review round {}: first verify that the previous findings were fixed.\n{last}\n\n",
+            task.ship.review_rounds + 1
+        )
+    } else {
+        String::new()
     };
 
     let prompt = format!(
@@ -382,7 +399,7 @@ pub async fn dispatch_cross_engine_review(
          You are acting as an independent code reviewer ({}).\n\
          Task description:\n{}\n\n\
          Worktree / workspace diff:\n```diff\n{}\n```\n\n\
-         Inspect the diff rigorously for real bugs, logic regressions, missing edge cases, security flaws, or broken abstractions.\n\
+         {}Inspect the diff rigorously for real bugs, logic regressions, missing edge cases, security flaws, or broken abstractions.\n\
          {}",
         task.title,
         task.id,
@@ -393,6 +410,7 @@ pub async fn dispatch_cross_engine_review(
             task.body.trim()
         },
         diff_text,
+        previous_round,
         verdict_instructions,
     );
 
@@ -435,7 +453,8 @@ pub fn build_kanban_prompt(task: &KanbanTask, comments: &[KanbanComment]) -> Str
     out.push_str(
         "\nUse Hespa MCP tools `kanban_comment`, `kanban_request_review`, or `kanban_block` to update \
          this card. `kanban_complete` is only for tasks without a reviewer or quality gates; \
-         reviewed tasks are completed by the reviewer.",
+         reviewed tasks are completed by the reviewer. Commit your work in this worktree; when the \
+         repository ships pull requests, Hespa pushes the branch and opens the PR after approval.",
     );
     if task.goal_mode || task.quality_gate_cmd.is_some() {
         out.push_str(

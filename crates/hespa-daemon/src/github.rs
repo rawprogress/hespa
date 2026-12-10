@@ -4,8 +4,10 @@
 //! (`HESPA_GITHUB_WEBHOOK_SECRET` against `X-Hub-Signature-256`):
 //! - `issues` (`opened` / `labeled`): matches target repository against bot workspaces,
 //!   deduplicates issue numbers, and creates an untrusted autonomous Worktree + Goal Kanban task.
-//! - `check_run` / `workflow_run` (`completed` with failure): wakes up the matching `hespa/*`
-//!   worktree session (marked untrusted) so the bot fixes the failing CI run and pushes.
+//! - `check_run` / `check_suite` / `workflow_run` (`completed`): for tasks in the ship
+//!   pipeline the PR is re-polled and every check of the head commit is aggregated (one CI-fix
+//!   turn per commit, with failed job logs); other `hespa/*` worktree tasks get one wakeup per
+//!   failing head commit (session marked untrusted), even after they reached Review or Done.
 //! - `pull_request_review_comment` / `issue_comment` (`created` on PRs): routes PR review
 //!   comments into the matching worktree session (marked untrusted) with file/line context.
 //!
@@ -93,7 +95,9 @@ pub async fn github_webhook_handler(
     match event.as_str() {
         "ping" => (StatusCode::OK, Json(json!({ "ok": true, "event": "ping" }))),
         "issues" => handle_issue_event(&manager, &payload).await,
-        "workflow_run" | "check_run" => handle_ci_event(&manager, &event, &payload).await,
+        "workflow_run" | "check_run" | "check_suite" => {
+            handle_ci_event(&manager, &event, &payload).await
+        }
         "pull_request_review_comment" | "issue_comment" => {
             handle_pr_comment_event(&manager, &event, &payload).await
         }
@@ -278,12 +282,7 @@ async fn handle_ci_event(
         return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
     }
 
-    let node = if event == "workflow_run" {
-        payload.get("workflow_run")
-    } else {
-        payload.get("check_run")
-    };
-    let Some(run) = node else {
+    let Some(run) = payload.get(event) else {
         return (StatusCode::OK, Json(json!({ "ok": true, "ignored": true })));
     };
 
@@ -292,32 +291,28 @@ async fn handle_ci_event(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    if !matches!(conclusion.as_str(), "failure" | "timed_out") {
+    let failed = matches!(
+        conclusion.as_str(),
+        "failure" | "timed_out" | "startup_failure"
+    );
+    let succeeded = matches!(conclusion.as_str(), "success" | "neutral" | "skipped");
+    if !failed && !succeeded {
         return (
             StatusCode::OK,
             Json(json!({ "ok": true, "ignored": true, "conclusion": conclusion })),
         );
     }
 
-    let branch = run
-        .get("head_branch")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            run.get("check_suite")
-                .and_then(|s| s.get("head_branch"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or("");
+    let branch = ci_event_branch(event, run);
     if ci_run_is_from_fork(event, run, payload) {
         return (
             StatusCode::OK,
             Json(json!({ "ok": true, "ignored": true, "reason": "CI run belongs to a fork" })),
         );
     }
-    let run_name = run.get("name").and_then(Value::as_str).unwrap_or("CI");
-    let html_url = run.get("html_url").and_then(Value::as_str).unwrap_or("");
+    let head_sha = ci_event_head_sha(event, run);
 
-    let Ok(Some(task)) = manager.find_kanban_task_by_branch(branch) else {
+    let Ok(Some(task)) = manager.find_kanban_task_by_branch(&branch) else {
         return (
             StatusCode::OK,
             Json(
@@ -326,42 +321,110 @@ async fn handle_ci_event(
         );
     };
 
-    let Some(session_id) = task.session_id else {
+    // Ship-pipeline tasks: the worker re-polls the PR, aggregates every check of the head
+    // commit and dispatches at most one CI fix per commit (with the failed job logs).
+    if task.pr_url.is_some() || task.ship.is_shipped() || task.status == KanbanStatus::AwaitingCi {
+        let disposition = manager
+            .on_kanban_ci_event(&task, head_sha.as_deref(), failed)
+            .await;
+        return match disposition {
+            crate::ship::CiEventDisposition::Polling => (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "task_id": task.id, "ship": "polling" })),
+            ),
+            crate::ship::CiEventDisposition::Ignored(reason) => (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "ignored": true, "reason": reason, "task_id": task.id })),
+            ),
+        };
+    }
+    if !failed {
         return (
             StatusCode::OK,
-            Json(json!({ "ok": true, "ignored": true, "reason": "task has no session" })),
+            Json(json!({ "ok": true, "ignored": true, "conclusion": conclusion })),
         );
-    };
+    }
 
-    let prompt = format!(
-        "[GitHub CI Failure — Auto-Fix]\n\
-         Workflow/Check `{run_name}` failed (`{conclusion}`) on branch `{branch}`.\n\
-         Logs URL: {html_url}\n\n\
-         Inspect the failure (you can run `gh run list --branch {branch}` / `gh run view --log-failed` or run local tests), \
-         fix the root cause in this worktree, verify all checks pass, commit, and push the fix."
-    );
+    let run_name = run.get("name").and_then(Value::as_str).unwrap_or("CI");
+    let html_url = run.get("html_url").and_then(Value::as_str).unwrap_or("");
+    let run_id = ci_event_run_id(event, run);
+    let owner_repo = payload
+        .get("repository")
+        .and_then(|r| r.get("full_name"))
+        .and_then(Value::as_str);
+    match manager
+        .dispatch_ci_fix_from_event(
+            &task,
+            &crate::ship::CiFailureEvent {
+                head_sha: head_sha.as_deref(),
+                run_name,
+                conclusion: &conclusion,
+                branch: &branch,
+                html_url,
+                run_id,
+                owner_repo,
+            },
+        )
+        .await
+    {
+        Ok(session_id) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "woke_session": session_id, "task_id": task.id })),
+        ),
+        Err(reason) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "ignored": true, "reason": reason, "task_id": task.id })),
+        ),
+    }
+}
 
-    let _ = manager.add_kanban_comment(
-        task.id,
-        "github-ci",
-        &format!("CI `{run_name}` failed ({conclusion}) — waking worktree session to auto-fix."),
-    );
-    let _ = manager.set_kanban_runtime_state(
-        task.id,
-        KanbanStatus::Running,
-        task.session_id,
-        task.worktree_path.as_deref(),
-        &task.artifacts,
-        task.retries,
-        Some(&format!("CI failed: {run_name}")),
-    );
-    let _ = manager
-        .dispatch_untrusted_internal_turn(session_id, prompt)
-        .await;
-    (
-        StatusCode::OK,
-        Json(json!({ "ok": true, "woke_session": session_id, "task_id": task.id })),
-    )
+fn ci_event_branch(event: &str, run: &Value) -> String {
+    run.get("head_branch")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            if event == "check_run" {
+                run.get("check_suite")
+                    .and_then(|s| s.get("head_branch"))
+                    .and_then(Value::as_str)
+            } else {
+                None
+            }
+        })
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn ci_event_head_sha(event: &str, run: &Value) -> Option<String> {
+    run.get("head_sha")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            if event == "check_run" {
+                run.get("check_suite")
+                    .and_then(|s| s.get("head_sha"))
+                    .and_then(Value::as_str)
+            } else {
+                None
+            }
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_owned)
+}
+
+/// Actions run id of a CI event (for `gh run view --log-failed`).
+fn ci_event_run_id(event: &str, run: &Value) -> Option<u64> {
+    if event == "workflow_run" {
+        return run.get("id").and_then(Value::as_u64);
+    }
+    ["details_url", "html_url"].iter().find_map(|key| {
+        let url = run.get(*key).and_then(Value::as_str)?;
+        let idx = url.find("/actions/runs/")?;
+        url[idx + "/actions/runs/".len()..]
+            .split(['/', '?', '#'])
+            .next()?
+            .parse()
+            .ok()
+    })
 }
 
 async fn handle_pr_comment_event(
@@ -542,7 +605,7 @@ fn ci_run_is_from_fork(event: &str, run: &Value, payload: &Value) -> bool {
         .get("repository")
         .and_then(|r| r.get("full_name"))
         .and_then(Value::as_str);
-    let head = if event == "workflow_run" {
+    let head = if event == "workflow_run" || event == "check_suite" {
         run.get("head_repository")
             .and_then(|r| r.get("full_name"))
             .and_then(Value::as_str)
@@ -1076,6 +1139,29 @@ default_gates = ["cargo test"]
             json!({ "check_suite": { "head_repository": { "full_name": "mallory/app" } } });
         assert!(ci_run_is_from_fork("check_run", &fork_check, &payload));
         assert!(!ci_run_is_from_fork("check_run", &json!({}), &payload));
+    }
+
+    #[test]
+    fn ci_events_expose_head_sha_branch_and_run_id() {
+        let check_run = json!({
+            "head_sha": "0123abcd",
+            "details_url": "https://github.com/acme/app/actions/runs/77/job/9",
+            "check_suite": { "head_branch": "hespa/x-1", "head_sha": "0123abcd" }
+        });
+        assert_eq!(ci_event_branch("check_run", &check_run), "hespa/x-1");
+        assert_eq!(
+            ci_event_head_sha("check_run", &check_run).as_deref(),
+            Some("0123abcd")
+        );
+        assert_eq!(ci_event_run_id("check_run", &check_run), Some(77));
+
+        let workflow_run = json!({ "id": 55, "head_branch": "hespa/y", "head_sha": "beef" });
+        assert_eq!(ci_event_branch("workflow_run", &workflow_run), "hespa/y");
+        assert_eq!(ci_event_run_id("workflow_run", &workflow_run), Some(55));
+
+        let suite = json!({ "head_branch": "hespa/z", "head_sha": "not-hex!" });
+        assert_eq!(ci_event_branch("check_suite", &suite), "hespa/z");
+        assert_eq!(ci_event_head_sha("check_suite", &suite), None);
     }
 
     #[test]

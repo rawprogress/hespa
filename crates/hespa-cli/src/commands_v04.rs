@@ -6,12 +6,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use clap::{Subcommand, ValueEnum};
+use clap::builder::BoolishValueParser;
+use clap::{Args, Subcommand, ValueEnum};
 use hespa_proto::{
     ClientFrame, DEFAULT_GOAL_MAX_TURNS, DEFAULT_HOOK_TIMEOUT_SECS, DEFAULT_LOOP_MAX_TICKS,
     ExportFormat, GoalActionKind, GoalContract, HandoffTarget, HookAction, HookConfig, HookEvent,
-    KanbanStatus, KanbanTask, KanbanWorkspaceMode, LoopActionKind, ServerFrame, SessionGoal,
-    SessionLoop, SessionPark,
+    KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState, KanbanReviewVerdict,
+    KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask, KanbanWorkspaceMode, LoopActionKind,
+    ServerFrame, SessionGoal, SessionLoop, SessionPark,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -99,6 +101,223 @@ pub enum KanbanAction {
         /// Target GitHub `owner/repo` whose CI checks must pass before `done`, or `clear`.
         contract: String,
     },
+    /// Approve a task in review (moves it to `done` or into the ship pipeline).
+    Approve {
+        task_id: Uuid,
+        /// Optional review summary recorded on the task.
+        #[arg(long)]
+        summary: Option<String>,
+    },
+    /// Request changes on a task in review; findings go back to the coder's session.
+    Changes {
+        task_id: Uuid,
+        /// A finding the coder must fix (repeat for several findings).
+        #[arg(long = "finding", required = true)]
+        findings: Vec<String>,
+        /// Optional review summary recorded on the task.
+        #[arg(long)]
+        summary: Option<String>,
+    },
+    /// Push the task's worktree branch and open its pull request now.
+    Ship { task_id: Uuid },
+    /// Poll the task's pull request checks right away.
+    Recheck { task_id: Uuid },
+    /// Add a shipped task to the merge queue (merges once CI is green).
+    Merge { task_id: Uuid },
+}
+
+/// `hespa epic` subcommands; without one, `hespa epic --bot <architect> "<spec>"` plans an epic.
+#[derive(Debug, Subcommand)]
+pub enum EpicAction {
+    /// Print the epic morning digest (PRs, CI state, blockers, decisions needed).
+    Report {
+        /// Board name (omit for every board with tasks).
+        board: Option<String>,
+    },
+    /// Show or change per-board ship pipeline settings (no flags = show current settings).
+    Settings {
+        /// Board (epic) name.
+        board: String,
+        #[command(flatten)]
+        patch: BoardSettingsPatch,
+    },
+}
+
+/// Arguments that plan a new epic (`hespa epic --bot <architect> "<spec>"`).
+#[derive(Debug, Args)]
+pub struct EpicPlanArgs {
+    /// Architect bot name or UUID that decomposes the epic into Kanban tasks.
+    #[arg(long, required = true)]
+    pub bot: Option<String>,
+
+    /// High-level feature specification or architectural brief.
+    #[arg(required = true)]
+    pub spec: Option<String>,
+
+    /// Default coder bot name or UUID for generated tasks.
+    #[arg(long)]
+    pub coder: Option<String>,
+
+    /// Optional cross-engine reviewer bot name or UUID for generated tasks.
+    #[arg(long)]
+    pub reviewer: Option<String>,
+
+    /// Target Kanban board name (defaults to `default`).
+    #[arg(long)]
+    pub board: Option<String>,
+
+    /// How approved tasks leave the board (`pr` opens pull requests, `none` keeps them local).
+    #[arg(long, value_enum)]
+    pub ship: Option<CliShipMode>,
+
+    /// Merge shipped pull requests automatically once CI is green (`true`/`false`).
+    #[arg(long, value_parser = BoolishValueParser::new())]
+    pub auto_merge: Option<bool>,
+}
+
+/// Ship mode accepted by `hespa epic --ship`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliShipMode {
+    Pr,
+    None,
+}
+
+impl From<CliShipMode> for KanbanShipMode {
+    fn from(value: CliShipMode) -> Self {
+        match value {
+            CliShipMode::Pr => Self::Pr,
+            CliShipMode::None => Self::None,
+        }
+    }
+}
+
+/// One board-setting override: fall back to the inherited value, or set an explicit one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingPatch<T> {
+    Inherit,
+    Set(T),
+}
+
+impl<T> SettingPatch<T> {
+    fn into_option(self) -> Option<T> {
+        match self {
+            Self::Inherit => None,
+            Self::Set(value) => Some(value),
+        }
+    }
+}
+
+fn is_inherit(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "inherit" | "default" | "unset"
+    )
+}
+
+fn parse_ship_setting(raw: &str) -> Result<SettingPatch<KanbanShipMode>, String> {
+    if is_inherit(raw) {
+        return Ok(SettingPatch::Inherit);
+    }
+    KanbanShipMode::parse_str(raw)
+        .map(SettingPatch::Set)
+        .ok_or_else(|| format!("expected `pr`, `none` or `inherit`, got `{raw}`"))
+}
+
+fn parse_bool_setting(raw: &str) -> Result<SettingPatch<bool>, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "inherit" | "default" | "unset" => Ok(SettingPatch::Inherit),
+        "on" | "true" | "yes" | "1" => Ok(SettingPatch::Set(true)),
+        "off" | "false" | "no" | "0" => Ok(SettingPatch::Set(false)),
+        _ => Err(format!("expected `on`, `off` or `inherit`, got `{raw}`")),
+    }
+}
+
+fn parse_labels_setting(raw: &str) -> Result<SettingPatch<Vec<String>>, String> {
+    if is_inherit(raw) {
+        return Ok(SettingPatch::Inherit);
+    }
+    if raw.trim().eq_ignore_ascii_case("none") {
+        return Ok(SettingPatch::Set(Vec::new()));
+    }
+    Ok(SettingPatch::Set(
+        raw.split(',')
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    ))
+}
+
+fn parse_rounds_setting(raw: &str) -> Result<SettingPatch<u32>, String> {
+    if is_inherit(raw) {
+        return Ok(SettingPatch::Inherit);
+    }
+    raw.trim()
+        .parse::<u32>()
+        .map(SettingPatch::Set)
+        .map_err(|_| format!("expected a non-negative number or `inherit`, got `{raw}`"))
+}
+
+/// Flags of `hespa epic settings <board>`; every omitted flag keeps the current value.
+#[derive(Debug, Clone, Default, Args)]
+pub struct BoardSettingsPatch {
+    /// Ship mode: `pr`, `none` or `inherit`.
+    #[arg(long, value_name = "pr|none|inherit", value_parser = parse_ship_setting)]
+    pub ship: Option<SettingPatch<KanbanShipMode>>,
+
+    /// Merge queue: `on`, `off` or `inherit`.
+    #[arg(long, value_name = "on|off|inherit", value_parser = parse_bool_setting)]
+    pub auto_merge: Option<SettingPatch<bool>>,
+
+    /// Open pull requests as drafts: `on`, `off` or `inherit`.
+    #[arg(long, value_name = "on|off|inherit", value_parser = parse_bool_setting)]
+    pub draft: Option<SettingPatch<bool>>,
+
+    /// Pull request labels: comma-separated list, `none` or `inherit`.
+    #[arg(long, value_name = "a,b|none|inherit", value_parser = parse_labels_setting)]
+    pub labels: Option<SettingPatch<Vec<String>>>,
+
+    /// Maximum `changes` review rounds before escalating: a number or `inherit`.
+    #[arg(long, value_name = "N|inherit", value_parser = parse_rounds_setting)]
+    pub max_review_rounds: Option<SettingPatch<u32>>,
+
+    /// Maximum CI-fix rounds before escalating: a number or `inherit`.
+    #[arg(long, value_name = "N|inherit", value_parser = parse_rounds_setting)]
+    pub max_ci_fix_rounds: Option<SettingPatch<u32>>,
+}
+
+impl BoardSettingsPatch {
+    /// Whether no flag was given (show-only invocation).
+    pub const fn is_empty(&self) -> bool {
+        self.ship.is_none()
+            && self.auto_merge.is_none()
+            && self.draft.is_none()
+            && self.labels.is_none()
+            && self.max_review_rounds.is_none()
+            && self.max_ci_fix_rounds.is_none()
+    }
+
+    /// Applies every given flag onto `settings`, leaving omitted ones untouched.
+    pub fn apply(self, settings: &mut KanbanBoardSettings) {
+        if let Some(patch) = self.ship {
+            settings.ship = patch.into_option();
+        }
+        if let Some(patch) = self.auto_merge {
+            settings.auto_merge = patch.into_option();
+        }
+        if let Some(patch) = self.draft {
+            settings.draft = patch.into_option();
+        }
+        if let Some(patch) = self.labels {
+            settings.labels = patch.into_option();
+        }
+        if let Some(patch) = self.max_review_rounds {
+            settings.max_review_rounds = patch.into_option();
+        }
+        if let Some(patch) = self.max_ci_fix_rounds {
+            settings.max_ci_fix_rounds = patch.into_option();
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -208,6 +427,8 @@ pub enum CliKanbanStatus {
     Ready,
     Running,
     Review,
+    #[value(alias = "awaiting_ci")]
+    AwaitingCi,
     Blocked,
     Done,
     Archived,
@@ -220,6 +441,7 @@ impl From<CliKanbanStatus> for KanbanStatus {
             CliKanbanStatus::Ready => Self::Ready,
             CliKanbanStatus::Running => Self::Running,
             CliKanbanStatus::Review => Self::Review,
+            CliKanbanStatus::AwaitingCi => Self::AwaitingCi,
             CliKanbanStatus::Blocked => Self::Blocked,
             CliKanbanStatus::Done => Self::Done,
             CliKanbanStatus::Archived => Self::Archived,
@@ -505,14 +727,140 @@ fn print_kanban_tasks(
             .map(|p| format!("  [{}]", p.status_line()))
             .unwrap_or_default();
         println!(
-            "{} [{:<8}] {:<8} {}{}{}",
+            "{} [{:<11}] {:<8} {}{}{}{}",
             t.id,
             t.status.as_str(),
             ws,
             t.title,
             goal_flag,
-            waiting
+            waiting,
+            ship_suffix(&t.ship)
         );
+    }
+}
+
+/// Compact one-line ship summary (` [PR #12 ci=failing (lint) merge=queued]`), empty when unshipped.
+fn ship_suffix(ship: &KanbanShipState) -> String {
+    let mut parts = Vec::new();
+    if let Some(number) = ship.pr_number {
+        parts.push(format!("PR #{number}"));
+    }
+    if ship.ci != KanbanCiState::Unknown {
+        if ship.failing_checks.is_empty() {
+            parts.push(format!("ci={}", ship.ci.as_str()));
+        } else {
+            parts.push(format!(
+                "ci={} ({})",
+                ship.ci.as_str(),
+                ship.failing_checks.join(", ")
+            ));
+        }
+    }
+    if ship.merge != KanbanMergeState::None {
+        parts.push(format!("merge={}", ship.merge.as_str()));
+    }
+    if ship.review_rounds > 0 {
+        parts.push(format!("review={}", ship.review_rounds));
+    }
+    if ship.ci_fix_rounds > 0 {
+        parts.push(format!("ci-fix={}", ship.ci_fix_rounds));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", parts.join(" "))
+    }
+}
+
+/// Multi-line ship pipeline block for `hespa kanban show`.
+fn ship_detail_lines(ship: &KanbanShipState) -> Vec<String> {
+    let mut lines = Vec::new();
+    if *ship == KanbanShipState::default() {
+        return lines;
+    }
+    if let Some(number) = ship.pr_number {
+        let mut line = format!("Ship     : PR #{number}");
+        if let Some(base) = &ship.base_branch {
+            line.push_str(&format!(" -> {base}"));
+        }
+        if let Some(sha) = &ship.head_sha {
+            line.push_str(&format!(" @ {}", sha.get(..7).unwrap_or(sha)));
+        }
+        lines.push(line);
+    }
+    if ship.ci != KanbanCiState::Unknown
+        || !ship.failing_checks.is_empty()
+        || !ship.pending_checks.is_empty()
+    {
+        let mut detail = Vec::new();
+        if !ship.failing_checks.is_empty() {
+            detail.push(format!("failing: {}", ship.failing_checks.join(", ")));
+        }
+        if !ship.pending_checks.is_empty() {
+            detail.push(format!("pending: {}", ship.pending_checks.join(", ")));
+        }
+        if detail.is_empty() {
+            lines.push(format!("CI       : {}", ship.ci.as_str()));
+        } else {
+            lines.push(format!(
+                "CI       : {} ({})",
+                ship.ci.as_str(),
+                detail.join("; ")
+            ));
+        }
+    }
+    if ship.merge != KanbanMergeState::None {
+        lines.push(format!("Merge    : {}", ship.merge.as_str()));
+    }
+    if ship.review_rounds > 0 || ship.ci_fix_rounds > 0 {
+        lines.push(format!(
+            "Rounds   : review {}, ci-fix {}",
+            ship.review_rounds, ship.ci_fix_rounds
+        ));
+    }
+    if let Some(note) = &ship.note {
+        lines.push(format!("Note     : {note}"));
+    }
+    if let Some(checked) = ship.checked_at {
+        lines.push(format!(
+            "Checked  : {}",
+            checked.format("%Y-%m-%d %H:%M UTC")
+        ));
+    }
+    lines
+}
+
+/// One-line result of a review verdict / ship / recheck / merge action.
+fn task_action_line(verb: &str, task: &KanbanTask) -> String {
+    let mut line = format!(
+        "{verb} task `{}` ({}) -> {}{}",
+        task.title,
+        task.id,
+        task.status.as_str(),
+        ship_suffix(&task.ship)
+    );
+    if let Some(url) = &task.pr_url {
+        line.push_str(&format!(" {url}"));
+    }
+    line.push('.');
+    line
+}
+
+/// Sends a task-scoped ship-pipeline frame and waits for the matching `KanbanTaskDetail`.
+async fn send_task_action(
+    ws: &mut crate::client::WsStream,
+    frame: &ClientFrame,
+    task_id: Uuid,
+) -> Result<(KanbanTask, Vec<KanbanComment>)> {
+    send_frame(ws, frame).await?;
+    loop {
+        match recv_frame(ws).await? {
+            ServerFrame::KanbanTaskDetail { task, comments } if task.id == task_id => {
+                return Ok((task, comments));
+            }
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
+        }
     }
 }
 
@@ -575,6 +923,9 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
                     }
                     if let Some(pr) = &task.pr_url {
                         println!("PR       : {pr}");
+                    }
+                    for line in ship_detail_lines(&task.ship) {
+                        println!("{line}");
                     }
                     println!("Workspace: {}", format_workspace_mode(&task.workspace_mode));
                     if let Some(wt) = &task.worktree_path {
@@ -851,6 +1202,65 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
                 println!("Cleared CI completion contract on Kanban task {task_id}.");
             }
         }
+        KanbanAction::Approve { task_id, summary } => {
+            let frame = ClientFrame::KanbanReviewVerdict {
+                task_id,
+                verdict: KanbanReviewVerdict::Approve,
+                findings: Vec::new(),
+                summary,
+            };
+            let (task, comments) = send_task_action(&mut ws, &frame, task_id).await?;
+            print_task_action("Approved", &task, &comments, json_output)?;
+        }
+        KanbanAction::Changes {
+            task_id,
+            findings,
+            summary,
+        } => {
+            let frame = ClientFrame::KanbanReviewVerdict {
+                task_id,
+                verdict: KanbanReviewVerdict::Changes,
+                findings,
+                summary,
+            };
+            let (task, comments) = send_task_action(&mut ws, &frame, task_id).await?;
+            print_task_action("Requested changes on", &task, &comments, json_output)?;
+        }
+        KanbanAction::Ship { task_id } => {
+            let frame = ClientFrame::ShipKanbanTask { task_id };
+            let (task, comments) = send_task_action(&mut ws, &frame, task_id).await?;
+            print_task_action("Shipped", &task, &comments, json_output)?;
+        }
+        KanbanAction::Recheck { task_id } => {
+            let frame = ClientFrame::RecheckKanbanCi { task_id };
+            let (task, comments) = send_task_action(&mut ws, &frame, task_id).await?;
+            print_task_action("Rechecked CI for", &task, &comments, json_output)?;
+        }
+        KanbanAction::Merge { task_id } => {
+            let frame = ClientFrame::MergeKanbanTask { task_id };
+            let (task, comments) = send_task_action(&mut ws, &frame, task_id).await?;
+            print_task_action("Queued merge for", &task, &comments, json_output)?;
+        }
+    }
+    Ok(())
+}
+
+fn print_task_action(
+    verb: &str,
+    task: &KanbanTask,
+    comments: &[KanbanComment],
+    json_output: bool,
+) -> Result<()> {
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "task": task,
+                "comments": comments,
+            }))?
+        );
+    } else {
+        println!("{}", task_action_line(verb, task));
     }
     Ok(())
 }
@@ -1362,16 +1772,20 @@ pub async fn run_handoff_command(
     }
 }
 
-pub async fn run_epic_command(
-    url: &str,
-    bot: &str,
-    coder: Option<String>,
-    reviewer: Option<String>,
-    board: Option<String>,
-    spec: String,
-) -> Result<()> {
+pub async fn run_epic_command(url: &str, plan: EpicPlanArgs) -> Result<()> {
+    let EpicPlanArgs {
+        bot,
+        spec,
+        coder,
+        reviewer,
+        board,
+        ship,
+        auto_merge,
+    } = plan;
+    let bot = bot.context("`--bot <architect>` is required to plan an epic")?;
+    let spec = spec.context("an epic specification is required")?;
     let mut ws = connect_and_hello(url).await?;
-    let architect = find_bot_by_name_or_id(&mut ws, bot).await?;
+    let architect = find_bot_by_name_or_id(&mut ws, &bot).await?;
     let coder_bot_id = match coder {
         Some(ref c) => Some(find_bot_by_name_or_id(&mut ws, c).await?.id),
         None => None,
@@ -1389,6 +1803,8 @@ pub async fn run_epic_command(
             spec,
             coder_bot_id,
             reviewer_bot_id,
+            ship: ship.map(Into::into),
+            auto_merge,
         },
     )
     .await?;
@@ -1405,6 +1821,101 @@ pub async fn run_epic_command(
         ServerFrame::Error { message, .. } => bail!("{message}"),
         other => bail!("unexpected reply: {other:?}"),
     }
+}
+
+/// Runs `hespa epic report` / `hespa epic settings`.
+pub async fn run_epic_action(url: &str, action: EpicAction, json_output: bool) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    match action {
+        EpicAction::Report { board } => {
+            send_frame(&mut ws, &ClientFrame::GetEpicReport { board }).await?;
+            let report = loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::EpicReport { report } => break report,
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            };
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", report.markdown.trim_end());
+            }
+        }
+        EpicAction::Settings { board, patch } => {
+            let mut settings = request_board_settings(
+                &mut ws,
+                &ClientFrame::GetKanbanBoardSettings {
+                    board: board.clone(),
+                },
+            )
+            .await?;
+            if !patch.is_empty() {
+                settings.board.clone_from(&board);
+                patch.apply(&mut settings);
+                settings = request_board_settings(
+                    &mut ws,
+                    &ClientFrame::SetKanbanBoardSettings { settings },
+                )
+                .await?;
+            }
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&settings)?);
+            } else {
+                for line in board_settings_lines(&settings) {
+                    println!("{line}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn request_board_settings(
+    ws: &mut crate::client::WsStream,
+    frame: &ClientFrame,
+) -> Result<KanbanBoardSettings> {
+    send_frame(ws, frame).await?;
+    loop {
+        match recv_frame(ws).await? {
+            ServerFrame::KanbanBoardSettings { settings } => return Ok(settings),
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
+        }
+    }
+}
+
+fn board_settings_lines(settings: &KanbanBoardSettings) -> Vec<String> {
+    const INHERIT: &str = "inherit";
+    let on_off = |value: Option<bool>| match value {
+        Some(true) => "on".to_owned(),
+        Some(false) => "off".to_owned(),
+        None => INHERIT.to_owned(),
+    };
+    let number = |value: Option<u32>| value.map_or_else(|| INHERIT.to_owned(), |n| n.to_string());
+    let labels = match &settings.labels {
+        None => INHERIT.to_owned(),
+        Some(labels) if labels.is_empty() => "none".to_owned(),
+        Some(labels) => labels.join(", "),
+    };
+    vec![
+        format!("Board settings `{}`:", settings.board),
+        format!(
+            "  ship              : {}",
+            settings.ship.map_or(INHERIT, KanbanShipMode::as_str)
+        ),
+        format!("  auto-merge        : {}", on_off(settings.auto_merge)),
+        format!("  draft             : {}", on_off(settings.draft)),
+        format!("  labels            : {labels}"),
+        format!(
+            "  max-review-rounds : {}",
+            number(settings.max_review_rounds)
+        ),
+        format!(
+            "  max-ci-fix-rounds : {}",
+            number(settings.max_ci_fix_rounds)
+        ),
+    ]
 }
 
 pub async fn run_playbook_command(
@@ -1874,5 +2385,141 @@ mod tests {
             }),
             "directory (/tmp/repo)"
         );
+    }
+
+    fn shipped_task() -> Result<KanbanTask> {
+        Ok(serde_json::from_value(json!({
+            "id": "6f1c1d4e-8c4b-4d55-9f1e-2a7c0d7b9a01",
+            "board": "auth",
+            "title": "Add PKCE",
+            "status": "awaiting_ci",
+            "pr_url": "https://example.com/org/repo/pull/12",
+            "ship": {
+                "pr_number": 12,
+                "base_branch": "main",
+                "head_sha": "abcdef0123456789",
+                "ci": "failing",
+                "failing_checks": ["lint", "test"],
+                "pending_checks": ["build"],
+                "ci_fix_rounds": 1,
+                "review_rounds": 2,
+                "merge": "queued",
+                "note": "CI fix dispatched"
+            },
+            "created_at": "2026-12-01T00:00:00Z",
+            "updated_at": "2026-12-01T00:00:00Z"
+        }))?)
+    }
+
+    #[test]
+    fn awaiting_ci_status_maps_to_proto() -> Result<()> {
+        assert_eq!(
+            KanbanStatus::from(CliKanbanStatus::AwaitingCi),
+            KanbanStatus::AwaitingCi
+        );
+        for raw in ["awaiting-ci", "awaiting_ci"] {
+            let parsed = CliKanbanStatus::from_str(raw, true).map_err(|e| anyhow::anyhow!(e))?;
+            assert!(matches!(parsed, CliKanbanStatus::AwaitingCi));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ship_summaries_render_pr_ci_merge_and_rounds() -> Result<()> {
+        let task = shipped_task()?;
+        assert_eq!(
+            ship_suffix(&task.ship),
+            " [PR #12 ci=failing (lint, test) merge=queued review=2 ci-fix=1]"
+        );
+        assert_eq!(ship_suffix(&KanbanShipState::default()), "");
+        assert!(ship_detail_lines(&KanbanShipState::default()).is_empty());
+
+        let lines = ship_detail_lines(&task.ship);
+        assert_eq!(lines[0], "Ship     : PR #12 -> main @ abcdef0");
+        assert_eq!(
+            lines[1],
+            "CI       : failing (failing: lint, test; pending: build)"
+        );
+        assert_eq!(lines[2], "Merge    : queued");
+        assert_eq!(lines[3], "Rounds   : review 2, ci-fix 1");
+        assert_eq!(lines[4], "Note     : CI fix dispatched");
+
+        assert_eq!(
+            task_action_line("Approved", &task),
+            "Approved task `Add PKCE` (6f1c1d4e-8c4b-4d55-9f1e-2a7c0d7b9a01) -> awaiting_ci \
+             [PR #12 ci=failing (lint, test) merge=queued review=2 ci-fix=1] \
+             https://example.com/org/repo/pull/12."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn board_settings_patch_parses_and_applies() -> Result<()> {
+        let err = |e: String| anyhow::anyhow!(e);
+        assert_eq!(
+            parse_ship_setting("PR").map_err(err)?,
+            SettingPatch::Set(KanbanShipMode::Pr)
+        );
+        assert_eq!(
+            parse_ship_setting("inherit").map_err(err)?,
+            SettingPatch::Inherit
+        );
+        assert!(parse_ship_setting("yolo").is_err());
+        assert_eq!(
+            parse_bool_setting("on").map_err(err)?,
+            SettingPatch::Set(true)
+        );
+        assert_eq!(
+            parse_bool_setting("false").map_err(err)?,
+            SettingPatch::Set(false)
+        );
+        assert!(parse_bool_setting("maybe").is_err());
+        assert_eq!(
+            parse_labels_setting(" a, b ,,").map_err(err)?,
+            SettingPatch::Set(vec!["a".to_owned(), "b".to_owned()])
+        );
+        assert_eq!(
+            parse_labels_setting("none").map_err(err)?,
+            SettingPatch::Set(Vec::new())
+        );
+        assert_eq!(
+            parse_rounds_setting("3").map_err(err)?,
+            SettingPatch::Set(3)
+        );
+        assert!(parse_rounds_setting("-1").is_err());
+
+        let mut settings = KanbanBoardSettings {
+            board: "auth".to_owned(),
+            ship: Some(KanbanShipMode::None),
+            auto_merge: Some(true),
+            draft: Some(true),
+            labels: Some(vec!["old".to_owned()]),
+            max_review_rounds: Some(5),
+            max_ci_fix_rounds: Some(5),
+        };
+        assert!(BoardSettingsPatch::default().is_empty());
+        let patch = BoardSettingsPatch {
+            ship: Some(SettingPatch::Set(KanbanShipMode::Pr)),
+            auto_merge: Some(SettingPatch::Inherit),
+            labels: Some(SettingPatch::Set(vec!["autopilot".to_owned()])),
+            max_ci_fix_rounds: Some(SettingPatch::Set(2)),
+            ..BoardSettingsPatch::default()
+        };
+        assert!(!patch.is_empty());
+        patch.apply(&mut settings);
+        assert_eq!(settings.ship, Some(KanbanShipMode::Pr));
+        assert_eq!(settings.auto_merge, None);
+        assert_eq!(settings.draft, Some(true));
+        assert_eq!(settings.labels, Some(vec!["autopilot".to_owned()]));
+        assert_eq!(settings.max_review_rounds, Some(5));
+        assert_eq!(settings.max_ci_fix_rounds, Some(2));
+
+        let lines = board_settings_lines(&settings);
+        assert_eq!(lines[0], "Board settings `auth`:");
+        assert_eq!(lines[1], "  ship              : pr");
+        assert_eq!(lines[2], "  auto-merge        : inherit");
+        assert_eq!(lines[3], "  draft             : on");
+        assert_eq!(lines[4], "  labels            : autopilot");
+        Ok(())
     }
 }

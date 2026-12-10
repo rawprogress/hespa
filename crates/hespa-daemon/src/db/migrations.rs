@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 19;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 20;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -756,6 +756,25 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             ",
         );
         apply_step(conn, 19, &sql)?;
+    }
+
+    if user_version < 20 {
+        // Ship pipeline: per-task PR / CI / merge-queue state and per-board (epic) overrides.
+        let kanban_cols = table_columns(conn, "kanban_tasks")?;
+        let mut sql = String::new();
+        if !kanban_cols.contains("ship_json") {
+            sql.push_str(
+                "ALTER TABLE kanban_tasks ADD COLUMN ship_json TEXT NOT NULL DEFAULT '{}';\n",
+            );
+        }
+        sql.push_str(
+            "CREATE TABLE IF NOT EXISTS kanban_board_settings (
+                board TEXT PRIMARY KEY,
+                settings_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );\n",
+        );
+        apply_step(conn, 20, &sql)?;
     }
 
     Ok(())

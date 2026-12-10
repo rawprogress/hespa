@@ -39,6 +39,7 @@ export type KanbanStatus =
   | "ready"
   | "running"
   | "review"
+  | "awaiting_ci"
   | "blocked"
   | "done"
   | "archived";
@@ -51,7 +52,8 @@ export type JobAction =
   | { kind: "evolve_layer_a" }
   | { kind: "evolve_layer_b"; campaign_id: string }
   | { kind: "backup"; dest_dir?: string | null; keep_last?: number | null }
-  | { kind: "playbook_queue"; playbook: string };
+  | { kind: "playbook_queue"; playbook: string }
+  | { kind: "epic_report"; board?: string | null };
 export type JobDelivery = "silent" | "inbox_on_output" | "inbox_always" | "channel_push";
 export type JobRunOutcome =
   | "running"
@@ -440,8 +442,67 @@ export interface KanbanTask {
   retries: number;
   max_retries: number;
   last_error: string | null;
+  /** Ship pipeline state; absent on daemons without the ship pipeline. */
+  ship?: Partial<KanbanShipState> | null;
   created_at: string;
   updated_at: string;
+}
+
+/** How an approved task leaves the board (`.hespa.toml` `ship`, per-board override). */
+export type KanbanShipMode = "none" | "pr";
+export type KanbanCiState = "unknown" | "pending" | "passing" | "failing";
+export type KanbanMergeState = "none" | "queued" | "auto_armed" | "merged" | "failed";
+export type KanbanReviewVerdict = "approve" | "changes";
+
+/** Ship pipeline bookkeeping (pull request, remote CI, review rounds, merge queue). */
+export interface KanbanShipState {
+  pr_number: number | null;
+  base_branch: string | null;
+  head_sha: string | null;
+  ci: KanbanCiState;
+  failing_checks: string[];
+  pending_checks: string[];
+  fix_dispatched_sha: string | null;
+  ci_fix_rounds: number;
+  review_rounds: number;
+  merge: KanbanMergeState;
+  checked_at: string | null;
+  note: string | null;
+}
+
+/** Per-board ship overrides; `null` inherits from the repo `.hespa.toml` / defaults. */
+export interface KanbanBoardSettings {
+  board: string;
+  ship: KanbanShipMode | null;
+  auto_merge: boolean | null;
+  draft: boolean | null;
+  labels: string[] | null;
+  /** `0` = never escalate. */
+  max_review_rounds: number | null;
+  /** `0` = never escalate. */
+  max_ci_fix_rounds: number | null;
+}
+
+export interface EpicReportItem {
+  task_id: string;
+  title: string;
+  status: KanbanStatus;
+  pr_url: string | null;
+  ci: KanbanCiState;
+  failing_checks: string[];
+  merge: KanbanMergeState;
+  review_rounds: number;
+  ci_fix_rounds: number;
+  attention: string | null;
+}
+
+/** Morning digest of one board/epic (`board: null` = all boards). */
+export interface EpicReport {
+  board: string | null;
+  generated_at: string;
+  counts: [KanbanStatus, number][];
+  items: EpicReportItem[];
+  markdown: string;
 }
 
 export interface KanbanComment {
@@ -1185,6 +1246,19 @@ export type ClientFrame =
     }
   | { type: "list_kanban_contracts" }
   | {
+      type: "kanban_review_verdict";
+      task_id: string;
+      verdict: KanbanReviewVerdict;
+      findings: string[];
+      summary?: string | null;
+    }
+  | { type: "ship_kanban_task"; task_id: string }
+  | { type: "recheck_kanban_ci"; task_id: string }
+  | { type: "merge_kanban_task"; task_id: string }
+  | { type: "get_kanban_board_settings"; board: string }
+  | { type: "set_kanban_board_settings"; settings: KanbanBoardSettings }
+  | { type: "get_epic_report"; board?: string | null }
+  | {
       type: "reply_kanban_task";
       task_id: string;
       message: string;
@@ -1234,6 +1308,8 @@ export type ServerFrame =
   | { type: "job_run_updated"; run: JobRun }
   | { type: "job_scratch"; job_id: string; scratch: string }
   | { type: "kanban_contracts"; contracts: [string, string][] }
+  | { type: "kanban_board_settings"; settings: KanbanBoardSettings }
+  | { type: "epic_report"; report: EpicReport }
   | {
       type: "evolution_snapshot";
       episodes: FrictionEpisode[];
