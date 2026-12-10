@@ -1130,6 +1130,9 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenIdentities => {
             super::modals_identity::run_identity_command("", state, client_tx).await;
         }
+        CommandAction::OpenHub => {
+            super::modals_hub::open_hub(state, client_tx).await;
+        }
         CommandAction::ShowShortcuts => {
             state.modal = Modal::Help;
             state.trigger_modal_scrim();
@@ -1576,6 +1579,13 @@ pub(super) async fn send_user_message(
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
     state.scroll_offset = 0;
+    // `@bot@host message` to a registered peer goes through the hub.
+    if attachments.is_empty()
+        && let Some((target, body)) = state.hub_address(&text)
+    {
+        super::modals_hub::send_hub(target, body, state, client_tx).await;
+        return;
+    }
     if let Some((host_name, _, sid)) = state.active_remote.clone() {
         if state.demo_mode {
             let next_seq = state.last_seq_for_session(sid) + 1;
@@ -2128,6 +2138,9 @@ pub(super) async fn execute_slash_command(
         }
         SlashCommand::Identity(arg) => {
             super::modals_identity::run_identity_command(&arg, state, client_tx).await;
+        }
+        SlashCommand::Hub(arg) => {
+            super::modals_hub::run_hub_slash(&arg, state, client_tx).await;
         }
         SlashCommand::Menu => {
             open_menu(state);

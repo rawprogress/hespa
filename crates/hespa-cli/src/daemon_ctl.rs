@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use hespa_daemon::db::Store;
+use hespa_daemon::hub::bridges::run_owned;
 use hespa_daemon::manager::SessionManager;
 use hespa_daemon::server;
 use hespa_daemon::update::{self, StartupAction, UpdateCommand, UpdaterOptions};
@@ -340,6 +341,8 @@ async fn run_daemon_with(
     // Optional channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email) running
     // against the local WebSocket API. Every bridge task reports its end (and the error that
     // stopped it) to the channel status view (`hespa channels`, TUI/Web "Channels").
+    // Telegram, Discord and Slack claim their bot token first: while a registered peer
+    // already runs the same token, this host stands by (`hespa_daemon::hub::bridges`).
     let mut channel_tasks = Vec::new();
     let bridge_ws = local_ws_url(bind);
     let media_dir = data_dir.join("media");
@@ -359,32 +362,40 @@ async fn run_daemon_with(
         let tg_media_dir = media_dir.clone();
         let sec_cmd = secret_cmd.clone();
         let routes = hespa_proto::routes_for(&cfg.routes, ChannelKind::Telegram);
+        let mgr = Arc::clone(&manager);
         channel_tasks.push(spawn_channel_bridge(
             &manager,
             ChannelKind::Telegram,
             async move {
-                let bridge =
-                    match resolve_secret_value(&tg_cfg.bot_token_env, sec_cmd.as_deref()) {
-                        Ok(Some(token)) => hespa_channels::TelegramBridge::with_token(
-                            local_ws,
-                            tg_cfg,
-                            tg_media_dir,
-                            token,
-                        ),
-                        Ok(None) => {
-                            hespa_channels::TelegramBridge::new(local_ws, tg_cfg, tg_media_dir)
-                        }
-                        Err(err) => {
-                            return Err(format!("failed resolving the bot token: {err:#}"));
-                        }
+                let token = resolve_secret_value(&tg_cfg.bot_token_env, sec_cmd.as_deref())
+                    .map_err(|err| format!("failed resolving the bot token: {err:#}"))?;
+                // Each bridge claims its bot token: while a registered peer already runs
+                // the same token, this host stands by (`hespa_daemon::hub::bridges`).
+                let claim = token.clone().or_else(|| env_secret(&tg_cfg.bot_token_env));
+                run_owned(mgr, ChannelKind::Telegram, claim, |stop| {
+                    let (ws, cfg, media, token, routes) = (
+                        local_ws.clone(),
+                        tg_cfg.clone(),
+                        tg_media_dir.clone(),
+                        token.clone(),
+                        routes.clone(),
+                    );
+                    async move {
+                        let bridge = match token {
+                            Some(token) => {
+                                hespa_channels::TelegramBridge::with_token(ws, cfg, media, token)?
+                            }
+                            None => hespa_channels::TelegramBridge::new(ws, cfg, media)?,
+                        };
+                        bridge
+                            .with_debounce(debounce_ms)
+                            .with_routes(routes)
+                            .run_until(stop)
+                            .await
                     }
-                    .map_err(|e| e.to_string())?;
-                bridge
-                    .with_debounce(debounce_ms)
-                    .with_routes(routes)
-                    .run()
-                    .await
-                    .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())
             },
         ));
     }
@@ -393,34 +404,40 @@ async fn run_daemon_with(
         let dc_media_dir = media_dir;
         let sec_cmd = secret_cmd.clone();
         let routes = hespa_proto::routes_for(&cfg.routes, ChannelKind::Discord);
+        let mgr = Arc::clone(&manager);
         channel_tasks.push(spawn_channel_bridge(
             &manager,
             ChannelKind::Discord,
             async move {
-                let bridge =
-                    match resolve_secret_value(&dc_cfg.bot_token_env, sec_cmd.as_deref()) {
-                        Ok(Some(token)) => hespa_channels::DiscordBridge::with_token(
-                            local_ws,
-                            dc_cfg,
-                            dc_media_dir,
-                            token,
-                        ),
-                        Ok(None) => hespa_channels::DiscordBridge::with_media_dir(
-                            local_ws,
-                            dc_cfg,
-                            dc_media_dir,
-                        ),
-                        Err(err) => {
-                            return Err(format!("failed resolving the bot token: {err:#}"));
-                        }
+                let token = resolve_secret_value(&dc_cfg.bot_token_env, sec_cmd.as_deref())
+                    .map_err(|err| format!("failed resolving the bot token: {err:#}"))?;
+                let claim = token.clone().or_else(|| env_secret(&dc_cfg.bot_token_env));
+                run_owned(mgr, ChannelKind::Discord, claim, |stop| {
+                    let (ws, cfg, media, token, routes) = (
+                        local_ws.clone(),
+                        dc_cfg.clone(),
+                        dc_media_dir.clone(),
+                        token.clone(),
+                        routes.clone(),
+                    );
+                    async move {
+                        let bridge = match token {
+                            Some(token) => {
+                                hespa_channels::DiscordBridge::with_token(ws, cfg, media, token)?
+                            }
+                            None => {
+                                hespa_channels::DiscordBridge::with_media_dir(ws, cfg, media)?
+                            }
+                        };
+                        bridge
+                            .with_debounce(debounce_ms)
+                            .with_routes(routes)
+                            .run_until(stop)
+                            .await
                     }
-                    .map_err(|e| e.to_string())?;
-                bridge
-                    .with_debounce(debounce_ms)
-                    .with_routes(routes)
-                    .run()
-                    .await
-                    .map_err(|e| e.to_string())
+                })
+                .await
+                .map_err(|e| e.to_string())
             },
         ));
     }
@@ -429,34 +446,48 @@ async fn run_daemon_with(
         let slack_data_dir = data_dir.to_path_buf();
         let sec_cmd = secret_cmd.clone();
         let routes = hespa_proto::routes_for(&cfg.routes, ChannelKind::Slack);
+        let mgr = Arc::clone(&manager);
         channel_tasks.push(spawn_channel_bridge(
             &manager,
             ChannelKind::Slack,
             async move {
                 let bot_tok = resolve_secret_value(&slack_cfg.bot_token_env, sec_cmd.as_deref());
                 let app_tok = resolve_secret_value(&slack_cfg.app_token_env, sec_cmd.as_deref());
-                let bridge = match (bot_tok, app_tok) {
-                    (Ok(Some(bt)), Ok(Some(at))) => hespa_channels::SlackBridge::with_tokens(
-                        local_ws,
-                        slack_cfg,
-                        slack_data_dir,
-                        bt,
-                        at,
-                    ),
-                    (Ok(_), Ok(_)) => {
-                        hespa_channels::SlackBridge::new(local_ws, slack_cfg, slack_data_dir)
-                    }
+                let tokens = match (bot_tok, app_tok) {
+                    (Ok(Some(bt)), Ok(Some(at))) => Some((bt, at)),
+                    (Ok(_), Ok(_)) => None,
                     (Err(err), _) | (_, Err(err)) => {
                         return Err(format!("failed resolving the Slack tokens: {err:#}"));
                     }
-                }
-                .map_err(|e| e.to_string())?;
-                bridge
-                    .with_debounce(debounce_ms)
-                    .with_routes(routes)
-                    .run()
-                    .await
-                    .map_err(|e| e.to_string())
+                };
+                let claim = tokens
+                    .as_ref()
+                    .map(|(bt, _)| bt.clone())
+                    .or_else(|| env_secret(&slack_cfg.bot_token_env));
+                run_owned(mgr, ChannelKind::Slack, claim, |stop| {
+                    let (ws, cfg, dir, tokens, routes) = (
+                        local_ws.clone(),
+                        slack_cfg.clone(),
+                        slack_data_dir.clone(),
+                        tokens.clone(),
+                        routes.clone(),
+                    );
+                    async move {
+                        let bridge = match tokens {
+                            Some((bt, at)) => {
+                                hespa_channels::SlackBridge::with_tokens(ws, cfg, dir, bt, at)?
+                            }
+                            None => hespa_channels::SlackBridge::new(ws, cfg, dir)?,
+                        };
+                        bridge
+                            .with_debounce(debounce_ms)
+                            .with_routes(routes)
+                            .run_until(stop)
+                            .await
+                    }
+                })
+                .await
+                .map_err(|e| e.to_string())
             },
         ));
     }
@@ -1230,6 +1261,15 @@ pub async fn run_doctor(
         );
     }
     Ok(())
+}
+
+/// The value of the environment variable `name`, when set and non-empty (bridges read
+/// their token from it when no `secret_cmd` reference is configured).
+fn env_secret(name: &str) -> Option<String> {
+    std::env::var(name.trim())
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
 }
 
 #[cfg(test)]

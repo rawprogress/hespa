@@ -17,6 +17,7 @@ mod commands_v04;
 mod config;
 mod config_check;
 mod daemon_ctl;
+mod hub_cmd;
 mod identity_cmd;
 mod import;
 mod ops;
@@ -541,6 +542,13 @@ enum Commands {
         /// Return right away instead of waiting for the device to sign in.
         #[arg(long)]
         no_wait: bool,
+    },
+
+    /// Hub: send `@bot@host` messages to bots on peers (replies come back here), see
+    /// peers, their unread Inbox items and channel bridge claims, manage peer tokens.
+    Hub {
+        #[command(subcommand)]
+        action: Option<hub_cmd::HubAction>,
     },
 
     /// Manage signed-in Web PWA devices (list, sign out).
@@ -1131,6 +1139,7 @@ async fn main() -> Result<()> {
             remote_cmd::run_pair(&ws_url, ttl, no_wait, json_output).await
         }
         Some(Commands::Auth { action }) => remote_cmd::run_auth(&ws_url, action, json_output).await,
+        Some(Commands::Hub { action }) => hub_cmd::run_hub(&ws_url, action, json_output).await,
         Some(Commands::Notify { action }) => {
             remote_cmd::run_notify(&ws_url, action, json_output).await
         }

@@ -67,6 +67,10 @@ pub(super) async fn handle_modal_key(
                 *mode = HostsModalMode::Browse;
                 return false;
             }
+            Modal::Hub { mode, .. } if !matches!(mode, crate::app::HubModalMode::Browse) => {
+                *mode = crate::app::HubModalMode::Browse;
+                return false;
+            }
             Modal::Memory {
                 mode,
                 query,
@@ -980,6 +984,9 @@ pub(super) async fn handle_modal_key(
         }
         Modal::Identities { .. } => {
             super::modals_identity::handle_identities_modal_key(key, state, client_tx).await;
+        }
+        Modal::Hub { .. } => {
+            super::modals_hub::handle_hub_modal_key(key, state, client_tx).await;
         }
         Modal::RecipeGallery { .. } => {
             super::modals_catalog::handle_recipe_gallery_key(key, state, client_tx).await;
