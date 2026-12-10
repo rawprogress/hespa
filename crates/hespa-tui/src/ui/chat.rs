@@ -775,6 +775,10 @@ fn build_live_tail_entries(
     let Some(sid) = state.active_session_id() else {
         return (entries, code_blocks);
     };
+    // A window around an older message: the live turn shows once newer pages reach it.
+    if state.holds_live_events(sid) {
+        return (entries, code_blocks);
+    }
 
     let active_assistant_name = state
         .active_remote
@@ -1166,7 +1170,20 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         .set(max_scroll.min(u16::MAX as usize) as u16);
 
     let jump_offset = resolve_pending_chat_jump(state, inner_height, max_scroll);
+    // A newer page was appended below: keep the rows on screen where they were.
+    let anchor_offset = state.newer_page_anchor.take().and_then(|prev_max| {
+        if jump_offset.is_some() {
+            return None;
+        }
+        let grown = max_scroll.saturating_sub(usize::from(prev_max));
+        let offset = (state.scroll_offset as usize).saturating_add(grown);
+        state
+            .chat_jump_scroll
+            .set(Some(offset.min(usize::from(u16::MAX)) as u16));
+        Some(offset)
+    });
     let effective_offset = jump_offset
+        .or(anchor_offset)
         .unwrap_or(state.scroll_offset as usize)
         .min(max_scroll);
     let top = max_scroll.saturating_sub(effective_offset);
@@ -1191,6 +1208,33 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 Rect {
                     x: area.x.saturating_add(1),
                     y: area.y,
+                    width: hint_w,
+                    height: 1,
+                },
+            );
+        }
+    }
+
+    // At the bottom of a window that does not reach the live tail: say how to get there.
+    if effective_offset == 0
+        && let Some(window) = state.active_history_window()
+        && window.has_newer
+    {
+        let hint = if window.loading_newer {
+            " Loading newer messages… "
+        } else {
+            " ↓ Scroll down or PgDn for newer messages · End for the latest "
+        };
+        let hint_w = unicode_width::UnicodeWidthStr::width(hint) as u16;
+        if hint_w + 2 <= area.width && area.height > 2 {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    hint,
+                    Style::default().fg(t.text_muted).bg(t.surface_elevated),
+                ))),
+                Rect {
+                    x: area.x.saturating_add(1),
+                    y: area.y.saturating_add(area.height.saturating_sub(1)),
                     width: hint_w,
                     height: 1,
                 },

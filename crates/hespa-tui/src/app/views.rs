@@ -373,5 +373,9 @@ impl AppState {
 
     pub fn scroll_down(&mut self, lines: u16) {
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
+        // Scrolling at the bottom of a window around an older message loads newer events.
+        if self.scroll_offset == 0 {
+            self.want_newer_history();
+        }
     }
 }

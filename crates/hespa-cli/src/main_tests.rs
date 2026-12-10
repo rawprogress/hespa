@@ -2477,6 +2477,31 @@ fn parses_rewind_follow_and_copy() -> Result<()> {
         })
     ));
 
+    let history = Cli::try_parse_from(["hespa", "history", "coder", "--around", "77"])?;
+    assert!(matches!(
+        history.command,
+        Some(Commands::History {
+            around: Some(77),
+            before: None,
+            after: None,
+            ..
+        })
+    ));
+    let history = Cli::try_parse_from(["hespa", "history", "coder", "--after", "5"])?;
+    assert!(matches!(
+        history.command,
+        Some(Commands::History { after: Some(5), .. })
+    ));
+    // One page at a time.
+    assert!(
+        Cli::try_parse_from(["hespa", "history", "coder", "--before", "9", "--after", "5"])
+            .is_err()
+    );
+    assert!(
+        Cli::try_parse_from(["hespa", "history", "coder", "--after", "5", "--around", "9"])
+            .is_err()
+    );
+
     let copy = Cli::try_parse_from(["hespa", "copy", "coder", "--print"])?;
     assert!(matches!(
         copy.command,

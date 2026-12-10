@@ -2402,6 +2402,7 @@ async fn handle_hosts_modal_key(
                                                 host_name: host_name.clone(),
                                                 session_id: sid,
                                                 after_seq,
+                                                tail: Some(hespa_proto::DEFAULT_HISTORY_TAIL),
                                             })
                                             .await;
                                     }

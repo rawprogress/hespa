@@ -489,8 +489,13 @@ pub struct AppState {
     pub chat_jump_notice: RefCell<Option<String>>,
     /// Paging state of each session whose history arrived as a tail window.
     pub history_windows: HashMap<Uuid, history::HistoryWindow>,
-    /// Older history the main loop should request next (see [`Self::take_history_request`]).
+    /// History the main loop should request next (see [`Self::take_history_request`]).
     pub history_request: Option<history::HistoryRequest>,
+    /// Live events held back while a window around an older message is shown.
+    pub held_live_events: HashMap<Uuid, Vec<SessionEvent>>,
+    /// `last_max_scroll` before a newer page was appended: the renderer keeps the rows
+    /// on screen where they were.
+    pub newer_page_anchor: Cell<Option<u16>>,
 }
 
 impl AppState {
@@ -702,6 +707,8 @@ impl AppState {
             pending_chat_jump: Cell::new(None),
             history_windows: HashMap::new(),
             history_request: None,
+            held_live_events: HashMap::new(),
+            newer_page_anchor: Cell::new(None),
             chat_highlight: Cell::new(None),
             chat_jump_scroll: Cell::new(None),
             chat_jump_notice: RefCell::new(None),

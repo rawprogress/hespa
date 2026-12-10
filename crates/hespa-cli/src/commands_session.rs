@@ -736,22 +736,108 @@ pub(crate) async fn load_older_events(
     .await
 }
 
+/// Which page `hespa history` prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryPage {
+    /// The newest events before a seq (`None`: the newest events of the session).
+    Before(Option<i64>),
+    /// The oldest events after a seq.
+    After(i64),
+    /// Events around a seq.
+    Around(i64),
+}
+
+async fn load_newer_events(
+    ws: &mut WsStream,
+    session_id: Uuid,
+    after_seq: i64,
+    limit: u32,
+) -> Result<(Vec<SessionEvent>, bool)> {
+    send_frame(
+        ws,
+        &ClientFrame::LoadNewerEvents {
+            session_id,
+            after_seq,
+            limit,
+        },
+    )
+    .await?;
+    await_reply(ws, |frame| match frame {
+        ServerFrame::NewerEvents {
+            session_id: sid,
+            after_seq: after,
+            events,
+            has_newer,
+        } if sid == session_id && after == after_seq => Some((events, has_newer)),
+        _ => None,
+    })
+    .await
+}
+
+async fn load_events_around(
+    ws: &mut WsStream,
+    session_id: Uuid,
+    seq: i64,
+    radius: u32,
+) -> Result<(Vec<SessionEvent>, bool, bool)> {
+    send_frame(
+        ws,
+        &ClientFrame::LoadEventsAround {
+            session_id,
+            seq,
+            radius,
+        },
+    )
+    .await?;
+    await_reply(ws, |frame| match frame {
+        ServerFrame::EventsAround {
+            session_id: sid,
+            seq: at,
+            events,
+            has_older,
+            has_newer,
+            ..
+        } if sid == session_id && at == seq => Some((events, has_older, has_newer)),
+        _ => None,
+    })
+    .await
+}
+
 /// `hespa history`: prints one page of a session's history, oldest first, and how to get
-/// the page before it.
+/// the pages before and after it.
 pub async fn run_history(
     url: &str,
     session: &str,
     limit: u32,
-    before: Option<i64>,
+    page: HistoryPage,
     json_output: bool,
 ) -> Result<()> {
     let mut ws = connect_and_hello(url).await?;
     let resolved = resolve_session(&mut ws, session).await?;
     let session_id = resolved.session.id;
-    let before_seq = before.unwrap_or_else(|| resolved.session.last_seq.saturating_add(1));
-    let (events, has_older) =
-        load_older_events(&mut ws, session_id, before_seq, limit.max(1)).await?;
+    let newest_seq = resolved.session.last_seq;
+    let limit = limit.max(1);
+    let (events, has_older, has_newer) = match page {
+        HistoryPage::Before(before) => {
+            let before_seq = before.unwrap_or_else(|| newest_seq.saturating_add(1));
+            let (events, has_older) =
+                load_older_events(&mut ws, session_id, before_seq, limit).await?;
+            let has_newer = before_seq <= newest_seq;
+            (events, has_older, has_newer)
+        }
+        HistoryPage::After(after_seq) => {
+            let (events, has_newer) =
+                load_newer_events(&mut ws, session_id, after_seq, limit).await?;
+            // Seqs start at 1: anything after 0 has older events before it.
+            let has_older = events.first().map_or(after_seq, |e| e.seq - 1) > 0;
+            (events, has_older, has_newer)
+        }
+        HistoryPage::Around(seq) => {
+            load_events_around(&mut ws, session_id, seq, limit.div_ceil(2)).await?
+        }
+    };
     let next_before = events.first().map(|e| e.seq).filter(|_| has_older);
+    let next_after = events.last().map(|e| e.seq).filter(|_| has_newer);
     if json_output {
         println!(
             "{}",
@@ -759,16 +845,21 @@ pub async fn run_history(
                 "session_id": session_id,
                 "events": events,
                 "has_older": has_older,
+                "has_newer": has_newer,
                 "next_before": next_before,
+                "next_after": next_after,
             }))?
         );
         return Ok(());
     }
     if events.is_empty() {
-        eprintln!(
-            "[no events before #{before_seq} in {}]",
-            session_label(&resolved)
-        );
+        let range = match page {
+            HistoryPage::Before(Some(seq)) => format!("before #{seq}"),
+            HistoryPage::Before(None) => "yet".to_owned(),
+            HistoryPage::After(seq) => format!("after #{seq}"),
+            HistoryPage::Around(seq) => format!("around #{seq}"),
+        };
+        eprintln!("[no events {range} in {}]", session_label(&resolved));
         return Ok(());
     }
     let mut follower = Follower {
@@ -779,11 +870,15 @@ pub async fn run_history(
     for event in &events {
         follower.event(event, false)?;
     }
+    let short = short_id(session_id);
+    if next_before.is_some() || next_after.is_some() {
+        eprintln!();
+    }
     if let Some(next) = next_before {
-        eprintln!(
-            "\n[older: hespa history {} --before {next}]",
-            short_id(session_id)
-        );
+        eprintln!("[older: hespa history {short} --before {next}]");
+    }
+    if let Some(next) = next_after {
+        eprintln!("[newer: hespa history {short} --after {next}]");
     }
     Ok(())
 }

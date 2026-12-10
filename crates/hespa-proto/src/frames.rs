@@ -93,6 +93,26 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         down_to_seq: Option<i64>,
     },
+    /// Loads a page of durable events newer than `after_seq` (answered with
+    /// `NewerEvents`): the oldest `limit` of them. Closes the gap between a window
+    /// loaded with `LoadEventsAround` and the live tail.
+    LoadNewerEvents {
+        session_id: Uuid,
+        after_seq: i64,
+        #[serde(default = "default_history_page")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
+        limit: u32,
+    },
+    /// Loads a window of durable events around `seq` (answered with `EventsAround`): up
+    /// to `radius` events before it and `radius` from it on. Used to jump to a message
+    /// far outside the loaded history without loading everything in between.
+    LoadEventsAround {
+        session_id: Uuid,
+        seq: i64,
+        #[serde(default = "default_history_around")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
+        radius: u32,
+    },
     Unsubscribe {
         session_id: Uuid,
     },
@@ -340,6 +360,22 @@ pub enum ClientFrame {
         host_name: String,
         session_id: Uuid,
         after_seq: i64,
+        /// Tail window like `Subscribe::tail`, used when the peer pages its history too
+        /// (an older peer ignores it and replays everything).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tail: Option<u32>,
+    },
+    /// `LoadOlderEvents` for a remote session streamed with `RemoteSubscribe` (answered
+    /// with `RemoteOlderEvents`).
+    RemoteLoadOlderEvents {
+        host_name: String,
+        session_id: Uuid,
+        before_seq: i64,
+        #[serde(default = "default_history_page")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
+        limit: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        down_to_seq: Option<i64>,
     },
     RemoteSendMessage {
         host_name: String,
@@ -921,6 +957,10 @@ pub(super) const fn default_history_page() -> u32 {
     DEFAULT_HISTORY_PAGE
 }
 
+pub(super) const fn default_history_around() -> u32 {
+    DEFAULT_HISTORY_AROUND
+}
+
 pub(super) const fn default_search_limit() -> u32 {
     25
 }
@@ -1010,6 +1050,31 @@ pub enum ServerFrame {
         events: Vec<SessionEvent>,
         /// Even older events exist before the first one in `events`.
         has_older: bool,
+    },
+    /// A page of newer history (answer to `LoadNewerEvents`), ascending by `seq`.
+    NewerEvents {
+        session_id: Uuid,
+        after_seq: i64,
+        events: Vec<SessionEvent>,
+        /// Even newer events exist after the last one in `events`; without them the
+        /// page reached the live tail.
+        has_newer: bool,
+    },
+    /// A window around `seq` (answer to `LoadEventsAround`), ascending by `seq`. It
+    /// replaces whatever the client loaded of the session.
+    EventsAround {
+        session_id: Uuid,
+        seq: i64,
+        events: Vec<SessionEvent>,
+        /// Lowest seq in `events`, or `seq` when it is empty.
+        start_seq: i64,
+        has_older: bool,
+        /// Newer events exist after the window: live events are not contiguous with it
+        /// until `LoadNewerEvents` pages reach the tail.
+        has_newer: bool,
+        /// The latest `session_init` before the window (model, slash commands).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        context: Vec<SessionEvent>,
     },
     Event {
         event: SessionEvent,
@@ -1168,6 +1233,17 @@ pub enum ServerFrame {
         session_id: Uuid,
         events: Vec<SessionEvent>,
         pending_permissions: Vec<PendingPermission>,
+        /// Set when the peer answered `RemoteSubscribe::tail` with a window.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<ReplayWindow>,
+    },
+    /// A page of older remote history (answer to `RemoteLoadOlderEvents`).
+    RemoteOlderEvents {
+        host_name: String,
+        session_id: Uuid,
+        before_seq: i64,
+        events: Vec<SessionEvent>,
+        has_older: bool,
     },
     RemoteEvent {
         host_name: String,

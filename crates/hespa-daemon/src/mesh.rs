@@ -156,7 +156,7 @@ impl MeshClient {
     }
 
     /// Opens a live bidirectional WebSocket proxy stream to a remote peer daemon,
-    /// completes `Hello`, sends `Subscribe { session_id, after_seq }`, and returns
+    /// completes `Hello`, sends `Subscribe { session_id, after_seq, tail }`, and returns
     /// `(cmd_tx, evt_rx)` for live event streaming and control forwarding.
     pub async fn open_remote_stream(
         &self,
@@ -165,8 +165,10 @@ impl MeshClient {
         auth_token: Option<&str>,
         session_id: Uuid,
         after_seq: i64,
+        tail: Option<u32>,
     ) -> Result<(mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>), String> {
-        open_remote_stream_with_auth(host_name, ws_url, auth_token, session_id, after_seq).await
+        open_remote_stream_with_auth(host_name, ws_url, auth_token, session_id, after_seq, tail)
+            .await
     }
 
     /// Sends a single control/message frame to a remote peer daemon and awaits a Ping/Pong barrier.
@@ -196,7 +198,12 @@ async fn connect_and_hello(ws_url: &str, auth_token: Option<&str>) -> Result<WsS
             protocol_version: PROTOCOL_VERSION,
             client_name: "hespa-mesh".to_owned(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
-            features: vec![hespa_proto::FEATURE_INTERACTIVE_PROMPTS.to_owned()],
+            // A peer that pages its history answers `Subscribe::tail` with a window; an
+            // older peer ignores both and replays everything.
+            features: vec![
+                hespa_proto::FEATURE_INTERACTIVE_PROMPTS.to_owned(),
+                hespa_proto::FEATURE_PAGED_HISTORY.to_owned(),
+            ],
         },
     )
     .await?;
@@ -537,13 +544,16 @@ pub async fn send_remote_frame_with_auth(
     }
 }
 
-/// Opens a live remote session subscription stream over WebSocket.
+/// Opens a live remote session subscription stream over WebSocket. With `tail`, a peer
+/// that pages its history replays a window (`Replay::window`) and answers
+/// `LoadOlderEvents` sent through the returned command channel.
 pub async fn open_remote_stream_with_auth(
     host_name: &str,
     ws_url: &str,
     auth_token: Option<&str>,
     session_id: Uuid,
     after_seq: i64,
+    tail: Option<u32>,
 ) -> Result<(mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>), String> {
     let mut ws = connect_and_hello(ws_url, auth_token).await?;
     send_frame(
@@ -551,7 +561,7 @@ pub async fn open_remote_stream_with_auth(
         &ClientFrame::Subscribe {
             session_id,
             after_seq,
-            tail: None,
+            tail,
         },
     )
     .await?;
@@ -594,6 +604,7 @@ pub async fn open_remote_stream_with_auth(
                                     let should_relay = matches!(
                                         frame,
                                         ServerFrame::Replay { .. }
+                                            | ServerFrame::OlderEvents { .. }
                                             | ServerFrame::Event { .. }
                                             | ServerFrame::Error { .. }
                                     );

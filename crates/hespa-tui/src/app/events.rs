@@ -355,6 +355,27 @@ impl AppState {
             } => {
                 self.apply_older_events(session_id, before_seq, events, has_older);
             }
+            ServerFrame::NewerEvents {
+                session_id,
+                after_seq,
+                events,
+                has_newer,
+            } => {
+                self.apply_newer_events(session_id, after_seq, events, has_newer);
+            }
+            ServerFrame::EventsAround {
+                session_id,
+                events,
+                start_seq,
+                has_older,
+                has_newer,
+                context,
+                ..
+            } => {
+                self.apply_events_around(
+                    session_id, events, start_seq, has_older, has_newer, &context,
+                );
+            }
             ServerFrame::Event { event } => {
                 self.apply_session_event(event);
             }
@@ -672,9 +693,19 @@ impl AppState {
                 session_id,
                 events,
                 pending_permissions,
+                window,
                 ..
             } => {
-                self.apply_replay(session_id, events, pending_permissions, None);
+                self.apply_replay(session_id, events, pending_permissions, window);
+            }
+            ServerFrame::RemoteOlderEvents {
+                session_id,
+                before_seq,
+                events,
+                has_older,
+                ..
+            } => {
+                self.apply_older_events(session_id, before_seq, events, has_older);
             }
             ServerFrame::RemoteEvent { event, .. } => {
                 self.apply_session_event(event);
@@ -1264,6 +1295,9 @@ impl AppState {
             _ => {}
         }
 
+        if self.hold_live_event(&event) {
+            return;
+        }
         let list = self.events_by_session.entry(sid).or_default();
         if event.seq == 0 || !list.iter().any(|e| e.seq == event.seq) {
             list.push(event);

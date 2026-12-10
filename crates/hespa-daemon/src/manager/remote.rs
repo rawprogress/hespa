@@ -84,6 +84,7 @@ impl SessionManager {
         host_name: &str,
         session_id: Uuid,
         after_seq: i64,
+        tail: Option<u32>,
     ) -> Result<(mpsc::Sender<ClientFrame>, mpsc::Receiver<ServerFrame>), ManagerError> {
         let (ws_url, auth_token) = self.resolve_host_endpoint(host_name)?;
         self.mesh
@@ -93,6 +94,7 @@ impl SessionManager {
                 auth_token.as_deref(),
                 session_id,
                 after_seq,
+                tail,
             )
             .await
             .map_err(ManagerError::Mesh)
