@@ -399,13 +399,21 @@ async fn history_prints_newer_pages_and_windows_around_a_seq() -> Result<()> {
     run_history(&url, "1a2b3c", 6, HistoryPage::After(10), true).await?;
     assert!(sent(&seen).iter().any(|f| matches!(
         f,
-        ClientFrame::LoadNewerEvents { after_seq: 10, limit: 6, .. }
+        ClientFrame::LoadNewerEvents {
+            after_seq: 10,
+            limit: 6,
+            ..
+        }
     )));
     let (url, seen) = mock_daemon(None).await;
     run_history(&url, "1a2b3c", 7, HistoryPage::Around(20), false).await?;
     assert!(sent(&seen).iter().any(|f| matches!(
         f,
-        ClientFrame::LoadEventsAround { seq: 20, radius: 4, .. }
+        ClientFrame::LoadEventsAround {
+            seq: 20,
+            radius: 4,
+            ..
+        }
     )));
     Ok(())
 }

@@ -1222,7 +1222,10 @@ mod tests {
             },
         )
         .await;
-        match recv_until(&mut ws, |f| matches!(f, ServerFrame::RemoteOlderEvents { .. })).await
+        match recv_until(&mut ws, |f| {
+            matches!(f, ServerFrame::RemoteOlderEvents { .. })
+        })
+        .await
         {
             ServerFrame::RemoteOlderEvents {
                 host_name,
@@ -1259,7 +1262,11 @@ mod tests {
         // A client without `paged_history` gets the whole remote history.
         let mut legacy = connect(Vec::new()).await;
         send(&mut legacy, &subscribe).await;
-        match recv_until(&mut legacy, |f| matches!(f, ServerFrame::RemoteReplay { .. })).await {
+        match recv_until(&mut legacy, |f| {
+            matches!(f, ServerFrame::RemoteReplay { .. })
+        })
+        .await
+        {
             ServerFrame::RemoteReplay { events, window, .. } => {
                 assert_eq!(events.len(), 30);
                 assert!(window.is_none());

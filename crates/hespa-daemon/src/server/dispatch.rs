@@ -758,9 +758,7 @@ pub(super) async fn dispatch_frame(
                     .await
                     .map(|()| None)
                     .map_err(|_| format!("remote session stream to `{host_name}` is closed")),
-                None => Err(format!(
-                    "remote session is not subscribed on `{host_name}`"
-                )),
+                None => Err(format!("remote session is not subscribed on `{host_name}`")),
             }
         }
         ClientFrame::GetQuotaStats => manager

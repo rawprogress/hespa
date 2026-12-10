@@ -15,8 +15,8 @@
 //! compensated by the renderer ([`AppState::newer_page_anchor`]).
 
 use hespa_proto::{
-    ClientFrame, DEFAULT_HISTORY_AROUND, DEFAULT_HISTORY_PAGE, DEFAULT_HISTORY_TAIL,
-    EventPayload, PendingPermission, ReplayWindow, SessionEvent,
+    ClientFrame, DEFAULT_HISTORY_AROUND, DEFAULT_HISTORY_PAGE, DEFAULT_HISTORY_TAIL, EventPayload,
+    PendingPermission, ReplayWindow, SessionEvent,
 };
 use uuid::Uuid;
 
@@ -304,7 +304,8 @@ impl AppState {
     /// Asks for the next older page of the chat on screen (scrolled to the top).
     pub fn want_older_history(&mut self) {
         if let Some((sid, w)) = self.active_history()
-            && w.has_older && !w.loading
+            && w.has_older
+            && !w.loading
         {
             self.history_request = Some(HistoryRequest {
                 session_id: sid,
@@ -317,7 +318,8 @@ impl AppState {
     /// window that does not reach the live tail).
     pub fn want_newer_history(&mut self) {
         if let Some((sid, w)) = self.active_history()
-            && w.has_newer && !w.loading_newer
+            && w.has_newer
+            && !w.loading_newer
         {
             self.history_request = Some(HistoryRequest {
                 session_id: sid,
@@ -700,7 +702,12 @@ mod tests {
             state.take_history_request(),
             Some(ClientFrame::LoadNewerEvents { after_seq: 102, .. })
         ));
-        state.apply_newer_events(sid, 102, vec![ev(4999, sid, "e"), ev(5000, sid, "f")], false);
+        state.apply_newer_events(
+            sid,
+            102,
+            vec![ev(4999, sid, "e"), ev(5000, sid, "f")],
+            false,
+        );
         // At the tail: the held live event follows and new ones apply directly.
         assert_eq!(seqs(&state, sid), vec![99, 100, 101, 102, 4999, 5000, 5001]);
         assert!(!state.holds_live_events(sid));
@@ -713,7 +720,12 @@ mod tests {
     #[test]
     fn end_replaces_a_window_around_an_older_message_with_the_latest_events() {
         let (mut state, sid) = connected_state();
-        state.apply_replay(sid, vec![ev(900, sid, "t")], Vec::new(), window(900, true, false));
+        state.apply_replay(
+            sid,
+            vec![ev(900, sid, "t")],
+            Vec::new(),
+            window(900, true, false),
+        );
         state.apply_events_around(sid, vec![ev(10, sid, "a")], 10, true, true, &[]);
         state.scroll_offset = 7;
         live(&mut state, 901, sid);
@@ -726,7 +738,14 @@ mod tests {
                 radius: DEFAULT_HISTORY_TAIL,
             })
         );
-        state.apply_events_around(sid, vec![ev(899, sid, "y"), ev(900, sid, "z")], 899, true, false, &[]);
+        state.apply_events_around(
+            sid,
+            vec![ev(899, sid, "y"), ev(900, sid, "z")],
+            899,
+            true,
+            false,
+            &[],
+        );
         assert_eq!(seqs(&state, sid), vec![899, 900, 901]);
         assert_eq!(state.scroll_offset, 0);
         assert!(!state.holds_live_events(sid));
