@@ -17,6 +17,8 @@ mod commands_v04;
 mod config;
 mod config_check;
 mod daemon_ctl;
+#[cfg(test)]
+mod docs_reference;
 mod hub_cmd;
 mod identity_cmd;
 mod import;
