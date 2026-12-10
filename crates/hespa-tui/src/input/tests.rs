@@ -7140,3 +7140,116 @@ async fn demo_plan_approve_releases_planned_tasks_offline() {
     assert_eq!(released, vec![KanbanStatus::Ready, KanbanStatus::Todo]);
     assert!(state.banner_kanban_plan().is_none());
 }
+
+#[tokio::test]
+async fn memory_modal_review_export_and_hard_delete_need_confirmation() {
+    let key = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+    let mut live = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    live.demo_mode = false;
+    let (tx, mut rx) = mpsc::channel::<ClientFrame>(32);
+    live.modal = Modal::Memory {
+        query: String::new(),
+        selected: 0,
+        include_invalidated: false,
+        mode: MemoryModalMode::Browse,
+    };
+    let first = live.visible_memory_facts("", false)[0].id;
+
+    // `e` / `E` export Markdown / JSON.
+    handle_key(key('e'), &mut live, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ExportMemory {
+            format: hespa_proto::MemoryExportFormat::Markdown,
+            include_invalidated: true,
+            ..
+        })
+    ));
+    handle_key(key('E'), &mut live, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ExportMemory {
+            format: hespa_proto::MemoryExportFormat::Json,
+            ..
+        })
+    ));
+
+    // `D` asks first; anything but `y` keeps the fact.
+    handle_key(key('D'), &mut live, Some(&tx)).await;
+    assert!(matches!(
+        live.modal,
+        Modal::Memory {
+            mode: MemoryModalMode::ConfirmForget { .. },
+            ..
+        }
+    ));
+    handle_key(key('n'), &mut live, Some(&tx)).await;
+    assert!(rx.try_recv().is_err(), "cancel sends nothing");
+    handle_key(key('D'), &mut live, Some(&tx)).await;
+    handle_key(key('y'), &mut live, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ForgetMemory { fact_id, confirm: true }) if fact_id == first
+    ));
+    live.apply_server_frame(ServerFrame::MemoryForgotten {
+        fact_ids: vec![first],
+    });
+    assert!(!live.memory_facts.iter().any(|f| f.id == first));
+
+    // `R` opens the review and asks the daemon for it; `x` resolves an item.
+    handle_key(key('R'), &mut live, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::ReviewMemory { bot_id: None })
+    ));
+    let report = live.demo_memory_review();
+    assert!(!report.items.is_empty());
+    let flagged = report.items[0].fact.id;
+    live.apply_server_frame(ServerFrame::MemoryReview { report });
+    handle_key(key('x'), &mut live, Some(&tx)).await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::InvalidateMemory { fact_id, .. }) if fact_id == flagged
+    ));
+    assert!(
+        !live
+            .memory_review
+            .as_ref()
+            .is_some_and(|r| r.items.iter().any(|i| i.fact.id == flagged))
+    );
+    let frame = draw_frame(120, 30, &live);
+    assert!(frame.contains("Memory review"), "{frame}");
+}
+
+#[tokio::test]
+async fn demo_memory_review_and_hard_delete_work_offline() {
+    let key = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+    let mut demo = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    demo.modal = Modal::Memory {
+        query: String::new(),
+        selected: 0,
+        include_invalidated: true,
+        mode: MemoryModalMode::Browse,
+    };
+    handle_key(key('R'), &mut demo, None).await;
+    assert!(
+        demo.memory_review
+            .as_ref()
+            .is_some_and(|r| !r.items.is_empty())
+    );
+    let frame = draw_frame(120, 30, &demo);
+    assert!(frame.contains("Low confidence"), "{frame}");
+
+    let before = demo.memory_facts.len();
+    handle_key(
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        &mut demo,
+        None,
+    )
+    .await;
+    handle_key(key('D'), &mut demo, None).await;
+    let frame = draw_frame(120, 30, &demo);
+    assert!(frame.contains("Delete permanently?"), "{frame}");
+    handle_key(key('y'), &mut demo, None).await;
+    assert!(demo.memory_facts.len() < before);
+}

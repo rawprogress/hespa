@@ -293,6 +293,19 @@ async fn run_daemon_with(
         github: cfg.github.trust_tools,
     });
     manager.set_jobs_config(&cfg.jobs);
+    let embeddings_key = match cfg.memory.embeddings.api_key_env.as_deref() {
+        Some(env) if cfg.memory.embeddings.enabled && !env.trim().is_empty() => {
+            match resolve_secret_value(env, cfg.secret_cmd.as_deref()) {
+                Ok(key) => key,
+                Err(err) => {
+                    warn!(error = %err, "failed resolving the memory embeddings API key");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    manager.set_memory_config(cfg.memory.clone(), embeddings_key);
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);
     manager.set_knowledge_vault(cfg.knowledge.vault_path.as_deref());
     manager.set_knowledge_vault_untrusted_access(cfg.knowledge.vault_untrusted_access);

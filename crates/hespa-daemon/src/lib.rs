@@ -26,6 +26,7 @@ pub mod manager;
 mod manager_v5;
 pub mod manifest;
 pub mod mcp;
+pub mod memory_ops;
 pub mod mesh;
 pub(crate) mod net_guard;
 pub mod notify;

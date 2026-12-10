@@ -1409,6 +1409,60 @@ mod tests {
             })
         ));
 
+        let forget = Cli::try_parse_from([
+            "hespa",
+            "memory",
+            "forget",
+            "00000000-0000-0000-0000-000000000001",
+            "--hard",
+            "--yes",
+        ])?;
+        assert!(matches!(
+            forget.command,
+            Some(Commands::Memory {
+                action: MemoryAction::Forget {
+                    hard: true,
+                    yes: true,
+                    ..
+                },
+                ..
+            })
+        ));
+        let export = Cli::try_parse_from([
+            "hespa", "memory", "export", "--format", "md", "--all", "-o", "mem.md",
+        ])?;
+        assert!(matches!(
+            export.command,
+            Some(Commands::Memory {
+                action: MemoryAction::Export {
+                    format: commands::CliMemoryExportFormat::Markdown,
+                    all: true,
+                    output: Some(_),
+                    ..
+                },
+                ..
+            })
+        ));
+        for sub in ["review", "compact"] {
+            assert!(Cli::try_parse_from(["hespa", "memory", sub]).is_ok());
+        }
+        let job = Cli::try_parse_from([
+            "hespa",
+            "job",
+            "create",
+            "--bot",
+            "bot",
+            "--name",
+            "weekly-memory-review",
+            "--kind",
+            "cron",
+            "--spec",
+            "0 9 * * 1",
+            "--action",
+            "memory-review",
+        ]);
+        assert!(job.is_ok(), "{job:?}");
+
         let room = Cli::try_parse_from(["hespa", "room", "create", "ops", "--bots", "a,b"])?;
         assert!(matches!(
             room.command,

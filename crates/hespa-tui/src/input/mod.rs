@@ -213,7 +213,10 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
                 2 => object.push_str(&single_line),
                 _ => {}
             },
-            MemoryModalMode::Browse | MemoryModalMode::History { .. } => {}
+            MemoryModalMode::Browse
+            | MemoryModalMode::History { .. }
+            | MemoryModalMode::Review { .. }
+            | MemoryModalMode::ConfirmForget { .. } => {}
         },
         Modal::Rooms { input, mode, .. } => match mode {
             RoomsModalMode::Chat => input.push_str(&single_line),
@@ -1028,7 +1031,22 @@ fn handle_mouse_wheel(col: u16, row: u16, scroll_up: bool, state: &mut AppState)
                     };
                 }
             }
-            MemoryModalMode::Remember { .. } => {}
+            MemoryModalMode::Review { .. } => {
+                let len = state.memory_review.as_ref().map_or(0, |r| r.items.len());
+                if let Modal::Memory {
+                    mode: MemoryModalMode::Review { selected },
+                    ..
+                } = &mut state.modal
+                    && len > 0
+                {
+                    *selected = if scroll_up {
+                        selected.saturating_sub(1)
+                    } else {
+                        (*selected + 1).min(len - 1)
+                    };
+                }
+            }
+            MemoryModalMode::Remember { .. } | MemoryModalMode::ConfirmForget { .. } => {}
         },
         Modal::Rooms {
             mode: RoomsModalMode::Chat,

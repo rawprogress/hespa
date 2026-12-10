@@ -12,8 +12,9 @@ use hespa_proto::{
     AcpAgentConfig, Attachment, AuthMode, ClientFrame, CreateBotSpec, CreateJobSpec,
     CreateLibraryItemSpec, EngineKind, EpistemicState, EventPayload, InboxMode,
     JobAction as ProtoJobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget,
-    LibraryItemKind, PermissionMode, QuotaPolicy, ReasoningEffort, RememberFactSpec, SandboxMode,
-    ServerFrame, UpdateBotSpec, UpdateJobSpec, acp_config_from_command_line,
+    LibraryItemKind, MemoryEmbeddingStatus, MemoryExportFormat, PermissionMode, QuotaPolicy,
+    ReasoningEffort, RememberFactSpec, SandboxMode, ServerFrame, UpdateBotSpec, UpdateJobSpec,
+    acp_config_from_command_line,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -443,6 +444,60 @@ pub enum MemoryAction {
         #[arg(long)]
         predicate: Option<String>,
     },
+    /// Forget a fact. Without `--hard` the fact is invalidated (history is kept); with
+    /// `--hard` it is permanently deleted together with its whole history.
+    Forget {
+        id: Uuid,
+        /// Permanently delete the fact, every version it superseded or was superseded
+        /// by, its access log, embeddings and audit mentions. Cannot be undone.
+        #[arg(long)]
+        hard: bool,
+        /// Skip the interactive confirmation of `--hard`.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Reason recorded for a soft forget.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Export memory as JSON (lossless) or Markdown.
+    Export {
+        #[arg(long, value_enum, default_value_t = CliMemoryExportFormat::Json)]
+        format: CliMemoryExportFormat,
+        /// Include invalidated (historical) facts.
+        #[arg(long)]
+        all: bool,
+        /// Only one bot's scope (plus global facts), by name or id.
+        #[arg(long)]
+        bot: Option<String>,
+        /// Write to this file instead of stdout.
+        #[arg(long, short = 'o')]
+        output: Option<PathBuf>,
+    },
+    /// Show contradicting, low-confidence and stale facts (what the `memory_review`
+    /// routine posts to the Inbox).
+    Review {
+        /// Only one bot's scope (plus global facts), by name or id.
+        #[arg(long)]
+        bot: Option<String>,
+    },
+    /// Compact the access log now (also runs daily in the daemon).
+    Compact,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliMemoryExportFormat {
+    Json,
+    #[value(alias = "md")]
+    Markdown,
+}
+
+impl From<CliMemoryExportFormat> for MemoryExportFormat {
+    fn from(value: CliMemoryExportFormat) -> Self {
+        match value {
+            CliMemoryExportFormat::Json => Self::Json,
+            CliMemoryExportFormat::Markdown => Self::Markdown,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -712,6 +767,7 @@ pub enum CliJobAction {
     Backup,
     PlaybookQueue,
     EpicReport,
+    MemoryReview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1860,6 +1916,7 @@ fn build_proto_job_action(
                 })?;
             Ok(ProtoJobAction::PlaybookQueue { playbook })
         }
+        CliJobAction::MemoryReview => Ok(ProtoJobAction::MemoryReview),
         CliJobAction::EpicReport => Ok(ProtoJobAction::EpicReport {
             board: board.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
         }),
@@ -2578,13 +2635,17 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
                         return Ok(());
                     }
                     println!(
-                        "Memory: {} active ({} confirmed, {} inferred) · {} invalidated · {} recalls",
+                        "Memory: {} active ({} confirmed, {} inferred) · {} invalidated · {} recalls ({} log rows)",
                         stats.active_facts,
                         stats.confirmed_facts,
                         stats.inferred_facts,
                         stats.invalidated_facts,
-                        stats.total_recalls
+                        stats.total_recalls,
+                        stats.access_log_rows
                     );
+                    if let Some(line) = embeddings_status_line(stats.embeddings.as_ref()) {
+                        println!("{line}");
+                    }
                     for f in facts {
                         let mark = if f.valid_until.is_some() {
                             "✕"
@@ -2718,6 +2779,162 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
+        MemoryAction::Forget {
+            id,
+            hard,
+            yes,
+            reason,
+        } => {
+            if !hard {
+                send_frame(
+                    &mut ws,
+                    &ClientFrame::InvalidateMemory {
+                        fact_id: id,
+                        reason,
+                    },
+                )
+                .await?;
+                loop {
+                    match recv_frame(&mut ws).await? {
+                        ServerFrame::MemoryUpdated { fact } if fact.id == id => {
+                            println!(
+                                "Invalidated fact {} (history kept; `--hard` deletes it permanently).",
+                                fact.id
+                            );
+                            break;
+                        }
+                        ServerFrame::Error { message, .. } => bail!("{message}"),
+                        _ => {}
+                    }
+                }
+                return Ok(());
+            }
+            if !yes && !confirm_hard_forget(id)? {
+                println!("Aborted; nothing was deleted.");
+                return Ok(());
+            }
+            send_frame(
+                &mut ws,
+                &ClientFrame::ForgetMemory {
+                    fact_id: id,
+                    confirm: true,
+                },
+            )
+            .await?;
+            loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::MemoryForgotten { fact_ids } if fact_ids.contains(&id) => {
+                        if json_output {
+                            println!("{}", serde_json::to_string_pretty(&fact_ids)?);
+                        } else {
+                            println!(
+                                "Permanently deleted {} fact(s) incl. history.",
+                                fact_ids.len()
+                            );
+                        }
+                        break;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            }
+        }
+        MemoryAction::Export {
+            format,
+            all,
+            bot,
+            output,
+        } => {
+            let bot_id = match bot {
+                Some(name) => Some(
+                    crate::client::find_bot_by_name_or_id(&mut ws, &name)
+                        .await?
+                        .id,
+                ),
+                None => None,
+            };
+            send_frame(
+                &mut ws,
+                &ClientFrame::ExportMemory {
+                    bot_id,
+                    include_invalidated: all,
+                    format: format.into(),
+                },
+            )
+            .await?;
+            let export = loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::MemoryExported { export } => break export,
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            };
+            match output {
+                Some(path) => {
+                    std::fs::write(&path, export.content.as_bytes())
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    eprintln!(
+                        "Exported {} facts to {}.",
+                        export.fact_count,
+                        path.display()
+                    );
+                }
+                None => print!("{}", export.content),
+            }
+        }
+        MemoryAction::Review { bot } => {
+            let bot_id = match bot {
+                Some(name) => Some(
+                    crate::client::find_bot_by_name_or_id(&mut ws, &name)
+                        .await?
+                        .id,
+                ),
+                None => None,
+            };
+            send_frame(&mut ws, &ClientFrame::ReviewMemory { bot_id }).await?;
+            let report = loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::MemoryReview { report } => break report,
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            };
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("{}", report.summary_line());
+                for item in &report.items {
+                    println!(
+                        "{:<14} {}  {} · {} → {}  ({})",
+                        item.reason.label(),
+                        item.fact.id,
+                        item.fact.subject,
+                        item.fact.predicate,
+                        item.fact.object,
+                        item.detail
+                    );
+                }
+                if !report.items.is_empty() {
+                    println!(
+                        "Keep: `hespa memory confirm <id>` · outdated: `hespa memory forget <id>` · delete: `hespa memory forget <id> --hard`"
+                    );
+                }
+            }
+        }
+        MemoryAction::Compact => {
+            send_frame(&mut ws, &ClientFrame::CompactMemory).await?;
+            let report = loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::MemoryCompacted { report } => break report,
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            };
+            println!(
+                "Compacted the access log: {} rows folded into {} facts' summaries.",
+                report.rows_removed, report.facts_compacted
+            );
+        }
         MemoryAction::History { subject, predicate } => {
             send_frame(&mut ws, &ClientFrame::MemoryHistory { subject, predicate }).await?;
             match recv_frame(&mut ws).await? {
@@ -2744,6 +2961,36 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
         }
     }
     Ok(())
+}
+
+/// `Embeddings: 120/130 facts (nomic-embed-text)` when embeddings are enabled.
+fn embeddings_status_line(status: Option<&MemoryEmbeddingStatus>) -> Option<String> {
+    let status = status.filter(|s| s.enabled)?;
+    let mut line = format!(
+        "Embeddings: {}/{} facts ({})",
+        status.embedded_facts,
+        status.embedded_facts + status.pending_facts,
+        status.model.as_deref().unwrap_or("?")
+    );
+    if let Some(err) = &status.last_error {
+        line.push_str(&format!(" · last error: {err}"));
+    }
+    Some(line)
+}
+
+/// Asks for `forget` on a terminal; refuses on non-interactive stdin (use `--yes`).
+fn confirm_hard_forget(id: Uuid) -> Result<bool> {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        bail!("refusing to delete without confirmation on a non-interactive terminal; pass --yes");
+    }
+    print!(
+        "Permanently delete fact {id} and its whole history (index, access log, embeddings, audit mentions)? This cannot be undone. Type `forget` to confirm: "
+    );
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim() == "forget")
 }
 
 pub async fn run_room_command(url: &str, action: RoomAction) -> Result<()> {

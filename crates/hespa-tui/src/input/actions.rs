@@ -202,6 +202,50 @@ pub(super) async fn open_memory(
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
     let trimmed = query.trim().to_owned();
+    // `/memory review` and `/memory export [md|json]` are maintenance subcommands.
+    let lower = trimmed.to_ascii_lowercase();
+    let mut words = lower.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("review"), None, None) => {
+            Box::pin(open_memory(String::new(), state, client_tx)).await;
+            if state.demo_mode || client_tx.is_none() {
+                state.memory_review = Some(state.demo_memory_review());
+            } else if let Some(tx) = client_tx {
+                let _ = tx.send(ClientFrame::ReviewMemory { bot_id: None }).await;
+            }
+            if let Modal::Memory { mode, .. } = &mut state.modal {
+                *mode = MemoryModalMode::Review { selected: 0 };
+            }
+            return;
+        }
+        (Some("export"), format, None) => {
+            let format = match format {
+                Some("json") => Some(hespa_proto::MemoryExportFormat::Json),
+                None | Some("md" | "markdown") => Some(hespa_proto::MemoryExportFormat::Markdown),
+                _ => None,
+            };
+            if let Some(format) = format {
+                if state.demo_mode || client_tx.is_none() {
+                    let export = state.demo_memory_export(format);
+                    state.status_banner = Some(format!(
+                        "Demo: would export {} facts to {}",
+                        export.fact_count, export.filename
+                    ));
+                } else if let Some(tx) = client_tx {
+                    let _ = tx
+                        .send(ClientFrame::ExportMemory {
+                            bot_id: None,
+                            include_invalidated: true,
+                            format,
+                        })
+                        .await;
+                    state.status_banner = Some("Exporting memory…".to_owned());
+                }
+                return;
+            }
+        }
+        _ => {}
+    }
     let mode = if trimmed.is_empty() {
         MemoryModalMode::Browse
     } else {

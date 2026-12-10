@@ -337,7 +337,7 @@ fn core_tool_definitions() -> Value {
                         "description": "Quota guardrail behavior when utilization exceeds threshold (default skip_when_high)"
                     },
                     "action": {
-                        "description": "Optional routine action: 'bot_prompt' (default), 'reminder' (sends `prompt` as a fixed text, no LLM call), 'digest' (one LLM-free summary of new Inbox items), 'evolve_layer_a', or tagged JSON object (e.g. {\"kind\":\"digest\",\"summarize\":true}, {\"kind\":\"evolve_layer_b\",\"campaign_id\":\"...\"}, {\"kind\":\"playbook_queue\",\"playbook\":\"...\"})"
+                        "description": "Optional routine action: 'bot_prompt' (default), 'reminder' (sends `prompt` as a fixed text, no LLM call), 'digest' (one LLM-free summary of new Inbox items), 'memory_review' (flags contradicting, low-confidence and stale memory facts), 'evolve_layer_a', or tagged JSON object (e.g. {\"kind\":\"digest\",\"summarize\":true}, {\"kind\":\"evolve_layer_b\",\"campaign_id\":\"...\"}, {\"kind\":\"playbook_queue\",\"playbook\":\"...\"})"
                     },
                     "delivery": {
                         "type": "string",
@@ -1554,7 +1554,8 @@ async fn execute_tool(
                 .clamp(1, 50);
 
             let hits = manager
-                .recall_memory(query, Some(ctx.bot_id), as_of, limit)
+                .recall_memory_hybrid(query, Some(ctx.bot_id), as_of, limit)
+                .await
                 .map_err(|e| e.to_string())?;
             if hits.is_empty() {
                 return Ok("No matching memory facts recalled.".to_owned());
@@ -2705,10 +2706,11 @@ fn parse_mcp_job_action(raw: Option<&Value>) -> Result<JobAction, String> {
             "" | "bot_prompt" => Ok(JobAction::BotPrompt),
             "reminder" => Ok(JobAction::Reminder),
             "digest" => Ok(JobAction::Digest { summarize: false }),
+            "memory_review" => Ok(JobAction::MemoryReview),
             "evolve_layer_a" => Ok(JobAction::EvolveLayerA),
             "backup" => Err(MCP_BACKUP_REFUSED.to_owned()),
             other => Err(format!(
-                "invalid action `{other}`; expected `bot_prompt`, `reminder`, `digest`, `evolve_layer_a`, or a tagged JobAction JSON object"
+                "invalid action `{other}`; expected `bot_prompt`, `reminder`, `digest`, `memory_review`, `evolve_layer_a`, or a tagged JobAction JSON object"
             )),
         };
     }
@@ -4532,6 +4534,10 @@ mod tests {
         assert_eq!(
             parse_mcp_job_action(Some(&json!({"kind": "digest", "summarize": true}))).unwrap(),
             JobAction::Digest { summarize: true }
+        );
+        assert_eq!(
+            parse_mcp_job_action(Some(&json!("memory_review"))).unwrap(),
+            JobAction::MemoryReview
         );
     }
 

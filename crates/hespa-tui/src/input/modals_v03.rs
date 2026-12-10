@@ -4,8 +4,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hespa_proto::{
     ClientFrame, EpistemicState, HostNode, Job, JobRun, JobRunOutcome, JobTarget, KnowledgeDoc,
-    LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryFact, ProposalStatus, QuotaPolicy,
-    RememberFactSpec, RemoteHostState, Room, RoomMessage, SessionKind, WorktreeActionKind,
+    LibraryItem, LibraryItemKind, LibraryItemMeta, MemoryExportFormat, MemoryFact, ProposalStatus,
+    QuotaPolicy, RememberFactSpec, RemoteHostState, Room, RoomMessage, SessionKind,
+    WorktreeActionKind,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -1278,6 +1279,67 @@ async fn handle_memory_modal_key(
                         mode: MemoryModalMode::Filter,
                     };
                 }
+                KeyCode::Char('D') => {
+                    let target = state
+                        .visible_memory_facts(&query, include_invalidated)
+                        .get(clamped)
+                        .map(|f| {
+                            (
+                                f.id,
+                                format!("{} · {} → {}", f.subject, f.predicate, f.object),
+                            )
+                        });
+                    if let Some((fact_id, label)) = target {
+                        state.modal = Modal::Memory {
+                            query,
+                            selected: clamped,
+                            include_invalidated,
+                            mode: MemoryModalMode::ConfirmForget {
+                                fact_id,
+                                label,
+                                from_review: false,
+                            },
+                        };
+                    }
+                }
+                KeyCode::Char(c @ ('e' | 'E')) => {
+                    let format = if c == 'e' {
+                        MemoryExportFormat::Markdown
+                    } else {
+                        MemoryExportFormat::Json
+                    };
+                    if state.demo_mode {
+                        let export = state.demo_memory_export(format);
+                        state.status_banner = Some(format!(
+                            "Demo: would export {} facts to {}",
+                            export.fact_count, export.filename
+                        ));
+                    } else if let Some(tx) = client_tx {
+                        let _ = tx
+                            .send(ClientFrame::ExportMemory {
+                                bot_id: None,
+                                include_invalidated: true,
+                                format,
+                            })
+                            .await;
+                        state.status_banner =
+                            Some(format!("Exporting memory as {}…", format.as_str()));
+                    }
+                }
+                KeyCode::Char('R') => {
+                    if state.demo_mode {
+                        state.memory_review = Some(state.demo_memory_review());
+                    } else if let Some(tx) = client_tx {
+                        let _ = tx.send(ClientFrame::ReviewMemory { bot_id: None }).await;
+                        state.status_banner = Some("Reviewing memory…".to_owned());
+                    }
+                    state.modal = Modal::Memory {
+                        query,
+                        selected: clamped,
+                        include_invalidated,
+                        mode: MemoryModalMode::Review { selected: 0 },
+                    };
+                }
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                     let mut next_q = query;
                     next_q.push(c);
@@ -1358,6 +1420,134 @@ async fn handle_memory_modal_key(
             }
             _ => {}
         },
+        MemoryModalMode::Review {
+            selected: review_sel,
+        } => {
+            let items: Vec<(Uuid, String)> = state
+                .memory_review
+                .as_ref()
+                .map(|r| {
+                    r.items
+                        .iter()
+                        .map(|i| {
+                            (
+                                i.fact.id,
+                                format!(
+                                    "{} · {} → {}",
+                                    i.fact.subject, i.fact.predicate, i.fact.object
+                                ),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let clamped = review_sel.min(items.len().saturating_sub(1));
+            let current = items.get(clamped).cloned();
+            let mut next_mode = MemoryModalMode::Review { selected: clamped };
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    next_mode = MemoryModalMode::Review {
+                        selected: clamped.saturating_sub(1),
+                    };
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    next_mode = MemoryModalMode::Review {
+                        selected: (clamped + 1).min(items.len().saturating_sub(1)),
+                    };
+                }
+                KeyCode::Char('c') => {
+                    if let Some((fact_id, _)) = current {
+                        if !state.demo_mode
+                            && let Some(tx) = client_tx
+                        {
+                            let _ = tx.send(ClientFrame::ConfirmMemory { fact_id }).await;
+                        }
+                        state.resolve_memory_review_item(fact_id);
+                        state.status_banner = Some("Kept and confirmed".to_owned());
+                    }
+                }
+                KeyCode::Char('x') => {
+                    if let Some((fact_id, _)) = current {
+                        if !state.demo_mode
+                            && let Some(tx) = client_tx
+                        {
+                            let _ = tx
+                                .send(ClientFrame::InvalidateMemory {
+                                    fact_id,
+                                    reason: Some("outdated (memory review)".to_owned()),
+                                })
+                                .await;
+                        }
+                        state.resolve_memory_review_item(fact_id);
+                        state.status_banner = Some("Marked outdated (history kept)".to_owned());
+                    }
+                }
+                KeyCode::Char('D') => {
+                    if let Some((fact_id, label)) = current {
+                        next_mode = MemoryModalMode::ConfirmForget {
+                            fact_id,
+                            label,
+                            from_review: true,
+                        };
+                    }
+                }
+                KeyCode::Char('r') => {
+                    if state.demo_mode {
+                        state.memory_review = Some(state.demo_memory_review());
+                    } else if let Some(tx) = client_tx {
+                        let _ = tx.send(ClientFrame::ReviewMemory { bot_id: None }).await;
+                    }
+                }
+                _ => {}
+            }
+            state.modal = Modal::Memory {
+                query,
+                selected,
+                include_invalidated,
+                mode: next_mode,
+            };
+        }
+        MemoryModalMode::ConfirmForget {
+            fact_id,
+            from_review,
+            ..
+        } => {
+            if matches!(key.code, KeyCode::Char('y')) {
+                if state.demo_mode {
+                    let mut chain = vec![fact_id];
+                    if let Some(f) = state.memory_facts.iter().find(|f| f.id == fact_id) {
+                        let (subject, predicate) = (f.subject.clone(), f.predicate.clone());
+                        chain = state
+                            .memory_facts
+                            .iter()
+                            .filter(|g| g.subject == subject && g.predicate == predicate)
+                            .map(|g| g.id)
+                            .collect();
+                    }
+                    state.forget_memory_facts(&chain);
+                } else if let Some(tx) = client_tx {
+                    let _ = tx
+                        .send(ClientFrame::ForgetMemory {
+                            fact_id,
+                            confirm: true,
+                        })
+                        .await;
+                    state.status_banner = Some("Deleting permanently…".to_owned());
+                }
+            } else {
+                state.status_banner = Some("Kept; nothing was deleted".to_owned());
+            }
+            state.modal = Modal::Memory {
+                query,
+                selected,
+                include_invalidated,
+                mode: if from_review {
+                    MemoryModalMode::Review { selected: 0 }
+                } else {
+                    MemoryModalMode::Browse
+                },
+            };
+        }
         MemoryModalMode::Filter => {
             let mut next_q = query;
             let mut next_sel = selected;

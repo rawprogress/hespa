@@ -14,6 +14,7 @@ pub mod devices;
 mod events;
 pub mod identity;
 pub mod kanban_ship;
+pub mod memory_view;
 pub(crate) use events::steer_outcome_toast;
 pub mod modals;
 pub mod pager;
@@ -241,6 +242,8 @@ pub struct AppState {
     pub memory_stats: MemoryStats,
     /// Per-subject bi-temporal history loaded on demand for the Memory History drawer.
     pub memory_history: Option<(String, Vec<MemoryFact>)>,
+    /// Last memory review (contradicting, low-confidence and stale facts).
+    pub memory_review: Option<hespa_proto::MemoryReviewReport>,
     pub rooms: Vec<Room>,
     pub room_messages: HashMap<Uuid, Vec<RoomMessage>>,
     /// Vertical scroll offset from bottom in `Modal::Rooms` message pane (`0` = latest).
@@ -523,6 +526,7 @@ impl AppState {
             memory_recalled: Vec::new(),
             memory_stats: MemoryStats::default(),
             memory_history: None,
+            memory_review: None,
             rooms: Vec::new(),
             room_messages: HashMap::new(),
             room_scroll: 0,
@@ -1691,6 +1695,7 @@ impl AppState {
             JobActionChoice::Reminder => Ok(JobAction::Reminder),
             JobActionChoice::Digest => Ok(JobAction::Digest { summarize: false }),
             JobActionChoice::DigestSummary => Ok(JobAction::Digest { summarize: true }),
+            JobActionChoice::MemoryReview => Ok(JobAction::MemoryReview),
             JobActionChoice::PlaybookQueue => {
                 if !arg_trimmed.is_empty() {
                     Ok(JobAction::PlaybookQueue {
@@ -1746,7 +1751,8 @@ impl AppState {
             JobAction::BotPrompt
             | JobAction::EvolveLayerA
             | JobAction::Reminder
-            | JobAction::Digest { .. } => (String::new(), Some(7)),
+            | JobAction::Digest { .. }
+            | JobAction::MemoryReview => (String::new(), Some(7)),
             JobAction::EvolveLayerB { campaign_id } => (campaign_id.to_string(), Some(7)),
             JobAction::Backup {
                 dest_dir,

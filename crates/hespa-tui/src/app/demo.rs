@@ -1146,6 +1146,8 @@ impl AppState {
             confirmed_facts: 2,
             inferred_facts: 1,
             total_recalls: 12,
+            access_log_rows: 12,
+            embeddings: None,
         };
 
         let room_arch_id = Uuid::new_v4();
