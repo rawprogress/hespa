@@ -251,6 +251,8 @@ pub(crate) struct GuardOptions<'a> {
     request_timeout: Duration,
     /// Optional `User-Agent` header.
     user_agent: Option<&'a str>,
+    /// Extra request headers (e.g. `If-None-Match` for conditional fetches).
+    headers: &'a [(&'a str, &'a str)],
     /// Address policy; always [`is_blocked_ip`] outside of unit tests.
     is_blocked: fn(IpAddr) -> bool,
     /// Route through the system proxy (`[network] fetch_via_proxy`); disables pinning.
@@ -263,6 +265,7 @@ impl<'a> GuardOptions<'a> {
             allowed_schemes,
             request_timeout,
             user_agent: None,
+            headers: &[],
             is_blocked: is_blocked_ip,
             via_proxy: fetch_via_proxy(),
         }
@@ -270,6 +273,18 @@ impl<'a> GuardOptions<'a> {
 
     pub(crate) fn user_agent(mut self, user_agent: Option<&'a str>) -> Self {
         self.user_agent = user_agent;
+        self
+    }
+
+    /// Test-only: allow `127.0.0.1` so unit tests can use a local server.
+    #[cfg(test)]
+    pub(crate) fn allow_ipv4_loopback(mut self) -> Self {
+        self.is_blocked = |ip| ip != IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        self
+    }
+
+    pub(crate) fn headers(mut self, headers: &'a [(&'a str, &'a str)]) -> Self {
+        self.headers = headers;
         self
     }
 }
@@ -301,12 +316,16 @@ pub(crate) async fn guarded_get(
         if let Some(ua) = opts.user_agent {
             req = req.header(reqwest::header::USER_AGENT, ua);
         }
+        for (name, value) in opts.headers {
+            req = req.header(*name, *value);
+        }
         let resp = timeout(opts.request_timeout, req.send())
             .await
             .map_err(|_| format!("HTTP request timed out for {current}"))?
             .map_err(|e| format!("failed fetching {current}: {}", e.without_url()))?;
 
-        if resp.status().is_redirection() {
+        // `304 Not Modified` is a final answer to a conditional request, not a redirect.
+        if resp.status().is_redirection() && resp.status() != reqwest::StatusCode::NOT_MODIFIED {
             let location = resp
                 .headers()
                 .get(reqwest::header::LOCATION)

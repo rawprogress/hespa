@@ -628,7 +628,10 @@ async fn engines_without_a_live_switch_restart_in_manual_before_the_next_turn() 
 #[tokio::test]
 async fn trusted_sources_keep_the_mode_until_untrusted_tools_content_arrives() {
     let mut h = harness();
-    h.mgr.set_source_tool_trust(true, false, false);
+    h.mgr.set_source_tool_trust(ToolTrustOptIns {
+        email: true,
+        ..ToolTrustOptIns::default()
+    });
     run_turn(&mut h, "turn 1").await;
 
     h.mgr

@@ -62,6 +62,8 @@ Every bot is a normal workspace directory on disk. You can run `cd ~/hespa/bots/
 ### Core Capabilities
 
 - **Native Multi-Media AI Playbooks (`hespa playbook`, experimental)**: Build curated domain knowledge bases under `<data_dir>/playbooks/<slug>/` from YouTube/videos, podcasts/audio, web articles, RSS feeds, PDFs, DOCX, EPUB, images, local codebases, or past sessions (`session:<uuid>`). Supports chapter-level SQLite FTS5 BM25 search, synthesis into `PLAYBOOK.md` and emergent topic guides, grounded Q&A (`consult`), batch queues (`queue.txt`), optional auto-detected media tools (`yt-dlp`, `ffmpeg`, `pdftotext`, `pdftoppm`, `unzip`; audio and video go through the shared `[voice]` transcriber), and either a generic OpenAI-compatible LLM endpoint (Ollama, oMLX, LM Studio, vLLM, llama.cpp, cloud APIs) or Hespa bot fallback.
+- **Event triggers (`feed_watch`, `calendar_watch`)**: Routines that wake a bot when something happens outside Hespa. `feed_watch` polls an RSS/Atom feed with conditional requests (`ETag` / `Last-Modified`), records the existing items on the first poll and then hands only new items to the bot, batched in one run or one run per item (`<url> [every=30m] [mode=batch|per_item] [max=10]`). `calendar_watch` reads an iCalendar URL (`https`, `webcal`) or a local `.ics` file and sends reminders shortly before events (`mode=reminder`, `lead=60m`) or a briefing of the coming `window` whenever it changes (`mode=briefing`); recurring events are expanded with a common RRULE subset (daily/weekly/monthly/yearly with `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY`, `BYMONTHDAY`, plus `EXDATE` and moved instances). Polls cost zero tokens when nothing is new, `pre_check_cmd` still gates the wake-up, fetched content is framed as untrusted data and taints the run like a webhook, and with the `reminder` action the list is delivered as plain text without an LLM. Available in the TUI (incl. demo), Web PWA, `hespa job create --kind feed-watch|calendar-watch` and MCP `schedule_create`.
+- **Knowledge vault (`[knowledge] vault_path`)**: Point Hespa at a folder of Markdown notes, for example an Obsidian vault. Bots search and read it through `knowledge_search`, `knowledge_list` and `knowledge_read` next to the curated `shared/KNOWLEDGE/` docs; the TUI and Web knowledge views and `hespa knowledge list|search|show` show the notes as `vault:<path>` (read-only). Hespa never writes to the vault; hidden folders (`.obsidian`, `.git`, `.trash`) and symlinks are skipped, and reads cannot leave the vault. Sessions that ingested untrusted content (webhooks, feeds, calendars) only see the shared docs unless `vault_untrusted_access = true`.
 - **Experimental features**: AI Playbooks, Evolution (`hespa evolve`, `/evolve`) and War-Rooms (`hespa room`, `/room`) ship and work today, but they are marked *experimental* in the TUI, Web PWA and CLI help. Their behavior, on-disk layout and MCP tools may still change between releases.
 - **Coding Autopilot (`hespa epic`, `--reviewer`, `.hespa.toml`, `/hooks/github`)**:
   - Decompose high-level specs into parallel Kanban DAGs with `hespa epic --bot <architect> --coder <coder> --reviewer <reviewer>`.
@@ -159,8 +161,9 @@ Every spawned session receives an ephemeral `0o600` MCP configuration pointing a
 | `playbook_list` / `playbook_search` / `playbook_read` / `playbook_contribute` | Query curated domain Playbooks and contribute craft lessons during coding turns |
 | `bot_message` / `remote_bot_message` | Send an async message to another local bot or a bot on a remote Tailscale host (rate-limited) |
 | `memory_remember` / `memory_recall` / `memory_invalidate` / `memory_history` | Record, recall, invalidate, and inspect bi-temporal ACT-R semantic facts (blocked during untrusted turns). Single-valued predicates supersede the previous object; multi-valued ones (`likes`, `knows`, `uses`, `member_of`, …, or an explicit `cardinality: "many"`) accumulate |
-| `history_search` / `knowledge_search` | Query the bot's own persisted session history (SQLite FTS5; cross-bot only with `allow_cross_bot_history = true`) or shared `shared/KNOWLEDGE/` Markdown notes |
-| `schedule_create` / `schedule_list` / `schedule_delete` | Manage cron, interval, one-shot, heartbeat, webhook, and `file_watch` jobs |
+| `history_search` / `knowledge_search` | Query the bot's own persisted session history (SQLite FTS5; cross-bot only with `allow_cross_bot_history = true`) or shared `shared/KNOWLEDGE/` Markdown notes and the read-only `[knowledge] vault_path` |
+| `knowledge_list` / `knowledge_read` | List knowledge documents (optionally one vault folder) and read one in full (`vault:Folder/Note.md` for vault notes) |
+| `schedule_create` / `schedule_list` / `schedule_delete` | Manage cron, interval, one-shot, heartbeat, webhook, `file_watch`, `feed_watch` and `calendar_watch` jobs |
 | `job_scratch_read` / `job_scratch_write` | Read or update a recurring job's persistent 64 KiB private scratchpad (write blocked on untrusted turns) |
 | `skill_propose` | Propose a reusable `SKILL.md` into the Library; auto-activated by default (`auto_confirm_evolution`), otherwise held `archived` for operator approval in the Inbox |
 | `user_core_propose` | Propose an addition to `shared/USER.md`; appended right away by default (`auto_confirm_memory`), otherwise held in the Inbox for operator approval |
@@ -410,6 +413,8 @@ desktop = true
 # `manual` instead of bypassPermissions / acceptEdits). `hespa doctor` warns about each opt-in.
 # [webhooks]
 # trust_tools = false               # POST /hooks/<job> webhook jobs
+# [watch]
+# trust_tools = false               # feed_watch / calendar_watch job runs (feed items, calendar events)
 # [github]
 # trust_tools = false               # GitHub events, untrusted Kanban tasks, CI / review follow-ups
 
@@ -458,6 +463,11 @@ desktop = true
 # [voice.speak.summary]           # long_reply = "summary" (falls back to [playbooks.llm])
 # base_url = "http://127.0.0.1:11434/v1"
 # model = "llama3.2"
+
+# Optional read-only notes folder (e.g. an Obsidian vault) for knowledge search/read
+# [knowledge]
+# vault_path = "~/Notes"
+# vault_untrusted_access = false  # sessions that handled feeds/webhooks/calendars don't see the vault
 
 # Optional: route library/Playbook URL fetches through the system HTTPS proxy (disables DNS pinning)
 # [network]
@@ -733,11 +743,15 @@ hespa job toggle <job-id> --enabled false
 hespa job remind "+2h" "Stretch"
 hespa job remind "fri 18:00" "Weekly review" --to telegram:123456789 --timezone Europe/Berlin
 hespa job create --bot coder --name briefing --kind cron --spec "0 8 * * 1-5" --action digest --to slack:D0123456789
+hespa job create --bot coder --name releases --kind feed-watch --spec "https://example.com/releases.atom every=1h" --prompt "Flag breaking changes"
+hespa job create --bot coder --name meetings --kind calendar-watch --spec "https://example.com/team.ics lead=15m" --action reminder --prompt "Coming up:" --delivery channel-push
 hespa job update <job-id> --delivery digest
 hespa job scratch <job-id> --set "Last audited commit: abc123"
 hespa job recipes
 hespa job from-recipe morning-briefing --bot coder
 hespa knowledge list
+hespa knowledge search "backup"
+hespa knowledge show "vault:Projects/Plan.md"   # read-only vault note ([knowledge] vault_path)
 hespa library list
 hespa library catalog                 # curated MCP servers & skills with availability on this host
 hespa library add github              # one-step add of a catalog recipe

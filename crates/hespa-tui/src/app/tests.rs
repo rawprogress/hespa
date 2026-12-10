@@ -1058,6 +1058,35 @@ fn routines_slash_alias_job_runs_frames_presets_and_edit_spec() {
     let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
     assert!(state.jobs.len() >= 4);
     assert!(!state.job_runs.is_empty());
+    assert!(
+        state
+            .jobs
+            .iter()
+            .any(|j| j.kind == hespa_proto::JobKind::FeedWatch)
+    );
+    assert!(
+        state
+            .jobs
+            .iter()
+            .any(|j| j.kind == hespa_proto::JobKind::CalendarWatch)
+    );
+    assert!(crate::app::JOB_KIND_CHOICES.contains(&hespa_proto::JobKind::FeedWatch));
+    let feed_idx = crate::app::JOB_KIND_CHOICES
+        .iter()
+        .position(|k| *k == hespa_proto::JobKind::FeedWatch)
+        .unwrap();
+    let backup_idx = crate::app::JOB_ACTION_CHOICES
+        .iter()
+        .position(|c| *c == crate::app::JobActionChoice::Backup)
+        .unwrap();
+    assert_eq!(crate::app::fit_action_to_kind(feed_idx, backup_idx), 0);
+    assert_eq!(crate::app::fit_action_to_kind(0, backup_idx), backup_idx);
+    let reminder_idx = crate::app::next_watch_action_idx(0);
+    assert_eq!(
+        crate::app::JOB_ACTION_CHOICES[reminder_idx],
+        crate::app::JobActionChoice::Reminder
+    );
+    assert_eq!(crate::app::next_watch_action_idx(reminder_idx), 0);
 
     let job_id = state.jobs[0].id;
     let bot_id = state.jobs[0].bot_id;

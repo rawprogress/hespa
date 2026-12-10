@@ -204,7 +204,8 @@ pub enum JobAction {
         kind: CliJobKind,
 
         /// Cron expression, interval seconds, one-shot time for `at` (`+2h`, `tomorrow 09:00`,
-        /// `fri 18:00`, ISO 8601), webhook label, or directory path (for file-watch).
+        /// `fri 18:00`, ISO 8601), webhook label, directory path (file-watch), feed URL with
+        /// options (feed-watch) or calendar URL / .ics path with options (calendar-watch).
         #[arg(long)]
         spec: String,
 
@@ -394,8 +395,13 @@ pub enum JobAction {
 
 #[derive(Debug, Subcommand)]
 pub enum KnowledgeAction {
+    /// List shared/KNOWLEDGE docs and, when `[knowledge] vault_path` is set, vault notes.
     List,
+    /// Search shared docs and the read-only vault.
     Search { query: String },
+    /// Print one document (`name` or `vault:Folder/Note.md`).
+    Show { name: String },
+    /// Save a shared/KNOWLEDGE doc from a file (vault notes are never written).
     Save { name: String, file: PathBuf },
 }
 
@@ -737,6 +743,10 @@ pub enum CliJobKind {
     Heartbeat,
     Webhook,
     FileWatch,
+    /// RSS/Atom feed: `<url> [every=30m] [mode=batch|per_item] [max=10]`.
+    FeedWatch,
+    /// iCalendar URL or `.ics` file: `<source> [every=15m] [lead=60m] [mode=reminder|briefing] [window=24h]`.
+    CalendarWatch,
 }
 
 impl From<CliJobKind> for JobKind {
@@ -748,6 +758,8 @@ impl From<CliJobKind> for JobKind {
             CliJobKind::Heartbeat => Self::Heartbeat,
             CliJobKind::Webhook => Self::Webhook,
             CliJobKind::FileWatch => Self::FileWatch,
+            CliJobKind::FeedWatch => Self::FeedWatch,
+            CliJobKind::CalendarWatch => Self::CalendarWatch,
         }
     }
 }
@@ -2472,12 +2484,20 @@ pub async fn run_knowledge_command(url: &str, action: KnowledgeAction) -> Result
                         println!("No knowledge docs yet.");
                     } else {
                         for d in docs {
-                            println!(
-                                "{:<24} {} bytes  updated {}",
-                                d.name,
-                                d.content.len(),
-                                d.updated_at.format("%Y-%m-%d %H:%M")
-                            );
+                            if d.source.is_shared() {
+                                println!(
+                                    "{:<24} {} bytes  updated {}",
+                                    d.name,
+                                    d.content.len(),
+                                    d.updated_at.format("%Y-%m-%d %H:%M")
+                                );
+                            } else {
+                                println!(
+                                    "{:<24} read-only  updated {}",
+                                    d.name,
+                                    d.updated_at.format("%Y-%m-%d %H:%M")
+                                );
+                            }
                         }
                     }
                 }
@@ -2497,7 +2517,20 @@ pub async fn run_knowledge_command(url: &str, action: KnowledgeAction) -> Result
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
+        KnowledgeAction::Show { name } => {
+            send_frame(&mut ws, &ClientFrame::ReadKnowledge { name }).await?;
+            match recv_frame(&mut ws).await? {
+                ServerFrame::KnowledgeDocument { doc } => {
+                    println!("{}", doc.content);
+                }
+                ServerFrame::Error { message, .. } => bail!("{message}"),
+                other => bail!("unexpected reply: {other:?}"),
+            }
+        }
         KnowledgeAction::Save { name, file } => {
+            if name.starts_with(hespa_proto::KNOWLEDGE_VAULT_PREFIX) {
+                bail!("vault notes are read-only; save shared knowledge under a plain name");
+            }
             let content = fs::read_to_string(&file)?;
             send_frame(
                 &mut ws,
@@ -3334,6 +3367,11 @@ mod tests {
             PermissionMode::AcceptEdits
         );
         assert_eq!(JobKind::from(CliJobKind::FileWatch), JobKind::FileWatch);
+        assert_eq!(JobKind::from(CliJobKind::FeedWatch), JobKind::FeedWatch);
+        assert_eq!(
+            JobKind::from(CliJobKind::CalendarWatch),
+            JobKind::CalendarWatch
+        );
         assert_eq!(
             QuotaPolicy::from(CliQuotaPolicy::SkipWhenHigh),
             QuotaPolicy::SkipWhenHigh

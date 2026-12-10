@@ -5,13 +5,16 @@
 //! - Human-readable, inspectable Markdown files (zero vector-DB hallucination).
 //! - Strict slug validation preventing path traversal.
 //! - Hard 32 KB cap per document to keep knowledge concise and bounded.
+//! - An optional external vault (`[knowledge] vault_path`, e.g. an Obsidian vault) is
+//!   searched and read recursively but never written. Hidden entries (`.obsidian`,
+//!   `.git`, `.trash`) and symlinks are skipped, and reads must resolve inside the vault.
 
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use hespa_proto::{KnowledgeDoc, KnowledgeHit};
+use hespa_proto::{KNOWLEDGE_VAULT_PREFIX, KnowledgeDoc, KnowledgeHit, KnowledgeSource};
 
 /// Hard maximum size in bytes per curated knowledge document.
 pub const KNOWLEDGE_MAX_BYTES: usize = 32 * 1024;
@@ -121,6 +124,8 @@ pub fn list_docs(data_dir: &Path) -> io::Result<Vec<KnowledgeDoc>> {
             name: stem.to_owned(),
             content,
             updated_at,
+            source: KnowledgeSource::Shared,
+            truncated: false,
         });
     }
 
@@ -130,6 +135,11 @@ pub fn list_docs(data_dir: &Path) -> io::Result<Vec<KnowledgeDoc>> {
 
 /// Creates or overwrites a knowledge document under `<data_dir>/shared/KNOWLEDGE/<slug>.md`.
 pub fn save_doc(data_dir: &Path, name: &str, content: &str) -> Result<KnowledgeDoc, String> {
+    if name.trim().starts_with(KNOWLEDGE_VAULT_PREFIX) {
+        return Err(
+            "vault notes are read-only; Hespa never writes to the knowledge vault".to_owned(),
+        );
+    }
     let slug = sanitize_doc_name(name)?;
     if content.len() > KNOWLEDGE_MAX_BYTES {
         return Err(format!(
@@ -161,29 +171,58 @@ pub fn save_doc(data_dir: &Path, name: &str, content: &str) -> Result<KnowledgeD
         name: slug,
         content: content.to_owned(),
         updated_at,
+        source: KnowledgeSource::Shared,
+        truncated: false,
     })
 }
 
 /// Fast case-insensitive line-context search across all curated knowledge documents.
 pub fn search_docs(data_dir: &Path, query: &str) -> io::Result<Vec<KnowledgeHit>> {
+    search_all(data_dir, None, query)
+}
+
+/// Searches the curated documents and, when configured, the external vault.
+/// Curated hits rank before vault hits of the same quality.
+pub fn search_all(
+    data_dir: &Path,
+    vault: Option<&Path>,
+    query: &str,
+) -> io::Result<Vec<KnowledgeHit>> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    let query_lower = trimmed.to_lowercase();
+    let mut docs: Vec<(String, KnowledgeSource, String)> = list_docs(data_dir)?
+        .into_iter()
+        .map(|d| (d.name, KnowledgeSource::Shared, d.content))
+        .collect();
+    if let Some(root) = vault {
+        for file in vault_files(root) {
+            if file.size > VAULT_SEARCH_MAX_FILE_BYTES {
+                continue;
+            }
+            if let Ok(content) = fs::read_to_string(&file.abs) {
+                docs.push((vault_name(&file.rel), KnowledgeSource::Vault, content));
+            }
+        }
+    }
+    Ok(score_hits(docs, trimmed))
+}
+
+fn score_hits(docs: Vec<(String, KnowledgeSource, String)>, query: &str) -> Vec<KnowledgeHit> {
+    let query_lower = query.to_lowercase();
     let terms: Vec<&str> = query_lower.split_whitespace().collect();
     if terms.is_empty() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-
-    let docs = list_docs(data_dir)?;
     let mut scored: Vec<(u8, KnowledgeHit)> = Vec::new();
 
-    for doc in docs {
-        let lines: Vec<&str> = doc.content.lines().collect();
-        let name_lower = doc.name.to_lowercase();
+    for (name, source, content) in docs {
+        let lines: Vec<&str> = content.lines().collect();
+        let name_lower = name.to_lowercase();
         let mut doc_hits = 0usize;
         let mut last_matched_idx: Option<usize> = None;
+        let rank = |p: u8| if source.is_shared() { p } else { p + 3 };
 
         for (idx, line) in lines.iter().enumerate() {
             if doc_hits >= MAX_HITS_PER_DOC {
@@ -203,10 +242,11 @@ pub fn search_docs(data_dir: &Path, query: &str) -> io::Result<Vec<KnowledgeHit>
             let snippet = build_line_context(&lines, idx);
             let priority = if exact { 0 } else { 1 };
             scored.push((
-                priority,
+                rank(priority),
                 KnowledgeHit {
-                    name: doc.name.clone(),
+                    name: name.clone(),
                     snippet,
+                    source,
                 },
             ));
             doc_hits += 1;
@@ -214,7 +254,7 @@ pub fn search_docs(data_dir: &Path, query: &str) -> io::Result<Vec<KnowledgeHit>
 
         // Fallback: match document title or multi-line window if no single line matched.
         if doc_hits == 0 {
-            let full_lower = doc.content.to_lowercase();
+            let full_lower = content.to_lowercase();
             let title_match = terms.iter().all(|t| name_lower.contains(t));
             let body_match = terms.iter().all(|t| full_lower.contains(t));
             if title_match || body_match {
@@ -226,15 +266,16 @@ pub fn search_docs(data_dir: &Path, query: &str) -> io::Result<Vec<KnowledgeHit>
                     })
                     .unwrap_or(0);
                 let snippet = if lines.is_empty() {
-                    format!("# {}", doc.name)
+                    format!("# {name}")
                 } else {
                     build_line_context(&lines, first_hit_line)
                 };
                 scored.push((
-                    2,
+                    rank(2),
                     KnowledgeHit {
-                        name: doc.name,
+                        name,
                         snippet,
+                        source,
                     },
                 ));
             }
@@ -242,11 +283,196 @@ pub fn search_docs(data_dir: &Path, query: &str) -> io::Result<Vec<KnowledgeHit>
     }
 
     scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    Ok(scored
+    scored
         .into_iter()
         .take(MAX_TOTAL_HITS)
         .map(|(_, hit)| hit)
-        .collect())
+        .collect()
+}
+
+// ============================================================================
+// External read-only vault (`[knowledge] vault_path`)
+// ============================================================================
+
+/// Most vault files indexed (listing and search).
+const VAULT_MAX_FILES: usize = 10_000;
+/// Deepest folder level walked below the vault root.
+const VAULT_MAX_DEPTH: usize = 24;
+/// Larger notes are skipped by search (reading them is still allowed up to the read cap).
+const VAULT_SEARCH_MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Largest note returned by [`read_doc`].
+const VAULT_READ_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// One Markdown file in the vault.
+#[derive(Debug, Clone)]
+struct VaultFile {
+    /// Path relative to the vault root with `/` separators.
+    rel: String,
+    abs: PathBuf,
+    size: u64,
+    modified: Option<DateTime<Utc>>,
+}
+
+fn vault_name(rel: &str) -> String {
+    format!("{KNOWLEDGE_VAULT_PREFIX}{rel}")
+}
+
+fn is_note(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+}
+
+/// Walks the vault (no symlinks, no hidden entries), sorted by relative path.
+fn vault_files(root: &Path) -> Vec<VaultFile> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if out.len() >= VAULT_MAX_FILES {
+                break;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            // `DirEntry::file_type` does not follow symlinks: links are skipped.
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if kind.is_dir() {
+                if depth < VAULT_MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            } else if kind.is_file() && is_note(&path) {
+                let Ok(rel) = path.strip_prefix(root) else {
+                    continue;
+                };
+                let rel = rel
+                    .components()
+                    .filter_map(|c| c.as_os_str().to_str())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let meta = entry.metadata().ok();
+                out.push(VaultFile {
+                    rel,
+                    abs: path,
+                    size: meta.as_ref().map_or(0, std::fs::Metadata::len),
+                    modified: meta
+                        .and_then(|m| m.modified().ok())
+                        .map(DateTime::<Utc>::from),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.rel.cmp(&b.rel));
+    out
+}
+
+/// Vault notes as list entries without content (`truncated`; read with [`read_doc`]).
+pub fn list_vault_docs(root: &Path) -> Vec<KnowledgeDoc> {
+    vault_files(root)
+        .into_iter()
+        .map(|f| KnowledgeDoc {
+            name: vault_name(&f.rel),
+            content: String::new(),
+            updated_at: f.modified.unwrap_or_else(Utc::now),
+            source: KnowledgeSource::Vault,
+            truncated: true,
+        })
+        .collect()
+}
+
+/// Reads one document: a curated `shared/KNOWLEDGE` doc by name, or `vault:<path>` from
+/// the vault. Vault paths must stay inside the vault (after resolving symlinks) and name
+/// a Markdown file.
+pub fn read_doc(data_dir: &Path, vault: Option<&Path>, name: &str) -> Result<KnowledgeDoc, String> {
+    let name = name.trim();
+    if let Some(rel) = name.strip_prefix(KNOWLEDGE_VAULT_PREFIX) {
+        let root = vault.ok_or("no knowledge vault is configured (`[knowledge] vault_path`)")?;
+        return read_vault_doc(root, rel);
+    }
+    let slug = sanitize_doc_name(name)?;
+    let path = knowledge_dir(data_dir).join(format!("{slug}.md"));
+    let content =
+        fs::read_to_string(&path).map_err(|_| format!("knowledge document `{slug}` not found"))?;
+    let updated_at = fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .map(DateTime::<Utc>::from)
+        .unwrap_or_else(Utc::now);
+    Ok(KnowledgeDoc {
+        name: slug,
+        content,
+        updated_at,
+        source: KnowledgeSource::Shared,
+        truncated: false,
+    })
+}
+
+fn read_vault_doc(root: &Path, rel: &str) -> Result<KnowledgeDoc, String> {
+    let rel = rel.trim().trim_start_matches('/');
+    let rel_path = Path::new(rel);
+    let clean = !rel.is_empty()
+        && !rel.contains('\0')
+        && rel_path.components().all(|c| match c {
+            Component::Normal(part) => part.to_str().is_some_and(|p| !p.starts_with('.')),
+            _ => false,
+        });
+    if !clean || !is_note(rel_path) {
+        return Err(format!("invalid vault note path `{rel}`"));
+    }
+    let root_canon = root
+        .canonicalize()
+        .map_err(|e| format!("knowledge vault `{}` is not readable: {e}", root.display()))?;
+    let target = root_canon
+        .join(rel_path)
+        .canonicalize()
+        .map_err(|_| format!("vault note `{rel}` not found"))?;
+    if !target.starts_with(&root_canon) {
+        return Err(format!("vault note `{rel}` resolves outside the vault"));
+    }
+    let meta = fs::metadata(&target).map_err(|e| format!("vault note `{rel}`: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("vault note `{rel}` is not a file"));
+    }
+    if meta.len() > VAULT_READ_MAX_BYTES {
+        return Err(format!(
+            "vault note `{rel}` is too large ({} bytes > {VAULT_READ_MAX_BYTES})",
+            meta.len()
+        ));
+    }
+    let content = fs::read_to_string(&target)
+        .map_err(|e| format!("failed reading vault note `{rel}`: {e}"))?;
+    Ok(KnowledgeDoc {
+        name: vault_name(rel),
+        content,
+        updated_at: meta
+            .modified()
+            .map(DateTime::<Utc>::from)
+            .unwrap_or_else(|_| Utc::now()),
+        source: KnowledgeSource::Vault,
+        truncated: false,
+    })
+}
+
+/// Expands a configured vault path (`~` = home directory). `None` when unset or empty.
+pub fn resolve_vault_path(raw: Option<&str>) -> Option<PathBuf> {
+    let raw = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    if raw == "~" {
+        return directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf());
+    }
+    if let Some(rest) = raw.strip_prefix("~/") {
+        return directories::BaseDirs::new().map(|d| d.home_dir().join(rest));
+    }
+    Some(PathBuf::from(raw))
 }
 
 fn build_line_context(lines: &[&str], center: usize) -> String {
@@ -332,5 +558,69 @@ mod tests {
         let oversized = "a".repeat(KNOWLEDGE_MAX_BYTES + 1);
         let err = save_doc(tmp.path(), "huge", &oversized).unwrap_err();
         assert!(err.contains("limit"));
+    }
+
+    #[test]
+    fn vault_is_listed_searched_and_read_but_never_escaped_or_written() {
+        let data = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let root = vault.path();
+        fs::create_dir_all(root.join("Projects/Deep")).unwrap();
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        fs::write(
+            root.join("Projects/Plan.md"),
+            "# Plan\nShip the quarterly backup audit.\n",
+        )
+        .unwrap();
+        fs::write(root.join("Projects/Deep/Notes.markdown"), "nothing here").unwrap();
+        fs::write(root.join(".obsidian/workspace.md"), "backup audit hidden").unwrap();
+        fs::write(root.join("image.png"), "backup audit binary").unwrap();
+        let outside = data.path().join("secret.md");
+        fs::write(&outside, "backup audit secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join("Projects/link.md")).unwrap();
+
+        save_doc(data.path(), "runbook", "Backup audit runs monthly.").unwrap();
+
+        let listed: Vec<String> = list_vault_docs(root).into_iter().map(|d| d.name).collect();
+        assert_eq!(
+            listed,
+            vec![
+                "vault:Projects/Deep/Notes.markdown",
+                "vault:Projects/Plan.md"
+            ]
+        );
+
+        let hits = search_all(data.path(), Some(root), "backup audit").unwrap();
+        let names: Vec<&str> = hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, vec!["runbook", "vault:Projects/Plan.md"]);
+        assert_eq!(hits[1].source, KnowledgeSource::Vault);
+
+        let doc = read_doc(data.path(), Some(root), "vault:Projects/Plan.md").unwrap();
+        assert!(doc.content.contains("quarterly"));
+        assert_eq!(doc.source, KnowledgeSource::Vault);
+        assert!(!doc.truncated);
+
+        let shared = read_doc(data.path(), Some(root), "runbook").unwrap();
+        assert_eq!(shared.source, KnowledgeSource::Shared);
+
+        for bad in [
+            "vault:../secret.md",
+            "vault:/etc/passwd",
+            "vault:.obsidian/workspace.md",
+            "vault:image.png",
+            "vault:Projects/link.md",
+        ] {
+            assert!(
+                read_doc(data.path(), Some(root), bad).is_err(),
+                "{bad} must fail"
+            );
+        }
+        assert!(read_doc(data.path(), None, "vault:Projects/Plan.md").is_err());
+        assert!(save_doc(data.path(), "vault:Projects/Plan.md", "overwrite").is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("Projects/Plan.md")).unwrap(),
+            "# Plan\nShip the quarterly backup audit.\n"
+        );
     }
 }

@@ -787,6 +787,8 @@ pub(super) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState
                 JobKind::FileWatch => "crates/",
                 JobKind::Webhook => "hook-id",
                 JobKind::At => "+2h · tomorrow 09:00 · fri 18:00 · ISO",
+                JobKind::FeedWatch => "https://example.com/feed.xml every=30m mode=batch",
+                JobKind::CalendarWatch => "https://…/calendar.ics lead=60m mode=reminder",
             };
             let spec_display = if spec.is_empty() && *field != 2 {
                 format!("({spec_placeholder})")
@@ -2733,6 +2735,14 @@ fn draw_knowledge_modal(
                     Style::default().fg(t.text).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
+                    if doc.source.is_shared() {
+                        ""
+                    } else {
+                        "  · read-only"
+                    },
+                    Style::default().fg(t.text_muted),
+                ),
+                Span::styled(
                     format!("  {}", doc.updated_at.format("%Y-%m-%d %H:%M")),
                     Style::default().fg(t.text_muted),
                 ),
@@ -2743,8 +2753,15 @@ fn draw_knowledge_modal(
             )),
             Line::from(""),
         ];
-        let md_lines = render_markdown_with_width(&doc.content, t, Some(preview_w));
-        out.extend(wrap_lines(md_lines, preview_w));
+        if doc.truncated && doc.content.is_empty() {
+            out.push(Line::from(Span::styled(
+                "  Loading note…",
+                Style::default().fg(t.text_muted),
+            )));
+        } else {
+            let md_lines = render_markdown_with_width(&doc.content, t, Some(preview_w));
+            out.extend(wrap_lines(md_lines, preview_w));
+        }
         out
     } else if !state.knowledge_hits.is_empty() {
         state

@@ -164,6 +164,10 @@ pub fn compute_next_run(
             }
             Ok(None)
         }
+        JobKind::FeedWatch | JobKind::CalendarWatch => {
+            let spec = crate::watch::parse_spec(kind, trimmed)?;
+            Ok(Some(now + chrono::Duration::seconds(spec.every_secs())))
+        }
     }
 }
 
@@ -445,6 +449,18 @@ pub async fn tick_due_jobs(mgr: &Arc<SessionManager>, now: DateTime<Utc>) {
                 "skipped due to quota guardrail",
             );
             let _ = mgr.mark_job_ran(job.id, now, next_run);
+            continue;
+        }
+
+        // Feed / calendar watches poll their source first (zero tokens when nothing is
+        // new) and run `pre_check_cmd` themselves. Polls run in the background so a slow
+        // source never delays other jobs.
+        if crate::watch::is_watch_kind(job.kind) {
+            if let Err(err) = mgr.mark_job_ran(job.id, now, next_run) {
+                warn!(job_id = %job.id, error = %err, "failed advancing next_run_at; skipping watch poll");
+                continue;
+            }
+            tokio::spawn(crate::watch::run_watch_job(Arc::clone(mgr), job, now));
             continue;
         }
 

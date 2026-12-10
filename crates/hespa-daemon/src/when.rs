@@ -104,6 +104,37 @@ fn to_zoned(at: DateTime<Utc>, tz: &TimeZone) -> Option<ZonedDateTime> {
     Some(ts.to_zoned_datetime(tz.clone()))
 }
 
+/// The wall-clock time of `at` in `tz`.
+pub(crate) fn utc_to_naive(at: DateTime<Utc>, tz: &TimeZone) -> Option<chrono::NaiveDateTime> {
+    let civil = to_zoned(at, tz)?.datetime();
+    let date = chrono::NaiveDate::from_ymd_opt(
+        i32::from(civil.year()),
+        u32::try_from(civil.month()).ok()?,
+        u32::try_from(civil.day()).ok()?,
+    )?;
+    date.and_hms_opt(
+        u32::try_from(civil.hour()).ok()?,
+        u32::try_from(civil.minute()).ok()?,
+        u32::try_from(civil.second()).ok()?,
+    )
+}
+
+/// The instant of wall-clock time `naive` in `tz` (gaps resolve forward, folds earlier).
+pub(crate) fn naive_to_utc(naive: chrono::NaiveDateTime, tz: &TimeZone) -> Option<DateTime<Utc>> {
+    let civil = jiff::civil::DateTime::new(
+        i16::try_from(chrono::Datelike::year(&naive)).ok()?,
+        i8::try_from(chrono::Datelike::month(&naive)).ok()?,
+        i8::try_from(chrono::Datelike::day(&naive)).ok()?,
+        i8::try_from(naive.hour()).ok()?,
+        i8::try_from(naive.minute()).ok()?,
+        i8::try_from(naive.second()).ok()?,
+        0,
+    )
+    .ok()?;
+    let zoned = civil.to_zoned_datetime(tz.clone()).ok()?;
+    to_chrono(zoned.timestamp()).ok()
+}
+
 fn to_chrono(ts: Timestamp) -> Result<DateTime<Utc>, String> {
     DateTime::<Utc>::from_timestamp(
         ts.as_second(),

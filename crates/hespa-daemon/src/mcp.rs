@@ -318,10 +318,10 @@ fn core_tool_definitions() -> Value {
                     "name": { "type": "string", "description": "Short descriptive job name" },
                     "kind": {
                         "type": "string",
-                        "enum": ["cron", "every", "at", "heartbeat", "webhook", "file_watch"],
-                        "description": "Schedule type: cron, every (seconds), at (one-shot time), heartbeat (seconds), webhook, or file_watch (directory path)"
+                        "enum": ["cron", "every", "at", "heartbeat", "webhook", "file_watch", "feed_watch", "calendar_watch"],
+                        "description": "Schedule type: cron, every (seconds), at (one-shot time), heartbeat (seconds), webhook, file_watch (directory path), feed_watch (RSS/Atom URL; fires on new items) or calendar_watch (iCalendar URL or .ics file; reminders/briefings)"
                     },
-                    "spec": { "type": "string", "description": "Cron expression, interval seconds, one-shot time (`+2h`, `+30m`, `tomorrow 09:00`, `fri 18:00`, `18:00` or ISO 8601), webhook label, or directory path" },
+                    "spec": { "type": "string", "description": "Cron expression, interval seconds, one-shot time (`+2h`, `+30m`, `tomorrow 09:00`, `fri 18:00`, `18:00` or ISO 8601), webhook label, directory path, feed_watch `<url> [every=30m] [mode=batch|per_item] [max=10]`, or calendar_watch `<url|/path.ics> [every=15m] [lead=60m] [mode=reminder|briefing] [window=24h]`" },
                     "prompt": { "type": "string", "description": "Task prompt delivered when the job fires (the reminder text for action `reminder`)" },
                     "target": {
                         "type": "string",
@@ -396,13 +396,34 @@ fn core_tool_definitions() -> Value {
         },
         {
             "name": "knowledge_search",
-            "description": "Search curated shared Markdown documents under shared/KNOWLEDGE/. Returns verbatim line-context snippets.",
+            "description": "Search curated shared Markdown documents under shared/KNOWLEDGE/ and, when configured, the operator's read-only notes vault (`vault:<path>` names). Returns verbatim line-context snippets.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Case-insensitive search query" }
                 },
                 "required": ["query"]
+            }
+        },
+        {
+            "name": "knowledge_read",
+            "description": "Read the full text of one knowledge document: a shared/KNOWLEDGE name or a read-only vault note (`vault:Folder/Note.md`, as returned by knowledge_search or knowledge_list).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Document name, e.g. `deploy-playbook` or `vault:Projects/Plan.md`" }
+                },
+                "required": ["name"]
+            }
+        },
+        {
+            "name": "knowledge_list",
+            "description": "List knowledge document names (shared/KNOWLEDGE docs and read-only vault notes). Optional `folder` narrows vault notes to one folder prefix.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "folder": { "type": "string", "description": "Vault folder prefix, e.g. `Projects/`" }
+                }
             }
         },
         {
@@ -783,6 +804,8 @@ const UNTRUSTED_ALLOWED_TOOLS: &[&str] = &[
     "nothing_to_do",
     "history_search",
     "knowledge_search",
+    "knowledge_read",
+    "knowledge_list",
     "memory_recall",
     "memory_history",
     "bot_list",
@@ -922,6 +945,7 @@ async fn execute_tool(
                         session_id: Some(ctx.session_id),
                         job_name: &job_name,
                         delivery,
+                        untrusted: false,
                     },
                     JobRunOutcome::Succeeded,
                     &full_summary,
@@ -1129,9 +1153,11 @@ async fn execute_tool(
                 "heartbeat" => JobKind::Heartbeat,
                 "webhook" => JobKind::Webhook,
                 "file_watch" => JobKind::FileWatch,
+                "feed_watch" => JobKind::FeedWatch,
+                "calendar_watch" => JobKind::CalendarWatch,
                 other => {
                     return Err(format!(
-                        "invalid job kind `{other}`; expected cron, every, at, heartbeat, webhook, or file_watch"
+                        "invalid job kind `{other}`; expected cron, every, at, heartbeat, webhook, file_watch, feed_watch, or calendar_watch"
                     ));
                 }
             };
@@ -1309,16 +1335,72 @@ async fn execute_tool(
         }
         "knowledge_search" => {
             let query = req_str(args, "query")?;
-            let hits = manager.search_knowledge(query).map_err(|e| e.to_string())?;
+            let untrusted = manager.is_session_untrusted(ctx.session_id).await;
+            let hits = manager
+                .search_knowledge_for(query, untrusted)
+                .map_err(|e| e.to_string())?;
             if hits.is_empty() {
                 return Ok("No matching knowledge documents found.".to_owned());
             }
             let formatted = hits
                 .into_iter()
-                .map(|h| format!("- [{}.md] {}", h.name, h.snippet))
+                .map(|h| {
+                    if h.source.is_shared() {
+                        format!("- [{}.md] {}", h.name, h.snippet)
+                    } else {
+                        format!("- [{}] {}", h.name, h.snippet)
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             Ok(formatted)
+        }
+        "knowledge_read" => {
+            let name = req_str(args, "name")?;
+            let untrusted = manager.is_session_untrusted(ctx.session_id).await;
+            let doc = manager
+                .read_knowledge_for(name, untrusted)
+                .map_err(|e| e.to_string())?;
+            Ok(format!("# {}\n\n{}", doc.name, doc.content))
+        }
+        "knowledge_list" => {
+            let folder = args
+                .get("folder")
+                .and_then(Value::as_str)
+                .map(|f| f.trim().trim_start_matches('/'))
+                .unwrap_or("");
+            const MAX_NAMES: usize = 300;
+            let untrusted = manager.is_session_untrusted(ctx.session_id).await;
+            let docs = manager
+                .list_knowledge_for(untrusted)
+                .map_err(|e| e.to_string())?;
+            let names: Vec<String> = docs
+                .into_iter()
+                .filter(|d| {
+                    folder.is_empty()
+                        || d.name
+                            .strip_prefix(hespa_proto::KNOWLEDGE_VAULT_PREFIX)
+                            .is_some_and(|rel| rel.starts_with(folder))
+                })
+                .map(|d| d.name)
+                .collect();
+            if names.is_empty() {
+                return Ok("No knowledge documents found.".to_owned());
+            }
+            let total = names.len();
+            let mut out = names
+                .into_iter()
+                .take(MAX_NAMES)
+                .map(|n| format!("- {n}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if total > MAX_NAMES {
+                out.push_str(&format!(
+                    "\n… {} more (narrow with `folder`)",
+                    total - MAX_NAMES
+                ));
+            }
+            Ok(out)
         }
         "remote_bot_message" => {
             let host_name = req_str(args, "host_name")?;
@@ -3292,6 +3374,93 @@ mod tests {
         )));
 
         peer_task.abort();
+    }
+
+    #[tokio::test]
+    async fn mcp_knowledge_hides_the_vault_from_tainted_sessions_unless_opted_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(tmp.path()).unwrap());
+        let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+        let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join("Private")).unwrap();
+        std::fs::write(vault.join("Private/Bank.md"), "IBAN zebra-secret").unwrap();
+        mgr.set_knowledge_vault(Some(vault.to_str().unwrap()));
+        mgr.save_knowledge("team-notes", "shared zebra facts")
+            .unwrap();
+
+        let (bot, main) = mgr
+            .create_bot(&CreateBotSpec {
+                acp: None,
+                name: "reader".to_owned(),
+                engine: EngineKind::ClaudeCode,
+                workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
+                persona: String::new(),
+                model: None,
+                effort: ReasoningEffort::Default,
+                auth_mode: AuthMode::Subscription,
+                permissions: PermissionMode::BypassPermissions,
+            })
+            .unwrap();
+        let token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
+        let app = build_router(Arc::clone(&mgr));
+        let call = |name: &'static str, args: Value| {
+            let app = app.clone();
+            let token = token.clone();
+            async move {
+                let req = json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": name, "arguments": args }
+                });
+                let resp = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/mcp")
+                            .header("content-type", "application/json")
+                            .header("authorization", format!("Bearer {token}"))
+                            .body(Body::from(req.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+                    .await
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                (
+                    body["result"]["isError"].as_bool().unwrap_or(false),
+                    body["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            }
+        };
+
+        // Trusted session: the vault is visible.
+        let (_, found) = call("knowledge_search", json!({ "query": "zebra" })).await;
+        assert!(found.contains("vault:Private/Bank.md"), "{found}");
+
+        // Tainted session: shared docs stay, the vault disappears everywhere.
+        mgr.mark_session_untrusted(main.id).await;
+        let (_, found) = call("knowledge_search", json!({ "query": "zebra" })).await;
+        assert!(found.contains("team-notes"), "{found}");
+        assert!(!found.contains("vault:"), "{found}");
+        let (_, listed) = call("knowledge_list", json!({})).await;
+        assert!(listed.contains("team-notes"));
+        assert!(!listed.contains("vault:"), "{listed}");
+        let (err, read) = call("knowledge_read", json!({ "name": "vault:Private/Bank.md" })).await;
+        assert!(err);
+        assert!(!read.contains("zebra-secret"));
+        assert!(read.contains("vault_untrusted_access"), "{read}");
+        let (err, shared) = call("knowledge_read", json!({ "name": "team-notes" })).await;
+        assert!(!err && shared.contains("shared zebra facts"));
+
+        // Opt-in restores access.
+        mgr.set_knowledge_vault_untrusted_access(true);
+        let (err, read) = call("knowledge_read", json!({ "name": "vault:Private/Bank.md" })).await;
+        assert!(!err && read.contains("zebra-secret"), "{read}");
     }
 
     #[tokio::test]

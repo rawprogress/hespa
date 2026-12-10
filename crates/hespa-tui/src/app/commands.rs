@@ -153,6 +153,8 @@ pub const JOB_KIND_CHOICES: &[JobKind] = &[
     JobKind::FileWatch,
     JobKind::Webhook,
     JobKind::At,
+    JobKind::FeedWatch,
+    JobKind::CalendarWatch,
 ];
 
 /// Selectable routine action kinds cycled in the Create/Edit Routine modal.
@@ -223,6 +225,42 @@ pub const JOB_ACTION_CHOICES: &[JobActionChoice] = &[
     JobActionChoice::Digest,
     JobActionChoice::DigestSummary,
 ];
+
+/// `true` when the kind at `kind_idx` is a feed / calendar watch.
+pub fn is_watch_kind_idx(kind_idx: usize) -> bool {
+    JOB_KIND_CHOICES
+        .get(kind_idx)
+        .is_some_and(|k| matches!(k, JobKind::FeedWatch | JobKind::CalendarWatch))
+}
+
+fn action_idx_of(choice: JobActionChoice) -> usize {
+    JOB_ACTION_CHOICES
+        .iter()
+        .position(|c| *c == choice)
+        .unwrap_or(0)
+}
+
+/// Watch kinds accept only Bot Prompt and Reminder: toggles between the two.
+pub fn next_watch_action_idx(action_idx: usize) -> usize {
+    if JOB_ACTION_CHOICES.get(action_idx) == Some(&JobActionChoice::BotPrompt) {
+        action_idx_of(JobActionChoice::Reminder)
+    } else {
+        action_idx_of(JobActionChoice::BotPrompt)
+    }
+}
+
+/// Resets the action to Bot Prompt when the chosen kind cannot use it.
+pub fn fit_action_to_kind(kind_idx: usize, action_idx: usize) -> usize {
+    let fits = matches!(
+        JOB_ACTION_CHOICES.get(action_idx),
+        Some(JobActionChoice::BotPrompt | JobActionChoice::Reminder)
+    );
+    if is_watch_kind_idx(kind_idx) && !fits {
+        action_idx_of(JobActionChoice::BotPrompt)
+    } else {
+        action_idx
+    }
+}
 
 /// Selectable routine delivery policies in cycle order.
 pub const JOB_DELIVERY_CHOICES: &[JobDelivery] = &[

@@ -155,7 +155,8 @@ mod tests {
         let cfg = dir.path().join("config.toml");
         std::fs::write(
             &cfg,
-            "[webhooks]\ntrust_tools = true\n[github]\ntrust_tools = false\n\
+            "[webhooks]\ntrust_tools = true\n[watch]\ntrust_tools = true\n\
+             [github]\ntrust_tools = false\n\
              [email]\nimap_host = \"imap.example.org\"\nsmtp_host = \"smtp.example.org\"\n\
              username = \"bot@example.org\"\npassword_env = \"P\"\ndefault_bot = \"a\"\n\
              trust_tools = true\nrequire_authentication = false\n",
@@ -163,18 +164,19 @@ mod tests {
         .unwrap();
         let report = validate(&cfg, None);
         assert!(report.issues.is_empty(), "{:?}", report.issues);
-        assert_eq!(report.warnings.len(), 3, "{:?}", report.warnings);
+        assert_eq!(report.warnings.len(), 4, "{:?}", report.warnings);
         let out = report.render();
         assert!(
             out.contains("warning: [webhooks] trust_tools = true"),
             "{out}"
         );
+        assert!(out.contains("warning: [watch] trust_tools = true"), "{out}");
         assert!(
             out.contains("warning: [email] require_authentication = false"),
             "{out}"
         );
         assert!(out.ends_with(&format!("ok: {}\n", cfg.display())), "{out}");
-        assert_eq!(report.to_json()["warnings"].as_array().unwrap().len(), 3);
+        assert_eq!(report.to_json()["warnings"].as_array().unwrap().len(), 4);
     }
 
     #[test]

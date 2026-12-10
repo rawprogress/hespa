@@ -83,6 +83,8 @@ impl Store {
         {
             crate::scheduler::parse_active_hours(ah).map_err(DbError::InvalidSchedule)?;
         }
+        crate::watch::validate_watch_action(spec.kind, &spec.action)
+            .map_err(DbError::InvalidInput)?;
         if let JobAction::PlaybookQueue { ref playbook } = spec.action
             && playbook.trim().is_empty()
         {
@@ -660,10 +662,10 @@ impl Store {
     pub fn list_postfach(&self, unread_only: bool) -> Result<Vec<PostfachItem>, DbError> {
         let conn = self.lock_conn();
         let sql = if unread_only {
-            "SELECT id, bot_id, session_id, title, summary, read, created_at
+            "SELECT id, bot_id, session_id, title, summary, read, created_at, untrusted
              FROM postfach WHERE read = 0 ORDER BY created_at DESC"
         } else {
-            "SELECT id, bot_id, session_id, title, summary, read, created_at
+            "SELECT id, bot_id, session_id, title, summary, read, created_at, untrusted
              FROM postfach ORDER BY created_at DESC"
         };
         let mut stmt = conn.prepare(sql)?;
@@ -682,7 +684,32 @@ impl Store {
         title: &str,
         summary: &str,
     ) -> Result<PostfachItem, DbError> {
+        self.add_postfach_with_trust(bot_id, session_id, title, summary, false)
+    }
+
+    /// Adds an Inbox item; it is marked untrusted when `untrusted` is set or its
+    /// session carries the untrusted taint.
+    pub fn add_postfach_with_trust(
+        &self,
+        bot_id: Uuid,
+        session_id: Option<Uuid>,
+        title: &str,
+        summary: &str,
+        untrusted: bool,
+    ) -> Result<PostfachItem, DbError> {
         let now = Utc::now();
+        let conn = self.lock_conn();
+        let session_tainted = match session_id {
+            Some(sid) => conn
+                .query_row(
+                    "SELECT untrusted FROM sessions WHERE id = ?1",
+                    params![sid.to_string()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()?
+                .is_some_and(|v| v != 0),
+            None => false,
+        };
         let item = PostfachItem {
             id: Uuid::new_v4(),
             bot_id,
@@ -691,11 +718,11 @@ impl Store {
             summary: summary.trim().to_owned(),
             read: false,
             created_at: now,
+            untrusted: untrusted || session_tainted,
         };
-        let conn = self.lock_conn();
         conn.execute(
-            "INSERT INTO postfach (id, bot_id, session_id, title, summary, read, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
+            "INSERT INTO postfach (id, bot_id, session_id, title, summary, read, created_at, untrusted)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7)",
             params![
                 item.id.to_string(),
                 item.bot_id.to_string(),
@@ -703,6 +730,7 @@ impl Store {
                 item.title,
                 item.summary,
                 item.created_at.to_rfc3339(),
+                i64::from(item.untrusted),
             ],
         )?;
         Ok(item)
@@ -718,7 +746,7 @@ impl Store {
             return Err(DbError::PostfachNotFound(item_id));
         }
         conn.query_row(
-            "SELECT id, bot_id, session_id, title, summary, read, created_at
+            "SELECT id, bot_id, session_id, title, summary, read, created_at, untrusted
              FROM postfach WHERE id = ?1",
             params![item_id.to_string()],
             row_to_postfach,
@@ -1000,6 +1028,7 @@ fn row_to_postfach(row: &rusqlite::Row<'_>) -> rusqlite::Result<PostfachItem> {
     let summary: String = row.get(4)?;
     let read_i64: i64 = row.get(5)?;
     let created_str: String = row.get(6)?;
+    let untrusted: i64 = row.get(7)?;
 
     Ok(PostfachItem {
         id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),
@@ -1009,6 +1038,7 @@ fn row_to_postfach(row: &rusqlite::Row<'_>) -> rusqlite::Result<PostfachItem> {
         summary,
         read: read_i64 != 0,
         created_at: parse_rfc3339_or_now(&created_str),
+        untrusted: untrusted != 0,
     })
 }
 
