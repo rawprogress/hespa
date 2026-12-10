@@ -4,7 +4,7 @@
 // around them and paging forward to the live tail again. The `long history` turn of
 // e2e.json emits ~450 events, `deep history` ~960.
 
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { composer, onboardBot, sendPrompt } from "./helpers";
 
@@ -20,11 +20,25 @@ async function seedLongThread(
   await onboardBot(page, hespa, BOT);
   await sendPrompt(page, BOT, "first message");
   await expect(page.getByText(FIRST_REPLY)).toBeVisible();
-  await sendPrompt(page, BOT, prompt);
+  // The turn streams hundreds of events: wait for its last reply, the view follows it.
+  await sendPrompt(page, BOT, prompt, { echo: false });
   await expect(page.getByText(done)).toBeVisible({ timeout: 30_000 });
   // Reopen the thread: now it arrives as a tail window.
   await page.reload();
   await expect(page.getByText(done)).toBeVisible();
+}
+
+/**
+ * Scrolls the timeline like a user does: the wheel event marks the scroll as the user's
+ * (programmatic scrolls never unpin the view from the bottom).
+ */
+async function userScroll(scroller: Locator, to: "top" | "bottom") {
+  await scroller.evaluate((el, where) => {
+    el.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: where === "top" ? -120 : 120, bubbles: true })
+    );
+    el.scrollTop = where === "top" ? 0 : el.scrollHeight;
+  }, to);
 }
 
 async function openSearchHit(page: Page) {
@@ -54,9 +68,7 @@ test("a long thread opens on its newest messages and loads older ones at the top
   await expect(page.getByRole("button", { name: "Load older messages" })).toBeAttached();
 
   // Scroll to the top: the older page loads and the rows on screen stay in place.
-  await scroller.evaluate((el) => {
-    el.scrollTop = 0;
-  });
+  await userScroll(scroller, "top");
   const anchor = page.getByText("long history please", { exact: true });
   await expect(anchor).toBeVisible();
   await expect(page.getByText(FIRST_REPLY)).toHaveCount(1);
@@ -64,9 +76,7 @@ test("a long thread opens on its newest messages and loads older ones at the top
   await expect(page.getByRole("button", { name: /Load older messages|Loading older messages/ })).toHaveCount(0);
 
   // Everything is loaded now: the first turn is just above.
-  await scroller.evaluate((el) => {
-    el.scrollTop = 0;
-  });
+  await userScroll(scroller, "top");
   await expect(page.getByText(FIRST_REPLY)).toBeVisible();
 });
 
@@ -111,9 +121,7 @@ test("a search hit far back loads a window around it, then pages forward to the 
   await expect
     .poll(
       async () => {
-        await scroller.evaluate((el) => {
-          el.scrollTop = el.scrollHeight;
-        });
+        await userScroll(scroller, "bottom");
         return page.getByText(done).count();
       },
       { timeout: 20_000 }
@@ -124,4 +132,18 @@ test("a search hit far back loads a window around it, then pages forward to the 
   // Live again: a new turn shows up at the bottom.
   await sendPrompt(page, BOT, "after the jump");
   await expect(page.getByText("Replay reply to: after the jump")).toBeVisible();
+});
+
+test.describe("on a slow CPU", () => {
+  // CI runners are several times slower than a laptop: rows measured by the virtualizer
+  // moved the scroll position there, which unpinned the view and left a long live turn
+  // stuck mid-way.
+  test.use({ cpuSlowdown: 6 });
+
+  test("a long live turn is followed to its last reply", async ({ page, hespa }) => {
+    await onboardBot(page, hespa, BOT);
+    await sendPrompt(page, BOT, "long history please", { echo: false });
+    await expect(page.getByText("Long history done.")).toBeInViewport({ timeout: 30_000 });
+    await expect(page.getByTestId("timeline-latest")).toBeHidden();
+  });
 });

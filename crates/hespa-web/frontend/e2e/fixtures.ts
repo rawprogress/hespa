@@ -197,6 +197,9 @@ type Fixtures = {
   hespaDemo: boolean;
   hespa: HespaDaemon;
   pageErrors: Error[];
+  /** CPU slowdown factor for the page (0 or 1: none). */
+  cpuSlowdown: number;
+  cpuThrottle: void;
 };
 
 export const test = base.extend<Fixtures>({
@@ -213,6 +216,19 @@ export const test = base.extend<Fixtures>({
   baseURL: async ({ hespa }, use) => {
     await use(hespa.url);
   },
+  // Slows the page's CPU n-fold (Chromium) to reproduce slow CI runners: per test with
+  // `test.use({ cpuSlowdown: n })`, for a whole run with `HESPA_E2E_CPU_THROTTLE=<n>`.
+  cpuSlowdown: [Number(process.env.HESPA_E2E_CPU_THROTTLE || 0), { option: true }],
+  cpuThrottle: [
+    async ({ page, cpuSlowdown }, use) => {
+      if (cpuSlowdown > 1) {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuSlowdown });
+      }
+      await use();
+    },
+    { auto: true },
+  ],
   // Any uncaught exception in the page fails the test.
   pageErrors: [
     async ({ page }, use) => {

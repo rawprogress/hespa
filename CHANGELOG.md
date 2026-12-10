@@ -31,9 +31,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Fixed
 - **TUI: the screen recovers after the terminal clears it.** A terminal's own clear-screen shortcut (e.g. `Cmd+K` on macOS) wiped the TUI without telling it, and the diffing renderer left the UI mostly blank until restart. `Ctrl+L` now redraws the whole screen in every view (in the chat view it still opens the model picker), and so do `Ctrl+K`, regaining window focus (focus reporting is enabled and turned off again on exit) and resizing. A `Cmd+K` that the terminal forwards (kitty keyboard protocol, binding removed) acts like `Ctrl+K`.
+- **Web PWA**: a long live turn could stop being followed on slower machines once the timeline switched to virtualized rendering. Scroll adjustments from rows the virtualizer measured counted as the user scrolling away. Only real user scrolls (wheel, touch, scroll keys, scrollbar) leave the bottom now. This also made the paged-history e2e specs fail on CI runners; they now run deterministically under a 6× CPU slowdown.
 - **A CI fix on a task that already reached Review or Done no longer leaves it stuck in Running.** The follow-up reactivates the task's goal (so the gates run again and the task is routed as usual), and without a goal the task returns to its previous column when the fix turn ends.
-
-### Fixed
 - The loopback `/mcp` server no longer logs `WARN unknown MCP method method="server/discover"` whenever current Claude Code connects. `server/discover` is the protocol-revision probe of newer MCP clients; Hespa (MCP 2025-03-26) answers it with the standard JSON-RPC -32601 error as before, which makes the client fall back to `initialize`, and now logs it at debug level.
 
 ## [0.5.0] - 2026-12-10
