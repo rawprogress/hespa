@@ -393,6 +393,7 @@ impl SessionManager {
         delivery_id: Uuid,
         text: String,
         attachments: Vec<hespa_proto::Attachment>,
+        origin: hespa_proto::MessageOrigin,
     ) -> Result<(), ManagerError> {
         let session = self.get_session(session_id)?;
         if session.kind == SessionKind::Main {
@@ -408,6 +409,7 @@ impl SessionManager {
             neutralize_untrusted_text(text),
             hespa_proto::InboxMode::Queue,
             attachments,
+            Some(origin),
         )
         .await
     }

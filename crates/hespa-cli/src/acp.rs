@@ -707,6 +707,7 @@ async fn run_acp_prompt_turn(
             mode: InboxMode::Queue,
             attachments: Vec::new(),
             untrusted: false,
+            origin: None,
         },
     )
     .await?;

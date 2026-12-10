@@ -960,6 +960,7 @@ fn attachment_variants_helpers_and_serde_roundtrip() {
             mode: InboxMode::Queue,
             attachments: attachments.clone(),
             untrusted: false,
+            origin: None,
         },
         "send_message",
     );
@@ -968,6 +969,7 @@ fn attachment_variants_helpers_and_serde_roundtrip() {
         delivery_id,
         text: "Review these attachments".to_owned(),
         attachments,
+        origin: None,
     };
     let ev_val = assert_roundtrip(&ev);
     assert_eq!(ev_val["attachments"][0]["kind"], json!("image"));

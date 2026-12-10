@@ -331,7 +331,7 @@ async fn ws_list_channels_tracks_bridge_connections_and_gates_status_pushes() {
     let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
     mgr.configure_channels(&[crate::channel_status::ConfiguredChannel {
         channel: ChannelKind::Matrix,
-        allowed_chats: 2,
+        allowed: vec!["!a:example.org".to_owned(), "!b:example.org".to_owned()],
         routes: 1,
     }]);
 
@@ -730,12 +730,13 @@ async fn mcp_bot_create_and_thread_open_broadcast_live_to_ws_and_support_file_at
             },
         ],
         untrusted: false,
+        origin: None,
     })
     .unwrap();
     ws.send(WsMsg::Text(send_file.into())).await.unwrap();
     // Barrier with Ping/Pong confirms SendMessage accepted cleanly without Error.
     let ping = serde_json::to_string(&ClientFrame::Ping).unwrap();
-    ws.send(WsMsg::Text(ping.into())).await.unwrap();
+    ws.send(WsMsg::Text(ping.clone().into())).await.unwrap();
     loop {
         match next_frame(&mut ws).await {
             ServerFrame::Pong => break,
@@ -749,8 +750,9 @@ async fn mcp_bot_create_and_thread_open_broadcast_live_to_ws_and_support_file_at
     let has_both = persisted.iter().any(|ev| {
         matches!(
             &ev.payload,
-            EventPayload::UserMessage { text, attachments, .. }
+            EventPayload::UserMessage { text, attachments, origin, .. }
                 if text.is_empty()
+                    && *origin == Some(hespa_proto::MessageOrigin::Local)
                     && attachments.len() == 2
                     && attachments[0].is_image()
                     && !attachments[1].is_image()
@@ -761,6 +763,28 @@ async fn mcp_bot_create_and_thread_open_broadcast_live_to_ws_and_support_file_at
         has_both,
         "expected empty-text UserMessage with both Image and File attachments persisted"
     );
+
+    // 5. A channel bridge names its chat; the user event records it for reply routing.
+    let tg = hespa_proto::MessageOrigin::channel(hespa_proto::ChannelKind::Telegram, "42");
+    let from_chat = serde_json::to_string(&ClientFrame::SendMessage {
+        session_id: seed_main.id,
+        delivery_id: Uuid::new_v4(),
+        text: "from telegram".to_owned(),
+        mode: InboxMode::Queue,
+        attachments: Vec::new(),
+        untrusted: false,
+        origin: Some(tg.clone()),
+    })
+    .unwrap();
+    ws.send(WsMsg::Text(from_chat.into())).await.unwrap();
+    ws.send(WsMsg::Text(ping.into())).await.unwrap();
+    while !matches!(next_frame(&mut ws).await, ServerFrame::Pong) {}
+    let persisted = store.replay_events(seed_main.id, 0).unwrap();
+    assert!(persisted.iter().any(|ev| matches!(
+        &ev.payload,
+        EventPayload::UserMessage { text, origin: Some(origin), .. }
+            if text == "from telegram" && *origin == tg
+    )));
 
     let _ = ws.close(None).await;
     server_task.abort();
@@ -1447,6 +1471,7 @@ async fn ws_tail_subscribe_is_feature_gated_and_pages_load_on_request() {
                     text: format!("q{t}"),
                     attachments: Vec::new(),
                     steered: false,
+                    origin: None,
                 },
             )
             .unwrap();

@@ -981,6 +981,7 @@ impl SessionManager {
                     delivery_id,
                     text: prompt,
                     attachments: Vec::new(),
+                    origin: None,
                 },
             )?;
             let _ = self.tx.send(DaemonBroadcast::Event(ev));

@@ -296,6 +296,16 @@ async fn digest_with_summarize_asks_the_bot_with_the_item_list() {
     );
     assert!(sends[0].text.contains("Deploy: v1.2 is live"));
     assert!(sends[0].text.contains("Keep it to three bullets."));
+    // The run's turn is marked as a job turn, so channel chats do not mirror it (its
+    // output goes to `deliver_to`).
+    let events = r.store.replay_events(r.main_id, 0).unwrap();
+    assert!(events.iter().any(|e| matches!(
+        e.payload,
+        hespa_proto::EventPayload::UserMessage {
+            origin: Some(hespa_proto::MessageOrigin::Job),
+            ..
+        }
+    )));
 }
 
 #[tokio::test]

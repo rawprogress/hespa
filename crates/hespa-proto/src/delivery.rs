@@ -14,8 +14,12 @@ use crate::ChannelKind;
 /// for one messaging channel). Channel bridges announce it; other clients never get them.
 pub const FEATURE_CHANNEL_DELIVERY: &str = "channel_delivery";
 
-/// One `[[routes]]` entry: which bot (and optionally which session) answers a chat, and
-/// whether Inbox items are pushed there.
+/// Client capability: understands `turn_started` session events (which message started
+/// each turn, with its origin). Channel bridges announce it to route replies per turn.
+pub const FEATURE_TURN_STARTED: &str = "turn_started";
+
+/// One `[[routes]]` entry: which bot (and optionally which session) answers a chat,
+/// whether Inbox items are pushed there and whether the chat mirrors every reply.
 ///
 /// ```toml
 /// [[routes]]
@@ -24,6 +28,7 @@ pub const FEATURE_CHANNEL_DELIVERY: &str = "channel_delivery";
 /// bot = "research"
 /// session = "main"
 /// inbox = true
+/// mirror = false
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(
@@ -55,6 +60,11 @@ pub struct ChannelRoute {
     /// go only to those chats; otherwise they go to direct messages only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inbox: bool,
+    /// Mirror every reply of the chat's session here, also for turns started from a local
+    /// client (TUI, Web, CLI) or another chat. By default a reply goes only to where the
+    /// message that started it came from.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror: bool,
 }
 
 impl ChannelRoute {
@@ -103,6 +113,13 @@ pub fn inbox_route_chats(routes: &[ChannelRoute], channel: ChannelKind) -> Vec<S
         }
     }
     chats
+}
+
+/// Whether a route opts `chat` of `channel` into mirroring every reply (`mirror = true`).
+pub fn route_mirrors(routes: &[ChannelRoute], channel: ChannelKind, chat: &str) -> bool {
+    routes
+        .iter()
+        .any(|r| r.mirror && r.matches_chat(channel, chat))
 }
 
 /// Routes that belong to `channel`.
@@ -317,6 +334,7 @@ mod tests {
             bot: bot.map(str::to_owned),
             session: None,
             inbox,
+            mirror: false,
         }
     }
 

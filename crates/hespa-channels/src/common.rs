@@ -10,7 +10,7 @@ use hespa_proto::{
     DEFAULT_LOOP_MAX_TICKS, DeliverableFile, EventPayload, ExportFormat, GoalActionKind,
     GoalContract, GoalStatus, HandoffTarget, KanbanStatus, KanbanTask, LoopActionKind,
     PermissionMode, ReasoningEffort, RecalledFact, Session, SessionGoal, SessionKind, SessionLoop,
-    inbox_route_chats, resolve_route,
+    inbox_route_chats, resolve_route, route_mirrors,
 };
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -1762,6 +1762,13 @@ impl ChatRouter {
         applies.then(|| pin.to_owned())
     }
 
+    /// Whether `chat` mirrors every reply of its session (`[[routes]] mirror = true`), not
+    /// only replies to messages it sent.
+    #[must_use]
+    pub(crate) fn mirrors(&self, chat: &str) -> bool {
+        route_mirrors(&self.routes, self.kind, chat)
+    }
+
     /// Inbox push targets when routes opt chats in (`inbox = true`): those chats that are
     /// also allowlisted, in config order. `None` = no inbox routes, so the bridge pushes
     /// to its direct-message chats instead.
@@ -1979,6 +1986,7 @@ pub(crate) mod route_fixtures {
             bot: bot.map(str::to_owned),
             session: session.map(str::to_owned),
             inbox,
+            mirror: false,
         }
     }
 

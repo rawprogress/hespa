@@ -476,6 +476,7 @@ pub async fn run_send(
             mode,
             attachments,
             untrusted: false,
+            origin: None,
         },
     )
     .await?;

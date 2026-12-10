@@ -495,7 +495,6 @@ impl BridgeState {
 
         self.note_request_chat(chat_id);
         self.session_origin_chat.insert(session.id, chat_id);
-        self.continuity.note_sent(session.id, &chat_id.to_string());
         // The turn's first reply quotes the message that started it (the newest one; for a
         // debounced burst, its last message).
         match self.last_inbound_message.get(&chat_id) {
@@ -517,6 +516,10 @@ impl BridgeState {
             mode: InboxMode::Queue,
             attachments,
             untrusted: false,
+            origin: Some(MessageOrigin::channel(
+                ChannelKind::Telegram,
+                chat_id.to_string(),
+            )),
         })
         .await;
     }

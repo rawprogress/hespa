@@ -406,7 +406,14 @@ impl SessionManager {
         }
 
         if let Err(err) = self
-            .send_message(target_session_id, delivery_id, prompt, InboxMode::Queue)
+            .send_message_with_attachments(
+                target_session_id,
+                delivery_id,
+                prompt,
+                InboxMode::Queue,
+                Vec::new(),
+                Some(hespa_proto::MessageOrigin::Job),
+            )
             .await
         {
             self.job_run_deliveries.lock().await.remove(&delivery_id);
@@ -508,8 +515,15 @@ impl SessionManager {
             );
         }
 
-        self.send_message(target_session_id, delivery_id, prompt, InboxMode::Queue)
-            .await?;
+        self.send_message_with_attachments(
+            target_session_id,
+            delivery_id,
+            prompt,
+            InboxMode::Queue,
+            Vec::new(),
+            Some(hespa_proto::MessageOrigin::Job),
+        )
+        .await?;
         Ok(target_session_id)
     }
 

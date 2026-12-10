@@ -25,7 +25,7 @@ use hespa_proto::prompts::{PromptKind, describe_suggestions, parse_questions, pl
 use hespa_proto::{
     Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
     EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY, FEATURE_IDENTITY_LINKS,
-    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, PROTOCOL_VERSION,
+    FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode, MessageOrigin, PROTOCOL_VERSION,
     PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind, SlackConfig,
     UpdateBotSpec,
 };

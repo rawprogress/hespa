@@ -906,3 +906,91 @@ async fn stopping_a_running_process_fails_its_turn_delivery() {
     .expect("a stopped turn must be reported failed");
     assert_eq!(h.store.inbox_status(delivery).as_deref(), Some("failed"));
 }
+
+/// The `(delivery id, origin)` of each `TurnStarted` event, in order.
+fn turn_starts(store: &Store, sid: Uuid) -> Vec<(Uuid, Option<hespa_proto::MessageOrigin>)> {
+    store
+        .replay_events(sid, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.payload {
+            EventPayload::TurnStarted {
+                delivery_id,
+                origin,
+            } => Some((delivery_id, origin)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn each_turn_starts_with_the_origin_of_its_own_message() {
+    use hespa_proto::{ChannelKind, MessageOrigin};
+    let h = harness().await;
+    let sid = h.session.id;
+    let tg = MessageOrigin::channel(ChannelKind::Telegram, "42");
+
+    // A Telegram turn starts and keeps running.
+    let first = Uuid::new_v4();
+    h.mgr
+        .send_message_with_attachments(
+            sid,
+            first,
+            "run the tests".to_owned(),
+            InboxMode::Queue,
+            Vec::new(),
+            Some(tg.clone()),
+        )
+        .await
+        .unwrap();
+    wait_for_sends(&h.factory, 1).await;
+    assert_eq!(turn_starts(&h.store, sid), [(first, Some(tg.clone()))]);
+
+    // A local message is queued behind it: no new turn yet.
+    let local = Uuid::new_v4();
+    h.mgr
+        .send_message_with_attachments(
+            sid,
+            local,
+            "and the docs".to_owned(),
+            InboxMode::Queue,
+            Vec::new(),
+            Some(MessageOrigin::Local),
+        )
+        .await
+        .unwrap();
+    assert_eq!(turn_starts(&h.store, sid).len(), 1);
+
+    // The Telegram turn ends; the local message's own turn starts with its origin, after
+    // every event of the Telegram turn.
+    h.factory.reply(0, "all green").await;
+    wait_for_sends(&h.factory, 2).await;
+    assert_eq!(
+        turn_starts(&h.store, sid),
+        [(first, Some(tg)), (local, Some(MessageOrigin::Local))]
+    );
+    let kinds: Vec<&'static str> = h
+        .store
+        .replay_events(sid, 0)
+        .unwrap()
+        .iter()
+        .filter_map(|e| match &e.payload {
+            EventPayload::TurnStarted { .. } => Some("start"),
+            EventPayload::TurnComplete { .. } => Some("complete"),
+            EventPayload::AssistantText { .. } => Some("text"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["start", "text", "complete", "start"]);
+
+    // Messages the daemon queues itself carry no origin (the turn keeps the previous one).
+    h.factory.reply(0, "docs done").await;
+    h.mgr
+        .enqueue_internal_turn_async(sid, "continue".to_owned())
+        .unwrap();
+    wait_for_sends(&h.factory, 3).await;
+    assert_eq!(
+        turn_starts(&h.store, sid).last().map(|t| t.1.clone()),
+        Some(None)
+    );
+}

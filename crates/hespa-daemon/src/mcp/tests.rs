@@ -2469,6 +2469,7 @@ async fn cross_bot_reads_are_operator_opt_in_and_never_for_tainted_sessions() {
                     delivery_id: Uuid::new_v4(),
                     text: text.to_owned(),
                     attachments: Vec::new(),
+                    origin: None,
                 },
             )
             .unwrap();

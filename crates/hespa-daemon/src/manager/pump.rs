@@ -58,6 +58,7 @@ impl SessionManager {
         let Some(item) = self.store.claim_next_inbox(session_id)? else {
             return Ok(());
         };
+        let origin = self.take_queued_origin(item.delivery_id);
         self.mark_turn_attendance(session_id, &item).await;
 
         // Bind War-Room reply capture if this inbox item originated from a War-Room.
@@ -233,6 +234,16 @@ impl SessionManager {
             }),
         );
 
+        // Bridges bind the turn's replies to the origin of the message that starts it.
+        let started = self.store.append_event(
+            session_id,
+            updated.bot_id,
+            EventPayload::TurnStarted {
+                delivery_id: item.delivery_id,
+                origin,
+            },
+        )?;
+        let _ = self.tx.send(DaemonBroadcast::Event(started));
         let _ = self.tx.send(DaemonBroadcast::TurnDispatched {
             session_id,
             delivery_id: item.delivery_id,

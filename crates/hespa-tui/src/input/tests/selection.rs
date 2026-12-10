@@ -38,6 +38,7 @@ fn transcript_state() -> AppState {
                     attachments: Vec::new(),
                     steered: false,
                     delivery_id: Uuid::new_v4(),
+                    origin: None,
                 },
             ),
             ev(

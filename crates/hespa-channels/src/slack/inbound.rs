@@ -155,7 +155,6 @@ impl SlackBridgeState {
         self.note_request_target(target);
         self.session_origin_target
             .insert(session.id, target.clone());
-        self.continuity.note_sent(session.id, &target.channel_id);
         if self.subscribed_sessions.insert(session.id) {
             let after_seq = self.session_last_seq.get(&session.id).copied().unwrap_or(0);
             self.send_ws(ClientFrame::Subscribe {
@@ -172,6 +171,10 @@ impl SlackBridgeState {
             mode: InboxMode::Queue,
             attachments,
             untrusted: false,
+            origin: Some(MessageOrigin::channel(
+                ChannelKind::Slack,
+                target.channel_id.clone(),
+            )),
         })
         .await;
     }

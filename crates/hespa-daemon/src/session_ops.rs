@@ -1199,6 +1199,7 @@ mod tests {
                 delivery_id: Uuid::new_v4(),
                 text: "Use token ghp_1234567890abcdefghij123456 <script>".to_owned(),
                 attachments: Vec::new(),
+                origin: None,
             },
         }];
 

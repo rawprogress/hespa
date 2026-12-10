@@ -250,6 +250,38 @@ pub struct SlashCommandInfo {
     pub argument_hint: String,
 }
 
+/// Where a user message came from (`EventPayload::UserMessage.origin`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// A client connected to the daemon: TUI, Web PWA, CLI, editor (ACP), API.
+    Local,
+    /// A job or routine run: its output goes to the job's `deliver_to` targets, so channel
+    /// chats do not mirror the turn.
+    Job,
+    /// A chat of a channel bridge.
+    Channel { channel: ChannelKind, chat: String },
+}
+
+impl MessageOrigin {
+    pub fn channel(channel: ChannelKind, chat: impl Into<String>) -> Self {
+        Self::Channel {
+            channel,
+            chat: chat.into(),
+        }
+    }
+
+    /// Whether this origin is `chat` of `channel`.
+    pub fn is_chat(&self, channel: ChannelKind, chat: &str) -> bool {
+        matches!(self, Self::Channel { channel: c, chat: id } if *c == channel && id.trim() == chat.trim())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "ts",
@@ -267,6 +299,22 @@ pub enum EventPayload {
         /// mode); `false` (omitted) when it starts or waits for a turn of its own.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steered: bool,
+        /// Where the message came from: a connected client, a job or a channel chat. `None`
+        /// for messages the daemon queued itself (goal continuations, loop ticks, hooks).
+        /// The turn the message starts keeps this origin (see [`Self::TurnStarted`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<MessageOrigin>,
+    },
+    /// The daemon handed the queued message `delivery_id` to the engine: a new turn starts.
+    /// Everything up to the next `turn_started` belongs to this turn (steered messages
+    /// join it). Channel bridges deliver the turn's replies only to the chat in `origin`
+    /// (`None`: the turn keeps the previous turn's origin, e.g. a goal continuation;
+    /// `[[routes]] mirror = true` opts a chat into every reply). Only sent to clients
+    /// advertising [`crate::FEATURE_TURN_STARTED`].
+    TurnStarted {
+        delivery_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<MessageOrigin>,
     },
     TextDelta {
         text: String,

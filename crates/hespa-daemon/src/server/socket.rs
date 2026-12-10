@@ -94,16 +94,23 @@ pub(super) async fn handle_socket(
     let subscriptions: Subscriptions = Arc::new(RwLock::new(HashMap::new()));
     let remote_proxies: RemoteProxies = Arc::new(RwLock::new(HashMap::new()));
 
-    // Set once the client's `hello` advertises `FEATURE_INTERACTIVE_PROMPTS`.
+    // Set once the client's `hello` advertises `FEATURE_INTERACTIVE_PROMPTS` /
+    // `FEATURE_TURN_STARTED`.
     let wants_prompts = Arc::new(AtomicBool::new(false));
     let writer_wants_prompts = Arc::clone(&wants_prompts);
+    let wants_turns = Arc::new(AtomicBool::new(false));
+    let writer_wants_turns = Arc::clone(&wants_turns);
 
     // Writer task: serializes queued ServerFrames onto the WebSocket.
     let writer = tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
-            let Some(frame) =
-                gate_client_frame(frame, writer_wants_prompts.load(Ordering::Relaxed))
-            else {
+            let Some(frame) = gate_client_frame(
+                frame,
+                EventGates {
+                    prompts: writer_wants_prompts.load(Ordering::Relaxed),
+                    turns: writer_wants_turns.load(Ordering::Relaxed),
+                },
+            ) else {
                 continue;
             };
             match serde_json::to_string(&frame) {
@@ -215,6 +222,12 @@ pub(super) async fn handle_socket(
                                 features.iter().any(|f| f == FEATURE_UPDATE_STATUS);
                             wants_prompts.store(
                                 features.iter().any(|f| f == FEATURE_INTERACTIVE_PROMPTS),
+                                Ordering::Relaxed,
+                            );
+                            wants_turns.store(
+                                features
+                                    .iter()
+                                    .any(|f| f == hespa_proto::FEATURE_TURN_STARTED),
                                 Ordering::Relaxed,
                             );
                             paged_history = features.iter().any(|f| f == FEATURE_PAGED_HISTORY);
@@ -389,17 +402,26 @@ pub(super) fn gate_peer_frame(
     }
 }
 
-/// Drops event payloads a client did not opt into: `PermissionCancelled` only reaches
-/// clients advertising [`FEATURE_INTERACTIVE_PROMPTS`] (older clients cannot decode it).
-pub(super) fn gate_client_frame(frame: ServerFrame, wants_prompts: bool) -> Option<ServerFrame> {
-    if wants_prompts {
+/// Which feature-gated event payloads a client opted into.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct EventGates {
+    /// [`FEATURE_INTERACTIVE_PROMPTS`]: `PermissionCancelled`.
+    pub prompts: bool,
+    /// [`hespa_proto::FEATURE_TURN_STARTED`]: `TurnStarted`.
+    pub turns: bool,
+}
+
+/// Drops event payloads a client did not opt into (older clients cannot decode them):
+/// `PermissionCancelled` needs [`FEATURE_INTERACTIVE_PROMPTS`], `TurnStarted` needs
+/// [`hespa_proto::FEATURE_TURN_STARTED`].
+pub(super) fn gate_client_frame(frame: ServerFrame, gates: EventGates) -> Option<ServerFrame> {
+    if gates.prompts && gates.turns {
         return Some(frame);
     }
-    let is_gated = |ev: &hespa_proto::SessionEvent| {
-        matches!(
-            ev.payload,
-            hespa_proto::EventPayload::PermissionCancelled { .. }
-        )
+    let is_gated = |ev: &hespa_proto::SessionEvent| match ev.payload {
+        hespa_proto::EventPayload::PermissionCancelled { .. } => !gates.prompts,
+        hespa_proto::EventPayload::TurnStarted { .. } => !gates.turns,
+        _ => false,
     };
     let mut frame = frame;
     match &mut frame {
@@ -527,4 +549,67 @@ pub(super) async fn resync_subscriptions(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::{EventGates, gate_client_frame};
+    use hespa_proto::{EventPayload, ServerFrame, SessionEvent};
+    use uuid::Uuid;
+
+    fn event(payload: EventPayload) -> SessionEvent {
+        SessionEvent {
+            seq: 1,
+            session_id: Uuid::nil(),
+            ts: chrono::Utc::now(),
+            payload,
+        }
+    }
+
+    #[test]
+    fn turn_started_reaches_only_clients_that_ask_for_it() {
+        let started = || {
+            event(EventPayload::TurnStarted {
+                delivery_id: Uuid::nil(),
+                origin: Some(hespa_proto::MessageOrigin::Local),
+            })
+        };
+        let live = || ServerFrame::Event { event: started() };
+        assert!(gate_client_frame(live(), EventGates::default()).is_none());
+        assert!(
+            gate_client_frame(
+                live(),
+                EventGates {
+                    prompts: true,
+                    turns: false
+                }
+            )
+            .is_none()
+        );
+        assert!(
+            gate_client_frame(
+                live(),
+                EventGates {
+                    prompts: false,
+                    turns: true
+                }
+            )
+            .is_some()
+        );
+        let replay = ServerFrame::Replay {
+            session_id: Uuid::nil(),
+            events: vec![
+                started(),
+                event(EventPayload::SystemNotice {
+                    message: "kept".to_owned(),
+                }),
+            ],
+            pending_permissions: Vec::new(),
+            window: None,
+        };
+        match gate_client_frame(replay, EventGates::default()) {
+            Some(ServerFrame::Replay { events, .. }) => assert_eq!(events.len(), 1),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
 }

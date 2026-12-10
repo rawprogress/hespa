@@ -32,9 +32,14 @@ All chat bridges share the same behavior:
 - **Deliverables.** Files a bot creates are uploaded as native attachments.
 - **Voice.** Voice notes and audio are transcribed by the shared [voice](../guides/voice.md)
   module.
-- **Routes.** `[[routes]]` pick which bot answers a chat and which chats get Inbox pushes.
+- **Replies follow the message.** A reply goes to the chat whose message started the
+  turn; turns started from the TUI, Web or CLI stay local. `[[routes]] mirror = true`
+  makes a chat receive every reply of its session.
+- **Routes.** `[[routes]]` pick which bot answers a chat, which chats get Inbox pushes and
+  which chats mirror every reply.
 - **Status.** `hespa channels`, TUI `/channels` and the Web "Channels" dialog show every
-  bridge's state, account, allowlist, routes and outbound queue.
+  bridge's state, account, allowed chats (the allowlist plus chats paired while the daemon
+  runs), routes and outbound queue.
 
 Tokens are never written to `config.toml`: the config names an environment variable (or a
 `secret:<ref>` resolved by `secret_cmd`), and the daemon also reads `<data_dir>/secrets.env`

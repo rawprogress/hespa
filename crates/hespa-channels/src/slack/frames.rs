@@ -226,64 +226,75 @@ impl SlackBridgeState {
                 if max_seq > 0 {
                     self.session_last_seq.insert(session_id, max_seq);
                 }
-                if let Some(target) = self.session_origin_target.get(&session_id).cloned() {
-                    if had_prior_seq {
-                        for ev in &events {
-                            if ev.seq <= prev_seq {
-                                continue;
-                            }
-                            match &ev.payload {
-                                EventPayload::AssistantText { text, .. }
-                                    if !text.trim().is_empty() =>
-                                {
-                                    self.sent_text_in_turn.insert(session_id);
-                                    self.reply(&target, text.clone()).await;
-                                }
-                                EventPayload::Deliverables { files } if !files.is_empty() => {
-                                    let _ = self
-                                        .slack_out_tx
-                                        .send(SlackOutbound::Deliverables {
-                                            channel_id: target.channel_id.clone(),
-                                            thread_ts: target.thread_ts.clone(),
-                                            files: files.clone(),
-                                        })
-                                        .await;
-                                }
-                                EventPayload::ToolImage {
-                                    file: Some(file), ..
-                                } => {
-                                    let _ = self
-                                        .slack_out_tx
-                                        .send(SlackOutbound::Deliverables {
-                                            channel_id: target.channel_id.clone(),
-                                            thread_ts: target.thread_ts.clone(),
-                                            files: vec![file.clone()],
-                                        })
-                                        .await;
-                                }
-                                EventPayload::TurnComplete {
-                                    result_text: Some(text),
-                                    ..
-                                } if !text.trim().is_empty()
-                                    && !self.sent_text_in_turn.remove(&session_id) =>
-                                {
-                                    self.reply(&target, text.clone()).await;
-                                }
-                                EventPayload::PermissionDecision {
-                                    request_id,
-                                    behavior,
-                                } => {
-                                    self.on_permission_decision(request_id.clone(), behavior)
-                                        .await;
-                                }
-                                EventPayload::PermissionCancelled { request_id, reason } => {
-                                    self.on_permission_cancelled(request_id.clone(), reason)
-                                        .await;
-                                }
-                                _ => {}
-                            }
-                        }
+                let target = self.session_origin_target.get(&session_id).cloned();
+                for ev in &events {
+                    self.continuity.observe(session_id, &ev.payload);
+                    let Some(target) = target.as_ref() else {
+                        continue;
+                    };
+                    if !had_prior_seq || ev.seq <= prev_seq {
+                        continue;
                     }
+                    let decision = matches!(
+                        ev.payload,
+                        EventPayload::PermissionDecision { .. }
+                            | EventPayload::PermissionCancelled { .. }
+                    );
+                    if !decision && !self.delivers_to(session_id, &target.channel_id) {
+                        continue;
+                    }
+                    match &ev.payload {
+                        EventPayload::AssistantText { text, .. } if !text.trim().is_empty() => {
+                            self.sent_text_in_turn.insert(session_id);
+                            self.reply(target, text.clone()).await;
+                        }
+                        EventPayload::Deliverables { files } if !files.is_empty() => {
+                            let _ = self
+                                .slack_out_tx
+                                .send(SlackOutbound::Deliverables {
+                                    channel_id: target.channel_id.clone(),
+                                    thread_ts: target.thread_ts.clone(),
+                                    files: files.clone(),
+                                })
+                                .await;
+                        }
+                        EventPayload::ToolImage {
+                            file: Some(file), ..
+                        } => {
+                            let _ = self
+                                .slack_out_tx
+                                .send(SlackOutbound::Deliverables {
+                                    channel_id: target.channel_id.clone(),
+                                    thread_ts: target.thread_ts.clone(),
+                                    files: vec![file.clone()],
+                                })
+                                .await;
+                        }
+                        EventPayload::TurnComplete {
+                            result_text: Some(text),
+                            ..
+                        } if !text.trim().is_empty()
+                            && !self.sent_text_in_turn.remove(&session_id) =>
+                        {
+                            self.reply(target, text.clone()).await;
+                        }
+                        EventPayload::PermissionDecision {
+                            request_id,
+                            behavior,
+                        } => {
+                            self.on_permission_decision(request_id.clone(), behavior)
+                                .await;
+                        }
+                        EventPayload::PermissionCancelled { request_id, reason } => {
+                            self.on_permission_cancelled(request_id.clone(), reason)
+                                .await;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(target) = target
+                    && self.delivers_to(session_id, &target.channel_id)
+                {
                     for perm in pending_permissions {
                         self.forward_permission_request(
                             &target,
@@ -545,20 +556,32 @@ impl SlackBridgeState {
                 .or_insert(event.seq);
         }
 
+        self.continuity.observe(event.session_id, &event.payload);
         let Some(target) = self.session_origin_target.get(&event.session_id).cloned() else {
             return;
         };
-        // A linked identity (or another chat) wrote to this session more recently: its
-        // replies go there.
-        if !self
-            .continuity
-            .should_deliver(event.session_id, &target.channel_id)
-        {
+        // The session's current turn came from a local client, a linked identity or
+        // another chat: its replies go there (unless this channel mirrors every reply).
+        if !self.delivers_to(event.session_id, &target.channel_id) {
+            match event.payload {
+                EventPayload::PermissionDecision {
+                    request_id,
+                    behavior,
+                } => self.on_permission_decision(request_id, &behavior).await,
+                EventPayload::PermissionCancelled { request_id, reason } => {
+                    self.on_permission_cancelled(request_id, &reason).await;
+                }
+                EventPayload::TurnStarted { .. } | EventPayload::TurnComplete { .. } => {
+                    self.sent_text_in_turn.remove(&event.session_id);
+                    self.voice_turns.clear(event.session_id);
+                }
+                _ => {}
+            }
             return;
         }
 
         match event.payload {
-            EventPayload::UserMessage { .. } => {
+            EventPayload::TurnStarted { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
                 self.voice_turns.clear(event.session_id);
             }

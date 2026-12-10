@@ -131,6 +131,10 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
         untrusted: bool,
+        /// Where the message came from. Channel bridges set their chat; omitted means a
+        /// local client (TUI, Web PWA, CLI, editor).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<MessageOrigin>,
     },
     Interrupt {
         session_id: Uuid,

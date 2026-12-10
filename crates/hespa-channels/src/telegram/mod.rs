@@ -14,8 +14,8 @@ use hespa_proto::{
     Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
     DeliverableKind, EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY,
     FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode,
-    PROTOCOL_VERSION, PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent,
-    SessionKind, TelegramConfig, UpdateBotSpec,
+    MessageOrigin, PROTOCOL_VERSION, PermissionBehavior, PostfachItem, ServerFrame, Session,
+    SessionEvent, SessionKind, TelegramConfig, UpdateBotSpec,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

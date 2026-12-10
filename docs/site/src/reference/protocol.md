@@ -38,6 +38,7 @@ only sends feature-gated frames to clients that advertise the feature:
 | `interactive_prompts` | `permission_cancelled` events when a prompt is withdrawn |
 | `needs_you` | Pushed changes of the "Needs you" queue |
 | `paged_history` | `subscribe.tail`: a tail-windowed `replay` with a `window` (see below) |
+| `turn_started` | `turn_started` events marking the start of each turn (see below) |
 
 ## Frames
 
@@ -154,6 +155,20 @@ not delivered twice:
 ```json
 { "type": "send_message", "session_id": "…", "delivery_id": "…", "text": "Run the tests",
   "mode": "queue", "attachments": [] }
+```
+
+Channel bridges add `"origin": { "kind": "channel", "channel": "telegram", "chat": "42" }`;
+other clients leave it out and count as `{ "kind": "local" }`. The daemon copies it into
+the `user_message` event (job runs carry `{ "kind": "job" }`, messages the daemon queues
+itself none). When the daemon hands a queued message to the engine it records a
+`turn_started` event with the message's `delivery_id` and `origin`; every event up to the
+next `turn_started` belongs to that turn (steered messages join it). The bridges use it to
+send a turn's replies only to the chat that started it, even when newer messages are
+queued behind it:
+
+```json
+{ "kind": "turn_started", "delivery_id": "…",
+  "origin": { "kind": "channel", "channel": "telegram", "chat": "42" } }
 ```
 
 ### Usage limits

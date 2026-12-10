@@ -71,6 +71,7 @@ pub(super) fn spawn_ws_supervisor(
                     features: vec![
                         FEATURE_INTERACTIVE_PROMPTS.to_owned(),
                         FEATURE_CHANNEL_DELIVERY.to_owned(),
+                        hespa_proto::FEATURE_TURN_STARTED.to_owned(),
                         FEATURE_IDENTITY_LINKS.to_owned(),
                     ],
                 },

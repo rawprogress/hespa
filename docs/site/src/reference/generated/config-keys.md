@@ -250,7 +250,7 @@ Remote access for phones and other browsers (`[remote]`).
 
 ### `[[routes]]`
 
-One `[[routes]]` entry: which bot (and optionally which session) answers a chat, and whether Inbox items are pushed there. ```toml [[routes]] channel = "telegram" chat = "-1001234567890" bot = "research" session = "main" inbox = true ```
+One `[[routes]]` entry: which bot (and optionally which session) answers a chat, whether Inbox items are pushed there and whether the chat mirrors every reply. ```toml [[routes]] channel = "telegram" chat = "-1001234567890" bot = "research" session = "main" inbox = true mirror = false ```
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -258,6 +258,7 @@ One `[[routes]]` entry: which bot (and optionally which session) answers a chat,
 | `channel` | `"telegram"`, `"discord"`, `"slack"`, `"matrix"`, `"signal"`, `"email"` |  |  |
 | `chat` | string |  | Chat / channel id (Telegram chat id, Discord channel id, Slack channel id). TOML integers are accepted for Telegram ids. |
 | `inbox` | boolean |  | Push Inbox items to this chat. When any route of a channel sets it, Inbox pushes go only to those chats; otherwise they go to direct messages only. |
+| `mirror` | boolean |  | Mirror every reply of the chat's session here, also for turns started from a local client (TUI, Web, CLI) or another chat. By default a reply goes only to where the message that started it came from. |
 | `session` | string |  | Session the chat talks to: `main`, a thread title or a session id. Defaults to the chat's active thread, then the bot's Main session. |
 | `user` | string |  | Optional sender id: the route only applies to messages from this user. |
 

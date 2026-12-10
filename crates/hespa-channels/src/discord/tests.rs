@@ -2589,3 +2589,93 @@ async fn shutdown_sends_the_queued_daemon_frames_and_closes_with_a_handshake() {
     assert_eq!(seen.first().map(String::as_str), Some("hello"));
     assert_eq!(tail(&seen), ["interrupt", "close"]);
 }
+
+#[tokio::test]
+async fn discord_replies_follow_the_origin_of_each_turn() {
+    use crate::chat_core::testkit::{
+        assistant_text, permission_request, turn_started, user_message,
+    };
+    use crate::common::route_fixtures::{bot, route, session};
+    use hespa_proto::MessageOrigin;
+    let here = || Some(MessageOrigin::channel(ChannelKind::Discord, "100"));
+    let replies = |rx: &mut mpsc::Receiver<DiscordOutbound>| {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|o| {
+                matches!(
+                    o,
+                    DiscordOutbound::Message { .. } | DiscordOutbound::PermissionPrompt { .. }
+                )
+            })
+            .count()
+    };
+    for mirror in [false, true] {
+        let (state, mut ws_out_rx, mut out_rx) = dc_route_state(&["100"], false);
+        let mut mirror_route = route(ChannelKind::Discord, "100", None, None, None, false);
+        mirror_route.mirror = mirror;
+        let mut state = state.with_routes(vec![mirror_route]);
+        state.connected = true;
+        let b = bot("coder");
+        let main = session(b.id, "main", "Main");
+        let sid = main.id;
+        state
+            .handle_server_frame(ServerFrame::BotCreated {
+                bot: b,
+                main_session: main,
+            })
+            .await;
+        state.bots_loaded = true;
+        while ws_out_rx.try_recv().is_ok() {}
+
+        state
+            .handle_discord_message(dc_text("100", Some("g1"), "u8", "hello"))
+            .await;
+        let origin = std::iter::from_fn(|| ws_out_rx.try_recv().ok()).find_map(|f| match f {
+            ClientFrame::SendMessage { origin, .. } => Some(origin),
+            _ => None,
+        });
+        assert_eq!(origin, Some(here()));
+        let _ = replies(&mut out_rx);
+        state
+            .handle_session_event(turn_started(sid, 1, here()))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 2, "Hi."))
+            .await;
+        assert_eq!(replies(&mut out_rx), 1);
+
+        state
+            .handle_session_event(turn_started(sid, 3, Some(MessageOrigin::Local)))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 4, "Local."))
+            .await;
+        state
+            .handle_session_event(permission_request(sid, 5, "req-local"))
+            .await;
+        assert_eq!(replies(&mut out_rx), if mirror { 2 } else { 0 });
+
+        state
+            .handle_session_event(turn_started(sid, 6, here()))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 7, "Back."))
+            .await;
+        assert_eq!(replies(&mut out_rx), 1);
+
+        // A local message queued behind this turn does not take its remaining replies.
+        state
+            .handle_session_event(user_message(sid, 8, Some(MessageOrigin::Local)))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 9, "Still here."))
+            .await;
+        assert_eq!(replies(&mut out_rx), 1);
+        state
+            .handle_session_event(turn_started(sid, 10, Some(MessageOrigin::Local)))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 11, "Local again."))
+            .await;
+        assert_eq!(replies(&mut out_rx), usize::from(mirror));
+    }
+}

@@ -209,7 +209,16 @@ impl DiscordBridgeState {
                             .and_modify(|s| *s = (*s).max(ev.seq))
                             .or_insert(ev.seq);
                     }
-                    if is_missed && let Some(ref channel_id) = origin_channel {
+                    self.continuity.observe(session_id, &ev.payload);
+                    let origin_channel = origin_channel.as_ref().filter(|channel| {
+                        self.delivers_to(session_id, channel)
+                            || matches!(
+                                ev.payload,
+                                EventPayload::PermissionDecision { .. }
+                                    | EventPayload::PermissionCancelled { .. }
+                            )
+                    });
+                    if is_missed && let Some(channel_id) = origin_channel {
                         match ev.payload {
                             EventPayload::AssistantText { text, .. } => {
                                 if !text.trim().is_empty() {
@@ -268,7 +277,9 @@ impl DiscordBridgeState {
                     }
                 }
 
-                if let Some(channel_id) = origin_channel {
+                if let Some(channel_id) = origin_channel
+                    && self.delivers_to(session_id, &channel_id)
+                {
                     for perm in pending_permissions {
                         self.forward_permission_request(
                             &channel_id,
@@ -537,20 +548,32 @@ impl DiscordBridgeState {
                 .or_insert(event.seq);
         }
 
+        self.continuity.observe(event.session_id, &event.payload);
         let Some(channel_id) = self.session_origin_channel.get(&event.session_id).cloned() else {
             return;
         };
-        // A linked identity (or another chat) wrote to this session more recently: its
-        // replies go there.
-        if !self
-            .continuity
-            .should_deliver(event.session_id, &channel_id)
-        {
+        // The session's current turn came from a local client, a linked identity or
+        // another chat: its replies go there (unless this channel mirrors every reply).
+        if !self.delivers_to(event.session_id, &channel_id) {
+            match event.payload {
+                EventPayload::PermissionDecision {
+                    request_id,
+                    behavior,
+                } => self.on_permission_decision(request_id, &behavior).await,
+                EventPayload::PermissionCancelled { request_id, reason } => {
+                    self.on_permission_cancelled(request_id, &reason).await;
+                }
+                EventPayload::TurnStarted { .. } | EventPayload::TurnComplete { .. } => {
+                    self.sent_text_in_turn.remove(&event.session_id);
+                    self.voice_turns.clear(event.session_id);
+                }
+                _ => {}
+            }
             return;
         }
 
         match event.payload {
-            EventPayload::UserMessage { .. } => {
+            EventPayload::TurnStarted { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
                 self.voice_turns.clear(event.session_id);
             }
