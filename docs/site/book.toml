@@ -1,0 +1,21 @@
+[book]
+title = "Hespa"
+description = "Documentation for Hespa, the open-source Rust agent harness for Claude Code, Codex, Gemini and ACP agents."
+authors = ["Hespa contributors"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/rawprogress/hespa"
+edit-url-template = "https://github.com/rawprogress/hespa/edit/main/docs/site/{path}"
+site-url = "/hespa/"
+default-theme = "coal"
+preferred-dark-theme = "coal"
+no-section-label = false
+
+[output.html.search]
+limit-results = 20

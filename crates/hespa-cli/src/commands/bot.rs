@@ -2,7 +2,9 @@ use super::*;
 
 #[derive(Debug, Subcommand)]
 pub enum BotAction {
+    /// List all bots with engine, model, permission mode and workspace.
     List,
+    /// Create a bot with its own workspace directory (engine, model, effort, permissions, persona).
     Create {
         name: String,
 
@@ -60,9 +62,8 @@ pub enum BotAction {
         #[command(flatten)]
         acp: AcpArgs,
     },
-    Delete {
-        name: String,
-    },
+    /// Delete a bot from Hespa (its workspace directory stays on disk).
+    Delete { name: String },
     /// Configure fail-closed Docker/Podman container sandboxing for a bot.
     Sandbox {
         /// Bot name or UUID.

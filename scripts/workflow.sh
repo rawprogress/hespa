@@ -70,11 +70,18 @@ cmd_check() {
   cargo clippy --workspace --all-targets -- -D warnings
   cargo clippy -p hespa-proto --features ts --all-targets -- -D warnings
 
-  log "4/4 Running full workspace test suite..."
+  log "4/4 Running full workspace test suite (includes docs reference freshness + link check)..."
   cargo test --workspace
 
   log "Installer smoke tests (offline)..."
   sh scripts/test-install.sh
+
+  if command -v mdbook >/dev/null 2>&1; then
+    log "Docs: building the mdBook site (docs/site)..."
+    mdbook build docs/site
+  else
+    warn "mdbook not found on PATH; skipping the docs site build (CI still builds it)."
+  fi
 
   if command -v cargo-deny >/dev/null 2>&1; then
     log "Supply chain: cargo deny check (advisories, licenses, bans, sources)..."

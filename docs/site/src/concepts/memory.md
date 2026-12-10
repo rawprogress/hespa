@@ -1,0 +1,133 @@
+# Memory
+
+Hespa keeps four kinds of long-term information, all owned by the daemon:
+
+| Kind | Where | Used for |
+|---|---|---|
+| **Facts** | `memory.db` | Small statements about people, projects and decisions, with time and provenance |
+| **User profile** | `shared/USER.md` | Who you are and how you like to work, shared by all bots |
+| **Knowledge notes** | `shared/KNOWLEDGE/*.md`, optional read-only vault | Longer Markdown notes any bot can search |
+| **History** | `hespa.db` (FTS5) | Every message of every session, full-text searchable |
+
+The engines' own memory (`CLAUDE.md`, Claude Code auto-memory, …) is untouched and keeps
+working next to it.
+
+## Facts
+
+A fact is a `(subject, predicate, object)` triple, for example
+`deploy | target | eu-central-1`, or a plain note. Facts are **bi-temporal**: each one
+records when it became true (`valid_from`), when it stopped being true (`valid_until`), and
+when Hespa learned it (`observed_at`). Replacing a fact closes the old one instead of
+deleting it, so `history` shows how something changed.
+
+Recall uses an ACT-R activation model: facts that are used often and recently rank
+higher, and related entities are pulled in one hop away. Recall is explicit; nothing is
+injected into a prompt automatically.
+
+Recall is indexed and language-aware: every word is stored Unicode-folded together with
+its English and German stems, so "Deployments" finds "deploy", "Häuser" finds "Haus" and
+"Straße" matches "strasse". A trigram index adds substring matches. Subjects and
+predicates are deduplicated case- and diacritic-insensitively.
+
+```bash
+hespa memory remember "deploy" "target" "eu-central-1"
+hespa memory remember "Always run cargo clippy before committing"
+hespa memory recall "deploy"
+hespa memory history "deploy"
+hespa memory invalidate <fact-id> --reason "migrated to us-east-1"
+```
+
+TUI and Web: `/remember <note>` or `/remember subject | predicate | object`, and the
+Memory view. Saved facts show a short confirmation toast.
+
+### Export, review and deleting for good
+
+```bash
+hespa memory export --format markdown -o memory.md   # or --format json (full, with history), --all, --bot <name>
+hespa memory review                                   # facts that deserve a look
+hespa memory forget <fact-id>                         # invalidate, keep the history
+hespa memory forget <fact-id> --hard                  # delete with every version (asks; --yes for scripts)
+hespa memory compact                                  # compact the access log now
+```
+
+- **Export** writes Markdown grouped by subject or a JSON document (`hespa.memory.export`
+  v1) with every field and the full history. TUI: `e` / `E` in the Memory view or
+  `/memory export [md|json]`; Web: Memory → Export.
+- **Review** lists contradicting facts (a single-valued predicate with different values
+  across scopes, or opposites such as `likes` / `dislikes`), inferred facts that were never
+  confirmed or recalled, and facts not recalled for `[memory] stale_after_days` (default
+  60). Keep, mark outdated or delete each one: TUI `R` or `/memory review`, Web Memory →
+  Review. The `memory_review` routine action (`hespa job create … --action memory-review`,
+  or the "Weekly memory review" recipe) posts the checklist to the Inbox and Needs-You.
+- **Hard forget** deletes the fact with every earlier and later version, its access log
+  and embeddings, scrubs audit entries that mention it and rewrites the WAL. TUI `D`
+  (confirm with `y`), Web "Delete permanently". Copies outside `memory.db` (backups,
+  earlier exports, transcripts) are not touched.
+- The access log is compacted daily: the 16 newest accesses per fact are kept and older
+  ones are folded into a counter, so ranking stays the same while the table stays small.
+
+### Optional embeddings
+
+For semantic recall, point Hespa at any OpenAI-compatible `/v1/embeddings` endpoint
+(Ollama, LM Studio, vLLM, llama.cpp, oMLX or a cloud API). It is off by default.
+
+```toml
+[memory.embeddings]
+enabled = true
+base_url = "http://127.0.0.1:11434/v1"
+model = "nomic-embed-text"
+# api_key_env = "EMBEDDINGS_API_KEY"   # or "secret:<ref>"; local endpoints usually need none
+```
+
+The daemon embeds facts in the background and blends cosine similarity with lexical
+relevance at recall time. When the endpoint is slow or down, recall stays lexical. The
+Memory views and `hespa memory list` show embedding progress and the last error.
+
+Agents use the MCP tools `memory_remember`, `memory_recall`, `memory_invalidate` and
+`memory_history`. Single-valued predicates replace the previous object; multi-valued
+ones (`likes`, `knows`, `uses`, `member_of`, …, or an explicit `cardinality: "many"`)
+accumulate. Facts can be global or scoped to one bot.
+
+**Trust:** memory writes are blocked during [untrusted turns](permissions.md#untrusted-input).
+Trusted writes apply directly by default (`auto_confirm_memory = true`); set it to `false`
+to review them in the Inbox first.
+
+## User profile
+
+Agents propose additions to `shared/USER.md` with `user_core_propose`. Like facts, they are
+applied directly by default or held for approval in the Inbox
+(`hespa inbox approve <id>`).
+
+## Knowledge notes
+
+Markdown files in `shared/KNOWLEDGE/` are searchable by every bot through
+`knowledge_search` and listed with `hespa knowledge list` and the Knowledge view.
+
+### Knowledge vault
+
+Point Hespa at an existing folder of Markdown notes, for example an Obsidian vault:
+
+```toml
+[knowledge]
+vault_path = "~/Notes"
+# vault_untrusted_access = false   # tainted sessions only see shared/KNOWLEDGE/
+```
+
+The vault is searched recursively next to `shared/KNOWLEDGE/` and is **never written**
+(hidden entries and symlinks are skipped, reads must stay inside the folder). Notes are
+addressed as `vault:<relative path>`: bots use `knowledge_search`, `knowledge_list` and
+`knowledge_read`; you use `hespa knowledge show <name>` or the TUI and Web knowledge views,
+where vault notes are marked read-only. Sessions that hold untrusted content do not see
+vault notes unless `vault_untrusted_access = true`.
+
+## History
+
+`hespa search`, TUI `Ctrl+F` and Web search query all sessions. Agents query their own
+bot's history with `history_search`; cross-bot search needs
+`allow_cross_bot_history = true` and never includes sessions that ingested untrusted
+content.
+
+## Playbooks
+
+For curated domain knowledge built from videos, articles, PDFs and code, see
+[Playbooks](../guides/playbooks.md) (experimental).
