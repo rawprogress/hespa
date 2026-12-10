@@ -937,6 +937,7 @@ dependencies = [
  "chrono",
  "futures-util",
  "hespa-proto",
+ "hespa-voice",
  "libc",
  "reqwest",
  "serde",

@@ -17,7 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -36,16 +36,17 @@ use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::common::{
-    BotUpdateKind, ChatRouter, CollectDebouncer, MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT,
-    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd,
-    SAVE_USAGE, check_upload_size, clamp_retry_after_secs, connect_daemon_ws, export_mime_type,
+    BotUpdateKind, ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES,
+    MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL,
+    ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, SAVE_USAGE, build_attachment_from_download,
+    check_upload_size, clamp_retry_after_secs, connect_daemon_ws, export_mime_type,
     format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
     format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
     format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
-    format_permission_prompt, format_recalled_memory, format_task_event, now_epoch_secs,
-    parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg, parse_loop_arg,
-    parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map, prune_waiter_vec,
-    resolve_daemon_auth_token, sanitize_filename,
+    format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
+    now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
+    parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
+    prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename, transcribe_inbound_audio,
 };
 use crate::interactive::{
     ButtonStyle, PendingPrompt, PromptAction, PromptBody, PromptButton, PromptTracker,
@@ -585,6 +586,17 @@ pub struct SlackInboundMessage {
     pub text: String,
     pub ts: String,
     pub thread_ts: Option<String>,
+    /// Audio files shared with the message (transcribed by the shared voice module).
+    pub audio_files: Vec<SlackInboundFile>,
+}
+
+/// An audio file attached to an inbound Slack message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlackInboundFile {
+    pub name: String,
+    pub mimetype: Option<String>,
+    pub url: String,
+    pub size: u64,
 }
 
 impl SlackInboundMessage {
@@ -704,6 +716,8 @@ fn parse_events_api_payload(payload: &Value) -> Option<SlackInboundMessage> {
         .and_then(Value::as_str)
         .map(str::to_owned);
 
+    let audio_files = parse_audio_files(event);
+
     Some(SlackInboundMessage {
         channel_id,
         channel_type,
@@ -711,7 +725,41 @@ fn parse_events_api_payload(payload: &Value) -> Option<SlackInboundMessage> {
         text,
         ts,
         thread_ts,
+        audio_files,
     })
+}
+
+/// Audio entries of a message's `files` array (needs the `files:read` scope to download).
+fn parse_audio_files(event: &Value) -> Vec<SlackInboundFile> {
+    let Some(files) = event.get("files").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    files
+        .iter()
+        .filter_map(|f| {
+            let name = f
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("audio")
+                .to_owned();
+            let mimetype = f.get("mimetype").and_then(Value::as_str).map(str::to_owned);
+            if !hespa_voice::is_audio(&name, mimetype.as_deref()) {
+                return None;
+            }
+            let url = f
+                .get("url_private_download")
+                .or_else(|| f.get("url_private"))
+                .and_then(Value::as_str)?
+                .to_owned();
+            let size = f.get("size").and_then(Value::as_u64).unwrap_or(0);
+            Some(SlackInboundFile {
+                name,
+                mimetype,
+                url,
+                size,
+            })
+        })
+        .collect()
 }
 
 fn parse_interactive_payload(payload: &Value) -> Option<SlackBlockAction> {
@@ -811,6 +859,70 @@ impl SlackApi {
             bot_token,
             app_token,
         })
+    }
+
+    /// Downloads a `url_private` file with the bot token (`files:read` scope).
+    async fn download_private_file(
+        &self,
+        url: &str,
+        dest_path: &Path,
+        max_bytes: u64,
+    ) -> Result<(PathBuf, u64), ChannelError> {
+        let local = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+        if !url.starts_with("https://") && !local {
+            return Err(ChannelError::SlackApi {
+                description: "refusing non-HTTPS file URL".to_owned(),
+            });
+        }
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(self.bot_token.as_str())
+            .send()
+            .await
+            .map_err(|e| ChannelError::Http(e.without_url().to_string()))?;
+        if !resp.status().is_success() {
+            return Err(ChannelError::SlackApi {
+                description: format!("file download failed with HTTP {}", resp.status()),
+            });
+        }
+        let is_html = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/html"));
+        if is_html {
+            // Slack answers with its login page when the token lacks `files:read`.
+            return Err(ChannelError::SlackApi {
+                description: "file download returned HTML (add the `files:read` scope)".to_owned(),
+            });
+        }
+        if let Some(len) = resp.content_length()
+            && let Err(reason) = check_upload_size(len, max_bytes)
+        {
+            return Err(ChannelError::SlackApi {
+                description: reason,
+            });
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| ChannelError::Http(e.without_url().to_string()))?;
+        let size = bytes.len() as u64;
+        if let Err(reason) = check_upload_size(size, max_bytes) {
+            return Err(ChannelError::SlackApi {
+                description: reason,
+            });
+        }
+        if let Some(parent) = dest_path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| ChannelError::Http(format!("create media dir: {e}")))?;
+        }
+        tokio::fs::write(dest_path, &bytes)
+            .await
+            .map_err(|e| ChannelError::Http(format!("write attachment: {e}")))?;
+        Ok((dest_path.to_path_buf(), size))
     }
 
     async fn post_json(
@@ -1037,6 +1149,14 @@ impl SlackApi {
 // Bridge Coordination Types
 // ============================================================================
 
+/// What the bridge state needs to fetch inbound audio files.
+#[derive(Debug, Clone)]
+struct SlackInboundMedia {
+    api: SlackApi,
+    media_dir: PathBuf,
+    internal_tx: mpsc::Sender<SlackInternal>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct SlackTarget {
     channel_id: String,
@@ -1122,6 +1242,16 @@ enum SlackInternal {
     },
     /// A queued outbound message exhausted its retry window.
     DeadLetter(Box<DeadLetter>),
+    /// Inbound message whose audio files were downloaded and transcribed.
+    DispatchMessage {
+        target: SlackTarget,
+        text: String,
+        attachments: Vec<Attachment>,
+    },
+    ReplyNotice {
+        target: SlackTarget,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1311,9 +1441,11 @@ impl SlackBridge {
             internal_tx.clone(),
         );
 
+        let media_dir = self.data_dir.join("media");
         let mut state = SlackBridgeState::new(self.config, ws_out_tx, slack_out_tx)
             .with_debounce(self.collect_debounce_ms)
-            .with_routes(self.routes);
+            .with_routes(self.routes)
+            .with_inbound_media(self.api.clone(), media_dir, internal_tx.clone());
 
         loop {
             let debounce_sleep = async {
@@ -1418,6 +1550,8 @@ struct SlackBridgeState {
     debouncer: CollectDebouncer<SlackTarget>,
     pairing_requested_at: HashMap<String, Instant>,
     pending_pairing_replies: HashSet<String>,
+    /// Downloads inbound audio files for transcription (`None` in unit tests).
+    inbound_media: Option<SlackInboundMedia>,
 }
 
 impl SlackBridgeState {
@@ -1466,7 +1600,86 @@ impl SlackBridgeState {
             debouncer: CollectDebouncer::new(0),
             pairing_requested_at: HashMap::new(),
             pending_pairing_replies: HashSet::new(),
+            inbound_media: None,
         }
+    }
+
+    fn with_inbound_media(
+        mut self,
+        api: SlackApi,
+        media_dir: PathBuf,
+        internal_tx: mpsc::Sender<SlackInternal>,
+    ) -> Self {
+        self.inbound_media = Some(SlackInboundMedia {
+            api,
+            media_dir,
+            internal_tx,
+        });
+        self
+    }
+
+    /// Downloads and transcribes the audio files of `msg` in the background, then dispatches
+    /// the transcript (plus `text`) via [`SlackInternal::DispatchMessage`].
+    fn spawn_audio_dispatch(
+        &self,
+        target: SlackTarget,
+        text: String,
+        files: Vec<SlackInboundFile>,
+    ) {
+        let Some(media) = self.inbound_media.clone() else {
+            return;
+        };
+        tokio::spawn(async move {
+            let mut downloaded = Vec::new();
+            let mut notices = Vec::new();
+            for file in files {
+                if file.size > 0
+                    && let Err(reason) = check_upload_size(file.size, MAX_INBOUND_ATTACHMENT_BYTES)
+                {
+                    notices.push(format!("Skipped `{}`: {reason}", file.name));
+                    continue;
+                }
+                let dest =
+                    inbound_attachment_dest(&media.media_dir, "sl", Some(&file.name), "audio.m4a");
+                match media
+                    .api
+                    .download_private_file(&file.url, &dest, MAX_INBOUND_ATTACHMENT_BYTES)
+                    .await
+                {
+                    Ok((path, size)) => downloaded.push(build_attachment_from_download(
+                        &path,
+                        size,
+                        file.mimetype.as_deref(),
+                    )),
+                    Err(err) => {
+                        warn!(file = %file.name, error = %err, "failed to download Slack audio file");
+                        notices.push(format!("Failed to download `{}`: {err}", file.name));
+                    }
+                }
+            }
+            let voice = hespa_voice::shared();
+            let heard = transcribe_inbound_audio(&voice, &text, downloaded).await;
+            notices.extend(heard.notices);
+            if !notices.is_empty() {
+                let _ = media
+                    .internal_tx
+                    .send(SlackInternal::ReplyNotice {
+                        target: target.clone(),
+                        text: notices.join("\n"),
+                    })
+                    .await;
+            }
+            if !heard.text.is_empty() || !heard.attachments.is_empty() {
+                let _ = media
+                    .internal_tx
+                    .send(SlackInternal::DispatchMessage {
+                        target,
+                        text: heard.text,
+                        attachments: heard.attachments,
+                    })
+                    .await;
+            }
+        });
     }
 
     fn with_debounce(mut self, debounce_ms: u64) -> Self {
@@ -1772,6 +1985,16 @@ impl SlackBridgeState {
                 if let Some(frame) = dead.inbox_report(ChannelKind::Slack, Some(&bot)) {
                     self.send_ws(frame).await;
                 }
+            }
+            SlackInternal::DispatchMessage {
+                target,
+                text,
+                attachments,
+            } => {
+                self.dispatch_plain_text(&target, &text, attachments).await;
+            }
+            SlackInternal::ReplyNotice { target, text } => {
+                self.reply(&target, text).await;
             }
         }
     }
@@ -2778,6 +3001,14 @@ impl SlackBridgeState {
 
         let target = SlackTarget::new(msg.channel_id.clone(), msg.reply_thread_ts());
         let cleaned = strip_slack_mentions(&msg.text);
+        if !msg.audio_files.is_empty() && self.inbound_media.is_some() {
+            if let Some((buffered, attachments)) = self.debouncer.flush_key(&target) {
+                self.dispatch_plain_text(&target, &buffered, attachments)
+                    .await;
+            }
+            self.spawn_audio_dispatch(target, cleaned.to_owned(), msg.audio_files.clone());
+            return;
+        }
         if cleaned.is_empty() {
             return;
         }
@@ -4047,6 +4278,50 @@ mod tests {
     }
 
     #[test]
+    fn file_share_messages_collect_audio_files_only() {
+        let raw = json!({
+            "envelope_id": "env-9",
+            "type": "events_api",
+            "payload": {
+                "event": {
+                    "type": "message",
+                    "subtype": "file_share",
+                    "channel": "D123",
+                    "user": "U42",
+                    "text": "",
+                    "ts": "1700000000.000200",
+                    "files": [
+                        {
+                            "name": "audio_message.m4a",
+                            "mimetype": "audio/mp4",
+                            "size": 2048,
+                            "url_private_download": "https://files.slack.com/files-pri/T1-F1/download/audio_message.m4a"
+                        },
+                        {
+                            "name": "spec.pdf",
+                            "mimetype": "application/pdf",
+                            "url_private": "https://files.slack.com/files-pri/T1-F2/spec.pdf"
+                        }
+                    ]
+                }
+            }
+        })
+        .to_string();
+        let (_, ev, _) = parse_socket_envelope(&raw);
+        let Some(SlackSocketEvent::Message(m)) = ev else {
+            panic!("expected a message event");
+        };
+        assert_eq!(m.audio_files.len(), 1);
+        assert_eq!(m.audio_files[0].name, "audio_message.m4a");
+        assert_eq!(m.audio_files[0].size, 2048);
+        assert!(
+            m.audio_files[0]
+                .url
+                .ends_with("/download/audio_message.m4a")
+        );
+    }
+
+    #[test]
     fn parse_socket_envelopes_for_events_interactive_and_disconnect() {
         let events_json = json!({
             "envelope_id": "env-1",
@@ -4161,6 +4436,7 @@ mod tests {
                 text: "<@UBOT> run cargo test".to_owned(),
                 ts: "1700.001".to_owned(),
                 thread_ts: None,
+                audio_files: Vec::new(),
             })
             .await;
         assert!(matches!(
@@ -4258,6 +4534,7 @@ mod tests {
             text: "hi there".to_owned(),
             ts: "1700.010".to_owned(),
             thread_ts: None,
+            audio_files: Vec::new(),
         };
 
         state.handle_slack_message(dm.clone()).await;
@@ -4624,6 +4901,7 @@ mod tests {
             text: text.to_owned(),
             ts: ts.to_owned(),
             thread_ts: thread_ts.map(str::to_owned),
+            audio_files: Vec::new(),
         }
     }
 
@@ -4905,6 +5183,7 @@ mod tests {
             text: text.to_owned(),
             ts: ts.to_owned(),
             thread_ts: None,
+            audio_files: Vec::new(),
         }
     }
 

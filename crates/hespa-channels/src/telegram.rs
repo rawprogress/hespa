@@ -19,7 +19,6 @@ use hespa_proto::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
@@ -37,7 +36,8 @@ use crate::common::{
     format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
     now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
     parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
-    prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo, truncate_chars,
+    prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo,
+    transcribe_inbound_audio, truncate_chars,
 };
 use crate::interactive::{
     PromptAction, PromptBody, PromptButton, PromptTracker, PromptUpdate, TextStyle,
@@ -77,9 +77,6 @@ const WS_BACKOFF_MS: &[u64] = &[500, 1_000, 2_000, 5_000, 10_000];
 
 /// Exponential backoff ladder for transient Telegram polling errors (seconds).
 const POLL_BACKOFF_SECS: &[u64] = &[1, 2, 5, 10, 30];
-
-/// Maximum time allowed for local `whisper_cmd` voice transcription.
-const VOICE_TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Maximum number of permission alias entries kept in memory.
 const MAX_PERM_ALIASES: usize = 512;
@@ -399,130 +396,6 @@ fn format_channel_delivery(delivery: &ChannelDelivery, bot_name: Option<&str>) -
         format!("{header}\n\n{body}")
     }
 }
-
-/// Transcribes a downloaded `.ogg` voice memo using the configured `whisper_cmd`
-/// with a strict 60-second timeout.
-///
-/// Invokes the command directly without a shell so file paths cannot trigger
-/// shell injection. Supports standard OpenAI `whisper` (writing `<stem>.txt`
-/// into a temporary directory) as well as stdout-printing CLIs like
-/// `whisper-cli` or custom wrapper scripts (optionally with an `{input}` token).
-pub async fn transcribe_voice(
-    whisper_cmd: &str,
-    audio_path: &Path,
-) -> Result<String, ChannelError> {
-    transcribe_voice_with_timeout(whisper_cmd, audio_path, VOICE_TRANSCRIBE_TIMEOUT).await
-}
-
-async fn transcribe_voice_with_timeout(
-    whisper_cmd: &str,
-    audio_path: &Path,
-    timeout_dur: Duration,
-) -> Result<String, ChannelError> {
-    let tokens: Vec<&str> = whisper_cmd.split_whitespace().collect();
-    let Some((&program, extra_args)) = tokens.split_first() else {
-        return Err(ChannelError::Transcription(
-            "whisper_cmd is empty".to_owned(),
-        ));
-    };
-
-    let audio_str = audio_path.to_string_lossy().into_owned();
-    let is_openai_whisper = Path::new(program)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|name| name == "whisper");
-    let has_output_flags = extra_args
-        .iter()
-        .any(|a| *a == "--output_dir" || *a == "--output_format" || *a == "-o");
-    let has_placeholder = extra_args.contains(&"{input}");
-
-    let mut temp_out_dir: Option<PathBuf> = None;
-    let mut cmd = Command::new(program);
-    cmd.kill_on_drop(true);
-
-    if has_placeholder {
-        for arg in extra_args {
-            if *arg == "{input}" {
-                cmd.arg(&audio_str);
-            } else {
-                cmd.arg(arg);
-            }
-        }
-    } else {
-        cmd.args(extra_args);
-        if is_openai_whisper && !has_output_flags {
-            let parent = audio_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(std::env::temp_dir);
-            let out_dir = parent.join(format!("whisper-out-{}", Uuid::new_v4()));
-            tokio::fs::create_dir_all(&out_dir).await?;
-            cmd.arg("--output_format")
-                .arg("txt")
-                .arg("--output_dir")
-                .arg(&out_dir);
-            temp_out_dir = Some(out_dir);
-        }
-        cmd.arg(&audio_str);
-    }
-
-    let output = match tokio::time::timeout(timeout_dur, cmd.output()).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(err)) => {
-            if let Some(dir) = &temp_out_dir {
-                let _ = tokio::fs::remove_dir_all(dir).await;
-            }
-            return Err(ChannelError::Transcription(format!(
-                "failed to run `{program}`: {err}"
-            )));
-        }
-        Err(_) => {
-            if let Some(dir) = &temp_out_dir {
-                let _ = tokio::fs::remove_dir_all(dir).await;
-            }
-            return Err(ChannelError::Transcription(format!(
-                "`{program}` timed out after {}s",
-                timeout_dur.as_secs()
-            )));
-        }
-    };
-
-    if !output.status.success() {
-        if let Some(dir) = &temp_out_dir {
-            let _ = tokio::fs::remove_dir_all(dir).await;
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = truncate_chars(stderr.trim(), 300);
-        return Err(ChannelError::Transcription(format!(
-            "`{program}` exited with status {}: {detail}",
-            output.status
-        )));
-    }
-
-    let mut transcript = String::new();
-    if let Some(out_dir) = &temp_out_dir {
-        if let Some(stem) = audio_path.file_stem().and_then(|s| s.to_str()) {
-            let txt_path = out_dir.join(format!("{stem}.txt"));
-            if let Ok(contents) = tokio::fs::read_to_string(&txt_path).await {
-                transcript = contents.trim().to_owned();
-            }
-        }
-        let _ = tokio::fs::remove_dir_all(out_dir).await;
-    }
-
-    if transcript.is_empty() {
-        transcript = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    }
-
-    if transcript.is_empty() {
-        return Err(ChannelError::Transcription(
-            "transcription produced empty text".to_owned(),
-        ));
-    }
-
-    Ok(transcript)
-}
-
 // ============================================================================
 // Telegram Bot API Wire Types & HTTP Client
 // ============================================================================
@@ -661,6 +534,10 @@ struct TgPhotoSize {
 #[derive(Debug, Clone, Deserialize)]
 struct TgVoice {
     file_id: String,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    file_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -3177,77 +3054,19 @@ impl BridgeState {
         });
     }
 
+    /// Voice notes arrive as Opus in OGG; they go through the shared voice transcriber.
     async fn handle_voice_message(&self, chat_id: i64, voice: TgVoice, caption: Option<String>) {
-        let Some(whisper_cmd) = self
-            .config
-            .whisper_cmd
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-        else {
-            self.reply(
-                chat_id,
-                "Voice transcription is not configured. Set `whisper_cmd` under `[telegram]` in ~/.config/hespa/config.toml (for example `whisper_cmd = \"whisper\"`).",
-            )
-            .await;
-            return;
-        };
-
-        let api = self.api.clone();
-        let media_dir = self.media_dir.clone();
-        let default_bot = self.default_bot_for(chat_id);
-        let internal_tx = self.internal_tx.clone();
-
-        tokio::spawn(async move {
-            let dest = media_dir.join(format!("tg-voice-{}.ogg", Uuid::new_v4()));
-            let (saved_path, _size_bytes) = match api.download_file(&voice.file_id, &dest).await {
-                Ok(pair) => pair,
-                Err(err) => {
-                    warn!(chat_id, error = %err, "failed to download Telegram voice message");
-                    let _ = internal_tx
-                        .send(BridgeInternal::ReplyNotice {
-                            chat_id,
-                            text: format!("Failed to download voice message: {err}"),
-                        })
-                        .await;
-                    return;
-                }
-            };
-
-            match transcribe_voice(&whisper_cmd, &saved_path).await {
-                Ok(transcript) => {
-                    let combined = match caption.as_deref().map(str::trim).filter(|s| !s.is_empty())
-                    {
-                        Some(cap) => format!("{cap}\n{transcript}"),
-                        None => transcript,
-                    };
-                    let (target_bot, body) = parse_bot_routing(&combined, &default_bot);
-                    let final_text = if body.is_empty() {
-                        combined.clone()
-                    } else {
-                        body.to_owned()
-                    };
-                    let _ = internal_tx
-                        .send(BridgeInternal::DispatchMessage {
-                            chat_id,
-                            target_bot: target_bot.to_owned(),
-                            text: final_text,
-                            attachments: Vec::new(),
-                        })
-                        .await;
-                }
-                Err(err) => {
-                    warn!(chat_id, error = %err, "voice transcription failed");
-                    let _ = internal_tx
-                        .send(BridgeInternal::ReplyNotice {
-                            chat_id,
-                            text: format!("Voice transcription failed: {err}"),
-                        })
-                        .await;
-                }
-            }
-        });
+        self.handle_media_message(
+            chat_id,
+            voice.file_id,
+            None,
+            Some(voice.mime_type.unwrap_or_else(|| "audio/ogg".to_owned())),
+            voice.file_size,
+            "voice.ogg",
+            "voice message",
+            caption,
+        )
+        .await;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3283,19 +3102,33 @@ impl BridgeState {
                 inbound_attachment_dest(&media_dir, "tg", file_name.as_deref(), fallback_name);
             match api.download_file(&file_id, &dest).await {
                 Ok((saved_path, size_bytes)) => {
-                    let raw_caption = caption.as_deref().unwrap_or_default();
-                    let (target_bot, routed_text) = parse_bot_routing(raw_caption, &default_bot);
                     let attachment = build_attachment_from_download(
                         &saved_path,
                         size_bytes,
                         mime_type.as_deref(),
                     );
+                    let voice = hespa_voice::shared();
+                    let heard = transcribe_inbound_audio(
+                        &voice,
+                        caption.as_deref().unwrap_or_default(),
+                        vec![attachment],
+                    )
+                    .await;
+                    for text in heard.notices {
+                        let _ = internal_tx
+                            .send(BridgeInternal::ReplyNotice { chat_id, text })
+                            .await;
+                    }
+                    if heard.text.is_empty() && heard.attachments.is_empty() {
+                        return;
+                    }
+                    let (target_bot, routed_text) = parse_bot_routing(&heard.text, &default_bot);
                     let _ = internal_tx
                         .send(BridgeInternal::DispatchMessage {
                             chat_id,
                             target_bot: target_bot.to_owned(),
                             text: routed_text.to_owned(),
-                            attachments: vec![attachment],
+                            attachments: heard.attachments,
                         })
                         .await;
                 }
@@ -6021,33 +5854,6 @@ mod tests {
             Some(TgOutbound::SendMessage { chat_id: 42, ref text, .. })
                 if text.contains("internal") && text.contains("Engine busy")
         ));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn transcribe_voice_enforces_timeout() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let audio = tmp.path().join("memo.ogg");
-        tokio::fs::write(&audio, b"fake").await.expect("write");
-        let script = tmp.path().join("slow-whisper.sh");
-        tokio::fs::write(&script, b"#!/bin/sh\nsleep 5\n")
-            .await
-            .expect("write script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod +x");
-        let err = transcribe_voice_with_timeout(
-            &script.to_string_lossy(),
-            &audio,
-            Duration::from_millis(80),
-        )
-        .await
-        .expect_err("slow whisper_cmd should time out");
-        assert!(
-            err.to_string().contains("timed out"),
-            "unexpected error: {err}"
-        );
     }
 
     #[tokio::test]
