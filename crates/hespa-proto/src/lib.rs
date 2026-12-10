@@ -39,11 +39,11 @@ pub use cockpit::{
     NeedsYouActionKind, NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot,
     NeedsYouUrgency, ParkAction, compact_age, compact_duration, sort_needs_you,
 };
+pub use config_issues::{ConfigIssue, ConfigIssueKind};
 pub use delivery::{
     ChannelDelivery, ChannelRoute, DeliveryTarget, FEATURE_CHANNEL_DELIVERY, JobsConfig,
     inbox_route_chats, resolve_route, routes_for,
 };
-pub use config_issues::{ConfigIssue, ConfigIssueKind};
 pub use evolution::{
     CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,
     EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus,
@@ -206,7 +206,7 @@ pub struct BotSandboxConfig {
 }
 
 /// Supported interactive messaging channel platforms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelKind {
     Telegram,
@@ -498,7 +498,9 @@ pub struct HespaConfig {
 }
 
 /// Which transcription backend `[voice]` uses.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum VoiceBackend {
     /// Detect: custom `command`, then local whisper.cpp, then the HTTP endpoint, then
@@ -514,7 +516,7 @@ pub enum VoiceBackend {
 }
 
 /// OpenAI-compatible `/v1/audio/transcriptions` endpoint (`[voice.endpoint]`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct VoiceEndpointConfig {
     /// Base URL including the API prefix, e.g. `http://127.0.0.1:8000/v1` or
     /// `https://api.openai.com/v1`. Empty disables the endpoint.
@@ -529,7 +531,7 @@ pub struct VoiceEndpointConfig {
 }
 
 /// `[voice]` section of `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct VoiceConfig {
     #[serde(default)]
     pub backend: VoiceBackend,

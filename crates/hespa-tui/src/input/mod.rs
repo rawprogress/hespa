@@ -5,10 +5,10 @@ mod actions;
 #[allow(clippy::unwrap_used)]
 mod cockpit_tests;
 #[cfg(test)]
+mod config_issues_tests;
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod delivery_tests;
-#[cfg(test)]
-mod config_issues_tests;
 mod modals_catalog;
 mod modals_cockpit;
 mod modals_config;

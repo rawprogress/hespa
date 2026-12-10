@@ -101,6 +101,57 @@
       },
       "type": "object"
     },
+    "ChannelKind": {
+      "description": "Supported interactive messaging channel platforms.",
+      "enum": [
+        "telegram",
+        "discord",
+        "slack"
+      ],
+      "type": "string"
+    },
+    "ChannelRoute": {
+      "description": "One `[[routes]]` entry: which bot (and optionally which session) answers a chat, and\nwhether Inbox items are pushed there.\n\n```toml\n[[routes]]\nchannel = \"telegram\"\nchat = \"-1001234567890\"\nbot = \"research\"\nsession = \"main\"\ninbox = true\n```",
+      "properties": {
+        "bot": {
+          "description": "Bot answering plain messages in this chat (an `@bot` prefix still wins).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "channel": {
+          "$ref": "#/$defs/ChannelKind"
+        },
+        "chat": {
+          "description": "Chat / channel id (Telegram chat id, Discord channel id, Slack channel id).\nTOML integers are accepted for Telegram ids.",
+          "type": "string"
+        },
+        "inbox": {
+          "description": "Push Inbox items to this chat. When any route of a channel sets it, Inbox pushes\ngo only to those chats; otherwise they go to direct messages only.",
+          "type": "boolean"
+        },
+        "session": {
+          "description": "Session the chat talks to: `main`, a thread title or a session id. Defaults to the\nchat's active thread, then the bot's Main session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "user": {
+          "description": "Optional sender id: the route only applies to messages from this user.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "channel",
+        "chat"
+      ],
+      "type": "object"
+    },
     "CodexEngineSettings": {
       "description": "`[engine.codex]` section of `config.toml`.",
       "properties": {
@@ -183,6 +234,17 @@
         "native_acp": {
           "default": true,
           "description": "Run the `gemini` and `antigravity` engines over the Agent Client Protocol when the\ninstalled CLI supports it (warm process, interactive approvals, per-session MCP\nconfig). `false` keeps the per-turn headless adapters.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "JobsConfig": {
+      "description": "`[jobs]` section of `config.toml`.",
+      "properties": {
+        "archive_nothing_to_do": {
+          "default": true,
+          "description": "Archive the fresh thread of a job run that ended with `nothing_to_do` (default\n`true`), so a 30-minute heartbeat does not leave dozens of empty threads a day.",
           "type": "boolean"
         }
       },
@@ -509,7 +571,7 @@
         },
         "whisper_cmd": {
           "default": null,
-          "description": "Optional local Whisper CLI command for transcribing voice memos (e.g. `\"whisper\"`).",
+          "description": "Deprecated: custom transcription command; use `[voice] command` instead. Still\nhonored when `[voice] command` is unset.",
           "type": [
             "string",
             "null"
@@ -560,6 +622,125 @@
         },
         "repo": {
           "description": "Optional `owner/name` GitHub repository to pull releases from (for forks).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "VoiceBackend": {
+      "description": "Which transcription backend `[voice]` uses.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect: custom `command`, then local whisper.cpp, then the HTTP endpoint, then\nOpenAI's Python `whisper`. Later candidates are tried when an earlier one fails.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "Local `whisper-cli` (whisper.cpp) or Python `whisper` only.",
+          "type": "string"
+        },
+        {
+          "const": "http",
+          "description": "The OpenAI-compatible `[voice.endpoint]` only.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Transcription disabled.",
+          "type": "string"
+        }
+      ]
+    },
+    "VoiceConfig": {
+      "description": "`[voice]` section of `config.toml`.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/VoiceBackend",
+          "default": "auto"
+        },
+        "command": {
+          "default": null,
+          "description": "Custom command (argv, no shell). `{input}` is replaced by the audio path, otherwise\nthe path is appended; the transcript is read from stdout. Replaces the deprecated\n`[telegram] whisper_cmd`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "echo_transcript": {
+          "default": true,
+          "description": "Reply \"Heard: …\" in the chat before the bot answers a voice note.",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/VoiceEndpointConfig",
+          "default": {
+            "api_key_env": null,
+            "base_url": "",
+            "model": null
+          }
+        },
+        "ffmpeg_bin": {
+          "default": null,
+          "description": "`ffmpeg` binary used to convert input to 16 kHz mono WAV (default: `ffmpeg` on `PATH`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "language": {
+          "default": "auto",
+          "description": "Spoken language (`auto` detects it).",
+          "type": "string"
+        },
+        "model": {
+          "default": null,
+          "description": "ggml model for whisper.cpp. Default: `$HESPA_WHISPER_MODEL`, then the first\n`ggml-*.bin` in `<data_dir>/models/`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_secs": {
+          "default": 300,
+          "description": "Upper bound for one transcription, in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "whisper_bin": {
+          "default": null,
+          "description": "whisper.cpp binary (default: `whisper-cli`, then `whisper-cpp` on `PATH`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "VoiceEndpointConfig": {
+      "description": "OpenAI-compatible `/v1/audio/transcriptions` endpoint (`[voice.endpoint]`).",
+      "properties": {
+        "api_key_env": {
+          "default": null,
+          "description": "Environment variable holding the API key (optional; also `secret:<ref>`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_url": {
+          "default": "",
+          "description": "Base URL including the API prefix, e.g. `http://127.0.0.1:8000/v1` or\n`https://api.openai.com/v1`. Empty disables the endpoint.",
+          "type": "string"
+        },
+        "model": {
+          "default": null,
+          "description": "Model name sent with each request (default `whisper-1`).",
           "type": [
             "string",
             "null"
@@ -663,6 +844,10 @@
       "default": "gemini",
       "type": "string"
     },
+    "jobs": {
+      "$ref": "#/$defs/JobsConfig",
+      "description": "Scheduled job behavior (`[jobs]`)."
+    },
     "network": {
       "$ref": "#/$defs/NetworkConfig",
       "default": {
@@ -703,6 +888,13 @@
     "remote": {
       "$ref": "#/$defs/RemoteConfig",
       "description": "Remote access for phones and other browsers (`[remote]`)."
+    },
+    "routes": {
+      "description": "Channel routes (`[[routes]]`): which bot answers which chat, and where Inbox items\nare pushed.",
+      "items": {
+        "$ref": "#/$defs/ChannelRoute"
+      },
+      "type": "array"
     },
     "sandbox_image": {
       "default": null,
@@ -760,6 +952,10 @@
         "check": true
       },
       "description": "Self-update behavior (`[update]`): automatic updates are on by default."
+    },
+    "voice": {
+      "$ref": "#/$defs/VoiceConfig",
+      "description": "Voice transcription for channel voice notes, audio attachments, `hespa transcribe`\nand Playbook audio ingest (`[voice]`)."
     }
   },
   "title": "Hespa config.toml",
