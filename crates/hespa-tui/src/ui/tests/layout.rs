@@ -192,6 +192,7 @@ fn bot_created_and_session_updated_sync_sidebar_live_without_stealing_active_cha
                         size_bytes: 2_048,
                     },
                 ],
+                origin: None,
             },
         });
 

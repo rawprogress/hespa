@@ -388,6 +388,7 @@ impl AppState {
                         delivery_id: Uuid::new_v4(),
                         text: "Verify untouched Claude Code CLI, Harness-MCP tools, and SQLite WAL locking.".to_owned(),
                         attachments: Vec::new(),
+                        origin: None,
                     },
                 },
                 SessionEvent {
@@ -1012,6 +1013,7 @@ impl AppState {
                         delivery_id: Uuid::new_v4(),
                         text: "Check release build throughput on M4.".to_owned(),
                         attachments: Vec::new(),
+                        origin: None,
                     },
                 },
                 SessionEvent {
@@ -2083,6 +2085,7 @@ impl AppState {
                 delivery_id: Uuid::new_v4(),
                 text: "Audit the WebSocket handlers for missing auth checks and run the e2e suite in the background.".to_owned(),
                 attachments: Vec::new(),
+                origin: None,
             },
         );
         let checklist = |states: [TaskListStatus; 3]| EventPayload::TaskListUpdated {

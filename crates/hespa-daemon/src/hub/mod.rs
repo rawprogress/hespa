@@ -195,6 +195,7 @@ mod tests {
             mode: InboxMode::Queue,
             attachments: Vec::new(),
             untrusted: false,
+            origin: None,
         };
         assert!(check_peer_frame(&read_only, &ClientFrame::ListBots).is_ok());
         assert!(check_peer_frame(&read_only, &send).is_err());

@@ -127,29 +127,31 @@ pub fn redact_url(url: &str) -> String {
 
 /// The configured channel bridges with their allowlist and route counts (daemon startup).
 pub fn configured_channels(cfg: &HespaConfig) -> Vec<ConfiguredChannel> {
-    let entry = |channel: ChannelKind, allowed_chats: usize| ConfiguredChannel {
+    let entry = |channel: ChannelKind, allowed: Vec<String>| ConfiguredChannel {
         channel,
-        allowed_chats,
+        allowed,
         routes: hespa_proto::routes_for(&cfg.routes, channel).len(),
     };
+    let ids = |list: &[String]| list.to_vec();
     let mut out = Vec::new();
     if let Some(c) = &cfg.telegram {
-        out.push(entry(ChannelKind::Telegram, c.allowed_chat_ids.len()));
+        let allowed = c.allowed_chat_ids.iter().map(ToString::to_string).collect();
+        out.push(entry(ChannelKind::Telegram, allowed));
     }
     if let Some(c) = &cfg.discord {
-        out.push(entry(ChannelKind::Discord, c.allowed_channel_ids.len()));
+        out.push(entry(ChannelKind::Discord, ids(&c.allowed_channel_ids)));
     }
     if let Some(c) = &cfg.slack {
-        out.push(entry(ChannelKind::Slack, c.allowed_channel_ids.len()));
+        out.push(entry(ChannelKind::Slack, ids(&c.allowed_channel_ids)));
     }
     if let Some(c) = &cfg.matrix {
-        out.push(entry(ChannelKind::Matrix, c.allowed_room_ids.len()));
+        out.push(entry(ChannelKind::Matrix, ids(&c.allowed_room_ids)));
     }
     if let Some(c) = &cfg.signal {
-        out.push(entry(ChannelKind::Signal, c.allowed_chat_ids.len()));
+        out.push(entry(ChannelKind::Signal, ids(&c.allowed_chat_ids)));
     }
     if let Some(c) = &cfg.email {
-        out.push(entry(ChannelKind::Email, c.allowed_senders.len()));
+        out.push(entry(ChannelKind::Email, ids(&c.allowed_senders)));
     }
     out
 }
@@ -175,7 +177,7 @@ pub fn channel_config_rows(
         configured
             .iter()
             .find(|c| c.channel == kind)
-            .map_or(0, |c| c.allowed_chats)
+            .map_or(0, ConfiguredChannel::allowed_chats)
     };
     ChannelKind::ALL
         .into_iter()
@@ -245,7 +247,7 @@ pub fn channels_config_json(
         configured
             .iter()
             .find(|c| c.channel == kind)
-            .map(|c| c.allowed_chats)
+            .map(ConfiguredChannel::allowed_chats)
     };
     let signal_backend = cfg
         .signal
@@ -524,10 +526,10 @@ mod tests {
                 .cloned()
                 .unwrap_or_else(|| panic!("{k:?}"))
         };
-        assert_eq!(get(ChannelKind::Telegram).allowed_chats, 2);
+        assert_eq!(get(ChannelKind::Telegram).allowed_chats(), 2);
         assert_eq!(get(ChannelKind::Matrix).routes, 1);
-        assert_eq!(get(ChannelKind::Signal).allowed_chats, 2);
-        assert_eq!(get(ChannelKind::Email).allowed_chats, 3);
+        assert_eq!(get(ChannelKind::Signal).allowed_chats(), 2);
+        assert_eq!(get(ChannelKind::Email).allowed_chats(), 3);
         assert!(configured_channels(&HespaConfig::default()).is_empty());
     }
 

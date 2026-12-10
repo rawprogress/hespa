@@ -1167,6 +1167,7 @@ mod tests {
                     text: "thanks".to_owned(),
                     attachments: Vec::new(),
                     steered: false,
+                    origin: None,
                 },
             ),
         ];

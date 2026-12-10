@@ -1,33 +1,18 @@
-//! Cross-channel continuity shared by the Telegram, Discord and Slack bridges (they run in
-//! the daemon process).
+//! Cross-channel continuity shared by the channel bridges (they run in the daemon process).
 //!
 //! * Identity links (`hespa identity link telegram:1 slack:U2`): linked identities share
-//!   the routed session per bot, so switching threads in one chat switches the others.
-//! * Most recently active surface: a session's replies go only to the chat that sent it
-//!   the latest message, so a person who moved from Telegram to Slack gets the answer in
-//!   Slack and not in both.
-
+//!   the routed session per bot, so switching threads in one chat switches the others
+//!   (Telegram, Discord, Slack).
+//! * Replies follow the message: a session's replies, prompts, deliverables and spoken
+//!   replies go only to the chat that sent the session its latest message
+//!   ([`ReplyOrigins`], from `UserMessage.origin`). A turn started from a local client
+//!   (TUI, Web, CLI) stays local; a person who moved from Telegram to Slack gets the answer
+//!   in Slack and not in both. `[[routes]] mirror = true` opts a chat into every reply.
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use hespa_proto::{ChannelKind, IdentityGroup, IdentityRef};
+use hespa_proto::{ChannelKind, EventPayload, IdentityGroup, IdentityRef, MessageOrigin};
 use uuid::Uuid;
-
-/// One chat on one platform.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Surface {
-    pub channel: ChannelKind,
-    pub chat: String,
-}
-
-impl Surface {
-    pub(crate) fn new(channel: ChannelKind, chat: impl Into<String>) -> Self {
-        Self {
-            channel,
-            chat: chat.into(),
-        }
-    }
-}
 
 #[derive(Debug, Default)]
 struct State {
@@ -35,8 +20,6 @@ struct State {
     groups: HashMap<String, Uuid>,
     /// Active session per (link group, bot).
     active: HashMap<(Uuid, Uuid), Uuid>,
-    /// Surface that sent the latest message to a session.
-    last_surface: HashMap<Uuid, Surface>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -100,22 +83,63 @@ pub(crate) fn is_linked(identities: &[IdentityRef]) -> bool {
     with_state(|s| group_of(s, identities).is_some()).unwrap_or(false)
 }
 
-/// Records that `surface` just sent a message to `session_id`.
-pub(crate) fn note_surface(session_id: Uuid, surface: Surface) {
-    with_state(|s| {
-        s.last_surface.insert(session_id, surface);
-    });
+/// Where each session's latest message came from, as one bridge saw it.
+///
+/// Each bridge tracks this from its own ordered event stream (`UserMessage.origin`), so
+/// the replies that follow a message are judged against that message, not against a
+/// newer one another bridge already saw. Messages the daemon queued itself (goal
+/// continuations, loop ticks, jobs) carry no origin and keep the previous one; a message
+/// steered into a running turn keeps the turn's origin.
+#[derive(Debug)]
+pub(crate) struct ReplyOrigins {
+    channel: ChannelKind,
+    latest: HashMap<Uuid, MessageOrigin>,
 }
 
-/// Whether events of `session_id` should go to `surface`: yes unless another surface sent
-/// the session its latest message.
-pub(crate) fn should_deliver(session_id: Uuid, surface: &Surface) -> bool {
-    with_state(|s| {
-        s.last_surface
-            .get(&session_id)
-            .is_none_or(|last| last == surface)
-    })
-    .unwrap_or(true)
+impl ReplyOrigins {
+    pub(crate) fn new(channel: ChannelKind) -> Self {
+        Self {
+            channel,
+            latest: HashMap::new(),
+        }
+    }
+
+    /// `chat` just sent a message to `session_id` (or a command moved the session there).
+    pub(crate) fn note_sent(&mut self, session_id: Uuid, chat: &str) {
+        self.latest.insert(
+            session_id,
+            MessageOrigin::channel(self.channel, chat.trim()),
+        );
+    }
+
+    /// Records the origin of a `UserMessage` event of `session_id`.
+    pub(crate) fn observe(&mut self, session_id: Uuid, payload: &EventPayload) {
+        if let EventPayload::UserMessage {
+            origin: Some(origin),
+            steered: false,
+            ..
+        } = payload
+        {
+            self.latest.insert(session_id, origin.clone());
+        }
+    }
+
+    /// Whether replies of `session_id` go to `chat`: yes when its latest message came from
+    /// `chat`, when the origin is unknown (e.g. after a restart, before any message), or
+    /// when the chat mirrors every reply.
+    pub(crate) fn should_deliver(&self, session_id: Uuid, chat: &str, mirror: bool) -> bool {
+        mirror
+            || self
+                .latest
+                .get(&session_id)
+                .is_none_or(|origin| origin.is_chat(self.channel, chat))
+    }
+
+    /// The recorded origin of `session_id` (tests).
+    #[cfg(test)]
+    pub(crate) fn origin(&self, session_id: Uuid) -> Option<&MessageOrigin> {
+        self.latest.get(&session_id)
+    }
 }
 
 /// One bridge's continuity view: which user a direct-message chat belongs to, so a
@@ -124,6 +148,7 @@ pub(crate) fn should_deliver(session_id: Uuid, surface: &Surface) -> bool {
 pub(crate) struct ChatContinuity {
     channel: ChannelKind,
     dm_user: HashMap<String, String>,
+    origins: ReplyOrigins,
 }
 
 impl ChatContinuity {
@@ -131,6 +156,7 @@ impl ChatContinuity {
         Self {
             channel,
             dm_user: HashMap::new(),
+            origins: ReplyOrigins::new(channel),
         }
     }
 
@@ -150,10 +176,6 @@ impl ChatContinuity {
         )
     }
 
-    pub(crate) fn surface(&self, chat: &str) -> Surface {
-        Surface::new(self.channel, chat)
-    }
-
     /// The session linked identities chose for `bot_id`, else `local`.
     pub(crate) fn thread(&self, chat: &str, bot_id: Uuid, local: Option<Uuid>) -> Option<Uuid> {
         linked_session(&self.identities(chat), bot_id).or(local)
@@ -170,14 +192,19 @@ impl ChatContinuity {
         set_linked_session(&self.identities(chat), bot_id, session.or(main_id));
     }
 
-    /// Whether events of `session_id` should go to `chat`.
-    pub(crate) fn should_deliver(&self, session_id: Uuid, chat: &str) -> bool {
-        should_deliver(session_id, &self.surface(chat))
+    /// Whether events of `session_id` should go to `chat` (see [`ReplyOrigins`]).
+    pub(crate) fn should_deliver(&self, session_id: Uuid, chat: &str, mirror: bool) -> bool {
+        self.origins.should_deliver(session_id, chat, mirror)
     }
 
     /// Records that `chat` just sent a message to `session_id`.
-    pub(crate) fn note_sent(&self, session_id: Uuid, chat: &str) {
-        note_surface(session_id, self.surface(chat));
+    pub(crate) fn note_sent(&mut self, session_id: Uuid, chat: &str) {
+        self.origins.note_sent(session_id, chat);
+    }
+
+    /// Records the origin of a session event (only `UserMessage` events carry one).
+    pub(crate) fn observe(&mut self, session_id: Uuid, payload: &EventPayload) {
+        self.origins.observe(session_id, payload);
     }
 }
 
@@ -230,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn linked_identities_share_sessions_and_latest_surface_wins() {
+    fn linked_identities_share_sessions() {
         let _guard = TEST_LINKS_LOCK.blocking_lock();
         let group = IdentityGroup {
             id: Uuid::new_v4(),
@@ -258,15 +285,59 @@ mod tests {
         assert_eq!(linked_session(&slack, bot), Some(thread));
         set_linked_session(&slack, bot, None);
         assert!(linked_session(&tg, bot).is_none());
+    }
 
+    fn user_message(origin: Option<MessageOrigin>, steered: bool) -> EventPayload {
+        EventPayload::UserMessage {
+            delivery_id: Uuid::new_v4(),
+            text: "hi".to_owned(),
+            attachments: Vec::new(),
+            steered,
+            origin,
+        }
+    }
+
+    #[test]
+    fn replies_follow_the_origin_of_the_latest_message() {
         let sid = Uuid::new_v4();
-        let tg_surface = Surface::new(ChannelKind::Telegram, "1001");
-        let slack_surface = Surface::new(ChannelKind::Slack, "D99");
-        assert!(should_deliver(sid, &tg_surface) && should_deliver(sid, &slack_surface));
-        note_surface(sid, tg_surface.clone());
-        assert!(should_deliver(sid, &tg_surface));
-        note_surface(sid, slack_surface.clone());
-        assert!(!should_deliver(sid, &tg_surface));
-        assert!(should_deliver(sid, &slack_surface));
+        let mut tg = ReplyOrigins::new(ChannelKind::Telegram);
+        // Unknown origin (e.g. after a restart): deliver as before.
+        assert!(tg.should_deliver(sid, "1001", false));
+        tg.note_sent(sid, "1001");
+        assert!(tg.should_deliver(sid, "1001", false));
+        assert!(!tg.should_deliver(sid, "1002", false));
+
+        // A local client continued the session: nothing goes to the chat unless mirrored.
+        tg.observe(sid, &user_message(Some(MessageOrigin::Local), false));
+        assert!(!tg.should_deliver(sid, "1001", false));
+        assert!(tg.should_deliver(sid, "1001", true));
+
+        // Daemon-queued turns (goal continuations, loop ticks) keep the previous origin.
+        tg.observe(sid, &user_message(None, false));
+        assert_eq!(tg.origin(sid), Some(&MessageOrigin::Local));
+
+        // Job runs deliver to `deliver_to`, not to the chat.
+        tg.observe(sid, &user_message(Some(MessageOrigin::Job), false));
+        assert!(!tg.should_deliver(sid, "1001", false));
+
+        // The chat writes again: replies come back.
+        let chat = MessageOrigin::channel(ChannelKind::Telegram, "1001");
+        tg.observe(sid, &user_message(Some(chat.clone()), false));
+        assert!(tg.should_deliver(sid, "1001", false));
+
+        // A local message steered into the running chat turn keeps the turn's origin.
+        tg.observe(sid, &user_message(Some(MessageOrigin::Local), true));
+        assert_eq!(tg.origin(sid), Some(&chat));
+
+        // Another channel wrote last: its replies go there, not to Telegram.
+        let slack = MessageOrigin::channel(ChannelKind::Slack, "D99");
+        tg.observe(sid, &user_message(Some(slack.clone()), false));
+        assert!(!tg.should_deliver(sid, "1001", false));
+        let mut sl = ReplyOrigins::new(ChannelKind::Slack);
+        sl.observe(sid, &user_message(Some(slack), false));
+        assert!(sl.should_deliver(sid, "D99", false));
+        // The same chat id on another platform is a different chat.
+        sl.observe(sid, &user_message(Some(chat), false));
+        assert!(!sl.should_deliver(sid, "1001", false));
     }
 }

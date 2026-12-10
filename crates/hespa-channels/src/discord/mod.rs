@@ -17,8 +17,8 @@ use hespa_proto::{
     Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ClientFrame, DeliverableFile,
     DiscordConfig, EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY,
     FEATURE_IDENTITY_LINKS, FEATURE_INTERACTIVE_PROMPTS, InboxMode, KanbanWorkspaceMode,
-    PROTOCOL_VERSION, PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent,
-    SessionKind, UpdateBotSpec,
+    MessageOrigin, PROTOCOL_VERSION, PermissionBehavior, PostfachItem, ServerFrame, Session,
+    SessionEvent, SessionKind, UpdateBotSpec,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

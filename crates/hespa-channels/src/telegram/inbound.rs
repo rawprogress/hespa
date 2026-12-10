@@ -517,6 +517,10 @@ impl BridgeState {
             mode: InboxMode::Queue,
             attachments,
             untrusted: false,
+            origin: Some(MessageOrigin::channel(
+                ChannelKind::Telegram,
+                chat_id.to_string(),
+            )),
         })
         .await;
     }

@@ -160,6 +160,7 @@ mod tests {
                     media_type: "image/png".to_owned(),
                 }],
                 untrusted: false,
+                origin: None,
             },
         )
         .await;
@@ -1678,6 +1679,7 @@ mod tests {
                     delivery_id: Uuid::new_v4(),
                     text: "Secret key sk-ant-api03-abcdef1234567890".to_owned(),
                     attachments: Vec::new(),
+                    origin: None,
                 },
             )
             .unwrap();

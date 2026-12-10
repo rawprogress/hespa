@@ -207,6 +207,15 @@ impl BridgeState {
                             .and_modify(|s| *s = (*s).max(ev.seq))
                             .or_insert(ev.seq);
                     }
+                    self.continuity.observe(session_id, &ev.payload);
+                    let origin_chat = origin_chat.filter(|&chat| {
+                        self.delivers_to(session_id, chat)
+                            || matches!(
+                                ev.payload,
+                                EventPayload::PermissionDecision { .. }
+                                    | EventPayload::PermissionCancelled { .. }
+                            )
+                    });
                     if is_missed && let Some(chat_id) = origin_chat {
                         match ev.payload {
                             EventPayload::AssistantText { text, .. } => {
@@ -265,7 +274,9 @@ impl BridgeState {
                         }
                     }
                 }
-                if let Some(chat_id) = origin_chat {
+                if let Some(chat_id) = origin_chat
+                    && self.delivers_to(session_id, chat_id)
+                {
                     for perm in pending_permissions {
                         self.forward_permission_request(
                             chat_id,
@@ -532,15 +543,28 @@ impl BridgeState {
                 .or_insert(event.seq);
         }
 
+        self.continuity.observe(event.session_id, &event.payload);
         let Some(&chat_id) = self.session_origin_chat.get(&event.session_id) else {
             return;
         };
-        // A linked identity (or another chat) wrote to this session more recently: its
-        // replies go there.
-        if !self
-            .continuity
-            .should_deliver(event.session_id, &chat_id.to_string())
-        {
+        // The session's latest message came from a local client, a linked identity or
+        // another chat: its replies go there (unless this chat mirrors every reply).
+        if !self.delivers_to(event.session_id, chat_id) {
+            match event.payload {
+                EventPayload::PermissionDecision {
+                    request_id,
+                    behavior,
+                } => self.on_permission_decision(request_id, &behavior).await,
+                EventPayload::PermissionCancelled { request_id, reason } => {
+                    self.on_permission_cancelled(request_id, &reason).await;
+                }
+                EventPayload::UserMessage { .. } | EventPayload::TurnComplete { .. } => {
+                    self.sent_text_in_turn.remove(&event.session_id);
+                    self.voice_turns.clear(event.session_id);
+                    self.pending_quote.remove(&event.session_id);
+                }
+                _ => {}
+            }
             return;
         }
 

@@ -122,6 +122,14 @@ impl SlackBridgeState {
         }
     }
 
+    /// Whether replies of `session_id` go to `channel_id`: its latest message came from
+    /// this channel (or is unknown), or the channel mirrors every reply
+    /// (`[[routes]] mirror = true`).
+    pub(super) fn delivers_to(&self, session_id: Uuid, channel_id: &str) -> bool {
+        self.continuity
+            .should_deliver(session_id, channel_id, self.router.mirrors(channel_id))
+    }
+
     pub(super) fn voice_on(&self, target: &SlackTarget) -> bool {
         self.voice_data_dir.as_ref().is_some_and(|dir| {
             voice_reply::voice_enabled(dir, &voice_reply::chat_key("slack", &target.channel_id))

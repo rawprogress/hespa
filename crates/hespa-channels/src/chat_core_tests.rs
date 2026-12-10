@@ -1520,3 +1520,91 @@ async fn first_reply_of_a_turn_quotes_the_user_message_where_it_helps() {
     let refs: Vec<Option<String>> = outbox.drain().into_iter().map(|m| m.reply_to).collect();
     assert_eq!(refs, vec![Some("$q1".to_owned()), None]);
 }
+
+#[tokio::test]
+async fn replies_and_prompts_follow_the_origin_of_each_turn() {
+    use super::testkit::{permission_request, user_message};
+    use hespa_proto::MessageOrigin;
+    let dm = || Some(MessageOrigin::channel(ChannelKind::Matrix, DM));
+    for mirror in [false, true] {
+        let mut h = harness_with(caps(), |cfg| {
+            let mut route = route_fixtures::route(ChannelKind::Matrix, DM, None, None, None, false);
+            route.mirror = mirror;
+            cfg.routes = vec![route];
+        });
+        h.connect().await;
+        h.say(DM, "hello").await;
+        let origins: Vec<_> = h
+            .frames()
+            .into_iter()
+            .filter_map(|f| match f {
+                ClientFrame::SendMessage { origin, .. } => Some(origin),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(origins, vec![dm()]);
+        let sid = h.main.id;
+        h.state
+            .handle_session_event(user_message(sid, 1, dm()))
+            .await;
+        h.state
+            .handle_session_event(assistant_text(sid, 2, "Hi!"))
+            .await;
+        assert_eq!(h.texts().len(), 1);
+
+        // Continued from a local client: reply, prompt and result stay local.
+        h.state
+            .handle_session_event(user_message(sid, 3, Some(MessageOrigin::Local)))
+            .await;
+        h.state
+            .handle_session_event(assistant_text(sid, 4, "Local answer."))
+            .await;
+        h.state
+            .handle_session_event(permission_request(sid, 5, "req-local"))
+            .await;
+        h.state
+            .handle_session_event(turn_complete(sid, 6, Some("Local answer.")))
+            .await;
+        let local = h.texts();
+        if mirror {
+            assert!(local.iter().any(|t| t.2 == "Local answer."), "{local:?}");
+            assert!(
+                local.iter().any(|t| t.3 == MessageKind::Prompt),
+                "{local:?}"
+            );
+        } else {
+            assert!(local.is_empty(), "{local:?}");
+            // The chat cannot answer a prompt it never saw.
+            h.say(DM, "allow").await;
+            assert!(
+                !h.frames()
+                    .iter()
+                    .any(|f| matches!(f, ClientFrame::RespondPermission { .. }))
+            );
+            let _ = h.texts();
+        }
+
+        // Missed events after a reconnect and pending prompts follow the same rule.
+        h.state
+            .handle_server_frame(ServerFrame::Replay {
+                session_id: sid,
+                events: vec![
+                    user_message(sid, 7, Some(MessageOrigin::Local)),
+                    assistant_text(sid, 8, "Missed local."),
+                ],
+                pending_permissions: Vec::new(),
+                window: None,
+            })
+            .await;
+        assert_eq!(h.texts().len(), usize::from(mirror));
+
+        // The chat writes again: replies come back.
+        h.state
+            .handle_session_event(user_message(sid, 9, dm()))
+            .await;
+        h.state
+            .handle_session_event(assistant_text(sid, 10, "Back."))
+            .await;
+        assert_eq!(h.texts().len(), 1);
+    }
+}

@@ -301,8 +301,8 @@ export type ChannelKind = "telegram" | "discord" | "slack" | "matrix" | "signal"
 export type ChannelPairingCode = { code: string, channel: ChannelKind, external_id: string, display_name: string, created_at: string, expires_at: string, };
 
 /**
- * One `[[routes]]` entry: which bot (and optionally which session) answers a chat, and
- * whether Inbox items are pushed there.
+ * One `[[routes]]` entry: which bot (and optionally which session) answers a chat,
+ * whether Inbox items are pushed there and whether the chat mirrors every reply.
  *
  * ```toml
  * [[routes]]
@@ -311,6 +311,7 @@ export type ChannelPairingCode = { code: string, channel: ChannelKind, external_
  * bot = "research"
  * session = "main"
  * inbox = true
+ * mirror = false
  * ```
  */
 export type ChannelRoute = { channel: ChannelKind, 
@@ -336,7 +337,13 @@ session?: string | null,
  * Push Inbox items to this chat. When any route of a channel sets it, Inbox pushes
  * go only to those chats; otherwise they go to direct messages only.
  */
-inbox?: boolean, };
+inbox?: boolean, 
+/**
+ * Mirror every reply of the chat's session here, also for turns started from a local
+ * client (TUI, Web, CLI) or another chat. By default a reply goes only to where the
+ * message that started it came from.
+ */
+mirror?: boolean, };
 
 /**
  * Lifecycle state of one channel bridge.
@@ -406,7 +413,12 @@ tail?: number | null, } | { "type": "load_older_events", session_id: string, bef
  * External, untrusted content (e.g. email): the daemon taints the session before
  * the message is enqueued and refuses it for a bot's Main session.
  */
-untrusted?: boolean, } | { "type": "interrupt", session_id: string, } | { "type": "clear_session", session_id: string, } | { "type": "respond_permission", session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "answer_question", session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "search_history", query: string, bot_id?: string | null, limit?: number, } | { "type": "mark_read", session_id: string, } | { "type": "list_jobs", bot_id?: string | null, } | { "type": "create_job", spec: CreateJobSpec, } | { "type": "update_job", job_id: string, spec: UpdateJobSpec, } | { "type": "run_job_now", job_id: string, } | { "type": "list_job_runs", job_id?: string | null, limit?: number, } | { "type": "delete_job", job_id: string, } | { "type": "toggle_job", job_id: string, enabled: boolean, } | { "type": "list_postfach", unread_only?: boolean, } | { "type": "mark_postfach_read", item_id: string, } | { "type": "list_proposals" } | { "type": "resolve_proposal", proposal_id: string, approve: boolean, } | { "type": "list_knowledge" } | { "type": "search_knowledge", query: string, } | { "type": "save_knowledge", name: string, content: string, } | { "type": "read_knowledge", name: string, } | { "type": "list_memory", bot_id?: string | null, include_invalidated?: boolean, limit?: number, } | { "type": "recall_memory", query: string, bot_id?: string | null, as_of?: string | null, limit?: number, } | { "type": "remember_memory", spec: RememberFactSpec, } | { "type": "confirm_memory", fact_id: string, } | { "type": "invalidate_memory", fact_id: string, reason?: string | null, } | { "type": "memory_history", subject: string, predicate?: string | null, } | { "type": "export_memory", bot_id?: string | null, include_invalidated: boolean, format: MemoryExportFormat, } | { "type": "forget_memory", fact_id: string, confirm: boolean, } | { "type": "review_memory", bot_id?: string | null, } | { "type": "compact_memory" } | { "type": "list_rooms" } | { "type": "create_room", name: string, bot_ids: Array<string>, } | { "type": "delete_room", room_id: string, } | { "type": "list_room_messages", room_id: string, } | { "type": "send_room_message", room_id: string, text: string, } | { "type": "worktree_action", session_id: string, action: WorktreeActionKind, } | { "type": "list_checkpoints", session_id: string, } | { "type": "rewind_checkpoint", session_id: string, checkpoint_id: string, } | { "type": "list_audit", bot_id?: string | null, kind?: string | null, limit?: number, } | { "type": "list_library" } | { "type": "create_library_item", spec: CreateLibraryItemSpec, } | { "type": "delete_library_item", item_id: string, } | { "type": "assign_library_item", bot_id: string, item_id: string, assigned: boolean, } | { "type": "list_catalog" } | { "type": "add_catalog_recipe", recipe_id: string, } | { "type": "list_bot_library", bot_id: string, } | { "type": "list_hosts" } | { "type": "add_host", name: string, ws_url: string, tailscale_name?: string | null, } | { "type": "remove_host", host_id: string, } | { "type": "list_remote_bots" } | { "type": "send_remote_message", host_name: string, bot_name: string, text: string, } | { "type": "remote_list_sessions", host_name: string, bot_id: string, } | { "type": "remote_subscribe", host_name: string, session_id: string, after_seq: number, 
+untrusted?: boolean, 
+/**
+ * Where the message came from. Channel bridges set their chat; omitted means a
+ * local client (TUI, Web PWA, CLI, editor).
+ */
+origin?: MessageOrigin | null, } | { "type": "interrupt", session_id: string, } | { "type": "clear_session", session_id: string, } | { "type": "respond_permission", session_id: string, request_id: string, behavior: PermissionBehavior, } | { "type": "answer_question", session_id: string, request_id: string, answers: { [key in string]: string }, } | { "type": "search_history", query: string, bot_id?: string | null, limit?: number, } | { "type": "mark_read", session_id: string, } | { "type": "list_jobs", bot_id?: string | null, } | { "type": "create_job", spec: CreateJobSpec, } | { "type": "update_job", job_id: string, spec: UpdateJobSpec, } | { "type": "run_job_now", job_id: string, } | { "type": "list_job_runs", job_id?: string | null, limit?: number, } | { "type": "delete_job", job_id: string, } | { "type": "toggle_job", job_id: string, enabled: boolean, } | { "type": "list_postfach", unread_only?: boolean, } | { "type": "mark_postfach_read", item_id: string, } | { "type": "list_proposals" } | { "type": "resolve_proposal", proposal_id: string, approve: boolean, } | { "type": "list_knowledge" } | { "type": "search_knowledge", query: string, } | { "type": "save_knowledge", name: string, content: string, } | { "type": "read_knowledge", name: string, } | { "type": "list_memory", bot_id?: string | null, include_invalidated?: boolean, limit?: number, } | { "type": "recall_memory", query: string, bot_id?: string | null, as_of?: string | null, limit?: number, } | { "type": "remember_memory", spec: RememberFactSpec, } | { "type": "confirm_memory", fact_id: string, } | { "type": "invalidate_memory", fact_id: string, reason?: string | null, } | { "type": "memory_history", subject: string, predicate?: string | null, } | { "type": "export_memory", bot_id?: string | null, include_invalidated: boolean, format: MemoryExportFormat, } | { "type": "forget_memory", fact_id: string, confirm: boolean, } | { "type": "review_memory", bot_id?: string | null, } | { "type": "compact_memory" } | { "type": "list_rooms" } | { "type": "create_room", name: string, bot_ids: Array<string>, } | { "type": "delete_room", room_id: string, } | { "type": "list_room_messages", room_id: string, } | { "type": "send_room_message", room_id: string, text: string, } | { "type": "worktree_action", session_id: string, action: WorktreeActionKind, } | { "type": "list_checkpoints", session_id: string, } | { "type": "rewind_checkpoint", session_id: string, checkpoint_id: string, } | { "type": "list_audit", bot_id?: string | null, kind?: string | null, limit?: number, } | { "type": "list_library" } | { "type": "create_library_item", spec: CreateLibraryItemSpec, } | { "type": "delete_library_item", item_id: string, } | { "type": "assign_library_item", bot_id: string, item_id: string, assigned: boolean, } | { "type": "list_catalog" } | { "type": "add_catalog_recipe", recipe_id: string, } | { "type": "list_bot_library", bot_id: string, } | { "type": "list_hosts" } | { "type": "add_host", name: string, ws_url: string, tailscale_name?: string | null, } | { "type": "remove_host", host_id: string, } | { "type": "list_remote_bots" } | { "type": "send_remote_message", host_name: string, bot_name: string, text: string, } | { "type": "remote_list_sessions", host_name: string, bot_id: string, } | { "type": "remote_subscribe", host_name: string, session_id: string, after_seq: number, 
 /**
  * Tail window like `Subscribe::tail`, used when the peer pages its history too
  * (an older peer ignores it and replays everything).
@@ -779,7 +791,14 @@ export type EventPayload = { "kind": "user_message", delivery_id: string, text: 
  * `true` when the daemon handed this message to the engine's running turn (steer
  * mode); `false` (omitted) when it starts or waits for a turn of its own.
  */
-steered?: boolean, } | { "kind": "text_delta", text: string, } | { "kind": "thinking_delta", text: string, } | { "kind": "assistant_thinking", text: string, duration_ms: number | null, } | { "kind": "assistant_text", text: string, thinking_duration_ms: number | null, } | { "kind": "tool_call", tool_use_id: string, tool_name: string, input: JsonValue, } | { "kind": "tool_result", tool_use_id: string, content: string, is_error: boolean, } | { "kind": "permission_request", request_id: string, tool_use_id: string | null, tool_name: string, description: string | null, input: JsonValue, 
+steered?: boolean, 
+/**
+ * Where the message came from: a connected client or a channel chat. `None` for
+ * messages the daemon queued itself (goal continuations, loop ticks, jobs, hooks).
+ * Channel bridges deliver a session's replies only to the chat of the latest
+ * message (`[[routes]] mirror = true` opts a chat into every reply).
+ */
+origin?: MessageOrigin | null, } | { "kind": "text_delta", text: string, } | { "kind": "thinking_delta", text: string, } | { "kind": "assistant_thinking", text: string, duration_ms: number | null, } | { "kind": "assistant_text", text: string, thinking_duration_ms: number | null, } | { "kind": "tool_call", tool_use_id: string, tool_name: string, input: JsonValue, } | { "kind": "tool_result", tool_use_id: string, content: string, is_error: boolean, } | { "kind": "permission_request", request_id: string, tool_use_id: string | null, tool_name: string, description: string | null, input: JsonValue, 
 /**
  * Engine-suggested permission updates applied by "always allow"; empty when the
  * engine offers none (then only "allow once" is available).
@@ -1759,6 +1778,11 @@ access_log_rows: number,
  * Embedding index state (`None` when the daemon did not report it).
  */
 embeddings?: MemoryEmbeddingStatus | null, };
+
+/**
+ * Where a user message came from (`EventPayload::UserMessage.origin`).
+ */
+export type MessageOrigin = { "kind": "local" } | { "kind": "job" } | { "kind": "channel", channel: ChannelKind, chat: string, };
 
 /**
  * An engine background task (subagent, background shell, monitor).

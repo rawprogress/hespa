@@ -1640,6 +1640,7 @@ pub(super) async fn send_user_message(
                         delivery_id: Uuid::new_v4(),
                         text,
                         attachments,
+                        origin: None,
                     },
                 });
         } else if let Some(tx) = client_tx {
@@ -1671,6 +1672,7 @@ pub(super) async fn send_user_message(
                         delivery_id: Uuid::new_v4(),
                         text,
                         attachments,
+                        origin: None,
                     },
                 });
             if let Some(toast) = demo_send_toast(mode, state) {
@@ -2271,6 +2273,7 @@ async fn send_to_session(
             mode,
             attachments,
             untrusted: false,
+            origin: None,
         })
         .await;
     if running && mode == InboxMode::Queue {

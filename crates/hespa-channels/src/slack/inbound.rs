@@ -172,6 +172,10 @@ impl SlackBridgeState {
             mode: InboxMode::Queue,
             attachments,
             untrusted: false,
+            origin: Some(MessageOrigin::channel(
+                ChannelKind::Slack,
+                target.channel_id.clone(),
+            )),
         })
         .await;
     }

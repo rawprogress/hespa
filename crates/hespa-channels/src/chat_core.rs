@@ -52,8 +52,9 @@ use hespa_proto::prompts::{
 use hespa_proto::{
     Attachment, Bot, ChannelDelivery, ChannelKind, ChannelRoute, ChannelState, ChannelStatusReport,
     ClientFrame, DeliverableFile, EngineAvailability, EventPayload, FEATURE_CHANNEL_DELIVERY,
-    FEATURE_INTERACTIVE_PROMPTS, InboxMode, NeedsYouAction, PROTOCOL_VERSION, PermissionBehavior,
-    PostfachItem, ServerFrame, Session, SessionEvent, SessionKind, inbox_route_chats,
+    FEATURE_INTERACTIVE_PROMPTS, InboxMode, MessageOrigin, NeedsYouAction, PROTOCOL_VERSION,
+    PermissionBehavior, PostfachItem, ServerFrame, Session, SessionEvent, SessionKind,
+    inbox_route_chats,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,6 +71,7 @@ use crate::common::{
     prune_waiter_map, prune_waiter_vec, read_registered_deliverable, resolve_daemon_auth_token,
     split_message, transcribe_inbound_audio, truncate_chars,
 };
+use crate::continuity::ReplyOrigins;
 use crate::interactive::{
     PromptAction, PromptBody, PromptTracker, PromptUpdate, fit_head, is_answer_candidate,
     permission_decision_label, render_question_text_with,
@@ -1050,6 +1052,8 @@ pub(crate) struct CoreState<T: ChatTransport> {
     subscribed: HashSet<Uuid>,
     last_seq: HashMap<Uuid, i64>,
     origin: HashMap<Uuid, ChatTarget>,
+    /// Where each session's latest message came from: replies go only there.
+    reply_origins: ReplyOrigins,
     /// Session → `(chat, message_ref)` the next reply quotes ([`TransportCaps::quote_replies`]).
     pending_quote: HashMap<Uuid, (String, String)>,
     /// Chat → `message_ref` of its newest authorized inbound message.
@@ -1115,6 +1119,7 @@ impl<T: ChatTransport> CoreState<T> {
             subscribed: HashSet::new(),
             last_seq: HashMap::new(),
             origin: HashMap::new(),
+            reply_origins: ReplyOrigins::new(cfg.kind),
             pending_quote: HashMap::new(),
             last_inbound_ref: HashMap::new(),
             active_thread: HashMap::new(),
@@ -1514,12 +1519,27 @@ impl<T: ChatTransport> CoreState<T> {
                     self.last_seq.insert(session_id, max_seq);
                 }
                 let Some(target) = self.target_for_session(session_id) else {
+                    for ev in &events {
+                        self.reply_origins.observe(session_id, &ev.payload);
+                    }
                     return;
                 };
-                if had_prior {
-                    for ev in events.into_iter().filter(|e| e.seq > prev) {
+                for ev in events {
+                    self.reply_origins.observe(session_id, &ev.payload);
+                    if !had_prior || ev.seq <= prev {
+                        continue;
+                    }
+                    let decision = matches!(
+                        ev.payload,
+                        EventPayload::PermissionDecision { .. }
+                            | EventPayload::PermissionCancelled { .. }
+                    );
+                    if decision || self.delivers_to(session_id, &target) {
                         self.replay_event(session_id, &target, ev.payload).await;
                     }
+                }
+                if !self.delivers_to(session_id, &target) {
+                    return;
                 }
                 for perm in pending_permissions {
                     self.forward_permission_request(
@@ -1682,6 +1702,16 @@ impl<T: ChatTransport> CoreState<T> {
         }
     }
 
+    /// Whether replies of `session_id` go to `target`: its latest message came from that
+    /// chat (or is unknown), or the chat mirrors every reply (`[[routes]] mirror = true`).
+    fn delivers_to(&self, session_id: Uuid, target: &ChatTarget) -> bool {
+        self.reply_origins.should_deliver(
+            session_id,
+            &target.chat,
+            self.router.mirrors(&target.chat),
+        )
+    }
+
     /// Reply target of a session: where its last message came from, else its stored
     /// conversation.
     fn target_for_session(&self, session_id: Uuid) -> Option<ChatTarget> {
@@ -1812,9 +1842,27 @@ impl<T: ChatTransport> CoreState<T> {
                 .and_modify(|s| *s = (*s).max(event.seq))
                 .or_insert(event.seq);
         }
+        self.reply_origins.observe(session_id, &event.payload);
         let Some(target) = self.target_for_session(session_id) else {
             return;
         };
+        // The session's latest message came from a local client or another chat: its
+        // replies go there (unless this chat mirrors every reply).
+        if !self.delivers_to(session_id, &target) {
+            match event.payload {
+                EventPayload::PermissionDecision { request_id, .. }
+                | EventPayload::PermissionCancelled { request_id, .. } => {
+                    self.forget_prompt(&request_id).await;
+                }
+                EventPayload::UserMessage { .. } | EventPayload::TurnComplete { .. } => {
+                    self.sent_text_in_turn.remove(&session_id);
+                    self.turn_buffer.remove(&session_id);
+                    self.pending_quote.remove(&session_id);
+                }
+                _ => {}
+            }
+            return;
+        }
         match event.payload {
             EventPayload::UserMessage { .. } => {
                 self.sent_text_in_turn.remove(&session_id);
@@ -2573,6 +2621,7 @@ impl<T: ChatTransport> CoreState<T> {
         }
         self.note_request_target(&d.target);
         self.origin.insert(session.id, d.target.clone());
+        self.reply_origins.note_sent(session.id, &d.target.chat);
         match d.quote {
             Some(message_ref) => {
                 self.pending_quote
@@ -2604,6 +2653,7 @@ impl<T: ChatTransport> CoreState<T> {
             mode: InboxMode::Queue,
             attachments: d.attachments,
             untrusted,
+            origin: Some(MessageOrigin::channel(self.kind(), d.target.chat.clone())),
         })
         .await;
     }

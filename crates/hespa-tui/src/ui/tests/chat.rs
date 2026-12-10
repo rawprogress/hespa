@@ -157,6 +157,7 @@ fn wrapped_line_scrolling_tracks_exact_max_scroll_and_offsets() {
                     delivery_id: Uuid::new_v4(),
                     text: "TOP_MARKER_START".to_owned(),
                     attachments: Vec::new(),
+                    origin: None,
                 },
             },
             SessionEvent {
@@ -401,6 +402,7 @@ fn task_checklist_renders_once_per_turn_with_latest_state() {
                 delivery_id: Uuid::new_v4(),
                 text: text.to_owned(),
                 attachments: Vec::new(),
+                origin: None,
             },
         )
     };

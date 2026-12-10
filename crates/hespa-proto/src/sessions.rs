@@ -250,6 +250,38 @@ pub struct SlashCommandInfo {
     pub argument_hint: String,
 }
 
+/// Where a user message came from (`EventPayload::UserMessage.origin`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MessageOrigin {
+    /// A client connected to the daemon: TUI, Web PWA, CLI, editor (ACP), API.
+    Local,
+    /// A job or routine run: its output goes to the job's `deliver_to` targets, so channel
+    /// chats do not mirror the turn.
+    Job,
+    /// A chat of a channel bridge.
+    Channel { channel: ChannelKind, chat: String },
+}
+
+impl MessageOrigin {
+    pub fn channel(channel: ChannelKind, chat: impl Into<String>) -> Self {
+        Self::Channel {
+            channel,
+            chat: chat.into(),
+        }
+    }
+
+    /// Whether this origin is `chat` of `channel`.
+    pub fn is_chat(&self, channel: ChannelKind, chat: &str) -> bool {
+        matches!(self, Self::Channel { channel: c, chat: id } if *c == channel && id.trim() == chat.trim())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "ts",
@@ -267,6 +299,12 @@ pub enum EventPayload {
         /// mode); `false` (omitted) when it starts or waits for a turn of its own.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steered: bool,
+        /// Where the message came from: a connected client or a channel chat. `None` for
+        /// messages the daemon queued itself (goal continuations, loop ticks, jobs, hooks).
+        /// Channel bridges deliver a session's replies only to the chat of the latest
+        /// message (`[[routes]] mirror = true` opts a chat into every reply).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<MessageOrigin>,
     },
     TextDelta {
         text: String,

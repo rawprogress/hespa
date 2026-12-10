@@ -784,6 +784,7 @@ fn record_user_message(state: &mut AppState, sid: Uuid, delivery_id: Uuid, steer
                 text: "msg".to_owned(),
                 attachments: Vec::new(),
                 steered,
+                origin: None,
             },
         },
     });

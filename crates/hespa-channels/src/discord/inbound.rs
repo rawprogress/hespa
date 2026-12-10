@@ -302,6 +302,7 @@ impl DiscordBridgeState {
             mode: InboxMode::Queue,
             attachments,
             untrusted: false,
+            origin: Some(MessageOrigin::channel(ChannelKind::Discord, channel_id)),
         })
         .await;
     }

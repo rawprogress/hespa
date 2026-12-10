@@ -1206,3 +1206,77 @@ async fn shutdown_sends_the_queued_daemon_frames_and_closes_with_a_handshake() {
     assert_eq!(seen.first().map(String::as_str), Some("hello"));
     assert_eq!(tail(&seen), ["interrupt", "close"]);
 }
+
+#[tokio::test]
+async fn slack_replies_follow_the_origin_of_each_turn() {
+    use crate::chat_core::testkit::{assistant_text, permission_request, user_message};
+    use crate::common::route_fixtures::{bot, route, session};
+    use hespa_proto::MessageOrigin;
+    let here = || Some(MessageOrigin::channel(ChannelKind::Slack, "C100"));
+    let replies = |rx: &mut mpsc::Receiver<SlackOutbound>| {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|o| {
+                matches!(
+                    o,
+                    SlackOutbound::Message { .. } | SlackOutbound::PermissionPrompt { .. }
+                )
+            })
+            .count()
+    };
+    for mirror in [false, true] {
+        let (ws_out_tx, mut ws_out_rx) = mpsc::channel(64);
+        let (slack_out_tx, mut out_rx) = mpsc::channel(64);
+        let mut mirror_route = route(ChannelKind::Slack, "C100", None, None, None, false);
+        mirror_route.mirror = mirror;
+        let mut state = SlackBridgeState::new(test_config(vec!["C100"]), ws_out_tx, slack_out_tx)
+            .with_routes(vec![mirror_route]);
+        state.connected = true;
+        let b = bot("coder");
+        let main = session(b.id, "main", "Main");
+        let sid = main.id;
+        state
+            .handle_server_frame(ServerFrame::BotCreated {
+                bot: b,
+                main_session: main,
+            })
+            .await;
+        state.bots_loaded = true;
+        while ws_out_rx.try_recv().is_ok() {}
+
+        state
+            .handle_slack_message(sl_text("C100", "U8", "hello", "1.1"))
+            .await;
+        let origin = std::iter::from_fn(|| ws_out_rx.try_recv().ok()).find_map(|f| match f {
+            ClientFrame::SendMessage { origin, .. } => Some(origin),
+            _ => None,
+        });
+        assert_eq!(origin, Some(here()));
+        let _ = replies(&mut out_rx);
+        state
+            .handle_session_event(user_message(sid, 1, here()))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 2, "Hi."))
+            .await;
+        assert_eq!(replies(&mut out_rx), 1);
+
+        state
+            .handle_session_event(user_message(sid, 3, Some(MessageOrigin::Local)))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 4, "Local."))
+            .await;
+        state
+            .handle_session_event(permission_request(sid, 5, "req-local"))
+            .await;
+        assert_eq!(replies(&mut out_rx), if mirror { 2 } else { 0 });
+
+        state
+            .handle_session_event(user_message(sid, 6, here()))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 7, "Back."))
+            .await;
+        assert_eq!(replies(&mut out_rx), 1);
+    }
+}

@@ -393,6 +393,14 @@ impl DiscordBridgeState {
         self.ensure_subscribed(session_id, fallback_seq).await;
     }
 
+    /// Whether replies of `session_id` go to `channel_id`: its latest message came from
+    /// this channel (or is unknown), or the channel mirrors every reply
+    /// (`[[routes]] mirror = true`).
+    pub(super) fn delivers_to(&self, session_id: Uuid, channel_id: &str) -> bool {
+        self.continuity
+            .should_deliver(session_id, channel_id, self.router.mirrors(channel_id))
+    }
+
     pub(super) fn voice_on(&self, channel_id: &str) -> bool {
         voice_reply::voice_enabled(
             &self.data_dir(),

@@ -25,6 +25,7 @@ pub(super) fn synthetic_history(sid: Uuid, events: i64) -> Vec<SessionEvent> {
                 ),
                 attachments: Vec::new(),
                 steered: false,
+                origin: None,
             },
         );
         push(

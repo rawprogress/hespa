@@ -220,14 +220,26 @@ pub(super) async fn dispatch_frame(
             mode,
             attachments,
             untrusted,
-        } => if untrusted {
-            manager
-                .send_untrusted_message(session_id, delivery_id, text, attachments)
-                .await
-        } else {
-            manager
-                .send_user_message_v5(session_id, delivery_id, text, mode, attachments)
-                .await
+            origin,
+        } => {
+            // Bridges name their chat; every other client is local (TUI, Web, CLI, editor).
+            let origin = origin.unwrap_or(hespa_proto::MessageOrigin::Local);
+            if untrusted {
+                manager
+                    .send_untrusted_message(session_id, delivery_id, text, attachments, origin)
+                    .await
+            } else {
+                manager
+                    .send_user_message_v5(
+                        session_id,
+                        delivery_id,
+                        text,
+                        mode,
+                        attachments,
+                        Some(origin),
+                    )
+                    .await
+            }
         }
         .map(|()| None)
         .map_err(|e| e.to_string()),
@@ -665,6 +677,7 @@ pub(super) async fn dispatch_frame(
                 mode: InboxMode::Queue,
                 attachments: Vec::new(),
                 untrusted: false,
+                origin: None,
             };
             forward_or_send_remote(
                 manager,

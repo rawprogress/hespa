@@ -2937,7 +2937,23 @@ async fn telegram_linked_identities_share_threads_and_latest_surface_gets_replie
         Some(TgOutbound::SendMessage { chat_id: 42, ref text, .. }) if text == "Found it."
     ));
     // The person wrote from Slack last: replies go there, not to Telegram.
-    slack.note_sent(thread_id, "D9");
+    state
+        .handle_session_event(SessionEvent {
+            seq: 6,
+            session_id: thread_id,
+            ts: chrono::Utc::now(),
+            payload: EventPayload::UserMessage {
+                delivery_id: Uuid::new_v4(),
+                text: "from slack".to_owned(),
+                attachments: Vec::new(),
+                steered: false,
+                origin: Some(hespa_proto::MessageOrigin::channel(
+                    ChannelKind::Slack,
+                    "D9",
+                )),
+            },
+        })
+        .await;
     state.handle_session_event(reply(6)).await;
     assert!(tg_out_rx.try_recv().is_err());
 
@@ -3192,4 +3208,118 @@ async fn shutdown_sends_the_queued_daemon_frames_and_closes_with_a_handshake() {
     let seen = tokio::time::timeout(wait, daemon).await.unwrap().unwrap();
     assert_eq!(seen.first().map(String::as_str), Some("hello"));
     assert_eq!(tail(&seen), ["interrupt", "close"]);
+}
+
+#[tokio::test]
+async fn telegram_replies_follow_the_origin_of_each_turn() {
+    use crate::chat_core::testkit::{assistant_text, permission_request, user_message};
+    use crate::common::route_fixtures::{bot, route, session};
+    use hespa_proto::MessageOrigin;
+    let tg = |chat: &str| Some(MessageOrigin::channel(ChannelKind::Telegram, chat));
+    let sent_texts = |rx: &mut mpsc::Receiver<TgOutbound>| {
+        let mut out = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            if let TgOutbound::SendMessage { chat_id, text, .. } = item {
+                out.push((chat_id, text));
+            }
+        }
+        out
+    };
+
+    for mirror in [false, true] {
+        let (state, mut ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42], false);
+        let mut mirror_route = route(ChannelKind::Telegram, "42", None, None, None, false);
+        mirror_route.mirror = mirror;
+        let mut state = state.with_routes(vec![mirror_route]);
+        state.handle_ws_event(WsBridgeEvent::Connected).await;
+        let b = bot("coder");
+        let main = session(b.id, "main", "Main");
+        let sid = main.id;
+        state
+            .handle_server_frame(ServerFrame::BotCreated {
+                bot: b,
+                main_session: main,
+            })
+            .await;
+        state.bots_loaded = true;
+
+        // The chat writes: the message names its origin and the reply comes back.
+        state.handle_message(tg_text(42, 42, "hello")).await;
+        let origin = std::iter::from_fn(|| ws_out_rx.try_recv().ok()).find_map(|f| match f {
+            ClientFrame::SendMessage { origin, .. } => Some(origin),
+            _ => None,
+        });
+        assert_eq!(origin, Some(tg("42")));
+        let _ = sent_texts(&mut tg_out_rx);
+        state
+            .handle_session_event(user_message(sid, 1, tg("42")))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 2, "Hi there."))
+            .await;
+        assert_eq!(
+            sent_texts(&mut tg_out_rx),
+            vec![(42, "Hi there.".to_owned())]
+        );
+
+        // The user continues from the TUI: the turn, its prompt and daemon-queued follow-ups
+        // stay local unless the chat mirrors every reply.
+        state
+            .handle_session_event(user_message(sid, 3, Some(MessageOrigin::Local)))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 4, "Local answer."))
+            .await;
+        state
+            .handle_session_event(permission_request(sid, 5, "req-local"))
+            .await;
+        state.handle_session_event(user_message(sid, 6, None)).await;
+        state
+            .handle_session_event(assistant_text(sid, 7, "Goal step."))
+            .await;
+        state
+            .handle_session_event(user_message(sid, 8, Some(MessageOrigin::Job)))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 9, "Job output."))
+            .await;
+        let local: Vec<String> = sent_texts(&mut tg_out_rx)
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect();
+        if mirror {
+            assert!(local.contains(&"Local answer.".to_owned()), "{local:?}");
+            assert!(local.iter().any(|t| t.contains("cargo test")), "{local:?}");
+            assert!(local.contains(&"Job output.".to_owned()), "{local:?}");
+        } else {
+            assert!(local.is_empty(), "{local:?}");
+        }
+
+        // Missed events after a reconnect follow the same rule.
+        state
+            .handle_server_frame(ServerFrame::Replay {
+                session_id: sid,
+                events: vec![
+                    user_message(sid, 10, Some(MessageOrigin::Local)),
+                    assistant_text(sid, 11, "Missed local."),
+                ],
+                pending_permissions: Vec::new(),
+                window: None,
+            })
+            .await;
+        let missed = sent_texts(&mut tg_out_rx);
+        assert_eq!(missed.len(), usize::from(mirror), "{missed:?}");
+
+        // The chat writes again: its replies come back.
+        state
+            .handle_session_event(user_message(sid, 12, tg("42")))
+            .await;
+        state
+            .handle_session_event(assistant_text(sid, 13, "Back on Telegram."))
+            .await;
+        assert_eq!(
+            sent_texts(&mut tg_out_rx),
+            vec![(42, "Back on Telegram.".to_owned())]
+        );
+    }
 }

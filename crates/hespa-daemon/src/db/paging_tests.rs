@@ -35,6 +35,7 @@ fn user(text: &str) -> EventPayload {
         text: text.to_owned(),
         attachments: Vec::new(),
         steered: false,
+        origin: None,
     }
 }
 

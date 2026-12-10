@@ -442,6 +442,7 @@ fn deterministic_friction_miner_detects_all_four_kinds_and_deduplicates() {
                 delivery_id: Uuid::new_v4(),
                 text: "No, use pnpm instead of npm in this repo.".to_owned(),
                 attachments: Vec::new(),
+                origin: None,
             },
         ),
         // Non-correction follow-up after AssistantText -> ignored
@@ -459,6 +460,7 @@ fn deterministic_friction_miner_detects_all_four_kinds_and_deduplicates() {
                 delivery_id: Uuid::new_v4(),
                 text: "Thanks, looks great!".to_owned(),
                 attachments: Vec::new(),
+                origin: None,
             },
         ),
     ];
@@ -532,6 +534,7 @@ async fn ace_evolve_bot_verify_first_and_promote_lossless_rollback() {
                 delivery_id: Uuid::new_v4(),
                 text: "Bitte nicht npm nutzen, instead use pnpm!".to_owned(),
                 attachments: Vec::new(),
+                origin: None,
             },
         )
         .unwrap();
@@ -1235,6 +1238,7 @@ async fn websocket_evolution_frames_round_trip() {
                 delivery_id: Uuid::new_v4(),
                 text: "No, use uv instead of pip.".to_owned(),
                 attachments: Vec::new(),
+                origin: None,
             },
         )
         .unwrap();
@@ -1416,6 +1420,7 @@ async fn auto_confirm_evolve_bot_promotes_immediately_posts_inbox_and_supports_r
                 delivery_id: Uuid::new_v4(),
                 text: "No, use pnpm instead of npm!".to_owned(),
                 attachments: Vec::new(),
+                origin: None,
             },
         )
         .unwrap();

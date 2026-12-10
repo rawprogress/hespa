@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use hespa_proto::{Attachment, EventPayload, GoalStatus, InboxMode, Session};
+use hespa_proto::{Attachment, EventPayload, GoalStatus, InboxMode, MessageOrigin, Session};
 use serde_json::Value;
 use tracing::warn;
 use uuid::Uuid;
@@ -22,12 +22,13 @@ impl SessionManager {
         text: String,
         mode: InboxMode,
     ) -> Result<(), ManagerError> {
-        self.send_message_with_attachments(session_id, delivery_id, text, mode, Vec::new())
+        self.send_message_with_attachments(session_id, delivery_id, text, mode, Vec::new(), None)
             .await
     }
 
     /// Durable message submission with optional multimodal attachments: saves to
-    /// SQLite inbox first, records the user event, and dispatches or queues.
+    /// SQLite inbox first, records the user event, and dispatches or queues. `origin` is
+    /// where the message came from (`None` for messages the daemon queues itself).
     pub async fn send_message_with_attachments(
         self: &Arc<Self>,
         session_id: Uuid,
@@ -35,6 +36,7 @@ impl SessionManager {
         text: String,
         mode: InboxMode,
         attachments: Vec<Attachment>,
+        origin: Option<MessageOrigin>,
     ) -> Result<(), ManagerError> {
         let session = self.store.get_session(session_id)?;
         let inserted =
@@ -66,6 +68,7 @@ impl SessionManager {
                 text: text.clone(),
                 attachments: attachments.clone(),
                 steered: matches!(claim, SteerClaim::Steer(_)),
+                origin,
             },
         )?;
         let _ = self.tx.send(DaemonBroadcast::Event(user_ev));
@@ -532,6 +535,7 @@ impl SessionManager {
         text: String,
         mode: InboxMode,
         attachments: Vec<Attachment>,
+        origin: Option<MessageOrigin>,
     ) -> Result<(), ManagerError> {
         if text.trim().is_empty() && attachments.is_empty() {
             return Err(ManagerError::Db(DbError::InvalidInput(
@@ -589,7 +593,14 @@ impl SessionManager {
         // A connected client sent this: its turn has someone to answer questions.
         self.attended_deliveries.lock().await.insert(delivery_id);
         let result = self
-            .send_message_with_attachments(session_id, delivery_id, expanded, mode, attachments)
+            .send_message_with_attachments(
+                session_id,
+                delivery_id,
+                expanded,
+                mode,
+                attachments,
+                origin,
+            )
             .await;
         match &result {
             // Durable for turns that only start after a daemon restart.
@@ -730,6 +741,7 @@ impl SessionManager {
                     delivery_id,
                     text: prompt,
                     attachments: Vec::new(),
+                    origin: None,
                 },
             )?;
             let _ = self.tx.send(DaemonBroadcast::Event(user_ev));

@@ -239,6 +239,35 @@ pub(crate) fn assistant_text(session_id: Uuid, seq: i64, text: &str) -> SessionE
     )
 }
 
+/// A user message event; `origin` is where it came from (`None` = queued by the daemon).
+pub(crate) fn user_message(
+    session_id: Uuid,
+    seq: i64,
+    origin: Option<hespa_proto::MessageOrigin>,
+) -> SessionEvent {
+    let mut payload = json!({"kind": "user_message", "delivery_id": Uuid::new_v4(), "text": "hi"});
+    if let Some(origin) = origin {
+        payload["origin"] = serde_json::to_value(origin).unwrap_or_default();
+    }
+    event(session_id, seq, payload)
+}
+
+/// A permission request for `Bash`.
+pub(crate) fn permission_request(session_id: Uuid, seq: i64, request_id: &str) -> SessionEvent {
+    event(
+        session_id,
+        seq,
+        json!({
+            "kind": "permission_request",
+            "request_id": request_id,
+            "tool_use_id": null,
+            "tool_name": "Bash",
+            "description": "run tests",
+            "input": {"command": "cargo test"}
+        }),
+    )
+}
+
 pub(crate) fn turn_complete(session_id: Uuid, seq: i64, result: Option<&str>) -> SessionEvent {
     event(
         session_id,

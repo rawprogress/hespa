@@ -98,6 +98,10 @@ impl SessionManager {
         } else {
             (false, None)
         };
+        // The bridge allows the chat right away: count it in the channel status view.
+        if approved && self.channels.chat_paired(entry.channel, &entry.external_id) {
+            self.broadcast_channel_statuses();
+        }
         let _ = self.tx.send(DaemonBroadcast::PairingResolved {
             code: entry.code.clone(),
             approved,
