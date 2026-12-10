@@ -4,8 +4,9 @@
 
 use hespa_proto::{
     AuthMode, AutopilotConfig, GateStage, GoalContract, GoalStatus, JobAction, JobDelivery,
-    JobRunOutcome, JobTarget, KanbanStatus, KanbanWorkspaceMode, PermissionMode, QualityGate,
-    RateLimitStatus, ReasoningEffort, TurnUsage,
+    JobRunOutcome, JobTarget, KanbanStatus, KanbanWorkspaceMode, NeedsYouAction,
+    NeedsYouActionKind, NeedsYouKind, ParkAction, PermissionMode, QualityGate, RateLimitStatus,
+    ReasoningEffort, TurnUsage,
 };
 
 use super::race_tests::{ManualFactory, bot_spec, wait_for_sends, wait_until};
@@ -829,4 +830,275 @@ async fn stale_parked_job_rows_are_dropped_on_boot() {
         "test-host".to_owned(),
     );
     assert!(store.list_parked_job_runs().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------- cockpit integration
+
+fn items_for(snapshot: &hespa_proto::NeedsYouSnapshot, sid: Uuid) -> Vec<NeedsYouKind> {
+    snapshot
+        .items
+        .iter()
+        .filter(|i| i.session_id == Some(sid))
+        .map(|i| i.kind)
+        .collect()
+}
+
+#[tokio::test]
+async fn mission_control_lists_waiting_runs_and_resume_now_continues_them() {
+    let r = rig().await;
+    attach_goal(&r, Vec::new(), Vec::new());
+    let task_id = running_task(&r);
+    r.mgr
+        .dispatch_internal_turn(r.sid, "work".to_owned())
+        .await
+        .unwrap();
+    wait_for_sends(&r.factory, 1).await;
+    fail_with_limit(&r, 0, Utc::now().timestamp() + 7200).await;
+    let park = wait_parked(&r).await;
+    wait_idle(&r).await;
+
+    let mission = r.mgr.mission_control().await.unwrap();
+    assert_eq!(mission.waiting.len(), 1);
+    let waiting = &mission.waiting[0];
+    assert_eq!(waiting.session_id, r.sid);
+    assert_eq!(waiting.origin, "kanban");
+    assert_eq!(waiting.title, "Night task");
+    assert_eq!(waiting.task_id, Some(task_id));
+    assert_eq!(waiting.park, park);
+    assert!(waiting.waiting_label().starts_with("waiting until "));
+    assert!(mission.total() >= 1);
+
+    let detail = r.mgr.park_act(r.sid, ParkAction::ResumeNow).await.unwrap();
+    assert!(detail.contains("Resumed"), "{detail}");
+    let sends = wait_for_sends(&r.factory, 2).await;
+    assert!(sends[1].text.contains("resumed after rate limit"));
+    assert!(r.store.get_session(r.sid).unwrap().parked.is_none());
+    assert!(r.mgr.mission_control().await.unwrap().waiting.is_empty());
+    // Acting on a session that no longer waits is refused.
+    assert!(r.mgr.park_act(r.sid, ParkAction::Cancel).await.is_err());
+}
+
+#[tokio::test]
+async fn mission_control_lists_cards_awaiting_ci_with_their_pr_and_checks() {
+    let r = rig().await;
+    let task_id = running_task(&r);
+    r.store
+        .set_kanban_runtime_state(
+            task_id,
+            KanbanStatus::AwaitingCi,
+            Some(r.sid),
+            None,
+            &[],
+            0,
+            None,
+        )
+        .unwrap();
+    r.store
+        .set_kanban_pr_url(task_id, "https://example.com/acme/app/pull/7")
+        .unwrap();
+    r.store
+        .set_kanban_ship_state(
+            task_id,
+            &hespa_proto::KanbanShipState {
+                pr_number: Some(7),
+                ci: hespa_proto::KanbanCiState::Pending,
+                pending_checks: vec!["build".to_owned()],
+                ci_fix_rounds: 2,
+                checked_at: Some(Utc::now()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let mission = r.mgr.mission_control().await.unwrap();
+    assert!(
+        mission.kanban.is_empty(),
+        "awaiting_ci is not a running card"
+    );
+    assert_eq!(mission.shipping.len(), 1);
+    let row = &mission.shipping[0];
+    assert_eq!(row.task_id, task_id);
+    assert_eq!(row.title, "Night task");
+    assert_eq!(row.session_id, Some(r.sid));
+    assert_eq!(
+        row.pr_url.as_deref(),
+        Some("https://example.com/acme/app/pull/7")
+    );
+    assert_eq!(row.pr_label(), "#7");
+    assert_eq!(row.ci_round(), 3);
+    assert_eq!(row.checks_label(), "pending (1)");
+    assert!(!row.bot_name.is_empty());
+    assert!(mission.total() >= 1);
+}
+
+#[tokio::test]
+async fn cancelling_a_wait_blocks_the_card_pauses_the_goal_and_fails_the_job_run() {
+    let r = rig().await;
+    attach_goal(&r, Vec::new(), Vec::new());
+    let task_id = running_task(&r);
+    r.mgr
+        .dispatch_internal_turn(r.sid, "work".to_owned())
+        .await
+        .unwrap();
+    wait_for_sends(&r.factory, 1).await;
+    fail_with_limit(&r, 0, Utc::now().timestamp() + 7200).await;
+    wait_parked(&r).await;
+    wait_idle(&r).await;
+
+    r.mgr.park_act(r.sid, ParkAction::Cancel).await.unwrap();
+    assert!(r.store.get_session(r.sid).unwrap().parked.is_none());
+    let task = r.store.get_kanban_task(task_id).unwrap();
+    assert_eq!(task.status, KanbanStatus::Blocked);
+    assert!(task.last_error.unwrap_or_default().contains("cancelled"));
+    assert_eq!(
+        r.store.get_session_goal(r.sid).unwrap().unwrap().status,
+        GoalStatus::Paused
+    );
+    // Nothing resumes it later.
+    assert_eq!(
+        r.mgr
+            .resume_due_parks(Utc::now() + chrono::Duration::hours(3))
+            .await,
+        0
+    );
+    let needs = r.mgr.local_needs_you().await.unwrap();
+    assert!(items_for(&needs, r.sid).contains(&NeedsYouKind::KanbanBlocked));
+}
+
+#[tokio::test]
+async fn watchdog_escalation_is_one_stalled_needs_you_item_that_resumes_the_run() {
+    let r = rig_with(AutopilotConfig {
+        turn_stall_minutes: 1,
+        max_stall_retries: 0,
+        ..AutopilotConfig::default()
+    })
+    .await;
+    attach_goal(&r, Vec::new(), Vec::new());
+    let task_id = running_task(&r);
+    r.mgr
+        .dispatch_internal_turn(r.sid, "long work".to_owned())
+        .await
+        .unwrap();
+    wait_for_sends(&r.factory, 1).await;
+    assert_eq!(
+        r.mgr
+            .watchdog_tick(Instant::now() + Duration::from_secs(120))
+            .await,
+        1
+    );
+    r.factory
+        .emit(
+            0,
+            EventPayload::TurnComplete {
+                usage: TurnUsage::default(),
+                is_error: true,
+                result_text: Some("Interrupted".to_owned()),
+            },
+        )
+        .await;
+    wait_idle(&r).await;
+    assert_eq!(
+        r.store.get_kanban_task(task_id).unwrap().status,
+        KanbanStatus::Blocked
+    );
+
+    // One item instead of Blocked + Goal paused + Inbox.
+    let needs = r.mgr.local_needs_you().await.unwrap();
+    assert_eq!(items_for(&needs, r.sid), vec![NeedsYouKind::RunStalled]);
+    let item = needs
+        .items
+        .iter()
+        .find(|i| i.kind == NeedsYouKind::RunStalled)
+        .unwrap();
+    assert_eq!(item.id, format!("autopilot:{}", r.sid));
+    assert_eq!(item.title, "Stalled: Night task");
+    assert_eq!(item.task_id, Some(task_id));
+    assert!(item.detail.contains("Turn watchdog"));
+    assert_eq!(
+        item.actions,
+        vec![
+            NeedsYouActionKind::Resume,
+            NeedsYouActionKind::Reply,
+            NeedsYouActionKind::Ack
+        ]
+    );
+
+    let detail = r
+        .mgr
+        .needs_you_act(&item.id, None, NeedsYouAction::Resume)
+        .await
+        .unwrap();
+    assert_eq!(detail, "Card resumed.");
+    assert_eq!(
+        r.store.get_kanban_task(task_id).unwrap().status,
+        KanbanStatus::Running
+    );
+    assert!(r.store.autopilot_stop(r.sid).unwrap().is_none());
+    wait_for_sends(&r.factory, 2).await;
+    let needs = r.mgr.local_needs_you().await.unwrap();
+    assert!(!items_for(&needs, r.sid).contains(&NeedsYouKind::RunStalled));
+}
+
+#[tokio::test]
+async fn exhausted_restart_resumes_show_as_restart_loop_items() {
+    // A Kanban card: blocked, one Restart-loop item.
+    let r = rig().await;
+    let task_id = running_task(&r);
+    r.store.set_restart_resumes(r.sid, 3).unwrap();
+    r.mgr
+        .autopilot_set_boot_recovery(crate::autopilot::BootRecovery {
+            interrupted: Vec::new(),
+            running_kanban: vec![task_id],
+        });
+    r.mgr.apply_boot_recovery();
+    assert_eq!(
+        r.store.get_kanban_task(task_id).unwrap().status,
+        KanbanStatus::Blocked
+    );
+    let needs = r.mgr.local_needs_you().await.unwrap();
+    assert_eq!(
+        items_for(&needs, r.sid),
+        vec![NeedsYouKind::ResumeExhausted]
+    );
+    let item = needs
+        .items
+        .iter()
+        .find(|i| i.session_id == Some(r.sid))
+        .unwrap();
+    assert!(item.title.starts_with("Restart loop: Night task"));
+    assert!(item.detail.contains("already resumed 3 times"));
+
+    // A goal without a card: paused instead of silently stuck, and resumable.
+    let r = rig().await;
+    attach_goal(&r, Vec::new(), Vec::new());
+    r.store.set_restart_resumes(r.sid, 3).unwrap();
+    r.mgr
+        .autopilot_set_boot_recovery(crate::autopilot::BootRecovery::default());
+    r.mgr.apply_boot_recovery();
+    assert_eq!(
+        r.store.get_session_goal(r.sid).unwrap().unwrap().status,
+        GoalStatus::Paused
+    );
+    let needs = r.mgr.local_needs_you().await.unwrap();
+    assert_eq!(
+        items_for(&needs, r.sid),
+        vec![NeedsYouKind::ResumeExhausted]
+    );
+    let item = needs
+        .items
+        .iter()
+        .find(|i| i.session_id == Some(r.sid))
+        .unwrap();
+    assert_eq!(
+        item.actions,
+        vec![NeedsYouActionKind::Resume, NeedsYouActionKind::Ack]
+    );
+    // Ack hides it (until it changes again).
+    r.mgr
+        .needs_you_act(&item.id, None, NeedsYouAction::Ack)
+        .await
+        .unwrap();
+    let needs = r.mgr.local_needs_you().await.unwrap();
+    assert!(items_for(&needs, r.sid).is_empty());
+    assert_eq!(r.store.restart_resumes(r.sid).unwrap(), 3);
 }

@@ -1333,7 +1333,8 @@ export type ClientFrame =
   | { type: "send_test_notification" }
   | { type: "list_needs_you"; include_remote: boolean }
   | { type: "needs_you_act"; item_id: string; host?: string | null; action: NeedsYouAction }
-  | { type: "list_running" };
+  | { type: "list_running" }
+  | { type: "park_act"; session_id: string; action: ParkAction };
 
 export type ServerFrame =
   | { type: "bot_sandboxes"; sandboxes: BotSandboxConfig[] }
@@ -1378,7 +1379,8 @@ export type ServerFrame =
   | { type: "needs_you"; snapshot: NeedsYouSnapshot }
   | { type: "needs_you_updated"; snapshot: NeedsYouSnapshot }
   | { type: "needs_you_acted"; item_id: string; host?: string | null; detail?: string }
-  | { type: "mission_control"; snapshot: MissionSnapshot };
+  | { type: "mission_control"; snapshot: MissionSnapshot }
+  | { type: "park_acted"; session_id: string; action: ParkAction; detail?: string };
 
 // ---------------------------------------------------------------------------
 // Self-update
@@ -1485,7 +1487,9 @@ export type NeedsYouKind =
   | "dead_letter"
   | "kanban_review"
   | "proposal"
-  | "inbox_item";
+  | "inbox_item"
+  | "run_stalled"
+  | "resume_exhausted";
 
 export type NeedsYouUrgency = "high" | "normal" | "low";
 
@@ -1603,6 +1607,36 @@ export interface MissionBackgroundTask {
   task: BackgroundTaskInfo;
 }
 
+/** An unattended run waiting for an engine rate-limit reset. */
+export interface MissionParked {
+  session_id: string;
+  session_title: string;
+  bot_id: string;
+  bot_name: string;
+  /** `kanban`, `goal`, `job` or `session`. */
+  origin: string;
+  /** Kanban card title, goal objective or job name. */
+  title: string;
+  task_id?: string | null;
+  park: SessionPark;
+}
+
+/** A Kanban card shipped as a pull request, waiting for remote CI (`awaiting_ci`). */
+export interface MissionShipping {
+  task_id: string;
+  board: string;
+  title: string;
+  bot_name: string;
+  session_id?: string | null;
+  pr_url?: string | null;
+  /** PR number, CI state, failing / pending checks, rounds, merge state, last poll. */
+  ship: KanbanShipState;
+  updated_at: string;
+}
+
+/** Resume a waiting run now, or stop waiting. */
+export type ParkAction = "resume_now" | "cancel";
+
 export interface MissionSnapshot {
   turns: MissionTurn[];
   goals: MissionGoal[];
@@ -1610,5 +1644,7 @@ export interface MissionSnapshot {
   jobs: MissionJobRun[];
   kanban: MissionKanbanTask[];
   background: MissionBackgroundTask[];
+  waiting: MissionParked[];
+  shipping: MissionShipping[];
   generated_at: string;
 }

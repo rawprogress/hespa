@@ -7,15 +7,15 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hespa_proto::{
     ClientFrame, GoalActionKind, GoalStatus, LoopActionKind, LoopStatus, NeedsYouAction,
-    NeedsYouActionKind, NeedsYouItem, NeedsYouKind, PermissionBehavior,
+    NeedsYouActionKind, NeedsYouItem, NeedsYouKind, ParkAction, PermissionBehavior,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::actions::{send_permission_decision, send_question_answers, unsubscribe_if_leaving};
 use crate::app::{
-    AppState, Focus, MissionRow, Modal, NeedsYouInput, NeedsYouReturn, PlanDraft, QuestionDraft,
-    needs_you_action_for_key,
+    AppState, Focus, KanbanDetailInputMode, KanbanModalMode, MissionRow, Modal, NeedsYouInput,
+    NeedsYouReturn, PlanDraft, QuestionDraft, needs_you_action_for_key,
 };
 
 /// Opens the Needs-You view and refreshes it including mesh hosts.
@@ -455,6 +455,10 @@ async fn handle_mission_key(
         }
         KeyCode::Enter | KeyCode::Char('o') => {
             let Some(row) = row else { return };
+            if let MissionRow::Shipping(i) = row {
+                open_shipping_card(i, state, client_tx).await;
+                return;
+            }
             match row.session_id(&state.mission) {
                 Some(sid) => open_session(None, sid, state, client_tx).await,
                 None => state.status_banner = Some("Not tied to a session".to_owned()),
@@ -465,9 +469,25 @@ async fn handle_mission_key(
                 toggle_pause(row, state, client_tx).await;
             }
         }
+        KeyCode::Char('y') => match row {
+            Some(MissionRow::Waiting(i)) => {
+                park_act(i, ParkAction::ResumeNow, state, client_tx).await;
+            }
+            _ => state.status_banner = Some("Only waiting runs can be resumed now".to_owned()),
+        },
         KeyCode::Char('x') => {
             let Some(row) = row else { return };
-            let needs_confirm = matches!(row, MissionRow::Goal(_) | MissionRow::Loop(_));
+            if matches!(row, MissionRow::Shipping(_)) {
+                state.status_banner = Some(
+                    "Waiting for CI: nothing to interrupt (Enter opens the card to re-check or merge)"
+                        .to_owned(),
+                );
+                return;
+            }
+            let needs_confirm = matches!(
+                row,
+                MissionRow::Goal(_) | MissionRow::Loop(_) | MissionRow::Waiting(_)
+            );
             if needs_confirm && confirm_stop != Some(row) {
                 state.modal = Modal::Mission {
                     selected: idx,
@@ -475,6 +495,10 @@ async fn handle_mission_key(
                 };
                 state.status_banner = Some(match row {
                     MissionRow::Goal(_) => "Press x again to stop (clear) this goal".to_owned(),
+                    MissionRow::Waiting(_) => {
+                        "Press x again to cancel the wait (blocks the card / pauses the goal)"
+                            .to_owned()
+                    }
                     _ => "Press x again to stop this loop".to_owned(),
                 });
                 return;
@@ -483,9 +507,59 @@ async fn handle_mission_key(
                 selected: idx,
                 confirm_stop: None,
             };
-            stop_row(row, state, client_tx).await;
+            if let MissionRow::Waiting(i) = row {
+                park_act(i, ParkAction::Cancel, state, client_tx).await;
+            } else {
+                stop_row(row, state, client_tx).await;
+            }
         }
         _ => {}
+    }
+}
+
+/// Opens the Kanban card of an awaiting-CI row (PR, CI checks, re-check / merge actions).
+async fn open_shipping_card(
+    idx: usize,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(task_id) = state.mission.shipping.get(idx).map(|s| s.task_id) else {
+        return;
+    };
+    state.modal = Modal::Kanban {
+        status_filter: None,
+        selected: 0,
+        mode: KanbanModalMode::Detail {
+            task_id,
+            comment_input: String::new(),
+            input_mode: KanbanDetailInputMode::None,
+            scroll: 0,
+        },
+    };
+    if !state.demo_mode
+        && let Some(tx) = client_tx
+    {
+        let _ = tx.send(ClientFrame::ListKanban { board: None }).await;
+    }
+}
+
+/// Resumes a waiting run now or cancels its wait.
+async fn park_act(
+    idx: usize,
+    action: ParkAction,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(session_id) = state.mission.waiting.get(idx).map(|w| w.session_id) else {
+        return;
+    };
+    if state.demo_mode {
+        state.demo_park_act(session_id, action);
+        return;
+    }
+    state.status_banner = Some(format!("{}…", action.label()));
+    if let Some(tx) = client_tx {
+        let _ = tx.send(ClientFrame::ParkAct { session_id, action }).await;
     }
 }
 
@@ -594,10 +668,12 @@ async fn stop_row(
     if state.demo_mode {
         match row {
             MissionRow::Turn(i) => remove_at(&mut state.mission.turns, i),
+            MissionRow::Waiting(i) => remove_at(&mut state.mission.waiting, i),
             MissionRow::Goal(i) => remove_at(&mut state.mission.goals, i),
             MissionRow::Loop(i) => remove_at(&mut state.mission.loops, i),
             MissionRow::Job(i) => remove_at(&mut state.mission.jobs, i),
             MissionRow::Kanban(i) => remove_at(&mut state.mission.kanban, i),
+            MissionRow::Shipping(i) => remove_at(&mut state.mission.shipping, i),
             MissionRow::Background(i) => remove_at(&mut state.mission.background, i),
         }
         return;

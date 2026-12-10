@@ -3844,7 +3844,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "needs_you":
         case "needs_you_updated":
         case "needs_you_acted":
-        case "mission_control": {
+        case "mission_control":
+        case "park_acted": {
           handleCockpitFrame(msg);
           break;
         }

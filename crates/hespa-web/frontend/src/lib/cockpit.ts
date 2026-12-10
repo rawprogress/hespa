@@ -8,6 +8,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type {
   ActiveView,
   ClientFrame,
+  KanbanShipState,
+  MissionShipping,
   MissionSnapshot,
   NeedsYouAction,
   NeedsYouActionKind,
@@ -15,6 +17,7 @@ import type {
   NeedsYouKind,
   NeedsYouSnapshot,
   NeedsYouUrgency,
+  ParkAction,
 } from "./types";
 
 type SendFrame = (frame: ClientFrame, opts?: { silent?: boolean }) => boolean;
@@ -42,6 +45,8 @@ export const NEEDS_YOU_KIND_LABELS: Record<NeedsYouKind, string> = {
   kanban_review: "Review",
   proposal: "Proposal",
   inbox_item: "Inbox",
+  run_stalled: "Stalled",
+  resume_exhausted: "Restart loop",
 };
 
 export const NEEDS_YOU_ACTION_LABELS: Record<NeedsYouActionKind, string> = {
@@ -94,8 +99,41 @@ export function missionTotal(snapshot: MissionSnapshot | null): number {
     snapshot.loops.length +
     snapshot.jobs.length +
     snapshot.kanban.length +
-    snapshot.background.length
+    snapshot.background.length +
+    snapshot.waiting.length +
+    snapshot.shipping.length
   );
+}
+
+/** Current CI round of a card awaiting CI (1 = first run; each CI-fix turn starts a new one). */
+export function shippingCiRound(row: MissionShipping): number {
+  return row.ship.ci_fix_rounds + 1;
+}
+
+/** Last observed check state: `passing`, `pending (2)`, `failing: test, lint` (`checks_label`). */
+export function shippingChecksLabel(row: MissionShipping): string {
+  const { ci, failing_checks, pending_checks } = row.ship;
+  if (ci === "failing" && failing_checks.length > 0) return `failing: ${failing_checks.join(", ")}`;
+  if (ci === "pending" && pending_checks.length > 0) return `pending (${pending_checks.length})`;
+  return ci;
+}
+
+function normalizeShip(raw: Partial<KanbanShipState> | null | undefined): KanbanShipState {
+  const s = raw ?? {};
+  return {
+    pr_number: s.pr_number ?? null,
+    base_branch: s.base_branch ?? null,
+    head_sha: s.head_sha ?? null,
+    ci: s.ci ?? "unknown",
+    failing_checks: Array.isArray(s.failing_checks) ? s.failing_checks : [],
+    pending_checks: Array.isArray(s.pending_checks) ? s.pending_checks : [],
+    fix_dispatched_sha: s.fix_dispatched_sha ?? null,
+    ci_fix_rounds: s.ci_fix_rounds ?? 0,
+    review_rounds: s.review_rounds ?? 0,
+    merge: s.merge ?? "none",
+    checked_at: s.checked_at ?? null,
+    note: s.note ?? null,
+  };
 }
 
 /** Compact age / runtime label: `42s`, `5m`, `3h12m`, `2d` (`compact_duration`). */
@@ -147,7 +185,7 @@ function normalizeNeedsYou(raw: unknown): NeedsYouSnapshot | null {
   };
 }
 
-function normalizeMission(raw: unknown): MissionSnapshot | null {
+export function normalizeMission(raw: unknown): MissionSnapshot | null {
   if (!raw || typeof raw !== "object") return null;
   const s = raw as Partial<MissionSnapshot>;
   return {
@@ -157,6 +195,10 @@ function normalizeMission(raw: unknown): MissionSnapshot | null {
     jobs: Array.isArray(s.jobs) ? s.jobs : [],
     kanban: Array.isArray(s.kanban) ? s.kanban : [],
     background: Array.isArray(s.background) ? s.background : [],
+    waiting: Array.isArray(s.waiting) ? s.waiting : [],
+    shipping: Array.isArray(s.shipping)
+      ? s.shipping.map((row) => ({ ...row, bot_name: row.bot_name ?? "", ship: normalizeShip(row.ship) }))
+      : [],
     generated_at: s.generated_at ?? new Date().toISOString(),
   };
 }
@@ -186,6 +228,8 @@ export interface CockpitState {
   refreshMission: () => void;
   /** Answers an item; it disappears optimistically and comes back if the daemon errors. */
   actNeedsYou: (item: NeedsYouItem, action: NeedsYouAction) => void;
+  /** Resumes a run waiting for a rate-limit reset now, or cancels the wait. */
+  actPark: (sessionId: string, action: ParkAction) => void;
 }
 
 export interface CockpitController {
@@ -259,6 +303,10 @@ export function useCockpitController(
     );
   }, []);
 
+  const actPark = useCallback((sessionId: string, action: ParkAction) => {
+    sendRef.current({ type: "park_act", session_id: sessionId, action });
+  }, []);
+
   const handleFrame = useCallback(
     (msg: Record<string, unknown>): boolean => {
       switch (msg.type) {
@@ -290,6 +338,16 @@ export function useCockpitController(
             setMission(snap);
             setMissionReceivedAt(Date.now());
           }
+          return true;
+        }
+        case "park_acted": {
+          const sid = String(msg.session_id ?? "");
+          setMission((prev) =>
+            prev ? { ...prev, waiting: prev.waiting.filter((w) => w.session_id !== sid) } : prev
+          );
+          const detail = typeof msg.detail === "string" ? msg.detail.trim() : "";
+          if (detail) toastRef.current(detail, true);
+          sendRef.current({ type: "list_running" }, { silent: true });
           return true;
         }
         default:
@@ -340,8 +398,9 @@ export function useCockpitController(
       refreshNeedsYou,
       refreshMission,
       actNeedsYou,
+      actPark,
     }),
-    [needsYou, mission, missionReceivedAt, refreshNeedsYou, refreshMission, actNeedsYou]
+    [needsYou, mission, missionReceivedAt, refreshNeedsYou, refreshMission, actNeedsYou, actPark]
   );
 
   return { value, handleFrame, onHello, onError };

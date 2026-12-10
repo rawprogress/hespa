@@ -210,6 +210,18 @@ impl ActiveJobRun {
         }
     }
 
+    pub(crate) fn run_id(&self) -> Uuid {
+        self.run_id
+    }
+
+    pub(crate) fn job_name(&self) -> &str {
+        &self.job_name
+    }
+
+    pub(crate) fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// Rebuilds a parked job run after a restart; its duration keeps counting from the
     /// original start.
     pub(crate) fn from_parked_row(row: crate::db::ParkedJobRunRow) -> Self {

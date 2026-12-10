@@ -13,11 +13,11 @@ use std::sync::{Arc, Weak};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hespa_proto::prompts::{self, PromptKind};
 use hespa_proto::{
-    Bot, ClientFrame, EventPayload, GoalActionKind, GoalStatus, KanbanStatus,
-    MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask, MissionLoop,
-    MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind, NeedsYouHostStatus,
-    NeedsYouItem, NeedsYouKind, NeedsYouSnapshot, PendingPermission, Session, SessionStatus,
-    sort_needs_you,
+    AutopilotStop, AutopilotStopKind, Bot, ClientFrame, EventPayload, GoalActionKind, GoalStatus,
+    KanbanStatus, MissionBackgroundTask, MissionGoal, MissionJobRun, MissionKanbanTask,
+    MissionLoop, MissionParked, MissionShipping, MissionSnapshot, MissionTurn, NeedsYouAction,
+    NeedsYouActionKind, NeedsYouHostStatus, NeedsYouItem, NeedsYouKind, NeedsYouSnapshot,
+    PendingPermission, Session, SessionStatus, sort_needs_you,
 };
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -381,6 +381,11 @@ impl SessionManager {
         };
         let mut out = Collector::default();
 
+        // Runs the autopilot stopped and handed to a person (watchdog escalations,
+        // exhausted restart resumes). Their Kanban / goal / Inbox items fold into one.
+        let stops: HashMap<Uuid, AutopilotStop> =
+            self.store.list_autopilot_stops()?.into_iter().collect();
+
         // 1. Prompts blocking a running turn.
         let perms: Vec<PendingPermission> = {
             let guard = self.pending_perms.lock().await;
@@ -400,6 +405,11 @@ impl SessionManager {
             .store
             .list_kanban_tasks_with_status(&[KanbanStatus::Blocked, KanbanStatus::Review], 200)?
         {
+            if task.status == KanbanStatus::Blocked
+                && task.session_id.is_some_and(|sid| stops.contains_key(&sid))
+            {
+                continue;
+            }
             let (kind, title, actions) = match task.status {
                 KanbanStatus::Review if task.reviewer_bot_id.is_none() => (
                     NeedsYouKind::KanbanReview,
@@ -458,6 +468,9 @@ impl SessionManager {
         )?;
         for goal in paused.chain(failed) {
             let paused = goal.status == GoalStatus::Paused;
+            if paused && stops.contains_key(&goal.session_id) {
+                continue;
+            }
             let (kind, prefix, actions) = if paused {
                 (
                     NeedsYouKind::GoalPaused,
@@ -557,6 +570,13 @@ impl SessionManager {
 
         // 6. Unread Inbox digests and dead letters.
         for entry in self.store.list_postfach(true)? {
+            if entry
+                .title
+                .starts_with(crate::autopilot::STALLED_INBOX_PREFIX)
+                && entry.session_id.is_some_and(|sid| stops.contains_key(&sid))
+            {
+                continue;
+            }
             let kind = if entry.title.starts_with(DEAD_LETTER_TITLE_PREFIX) {
                 NeedsYouKind::DeadLetter
             } else {
@@ -573,6 +593,50 @@ impl SessionManager {
             item.bot_id = Some(entry.bot_id);
             item.bot_name = names.bot_name(Some(entry.bot_id));
             item.session_id = entry.session_id;
+            out.push(item);
+        }
+
+        // 7. Stopped autonomous runs.
+        for (session_id, stop) in &stops {
+            let task = self.store.get_kanban_task_by_session(*session_id)?;
+            let goal = self.store.get_session_goal(*session_id)?;
+            let (kind, prefix) = match stop.kind {
+                AutopilotStopKind::Stalled => (NeedsYouKind::RunStalled, "Stalled"),
+                AutopilotStopKind::ResumeExhausted => {
+                    (NeedsYouKind::ResumeExhausted, "Restart loop")
+                }
+            };
+            let (bot_id, bot_name, session_title) = names.session_origin(self, *session_id);
+            let subject = task
+                .as_ref()
+                .map(|t| t.title.clone())
+                .or_else(|| goal.as_ref().map(|g| g.objective.clone()))
+                .or_else(|| session_title.clone())
+                .unwrap_or_else(|| "autonomous run".to_owned());
+            let mut item = base_item(
+                format!("autopilot:{session_id}"),
+                kind,
+                format!("{prefix}: {}", truncate(&subject, 160)),
+                stop.at,
+            );
+            if is_dismissed(&item) {
+                continue;
+            }
+            item.detail = truncate(&stop.detail, 300);
+            item.actions = vec![NeedsYouActionKind::Resume];
+            if task
+                .as_ref()
+                .is_some_and(|t| t.status == KanbanStatus::Blocked)
+            {
+                item.actions.push(NeedsYouActionKind::Reply);
+            }
+            item.actions.push(NeedsYouActionKind::Ack);
+            item.task_id = task.as_ref().map(|t| t.id);
+            item.url = task.as_ref().and_then(|t| t.pr_url.clone());
+            item.session_id = Some(*session_id);
+            item.bot_id = bot_id;
+            item.bot_name = bot_name;
+            item.session_title = session_title;
             out.push(item);
         }
 
@@ -790,6 +854,25 @@ impl SessionManager {
                     .await?;
                 Ok("Reply posted; the card resumes.".to_owned())
             }
+            (NeedsYouKind::RunStalled | NeedsYouKind::ResumeExhausted, NeedsYouAction::Resume) => {
+                self.resume_stopped_run(target("autopilot:")?).await
+            }
+            (
+                NeedsYouKind::RunStalled | NeedsYouKind::ResumeExhausted,
+                NeedsYouAction::Reply { message },
+            ) => {
+                if message.trim().is_empty() {
+                    return Err(ManagerError::NeedsYou("the reply is empty".to_owned()));
+                }
+                let session_id = target("autopilot:")?;
+                let task_id = item.task_id.ok_or_else(|| {
+                    ManagerError::NeedsYou("this run has no Kanban card to reply to".to_owned())
+                })?;
+                self.store.set_autopilot_stop(session_id, None)?;
+                self.store.set_restart_resumes(session_id, 0)?;
+                self.reply_kanban_task(task_id, &message, true).await?;
+                Ok("Reply posted; the card resumes.".to_owned())
+            }
             (NeedsYouKind::GoalPaused, NeedsYouAction::Resume) => {
                 let session_id = target("goal:")?;
                 self.goal_action(session_id, GoalActionKind::Resume).await?;
@@ -973,6 +1056,59 @@ impl SessionManager {
             }
         }
 
+        let mut waiting = Vec::new();
+        for session_id in self.store.list_parked_session_ids()? {
+            let Some(session) = names.session(self, session_id).cloned() else {
+                continue;
+            };
+            let Some(park) = session.parked.clone() else {
+                continue;
+            };
+            let task = self
+                .store
+                .get_kanban_task_by_session(session_id)?
+                .filter(|t| t.status == KanbanStatus::Running);
+            let goal = self
+                .store
+                .get_session_goal(session_id)?
+                .filter(|g| g.status == GoalStatus::Active);
+            let (origin, title) = if let Some(task) = &task {
+                ("kanban", task.title.clone())
+            } else if let Some(goal) = &goal {
+                ("goal", goal.objective.clone())
+            } else if let Some(job) = self.parked_job_name(session_id) {
+                ("job", job)
+            } else {
+                ("session", session.title.clone())
+            };
+            waiting.push(MissionParked {
+                session_id,
+                session_title: session.title.clone(),
+                bot_id: session.bot_id,
+                bot_name: names.bot_name(Some(session.bot_id)),
+                origin: origin.to_owned(),
+                title,
+                task_id: task.as_ref().map(|t| t.id),
+                park,
+            });
+        }
+
+        let shipping = self
+            .store
+            .list_kanban_tasks_with_status(&[KanbanStatus::AwaitingCi], 200)?
+            .into_iter()
+            .map(|task| MissionShipping {
+                task_id: task.id,
+                bot_name: names.bot_name(task.assignee_bot_id),
+                board: task.board,
+                title: task.title,
+                session_id: task.session_id,
+                pr_url: task.pr_url,
+                ship: task.ship,
+                updated_at: task.updated_at,
+            })
+            .collect();
+
         Ok(MissionSnapshot {
             turns,
             goals,
@@ -980,6 +1116,8 @@ impl SessionManager {
             jobs,
             kanban,
             background,
+            waiting,
+            shipping,
             generated_at: now,
         })
     }

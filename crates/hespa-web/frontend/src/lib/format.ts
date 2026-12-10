@@ -91,12 +91,23 @@ export function formatTime(iso: string | null | undefined): string {
 
 /** `Waiting for rate limit reset at HH:MM` (adds the weekday when not today). */
 export function parkStatusLine(park: { kind: string; until: string }): string {
+  const when = parkUntilLabel(park);
+  return when ? `Waiting for rate limit reset at ${when}` : "Waiting for rate limit reset";
+}
+
+/** Compact form for overviews: `waiting until HH:MM`. */
+export function parkWaitingLabel(park: { until: string }): string {
+  const when = parkUntilLabel(park);
+  return when ? `waiting until ${when}` : "waiting";
+}
+
+/** `HH:MM` local time of the reset (with the weekday when it is not today). */
+function parkUntilLabel(park: { until: string }): string {
   const d = new Date(park.until);
-  if (Number.isNaN(d.getTime())) return "Waiting for rate limit reset";
+  if (Number.isNaN(d.getTime())) return "";
   const sameDay = d.toDateString() === new Date().toDateString();
   const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  const when = sameDay ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
-  return `Waiting for rate limit reset at ${when}`;
+  return sameDay ? time : `${d.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
 /** Human label of a staged gate, e.g. `cargo test [final, 900s]`. */

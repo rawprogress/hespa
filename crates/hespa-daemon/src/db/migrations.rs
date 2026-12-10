@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 20;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 21;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -775,6 +775,22 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             );\n",
         );
         apply_step(conn, 20, &sql)?;
+    }
+
+    if user_version < 21 {
+        // Cockpit: why the autopilot stopped an unattended run (shown in Needs-You).
+        let session_cols = table_columns(conn, "sessions")?;
+        let mut sql = String::new();
+        for col in [
+            "autopilot_stop",
+            "autopilot_stop_detail",
+            "autopilot_stop_at",
+        ] {
+            if !session_cols.contains(col) {
+                sql.push_str(&format!("ALTER TABLE sessions ADD COLUMN {col} TEXT;\n"));
+            }
+        }
+        apply_step(conn, 21, &sql)?;
     }
 
     Ok(())

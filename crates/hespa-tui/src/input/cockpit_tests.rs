@@ -8,7 +8,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hespa_proto::{
     ClientFrame, GoalActionKind, GoalStatus, LoopActionKind, MissionGoal, MissionLoop,
     MissionSnapshot, MissionTurn, NeedsYouAction, NeedsYouActionKind, NeedsYouItem, NeedsYouKind,
-    NeedsYouSnapshot, PendingPermission, ServerFrame, SessionGoal, SessionLoop, SessionStatus,
+    NeedsYouSnapshot, ParkAction, PendingPermission, ServerFrame, SessionGoal, SessionLoop,
+    SessionStatus,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -437,4 +438,192 @@ async fn demo_mode_answers_items_locally() {
     };
     handle_key(key(KeyCode::Char(key_char)), &mut state, None).await;
     assert_eq!(state.needs_you_count(), before - 1);
+}
+
+fn waiting_snapshot() -> (MissionSnapshot, Uuid) {
+    let sid = Uuid::new_v4();
+    let snapshot = MissionSnapshot {
+        waiting: vec![hespa_proto::MissionParked {
+            session_id: sid,
+            session_title: "night".to_owned(),
+            bot_id: Uuid::new_v4(),
+            bot_name: "coder".to_owned(),
+            origin: "kanban".to_owned(),
+            title: "Overnight refactor".to_owned(),
+            task_id: None,
+            park: hespa_proto::SessionPark {
+                kind: hespa_proto::ParkKind::RateLimit,
+                until: Utc::now() + chrono::Duration::minutes(40),
+                reason: "five_hour usage limit reached".to_owned(),
+            },
+        }],
+        generated_at: Utc::now(),
+        ..MissionSnapshot::default()
+    };
+    (snapshot, sid)
+}
+
+#[tokio::test]
+async fn mission_control_resumes_waiting_runs_and_confirms_cancelling_them() {
+    let mut state = live_state();
+    let (tx, mut rx) = mpsc::channel(16);
+    handle_key(ctrl('x'), &mut state, Some(&tx)).await;
+    drain(&mut rx);
+    let (snapshot, sid) = waiting_snapshot();
+    state.apply_server_frame(ServerFrame::MissionControl { snapshot });
+    assert_eq!(state.running_count(), 1);
+
+    // `y` resumes now.
+    handle_key(key(KeyCode::Char('y')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        drain(&mut rx).as_slice(),
+        [ClientFrame::ParkAct { session_id, action: ParkAction::ResumeNow }] if *session_id == sid
+    ));
+
+    // `x` asks first, then cancels.
+    handle_key(key(KeyCode::Char('x')), &mut state, Some(&tx)).await;
+    assert!(drain(&mut rx).is_empty());
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("cancel the wait"))
+    );
+    handle_key(key(KeyCode::Char('x')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        drain(&mut rx).as_slice(),
+        [ClientFrame::ParkAct { session_id, action: ParkAction::Cancel }] if *session_id == sid
+    ));
+
+    // The daemon's answer drops the row and shows its result.
+    state.apply_server_frame(ServerFrame::ParkActed {
+        session_id: sid,
+        action: ParkAction::Cancel,
+        detail: "Wait cancelled.".to_owned(),
+    });
+    assert!(state.mission.waiting.is_empty());
+    assert_eq!(state.status_banner.as_deref(), Some("Wait cancelled."));
+}
+
+#[tokio::test]
+async fn stalled_runs_resume_from_needs_you() {
+    let mut state = live_state();
+    let (tx, mut rx) = mpsc::channel(16);
+    seed(
+        &mut state,
+        vec![item(
+            "autopilot:1",
+            NeedsYouKind::RunStalled,
+            vec![
+                NeedsYouActionKind::Resume,
+                NeedsYouActionKind::Reply,
+                NeedsYouActionKind::Ack,
+            ],
+        )],
+    );
+    state.modal = Modal::NeedsYou {
+        selected: 0,
+        input: None,
+    };
+    handle_key(key(KeyCode::Char('y')), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        drain(&mut rx).as_slice(),
+        [ClientFrame::NeedsYouAct { item_id, action: NeedsYouAction::Resume, .. }]
+            if item_id == "autopilot:1"
+    ));
+}
+
+#[tokio::test]
+async fn demo_mode_resumes_the_waiting_run_locally() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.skip_intro();
+    assert_eq!(state.mission.waiting.len(), 1, "demo seeds a waiting run");
+    let sid = state.mission.waiting[0].session_id;
+    handle_key(ctrl('x'), &mut state, None).await;
+    let idx = state
+        .mission_rows()
+        .iter()
+        .position(|r| matches!(r, crate::app::MissionRow::Waiting(_)))
+        .unwrap();
+    if let Modal::Mission { selected, .. } = &mut state.modal {
+        *selected = idx;
+    }
+    handle_key(key(KeyCode::Char('y')), &mut state, None).await;
+    assert!(state.mission.waiting.is_empty());
+    assert!(state.find_session(sid).is_some_and(|s| s.parked.is_none()));
+}
+
+#[tokio::test]
+async fn awaiting_ci_rows_open_their_card_and_never_interrupt() {
+    let mut state = live_state();
+    let (tx, mut rx) = mpsc::channel(16);
+    handle_key(ctrl('x'), &mut state, Some(&tx)).await;
+    drain(&mut rx);
+    let task_id = Uuid::new_v4();
+    let snapshot = MissionSnapshot {
+        shipping: vec![hespa_proto::MissionShipping {
+            task_id,
+            board: "default".to_owned(),
+            title: "Add OAuth login".to_owned(),
+            bot_name: "coder".to_owned(),
+            session_id: Some(Uuid::new_v4()),
+            pr_url: Some("https://example.com/acme/app/pull/42".to_owned()),
+            ship: hespa_proto::KanbanShipState {
+                pr_number: Some(42),
+                ci: hespa_proto::KanbanCiState::Pending,
+                ..Default::default()
+            },
+            updated_at: Utc::now(),
+        }],
+        generated_at: Utc::now(),
+        ..MissionSnapshot::default()
+    };
+    state.apply_server_frame(ServerFrame::MissionControl { snapshot });
+
+    // `x` explains instead of interrupting the shipped card's session.
+    handle_key(key(KeyCode::Char('x')), &mut state, Some(&tx)).await;
+    assert!(drain(&mut rx).is_empty());
+    assert!(
+        state
+            .status_banner
+            .as_deref()
+            .is_some_and(|b| b.contains("Waiting for CI"))
+    );
+
+    // Enter opens the Kanban card (PR, checks, re-check / merge).
+    handle_key(key(KeyCode::Enter), &mut state, Some(&tx)).await;
+    assert!(matches!(
+        &state.modal,
+        Modal::Kanban { mode: crate::app::KanbanModalMode::Detail { task_id: id, .. }, .. } if *id == task_id
+    ));
+    assert!(matches!(
+        drain(&mut rx).as_slice(),
+        [ClientFrame::ListKanban { board: None }]
+    ));
+}
+
+#[tokio::test]
+async fn demo_mode_lists_the_awaiting_ci_card_in_mission_control() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
+    state.skip_intro();
+    assert_eq!(
+        state.mission.shipping.len(),
+        1,
+        "demo seeds a card awaiting CI"
+    );
+    let task_id = state.mission.shipping[0].task_id;
+    handle_key(ctrl('x'), &mut state, None).await;
+    let idx = state
+        .mission_rows()
+        .iter()
+        .position(|r| matches!(r, crate::app::MissionRow::Shipping(_)))
+        .unwrap();
+    if let Modal::Mission { selected, .. } = &mut state.modal {
+        *selected = idx;
+    }
+    handle_key(key(KeyCode::Enter), &mut state, None).await;
+    assert!(matches!(
+        &state.modal,
+        Modal::Kanban { mode: crate::app::KanbanModalMode::Detail { task_id: id, .. }, .. } if *id == task_id
+    ));
 }
