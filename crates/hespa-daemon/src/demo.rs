@@ -154,6 +154,23 @@ pub async fn seed_demo(mgr: &Arc<SessionManager>, root: &Path) -> Result<(), Man
             },
         )?;
     }
+    // The review card shows the autopilot's PR feedback loop and a gate-integrity flag.
+    mgr.save_ship(review.id, |s| {
+        s.pr_number = Some(42);
+        s.pr_feedback = vec![hespa_proto::KanbanPrFeedback {
+            id: 1,
+            kind: hespa_proto::KanbanPrFeedbackKind::ReviewComment,
+            author: "maintainer".to_owned(),
+            body: "Return the error before allocating the buffer.".to_owned(),
+            path: Some("src/input.rs".to_owned()),
+            line: Some(18),
+            url: None,
+            received_at: chrono::Utc::now(),
+        }];
+        s.pr_feedback_rounds = 1;
+        s.pr_feedback_replied = 2;
+        s.integrity_flags = vec!["Added `#[ignore` in `tests/input.rs`".to_owned()];
+    })?;
     seed_workspace_data(mgr, root, claude.id, claude_main.id)?;
     info!(bots = bots.len(), "demo data seeded");
     Ok(())

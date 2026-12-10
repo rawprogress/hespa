@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::actions::{slugify_folder, unsubscribe_if_leaving};
 use crate::app::kanban_ship::{
-    self, BOARD_SETTINGS_FIELDS, KANBAN_SHIP_CHOICES, KANBAN_STATUS_CYCLE, KANBAN_TRI_BOOL_CHOICES,
-    KanbanShipAction, PLAN_EPIC_FIELDS,
+    self, BOARD_SETTINGS_FIELDS, KANBAN_INTEGRITY_CHOICES, KANBAN_SHIP_CHOICES,
+    KANBAN_STATUS_CYCLE, KANBAN_TRI_BOOL_CHOICES, KanbanShipAction, PLAN_EPIC_FIELDS,
 };
 use crate::app::{AppState, HooksModalMode, KanbanDetailInputMode, KanbanModalMode, Modal};
 
@@ -1685,6 +1685,7 @@ async fn handle_board_settings_key(
 ) {
     let ship_len = KANBAN_SHIP_CHOICES.len();
     let tri_len = KANBAN_TRI_BOOL_CHOICES.len();
+    let integrity_len = KANBAN_INTEGRITY_CHOICES.len();
     let mut submit = false;
     if let Modal::Kanban {
         mode:
@@ -1697,6 +1698,7 @@ async fn handle_board_settings_key(
                 max_ci_fix_rounds,
                 auto_approve_plan_idx,
                 max_conflict_rounds,
+                integrity_idx,
                 field,
                 ..
             },
@@ -1722,13 +1724,15 @@ async fn handle_board_settings_key(
                     1 => cycle(auto_merge_idx, tri_len, forward),
                     2 => cycle(draft_idx, tri_len, forward),
                     6 => cycle(auto_approve_plan_idx, tri_len, forward),
+                    8 => cycle(integrity_idx, integrity_len, forward),
                     _ => {}
                 }
             }
-            KeyCode::Char(' ') if *field <= 2 || *field == 6 => match *field {
+            KeyCode::Char(' ') if *field <= 2 || *field == 6 || *field == 8 => match *field {
                 0 => cycle(ship_idx, ship_len, true),
                 1 => cycle(auto_merge_idx, tri_len, true),
                 2 => cycle(draft_idx, tri_len, true),
+                8 => cycle(integrity_idx, integrity_len, true),
                 _ => cycle(auto_approve_plan_idx, tri_len, true),
             },
             KeyCode::Backspace => match *field {

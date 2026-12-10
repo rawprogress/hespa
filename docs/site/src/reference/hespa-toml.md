@@ -30,6 +30,15 @@ merge_method = "squash"       # "squash" | "merge" | "rebase"
 max_review_rounds = 3
 max_ci_fix_rounds = 3
 
+# Gate integrity: deleted tests, new skips or gate/CI config changes in a task's diff
+gate_integrity = "flag"       # "flag" (default) | "fail" | "off"
+protected_paths = ["scripts/ci/"]   # in addition to .hespa.toml and CI workflow files
+
+# Pull request review comments (GitHub webhook)
+review_debounce_secs = 90     # quiet period before collected comments go to the coder
+review_ignore_authors = ["dependabot[bot]"]
+review_resolve_threads = true # answer and resolve handled review threads after the push
+
 # Gates with their own timeout and stage: "turn" (default) runs after every goal turn,
 # "final" only when the agent declares the goal complete. Tables come last: every key
 # after a [[gates]] header belongs to that gate.

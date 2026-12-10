@@ -11,9 +11,9 @@ use clap::{Args, Subcommand, ValueEnum};
 use hespa_proto::{
     ClientFrame, DEFAULT_GOAL_MAX_TURNS, DEFAULT_HOOK_TIMEOUT_SECS, DEFAULT_LOOP_MAX_TICKS,
     ExportFormat, GoalActionKind, GoalContract, HandoffTarget, HookAction, HookConfig, HookEvent,
-    KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanMergeState, KanbanReviewVerdict,
-    KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask, KanbanWorkspaceMode, LoopActionKind,
-    ServerFrame, SessionGoal, SessionLoop, SessionPark,
+    KanbanBoardSettings, KanbanCiState, KanbanComment, KanbanGateIntegrityMode, KanbanMergeState,
+    KanbanReviewVerdict, KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask,
+    KanbanWorkspaceMode, LoopActionKind, ServerFrame, SessionGoal, SessionLoop, SessionPark,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -242,6 +242,15 @@ fn parse_ship_setting(raw: &str) -> Result<SettingPatch<KanbanShipMode>, String>
         .ok_or_else(|| format!("expected `pr`, `none` or `inherit`, got `{raw}`"))
 }
 
+fn parse_integrity_setting(raw: &str) -> Result<SettingPatch<KanbanGateIntegrityMode>, String> {
+    if is_inherit(raw) {
+        return Ok(SettingPatch::Inherit);
+    }
+    KanbanGateIntegrityMode::parse_str(raw)
+        .map(SettingPatch::Set)
+        .ok_or_else(|| format!("expected `flag`, `fail`, `off` or `inherit`, got `{raw}`"))
+}
+
 fn parse_bool_setting(raw: &str) -> Result<SettingPatch<bool>, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "inherit" | "default" | "unset" => Ok(SettingPatch::Inherit),
@@ -311,6 +320,11 @@ pub struct BoardSettingsPatch {
     /// Conflict-resolver turns before a rebase conflict escalates (0 = no limit): a number or `inherit`.
     #[arg(long, value_name = "N|inherit", value_parser = parse_rounds_setting)]
     pub max_conflict_rounds: Option<SettingPatch<u32>>,
+
+    /// Gate-integrity check (deleted tests, new skips, gate/CI config changes): `flag`
+    /// (wait for the operator), `fail` (back to the coder), `off` or `inherit`.
+    #[arg(long, value_name = "flag|fail|off|inherit", value_parser = parse_integrity_setting)]
+    pub gate_integrity: Option<SettingPatch<KanbanGateIntegrityMode>>,
 }
 
 impl BoardSettingsPatch {
@@ -324,6 +338,7 @@ impl BoardSettingsPatch {
             && self.max_ci_fix_rounds.is_none()
             && self.auto_approve_plan.is_none()
             && self.max_conflict_rounds.is_none()
+            && self.gate_integrity.is_none()
     }
 
     /// Applies every given flag onto `settings`, leaving omitted ones untouched.
@@ -351,6 +366,9 @@ impl BoardSettingsPatch {
         }
         if let Some(patch) = self.max_conflict_rounds {
             settings.max_conflict_rounds = patch.into_option();
+        }
+        if let Some(patch) = self.gate_integrity {
+            settings.gate_integrity = patch.into_option();
         }
     }
 }
@@ -808,6 +826,14 @@ fn ship_suffix(ship: &KanbanShipState) -> String {
     if ship.resolving {
         parts.push("resolving-conflict".to_owned());
     }
+    let open_flags = ship.open_integrity_flags().len();
+    if open_flags > 0 {
+        parts.push(format!("integrity-flags={open_flags}"));
+    }
+    let feedback = ship.pr_feedback.len() + ship.pr_feedback_sent.len();
+    if feedback > 0 {
+        parts.push(format!("pr-feedback={feedback}"));
+    }
     if parts.is_empty() {
         String::new()
     } else {
@@ -877,6 +903,65 @@ fn ship_detail_lines(ship: &KanbanShipState) -> Vec<String> {
             "Rounds   : review {}, ci-fix {}",
             ship.review_rounds, ship.ci_fix_rounds
         ));
+    }
+    if let Some(batch) = &ship.ci_batch {
+        let names: Vec<&str> = batch.runs.iter().map(|r| r.name.as_str()).collect();
+        lines.push(format!(
+            "CI batch : {} failed run(s) at {} collected ({}); one fix turn follows",
+            batch.runs.len(),
+            batch.head_sha.get(..7).unwrap_or(&batch.head_sha),
+            names.join(", ")
+        ));
+    }
+    if !ship.pr_feedback.is_empty()
+        || !ship.pr_feedback_sent.is_empty()
+        || ship.pr_feedback_rounds > 0
+    {
+        let mut parts = Vec::new();
+        if !ship.pr_feedback.is_empty() {
+            parts.push(format!("{} collecting", ship.pr_feedback.len()));
+        }
+        if !ship.pr_feedback_sent.is_empty() {
+            parts.push(format!("{} with the coder", ship.pr_feedback_sent.len()));
+        }
+        parts.push(format!(
+            "{} round(s), {} answered",
+            ship.pr_feedback_rounds, ship.pr_feedback_replied
+        ));
+        lines.push(format!("Feedback : {}", parts.join(", ")));
+        for item in ship.pr_feedback.iter().chain(&ship.pr_feedback_sent) {
+            let loc = match (&item.path, item.line) {
+                (Some(p), Some(l)) => format!(" {p}:{l}"),
+                (Some(p), None) => format!(" {p}"),
+                _ => String::new(),
+            };
+            let first = item.body.lines().next().unwrap_or("");
+            lines.push(format!(
+                "           @{} ({}){loc}: {}",
+                item.author,
+                item.kind.as_str(),
+                first.chars().take(100).collect::<String>()
+            ));
+        }
+    }
+    if !ship.integrity_flags.is_empty() {
+        let open = ship.open_integrity_flags();
+        lines.push(format!(
+            "Integrity: {}",
+            if open.is_empty() {
+                "accepted by the operator".to_owned()
+            } else {
+                format!("{} finding(s) need the operator", open.len())
+            }
+        ));
+        for flag in &ship.integrity_flags {
+            let mark = if ship.integrity_accepted.contains(flag) {
+                "accepted"
+            } else {
+                "open"
+            };
+            lines.push(format!("           [{mark}] {flag}"));
+        }
     }
     if let Some(note) = &ship.note {
         lines.push(format!("Note     : {note}"));
@@ -2086,6 +2171,12 @@ fn board_settings_lines(settings: &KanbanBoardSettings) -> Vec<String> {
             "  max-conflict-rounds: {}",
             number(settings.max_conflict_rounds)
         ),
+        format!(
+            "  gate-integrity     : {}",
+            settings
+                .gate_integrity
+                .map_or(INHERIT, KanbanGateIntegrityMode::as_str)
+        ),
     ]
 }
 
@@ -2621,6 +2712,49 @@ mod tests {
              [PR #12 ci=failing (lint, test) merge=queued review=2 ci-fix=1] \
              https://example.com/org/repo/pull/12."
         );
+        Ok(())
+    }
+
+    #[test]
+    fn ship_details_show_review_feedback_ci_batches_and_integrity_flags() -> Result<()> {
+        let mut task = shipped_task()?;
+        task.ship = serde_json::from_value(json!({
+            "pr_number": 12,
+            "pr_feedback": [{
+                "id": 7, "kind": "review_comment", "author": "alice",
+                "body": "Handle the empty key\nsecond line", "path": "src/cache.rs", "line": 4,
+                "received_at": "2026-12-01T00:00:00Z"
+            }],
+            "pr_feedback_sent": [{
+                "id": 8, "kind": "review", "author": "bob", "body": "Split this up",
+                "received_at": "2026-12-01T00:00:00Z"
+            }],
+            "pr_feedback_rounds": 1,
+            "pr_feedback_replied": 3,
+            "integrity_flags": ["Added `#[ignore` in `tests/a.rs`", "Changed gate/CI configuration `.hespa.toml`"],
+            "integrity_accepted": ["Changed gate/CI configuration `.hespa.toml`"],
+            "ci_batch": {
+                "head_sha": "0123456789abcdef",
+                "runs": [{"name": "ci", "conclusion": "failure", "run_id": 5}, {"name": "lint", "conclusion": "failure"}],
+                "first_at": "2026-12-01T00:00:00Z",
+                "last_at": "2026-12-01T00:00:00Z"
+            }
+        }))?;
+        assert_eq!(
+            ship_suffix(&task.ship),
+            " [PR #12 integrity-flags=1 pr-feedback=2]"
+        );
+        let lines = ship_detail_lines(&task.ship);
+        let text = lines.join("\n");
+        assert!(text.contains(
+            "CI batch : 2 failed run(s) at 0123456 collected (ci, lint); one fix turn follows"
+        ));
+        assert!(text.contains("Feedback : 1 collecting, 1 with the coder, 1 round(s), 3 answered"));
+        assert!(text.contains("@alice (review_comment) src/cache.rs:4: Handle the empty key"));
+        assert!(text.contains("@bob (review): Split this up"));
+        assert!(text.contains("Integrity: 1 finding(s) need the operator"));
+        assert!(text.contains("[open] Added `#[ignore` in `tests/a.rs`"));
+        assert!(text.contains("[accepted] Changed gate/CI configuration `.hespa.toml`"));
         Ok(())
     }
 

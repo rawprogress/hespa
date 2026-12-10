@@ -15,6 +15,26 @@
         }
       ]
     },
+    "KanbanGateIntegrityMode": {
+      "description": "What the gate-integrity check does when a task's diff deletes tests, skips tests or\nchanges the gate/CI configuration (`.hespa.toml` `gate_integrity`, per-board override).",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "No check.",
+          "type": "string"
+        },
+        {
+          "const": "flag",
+          "description": "The task waits in review for the operator (Needs You) instead of shipping or\ncompleting on its own.",
+          "type": "string"
+        },
+        {
+          "const": "fail",
+          "description": "Treated like a failing quality gate: the findings go back to the coder.",
+          "type": "string"
+        }
+      ]
+    },
     "KanbanShipMode": {
       "description": "How an approved Kanban task leaves the board (`.hespa.toml` `ship`, per-board override).",
       "oneOf": [
@@ -75,6 +95,18 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "gate_integrity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KanbanGateIntegrityMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Gate integrity: what happens when a task's diff deletes tests, adds skip markers\n(`#[ignore]`, `.skip`, `xit`, `@pytest.mark.skip`, ...) or changes the gate / CI\nconfiguration. `\"flag\"` (default) keeps the task in review for the operator,\n`\"fail\"` sends the findings back to the coder like a failing gate, `\"off\"` disables\nthe check."
     },
     "gates": {
       "default": [],
@@ -143,6 +175,40 @@
       "description": "Optional preview dev-server command supporting `$HESPA_PORT`.",
       "type": [
         "string",
+        "null"
+      ]
+    },
+    "protected_paths": {
+      "default": [],
+      "description": "Extra gate-protected paths for the integrity check (`.hespa.toml` and CI workflow\nfiles are always protected). A trailing `/` matches a directory, `*` any characters.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "review_debounce_secs": {
+      "default": null,
+      "description": "Seconds without new pull request review feedback before the collected comments are\nhanded to the coder as one follow-up (default 90).",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "review_ignore_authors": {
+      "default": [],
+      "description": "GitHub logins whose pull request comments are ignored (bots, the account Hespa\nreplies with). Hespa's own replies are always ignored.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "review_resolve_threads": {
+      "default": null,
+      "description": "Answer every handled review comment and resolve its thread once the fix is pushed\n(default `true`).",
+      "type": [
+        "boolean",
         "null"
       ]
     },

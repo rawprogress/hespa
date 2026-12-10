@@ -1170,7 +1170,37 @@ auto_approve_plan?: boolean | null,
 /**
  * Conflict-resolver turns before a rebase conflict escalates (default 2, 0 = no limit).
  */
-max_conflict_rounds?: number | null, };
+max_conflict_rounds?: number | null, 
+/**
+ * Gate-integrity check for this board (default: `.hespa.toml`, then `flag`).
+ */
+gate_integrity?: KanbanGateIntegrityMode | null, };
+
+/**
+ * Failed CI runs of one head commit collected before one aggregated CI-fix turn.
+ */
+export type KanbanCiBatch = { head_sha: string, runs: Array<KanbanCiRun>, 
+/**
+ * `owner/repo` of the webhook, for `gh run view --repo`.
+ */
+owner_repo?: string | null, first_at: string, last_at: string, };
+
+/**
+ * One failed CI run of a [`KanbanCiBatch`].
+ */
+export type KanbanCiRun = { 
+/**
+ * Workflow or check name.
+ */
+name: string, 
+/**
+ * `failure`, `timed_out`, `startup_failure`, ...
+ */
+conclusion: string, 
+/**
+ * GitHub Actions run id, when known (for `gh run view --log-failed`).
+ */
+run_id?: number | null, url?: string | null, };
 
 /**
  * Aggregated remote CI state of a shipped task's pull request.
@@ -1181,6 +1211,12 @@ export type KanbanCiState = "unknown" | "pending" | "passing" | "failing";
  * A comment or progress note posted on a [`KanbanTask`].
  */
 export type KanbanComment = { id: number, task_id: string, author: string, body: string, created_at: string, };
+
+/**
+ * What the gate-integrity check does when a task's diff deletes tests, skips tests or
+ * changes the gate/CI configuration (`.hespa.toml` `gate_integrity`, per-board override).
+ */
+export type KanbanGateIntegrityMode = "off" | "flag" | "fail";
 
 /**
  * Merge-queue state of a shipped task's pull request.
@@ -1208,6 +1244,40 @@ feedback?: string | null, created_at: string, updated_at: string, };
  * Lifecycle of an epic plan (a DAG of `Planned` tasks on one board).
  */
 export type KanbanPlanStatus = "drafting" | "pending" | "approved" | "rejected";
+
+/**
+ * One piece of untrusted pull request feedback (review comment, review, PR comment).
+ */
+export type KanbanPrFeedback = { 
+/**
+ * GitHub id of the comment or review.
+ */
+id: number, kind: KanbanPrFeedbackKind, 
+/**
+ * GitHub login of the author.
+ */
+author: string, 
+/**
+ * Comment text (truncated).
+ */
+body: string, 
+/**
+ * File of an inline review comment.
+ */
+path?: string | null, 
+/**
+ * Line of an inline review comment.
+ */
+line?: number | null, 
+/**
+ * Link to the comment on GitHub.
+ */
+url?: string | null, received_at: string, };
+
+/**
+ * Where a piece of pull request feedback came from.
+ */
+export type KanbanPrFeedbackKind = "review_comment" | "review" | "comment";
 
 /**
  * Reviewer decision on a task in `Review`.
@@ -1283,7 +1353,52 @@ resolving?: boolean,
 /**
  * Conflict-resolver turns dispatched so far.
  */
-conflict_rounds?: number, };
+conflict_rounds?: number, 
+/**
+ * Pull request review feedback collected while the debounce window is open; handed
+ * to the coder as one follow-up turn.
+ */
+pr_feedback?: Array<KanbanPrFeedback>, 
+/**
+ * Feedback already handed to the coder; answered (and its review threads resolved)
+ * on GitHub once the fix is pushed.
+ */
+pr_feedback_sent?: Array<KanbanPrFeedback>, 
+/**
+ * Commit the branch was at when the last feedback batch was handed to the coder.
+ */
+pr_feedback_sha?: string | null, 
+/**
+ * Feedback batches handed to the coder so far.
+ */
+pr_feedback_rounds?: number, 
+/**
+ * Review comments answered on GitHub so far.
+ */
+pr_feedback_replied?: number, 
+/**
+ * Gate-integrity findings in the task's diff: deleted tests, newly skipped tests,
+ * changed gate or CI configuration.
+ */
+integrity_flags?: Array<string>, 
+/**
+ * Findings the operator accepted by approving the task anyway.
+ */
+integrity_accepted?: Array<string>, 
+/**
+ * Gate-integrity failures sent back to the coder so far (`gate_integrity = "fail"`).
+ */
+integrity_rounds?: number, 
+/**
+ * Column a task outside the ship pipeline returns to after a follow-up turn (CI fix,
+ * PR feedback) that ran without an active goal.
+ */
+resume_status?: KanbanStatus | null, 
+/**
+ * Failed CI runs of one head commit, collected before one aggregated CI-fix turn
+ * (tasks outside the ship pipeline; shipped tasks aggregate through `gh pr checks`).
+ */
+ci_batch?: KanbanCiBatch | null, };
 
 /**
  * Workflow column of a [`KanbanTask`].

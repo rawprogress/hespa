@@ -12,6 +12,7 @@ Editors with TOML schema support (Taplo, Even Better TOML) complete and check th
 |---|---|---|---|
 | `auto_merge` | boolean |  | Merge queue: merge green pull requests serially in DAG order (default `false`). |
 | `default_gates` | array of string | `[]` | Default shell quality gates attached to Goals and Kanban tasks in this repo when no explicit gate is supplied. |
+| `gate_integrity` | `"off"`, `"flag"`, `"fail"` |  | Gate integrity: what happens when a task's diff deletes tests, adds skip markers (`#[ignore]`, `.skip`, `xit`, `@pytest.mark.skip`, ...) or changes the gate / CI configuration. `"flag"` (default) keeps the task in review for the operator, `"fail"` sends the findings back to the coder like a failing gate, `"off"` disables the check. `"off"`: No check. `"flag"`: The task waits in review for the operator (Needs You) instead of shipping or completing on its own. `"fail"`: Treated like a failing quality gate: the findings go back to the coder. |
 | `github_label` | string |  | Optional GitHub issue label that triggers Issue-to-PR autopilot (default: `"hespa"`). |
 | `max_ci_fix_rounds` | integer |  | CI-fix turns per task before escalating (default 3, 0 = never). |
 | `max_concurrency` | integer |  | Optional maximum concurrent worktree tasks per bot in this repo. |
@@ -19,6 +20,10 @@ Editors with TOML schema support (Taplo, Even Better TOML) complete and check th
 | `merge_method` | string |  | `squash` (default), `merge` or `rebase`. |
 | `playbooks` | array of string | `[]` | Optional domain Playbooks associated with this repository (e.g. `["rust", "postgres"]`). Surfaced to coding agents via MCP `playbook_search` hints. |
 | `preview_cmd` | string |  | Optional preview dev-server command supporting `$HESPA_PORT`. |
+| `protected_paths` | array of string | `[]` | Extra gate-protected paths for the integrity check (`.hespa.toml` and CI workflow files are always protected). A trailing `/` matches a directory, `*` any characters. |
+| `review_debounce_secs` | integer |  | Seconds without new pull request review feedback before the collected comments are handed to the coder as one follow-up (default 90). |
+| `review_ignore_authors` | array of string | `[]` | GitHub logins whose pull request comments are ignored (bots, the account Hespa replies with). Hespa's own replies are always ignored. |
+| `review_resolve_threads` | boolean |  | Answer every handled review comment and resolve its thread once the fix is pushed (default `true`). |
 | `reviewer_bot` | string |  | Optional default cross-engine reviewer bot name (e.g. `"reviewer"` or `"codex"`). |
 | `ship` | `"none"`, `"pr"` |  | Ship pipeline: `"pr"` pushes approved worktree branches and opens pull requests, `"none"` (default) marks approved tasks `Done` locally. `"none"`: Approval marks the task `Done` (the worktree stays local). `"pr"`: Approval pushes the worktree branch, opens a pull request and waits for green CI. |
 | `ship_base` | string |  | Base branch for shipped pull requests (default: the remote's default branch). |
