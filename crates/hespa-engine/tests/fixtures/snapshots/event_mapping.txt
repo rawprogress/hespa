@@ -4,7 +4,7 @@
 {"kind":"tool_call","tool_use_id":"toolu_01","tool_name":"Bash","input":{"command":"echo ok"}}
 {"kind":"tool_result","tool_use_id":"toolu_01","content":"ok","is_error":false}
 {"kind":"permission_request","request_id":"perm_req_01","tool_use_id":"toolu_02","tool_name":"Write","description":"note.txt","input":{"content":"hi","file_path":"/tmp/hespa-fixture/note.txt"}}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"seven_day","utilization":0.01,"resets_at":1797062400}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"seven_day","utilization":0.01,"resets_at":1797062400,"windows":[{"key":"seven_day","label":"weekly","used_pct":1.0,"resets_at":1797062400,"limited":false,"source":"stream","observed_at":0,"stale":false}]}}
 {"kind":"text_delta","text":"Done: "}
 {"kind":"text_delta","text":"ok"}
 {"kind":"assistant_text","text":"Done: ok","thinking_duration_ms":340}
@@ -13,7 +13,7 @@
 {"kind":"session_init","model":"claude-haiku-5-5","claude_code_version":"2.1.340","permission_mode":"bypassPermissions","api_key_source":"none","tools":["Task","AskUserQuestion","Bash"],"mcp_servers":[],"slash_commands":[{"name":"deep-research","description":"","argument_hint":""},{"name":"design","description":"","argument_hint":""},{"name":"design-sync","description":"","argument_hint":""}]}
 {"kind":"tool_call","tool_use_id":"toolu_01CrDe1ABMEwuV8FQhQoMkfP","tool_name":"Bash","input":{"command":"echo first && echo second","description":"Echo first and second"}}
 {"kind":"tool_result","tool_use_id":"toolu_01CrDe1ABMEwuV8FQhQoMkfP","content":"PreToolUse:Bash hook error: blocked by probe","is_error":true}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"seven_day","utilization":0.28,"resets_at":1797062400}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"seven_day","utilization":0.28,"resets_at":1797062400,"windows":[{"key":"seven_day","label":"weekly","used_pct":28.000000000000004,"resets_at":1797062400,"limited":false,"source":"stream","observed_at":0,"stale":false}]}}
 {"kind":"assistant_text","text":"The `echo first && echo second` command was blocked by a PreToolUse hook (\"blocked by probe\"), so neither echo ran and I have no outputs to report. I didn't retry it or try a variant, since the hook blocked the command itself. If you want it run, the hook configuration would need to allow it.","thinking_duration_ms":null}
 {"kind":"turn_complete","usage":{"input_tokens":4,"output_tokens":346,"cache_read_tokens":35428,"cache_creation_tokens":10271,"thinking_tokens":169,"cost_usd":0.0025818800000000004,"duration_ms":4200,"context":{"used_tokens":24305,"window_tokens":1000000}},"is_error":false,"result_text":"The `echo first && echo second` command was blocked by a PreToolUse hook (\"blocked by probe\"), so neither echo ran and I have no outputs to report. I didn't retry it or try a variant, since the hook blocked the command itself. If you want it run, the hook configuration would need to allow it."}
 {"kind":"session_init","model":"claude-haiku-5-5","claude_code_version":"2.1.340","permission_mode":"bypassPermissions","api_key_source":"none","tools":["Task","AskUserQuestion","Bash"],"mcp_servers":[],"slash_commands":[{"name":"deep-research","description":"","argument_hint":""},{"name":"design","description":"","argument_hint":""},{"name":"design-sync","description":"","argument_hint":""}]}
@@ -45,7 +45,7 @@
 {"kind":"tool_call","tool_use_id":"toolu_01UWFQqp1foYBgcwEhKPAwwU","tool_name":"Read","input":{"file_path":"/tmp/hespa-fixture/red.png"}}
 {"kind":"tool_result","tool_use_id":"toolu_01UWFQqp1foYBgcwEhKPAwwU","content":"","is_error":false}
 {"kind":"tool_image","tool_use_id":"toolu_01UWFQqp1foYBgcwEhKPAwwU","media_type":"image/png","width":null,"height":null,"size_bytes":0,"file":null,"data_base64":"iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAEElEQVR4nGP4z8AARww4OQD1MQv1NXv7ggAAAABJRU5ErkJggg=="}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"seven_day","utilization":0.28,"resets_at":1797062400}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"seven_day","utilization":0.28,"resets_at":1797062400,"windows":[{"key":"seven_day","label":"weekly","used_pct":28.000000000000004,"resets_at":1797062400,"limited":false,"source":"stream","observed_at":0,"stale":false}]}}
 {"kind":"text_delta","text":"Red"}
 {"kind":"assistant_text","text":"Red","thinking_duration_ms":null}
 {"kind":"turn_complete","usage":{"input_tokens":4,"output_tokens":138,"cache_read_tokens":35096,"cache_creation_tokens":7443,"thinking_tokens":50,"cost_usd":0.00190896,"duration_ms":2391,"context":{"used_tokens":22509,"window_tokens":1000000}},"is_error":false,"result_text":"Red"}
@@ -137,7 +137,7 @@
 ## claude_2_1_340_task_tools
 {"kind":"session_init","model":"claude-haiku-5-5","claude_code_version":"2.1.340","permission_mode":"bypassPermissions","api_key_source":"none","tools":["Bash","Read","TaskCreate","TaskGet","TaskList","TaskUpdate"],"mcp_servers":[],"slash_commands":[]}
 {"kind":"task_list_updated","items":[{"content":"Alpha","status":"pending","active_form":"Running Alpha"}]}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"seven_day","utilization":0.28,"resets_at":1797062400}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"seven_day","utilization":0.28,"resets_at":1797062400,"windows":[{"key":"seven_day","label":"weekly","used_pct":28.000000000000004,"resets_at":1797062400,"limited":false,"source":"stream","observed_at":0,"stale":false}]}}
 {"kind":"task_list_updated","items":[{"content":"Alpha","status":"pending","active_form":"Running Alpha"},{"content":"Beta","status":"pending","active_form":"Running Beta"}]}
 {"kind":"task_list_updated","items":[{"content":"Alpha","status":"in_progress","active_form":"Running Alpha"},{"content":"Beta","status":"pending","active_form":"Running Beta"}]}
 {"kind":"task_list_updated","items":[{"content":"Alpha","status":"completed","active_form":"Running Alpha"},{"content":"Beta","status":"pending","active_form":"Running Beta"}]}
@@ -149,7 +149,7 @@
 {"kind":"text_delta","text":"pong"}
 {"kind":"assistant_text","text":"pong","thinking_duration_ms":null}
 {"kind":"context_usage","usage":{"used_tokens":14897,"window_tokens":258400}}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.0,"resets_at":1799426921}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.0,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":0.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
 {"kind":"turn_complete","usage":{"input_tokens":14892,"output_tokens":5,"cache_read_tokens":9728,"cache_creation_tokens":0,"thinking_tokens":0,"cost_usd":0.0,"duration_ms":4387,"context":{"used_tokens":14897,"window_tokens":258400}},"is_error":false,"result_text":null}
 ## codex_app_server_approve
 {"kind":"text_delta","text":"I"}
@@ -170,11 +170,11 @@
 {"kind":"permission_request","request_id":"codex-fixture1-0","tool_use_id":"exec-cf9e72df-619a-46d9-abd8-7859d2406595","tool_name":"file_change","description":"add: /workspace/hello.txt\nhi","input":{"changes":[{"diff":"hi\n","kind":"add","path":"/workspace/hello.txt"}],"grant_root":null,"reason":null},"suggestions":[{"label":"file changes for the rest of this session","type":"session"}]}
 {"kind":"tool_result","tool_use_id":"exec-cf9e72df-619a-46d9-abd8-7859d2406595","content":"add: /workspace/hello.txt","is_error":false}
 {"kind":"context_usage","usage":{"used_tokens":14990,"window_tokens":258400}}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.0,"resets_at":1799426921}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.0,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":0.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
 {"kind":"text_delta","text":"done"}
 {"kind":"assistant_text","text":"done","thinking_duration_ms":null}
 {"kind":"context_usage","usage":{"used_tokens":15367,"window_tokens":258400}}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.0,"resets_at":1799426921}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.0,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":0.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
 {"kind":"turn_complete","usage":{"input_tokens":30267,"output_tokens":231,"cache_read_tokens":14720,"cache_creation_tokens":0,"thinking_tokens":141,"cost_usd":0.0,"duration_ms":8949,"context":{"used_tokens":15367,"window_tokens":258400}},"is_error":false,"result_text":null}
 ## codex_app_server_steer
 {"kind":"text_delta","text":"1"}
@@ -187,7 +187,7 @@
 {"kind":"text_delta","text":"  \n"}
 {"kind":"assistant_text","text":"1. One is the beginning.  \n2. Two makes a pair.  \n3. Three forms a group.  \n4. Four feels balanced.  \n5. Five fits one hand.  \n6. Six comes after five.  \n7. Seven is often lucky.  \n8. Eight looks symmetrical.  \n9. Nine nears ten.  \n10. Ten completes the first set.  \n11. Eleven is one past ten.  \n12. Twelve marks a dozen.  \n13. Thirteen has a mysterious reputation.  \n14. Fourteen is twice seven.  \n15. Fifteen is halfway to thirty.  \n16. Sixteen is four squared.  \n17. Seventeen follows sixteen.  \n18. Eighteen is an even number.  \n19. Nineteen nearly reaches twenty.  \n20. Twenty is a round milestone.  \n21. Twenty-one begins the twenties.  \n22. Twenty-two has matching digits.  \n23. Twenty-three is prime.  \n24. Twenty-four divides neatly into a day.  \n25. Twenty-five is one quarter of a hundred.  \n26. Twenty-six comes after twenty-five.  \n27. Twenty-seven is three cubed.  \n28. Twenty-eight is four weeks.  \n29. Twenty-nine is nearly thirty.  \n30. Thirty completes the count.","thinking_duration_ms":null}
 {"kind":"context_usage","usage":{"used_tokens":15318,"window_tokens":258400}}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.01,"resets_at":1799426921}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.01,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":1.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
 {"kind":"text_delta","text":"1"}
 {"kind":"text_delta","text":"."}
 {"kind":"text_delta","text":" One"}
@@ -198,7 +198,7 @@
 {"kind":"text_delta","text":"  \n"}
 {"kind":"assistant_text","text":"1. One is the beginning.  \n2. Two makes a pair.  \n3. Three forms a group.  \n4. Four feels balanced.  \n5. Five is where we stop.  \n\nSTEERED","thinking_duration_ms":null}
 {"kind":"context_usage","usage":{"used_tokens":15382,"window_tokens":258400}}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.01,"resets_at":1799426921}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.01,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":1.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
 {"kind":"turn_complete","usage":{"input_tokens":30383,"output_tokens":317,"cache_read_tokens":9728,"cache_creation_tokens":0,"thinking_tokens":0,"cost_usd":0.0,"duration_ms":10050,"context":{"used_tokens":15382,"window_tokens":258400}},"is_error":false,"result_text":null}
 ## codex_app_server_resume
 {"kind":"context_usage","usage":{"used_tokens":15382,"window_tokens":258400}}
@@ -213,7 +213,7 @@
 {"kind":"text_delta","text":"."}
 {"kind":"assistant_text","text":"Count from 1 to 30 slowly.","thinking_duration_ms":null}
 {"kind":"context_usage","usage":{"used_tokens":15414,"window_tokens":258400}}
-{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.01,"resets_at":1799426921}}
+{"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.01,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":1.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
 {"kind":"turn_complete","usage":{"input_tokens":15401,"output_tokens":13,"cache_read_tokens":15104,"cache_creation_tokens":0,"thinking_tokens":0,"cost_usd":0.0,"duration_ms":3937,"context":{"used_tokens":15414,"window_tokens":258400}},"is_error":false,"result_text":null}
 ## codex_exec
 {"kind":"session_init","model":"codex","claude_code_version":"codex-cli","permission_mode":"","api_key_source":"","tools":[],"mcp_servers":[],"slash_commands":[]}
