@@ -1,7 +1,8 @@
 #!/usr/bin/env sh
 # Offline checks for the packaging templates: renders the Homebrew formula and the AUR
 # PKGBUILD from a fake SHA256SUMS.txt and checks that every placeholder was filled and the
-# results parse (bash -n; ruby -c when Ruby is installed). Never downloads anything.
+# results parse (bash -n; ruby -c when Ruby is installed), and checks the release SBOM
+# post-processing (scripts/sbom-serial.py). Never downloads anything.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,3 +50,28 @@ if bash "$ROOT/scripts/render-aur-pkgbuild.sh" v1.0.0-rc.1 "$TMP/SHA256SUMS.txt"
   fail "render-aur-pkgbuild.sh accepted a prerelease tag"
 fi
 pass "missing checksums and prerelease tags are rejected"
+
+# Release SBOM: cargo-cyclonedx output without `serialNumber` (SOURCE_DATE_EPOCH) gets a
+# deterministic one that GitHub's SBOM attestation accepts.
+if command -v python3 >/dev/null 2>&1; then
+  sbom() { printf '{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,"components":[]}\n' > "$1"; }
+  sbom "$TMP/a.cdx.json"
+  sbom "$TMP/b.cdx.json"
+  python3 "$ROOT/scripts/sbom-serial.py" "$TMP/a.cdx.json" v9.8.7 abc123 >/dev/null || fail "sbom-serial.py failed"
+  python3 "$ROOT/scripts/sbom-serial.py" "$TMP/b.cdx.json" v9.8.7 abc123 >/dev/null || fail "sbom-serial.py failed"
+  cmp -s "$TMP/a.cdx.json" "$TMP/b.cdx.json" || fail "SBOM serial number is not deterministic"
+  grep -Eq '"serialNumber": "urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"' "$TMP/a.cdx.json" \
+    || fail "SBOM lacks a UUID v5 serial number"
+  python3 "$ROOT/scripts/sbom-serial.py" "$TMP/a.cdx.json" v9.8.7 abc123 >/dev/null || fail "sbom-serial.py is not idempotent"
+  cmp -s "$TMP/a.cdx.json" "$TMP/b.cdx.json" || fail "a second run changed the SBOM"
+  sbom "$TMP/c.cdx.json"
+  python3 "$ROOT/scripts/sbom-serial.py" "$TMP/c.cdx.json" v9.8.8 abc123 >/dev/null || fail "sbom-serial.py failed"
+  ! cmp -s "$TMP/a.cdx.json" "$TMP/c.cdx.json" || fail "different tags got the same serial number"
+  printf '{"specVersion":"1.5"}\n' > "$TMP/bad.cdx.json"
+  if python3 "$ROOT/scripts/sbom-serial.py" "$TMP/bad.cdx.json" v9.8.7 abc123 >/dev/null 2>&1; then
+    fail "sbom-serial.py accepted a document without bomFormat"
+  fi
+  pass "release SBOM gets a deterministic serial number; invalid SBOMs are rejected"
+else
+  printf 'skip release SBOM check (python3 not found)\n'
+fi
