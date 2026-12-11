@@ -67,6 +67,8 @@ agy_bin = "agy"
 [tui]
 intro = true
 animations = true
+inline_images = true              # image thumbnails in the chat (false = caption line only)
+image_protocol = "auto"           # auto | kitty | iterm2 | sixel | halfblocks | off
 
 [notifications]
 desktop = true

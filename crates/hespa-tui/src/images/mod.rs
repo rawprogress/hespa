@@ -24,6 +24,7 @@ use std::sync::Arc;
 use hespa_proto::{Attachment, DeliverableFile, DeliverableKind, EventPayload, TuiImageProtocol};
 use image::DynamicImage;
 use ratatui::layout::Size;
+use ratatui_image::picker::cap_parser::QueryStdioOptions;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::sliced::SlicedProtocol;
 use uuid::Uuid;
@@ -43,6 +44,8 @@ pub const MASTER_MAX_EDGE: u32 = 2048;
 pub const MASTER_BUDGET_BYTES: usize = 96 * 1024 * 1024;
 /// Protocol encodings kept (thumbnails and viewer sizes); least recently used are dropped.
 pub const MAX_ENCODINGS: usize = 48;
+/// Longest wait for the terminal's answer to the graphics capability query, in ms.
+pub const QUERY_TIMEOUT_MS: i32 = 600;
 /// Image loads and encodes running at once.
 const MAX_CONCURRENT_JOBS: usize = 3;
 
@@ -317,12 +320,18 @@ pub fn select_render_mode(
 
 /// Builds the picker for `setting`: asks the terminal (font size and graphics support)
 /// unless images are off or half blocks are forced. Must run before the event stream reads
-/// stdin. Returns the picker (with the chosen protocol set) and the render mode.
+/// stdin. The query waits at most [`QUERY_TIMEOUT_MS`]: a terminal that does not answer
+/// (tmux without `allow-passthrough`) falls back to half blocks without a long startup stall.
+/// Returns the picker (with the chosen protocol set) and the render mode.
 pub fn detect_picker(setting: TuiImageProtocol, caps: ColorCaps) -> (Option<Picker>, RenderMode) {
     let queried = match setting {
         TuiImageProtocol::Off => return (None, RenderMode::Placeholder),
         TuiImageProtocol::Halfblocks => None,
-        _ => Picker::from_query_stdio().ok(),
+        _ => Picker::from_query_stdio_with_options(QueryStdioOptions {
+            timeout_ms: QUERY_TIMEOUT_MS,
+            ..QueryStdioOptions::default()
+        })
+        .ok(),
     };
     let detected = queried.as_ref().map(Picker::protocol_type);
     let mode = select_render_mode(setting, detected, caps);

@@ -237,4 +237,5 @@ included). Other frames on the connection are answered meanwhile.
 | `/v1/models`, `/v1/chat/completions`, `/v1/runs` | [OpenAI-compatible API](../guides/openai-api.md) |
 | `/hooks/github`, `/hooks/<job-id>` | [Webhooks](../guides/hooks-and-webhooks.md) |
 | `/deliverables/<id>` | Authenticated download of files bots produced |
+| `/attachments/<session>/<seq>/<index>` | Authenticated view of an image the user attached to message `seq` of a session (PNG, JPEG, GIF or WebP only; used by the TUI and Web PWA thumbnails) |
 | `/health` | Liveness check: `status`, `daemon_version`, `uptime_secs`. Callers that pass the daemon's HTTP auth (the auth token, a signed-in device, or loopback when no token is required) also get `db` (schema version, size, free and WAL bytes), `running_turns`, `queued_messages`, `channels` (state and outbound queue per configured bridge), `maintenance_running` and `last_maintenance`. No secrets, paths or chat ids |
