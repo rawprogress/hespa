@@ -24,6 +24,8 @@ request. In short:
 | `make e2e` | Playwright smoke and visual suite (desktop and mobile, dark and light) for the Web PWA against isolated replay daemons (`hespa daemon run --replay builtin:e2e`); no engine CLI or network needed |
 | `make it-channels` | Integration tests of the Matrix, Email and Signal bridges against real servers (Conduit, GreenMail, `signal-cli`) in Podman or Docker; skipped without a runtime |
 | `make upgrade-smoke` | Seeds a data directory with the previous signed release, then starts the current build on it: migrations (with pre-migration backups), reading bots, sessions, Kanban, routines, Inbox and memory back, a new turn and the Web PWA. The release workflow runs it on every target before publishing |
+| `cargo insta review` | Reviews changed TUI render snapshots (`crates/hespa-tui/src/ui/snapshots/`) after a visible TUI change; part of `cargo test` |
+| `PROPTEST_CASES=20000 cargo test …` | Longer runs of the property tests for parsers of untrusted input (origin guards, engine streams, path containment, routes, channel bridges); `fuzz/` has optional `cargo-fuzz` targets |
 
 The Web PWA's wire types (`ClientFrame`, `ServerFrame` and every payload) are generated
 from `hespa-proto` with ts-rs into `crates/hespa-web/frontend/src/lib/proto/`. After
