@@ -118,11 +118,23 @@ async fn rewind_to_here_asks_first_then_restores_the_matching_checkpoint() {
         selected: 0,
     };
 
+    // The same confirmation as the Checkpoints list: the preview first, then the restore.
     handle_key(press(KeyCode::Char('r')), &mut state, Some(&tx)).await;
     assert!(matches!(
         state.modal,
-        Modal::ConfirmRewind { checkpoint_id, .. } if checkpoint_id == early.id
+        Modal::RewindConfirm { checkpoint_id, back_selected: None, .. } if checkpoint_id == early.id
     ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::PreviewRewind { session_id, checkpoint_id })
+            if session_id == sid && checkpoint_id == early.id
+    ));
+    state.apply_server_frame(hespa_proto::ServerFrame::RewindPreview {
+        session_id: sid,
+        checkpoint_id: early.id,
+        workspace: "/tmp/ws".to_owned(),
+        files: Vec::new(),
+    });
     handle_key(press(KeyCode::Char('y')), &mut state, Some(&tx)).await;
     assert!(matches!(state.modal, Modal::None));
     assert!(matches!(

@@ -1051,6 +1051,7 @@ dependencies = [
  "ring",
  "roxmltree",
  "rusqlite",
+ "rustix",
  "schemars",
  "semver",
  "serde",

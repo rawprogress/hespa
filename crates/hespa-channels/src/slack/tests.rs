@@ -227,6 +227,7 @@ async fn slack_permission_click_responds_and_clears_buttons() {
             text: "<@UBOT> run cargo test".to_owned(),
             ts: "1700.001".to_owned(),
             thread_ts: None,
+            addressed: true,
             audio_files: Vec::new(),
         })
         .await;
@@ -325,6 +326,7 @@ async fn slack_dm_pairing_fail_closed_and_live_allowlist() {
         text: "hi there".to_owned(),
         ts: "1700.010".to_owned(),
         thread_ts: None,
+        addressed: true,
         audio_files: Vec::new(),
     };
 
@@ -692,6 +694,7 @@ fn slack_msg(text: &str, ts: &str, thread_ts: Option<&str>) -> SlackInboundMessa
         text: text.to_owned(),
         ts: ts.to_owned(),
         thread_ts: thread_ts.map(str::to_owned),
+        addressed: true,
         audio_files: Vec::new(),
     }
 }
@@ -974,6 +977,7 @@ fn sl_text(channel_id: &str, user: &str, text: &str, ts: &str) -> SlackInboundMe
         text: text.to_owned(),
         ts: ts.to_owned(),
         thread_ts: None,
+        addressed: true,
         audio_files: Vec::new(),
     }
 }
@@ -1297,4 +1301,104 @@ async fn slack_replies_follow_the_origin_of_each_turn() {
             .await;
         assert_eq!(replies(&mut out_rx), usize::from(mirror));
     }
+}
+
+#[tokio::test]
+async fn channel_messages_reach_the_bot_only_when_they_address_it() {
+    use crate::common::route_fixtures::{bot, route, session};
+    // Parsing: an `app_mention`, a `<@BOT>` tag or a thread under the bot's message
+    // addresses it; plain channel text does not.
+    let event = |text: &str, extra: Value| {
+        let mut ev = json!({
+            "type": "message", "channel": "C100", "channel_type": "channel",
+            "user": "U7", "text": text, "ts": "1700.1"
+        });
+        if let (Some(ev), Some(extra)) = (ev.as_object_mut(), extra.as_object()) {
+            ev.extend(extra.clone());
+        }
+        json!({
+            "authorizations": [{ "user_id": "UBOT", "is_bot": true }],
+            "event": ev
+        })
+    };
+    let addressed = |payload: Value| parse_events_api_payload(&payload).map(|m| m.addressed);
+    assert_eq!(addressed(event("lunch?", json!({}))), Some(false));
+    assert_eq!(addressed(event("<@UBOT> run it", json!({}))), Some(true));
+    assert_eq!(
+        addressed(event("hi", json!({ "type": "app_mention" }))),
+        Some(true)
+    );
+    assert_eq!(
+        addressed(event(
+            "more",
+            json!({ "thread_ts": "1699.0", "parent_user_id": "UBOT" })
+        )),
+        Some(true)
+    );
+
+    let (ws_out_tx, mut ws_out_rx) = mpsc::channel(64);
+    let (slack_out_tx, _slack_out_rx) = mpsc::channel(64);
+    let mut state =
+        SlackBridgeState::new(test_config(vec!["C100", "D200"]), ws_out_tx, slack_out_tx);
+    state.connected = true;
+    let b = bot("coder");
+    let main = session(b.id, "main", "Main");
+    state
+        .handle_server_frame(ServerFrame::BotCreated {
+            bot: b,
+            main_session: main,
+        })
+        .await;
+    state.bots_loaded = true;
+    while ws_out_rx.try_recv().is_ok() {}
+    let sent = |rx: &mut mpsc::Receiver<ClientFrame>| -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|f| match f {
+                ClientFrame::SendMessage { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let chatter = |channel: &str, text: &str, ts: &str| SlackInboundMessage {
+        addressed: false,
+        ..sl_text(channel, "U7", text, ts)
+    };
+
+    // Channel chatter is ignored; DMs are never gated.
+    state
+        .handle_slack_message(chatter("C100", "lunch?", "1.0"))
+        .await;
+    assert!(sent(&mut ws_out_rx).is_empty());
+    state
+        .handle_slack_message(chatter("D200", "direct", "1.1"))
+        .await;
+    assert_eq!(sent(&mut ws_out_rx), ["direct"]);
+
+    // A mention engages the thread: follow-ups in it count as addressed.
+    state
+        .handle_slack_message(sl_text("C100", "U7", "<@UBOT> run the tests", "2.0"))
+        .await;
+    state
+        .handle_slack_message(SlackInboundMessage {
+            thread_ts: Some("2.0".to_owned()),
+            ..chatter("C100", "and the linter", "2.1")
+        })
+        .await;
+    state
+        .handle_slack_message(chatter("C100", "@coder deploy", "3.0"))
+        .await;
+    assert_eq!(
+        sent(&mut ws_out_rx),
+        ["run the tests", "and the linter", "deploy"]
+    );
+
+    // `require_mention = false` opens the channel again.
+    let mut state = state.with_routes(vec![ChannelRoute {
+        require_mention: Some(false),
+        ..route(ChannelKind::Slack, "C100", None, None, None, false)
+    }]);
+    state
+        .handle_slack_message(chatter("C100", "lunch?", "4.0"))
+        .await;
+    assert_eq!(sent(&mut ws_out_rx), ["lunch?"]);
 }

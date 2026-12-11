@@ -65,12 +65,12 @@ use uuid::Uuid;
 
 use crate::common::{
     ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES, NO_INBOX_TARGET,
-    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, build_attachment_from_download,
-    channel_delivery_result, check_upload_size, close_daemon_ws, connect_daemon_ws, format_bytes,
-    format_deliverable_fallback, format_pairing_reply, format_permission_prompt, format_task_event,
-    now_epoch_secs, parse_bot_routing, pick_session, prune_waiter_map, prune_waiter_vec,
-    read_registered_deliverable, resolve_daemon_auth_token, split_message,
-    transcribe_inbound_audio, truncate_chars,
+    PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, addresses_hespa_bot,
+    build_attachment_from_download, channel_delivery_result, check_upload_size, close_daemon_ws,
+    connect_daemon_ws, format_bytes, format_deliverable_fallback, format_pairing_reply,
+    format_permission_prompt, format_task_event, now_epoch_secs, parse_bot_routing, pick_session,
+    prune_waiter_map, prune_waiter_vec, read_registered_deliverable, resolve_daemon_auth_token,
+    split_message, transcribe_inbound_audio, truncate_chars,
 };
 use crate::continuity::ReplyOrigins;
 use crate::interactive::{
@@ -102,6 +102,8 @@ const MAX_SEEN_PERMISSIONS: usize = 1_024;
 
 /// Maximum sent prompt message references remembered (reply-to-prompt answers).
 const MAX_PROMPT_REFS: usize = 512;
+/// Recent sent message ids remembered for mention gating (replies to them address the bot).
+const MAX_SENT_REFS: usize = 1_024;
 
 /// Maximum conversation threads remembered per channel (oldest evicted first).
 const MAX_STORED_THREADS: usize = 2_000;
@@ -269,6 +271,10 @@ pub struct InboundMessage {
     /// External content: the daemon taints the session (`untrusted: true`). An untrusted
     /// message without a conversation gets a per-chat conversation thread.
     pub untrusted: bool,
+    /// The message mentions the bridge's own account (set by the transport). Together with
+    /// replies to the bridge's messages and `@bot` prefixes it decides mention gating in
+    /// shared chats (`[[routes]] require_mention`, default on).
+    pub addressed: bool,
 }
 
 /// Platform side of a bridge. Methods take owned arguments so futures are `Send + 'static`
@@ -707,6 +713,10 @@ pub(crate) enum Internal {
         request_id: String,
         message_ref: String,
     },
+    /// A message went out with this platform id (a reply to it addresses the bridge).
+    Sent {
+        message_ref: String,
+    },
     DeadLetter(Box<DeadLetter>),
     /// Media downloaded / voice transcribed: process the message.
     Prepared(Box<InboundMessage>),
@@ -1059,6 +1069,9 @@ pub(crate) struct CoreState<T: ChatTransport> {
     pending_quote: HashMap<Uuid, (String, String)>,
     /// Chat → `message_ref` of its newest authorized inbound message.
     last_inbound_ref: HashMap<String, String>,
+    /// Platform ids of recent messages the bridge sent (mention gating: replies to them
+    /// address the bridge). Bounded by [`MAX_SENT_REFS`].
+    sent_refs: VecDeque<String>,
     active_thread: HashMap<(String, Uuid), Uuid>,
     sent_text_in_turn: HashSet<Uuid>,
     turn_buffer: HashMap<Uuid, String>,
@@ -1123,6 +1136,7 @@ impl<T: ChatTransport> CoreState<T> {
             reply_origins: ReplyOrigins::new(cfg.kind),
             pending_quote: HashMap::new(),
             last_inbound_ref: HashMap::new(),
+            sent_refs: VecDeque::new(),
             active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
             turn_buffer: HashMap::new(),
@@ -2276,6 +2290,12 @@ impl<T: ChatTransport> CoreState<T> {
 
     pub(crate) async fn handle_internal(&mut self, ev: Internal) {
         match ev {
+            Internal::Sent { message_ref } => {
+                if self.sent_refs.len() >= MAX_SENT_REFS {
+                    self.sent_refs.pop_front();
+                }
+                self.sent_refs.push_back(message_ref);
+            }
             Internal::PromptSent {
                 request_id,
                 message_ref,
@@ -2328,7 +2348,25 @@ impl<T: ChatTransport> CoreState<T> {
             warn!(channel = self.kind().as_str(), %chat, "rejected a message from a sender not in allowed_user_ids");
             return;
         }
-        self.router.note_sender(&chat, sender.as_deref());
+        let is_command = msg.text.trim_start().starts_with('/');
+        let gated = self.mention_gated(&msg, sender.as_deref());
+        if gated && !is_command {
+            let pending_answer = msg.media.is_empty()
+                && msg.audio.is_none()
+                && msg.attachments.is_empty()
+                && self.caps.remote_control
+                && (is_answer_candidate(&msg.text) || parse_permission_reply(&msg.text).is_some());
+            if !pending_answer {
+                debug!(channel = self.kind().as_str(), %chat, "ignoring a group message that does not address the bot");
+                return;
+            }
+            // A text answer to an open prompt is still accepted; anything else is dropped
+            // after the prompt check in `process_authorized`.
+        }
+        // Chatter only let through to answer a prompt must not become the routed sender.
+        if !gated || is_command {
+            self.router.note_sender(&chat, sender.as_deref());
+        }
         if !msg.media.is_empty() || msg.audio.is_some() {
             let target = self.inbound_target(&msg);
             let media_dir = media_dir(&self.cfg.data_dir);
@@ -2344,6 +2382,24 @@ impl<T: ChatTransport> CoreState<T> {
             return;
         }
         self.process_authorized(msg).await;
+    }
+
+    /// Mention gating: a message in a shared chat that neither mentions the bridge, replies
+    /// to one of its messages nor starts with an `@bot` prefix, while no route opts the chat
+    /// out (`require_mention = false`).
+    fn mention_gated(&self, msg: &InboundMessage, sender: Option<&str>) -> bool {
+        let replied_to_bridge = msg
+            .reply_to_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .is_some_and(|r| {
+                self.sent_refs.iter().any(|s| s == r) || self.prompt_refs.contains_key(r)
+            });
+        let addressed =
+            msg.addressed || replied_to_bridge || addresses_hespa_bot(&msg.text, &self.bots);
+        self.router
+            .mention_gate_blocks(msg.chat.trim(), sender, msg.is_dm, addressed)
     }
 
     async fn request_pairing(&mut self, chat: &str, msg: &InboundMessage) {
@@ -2404,7 +2460,12 @@ impl<T: ChatTransport> CoreState<T> {
 
     async fn process_authorized(&mut self, msg: InboundMessage) {
         let chat = msg.chat.trim().to_owned();
-        if let Some(message_ref) = msg.message_ref.as_ref().filter(|r| !r.trim().is_empty()) {
+        let gated = self.mention_gated(&msg, msg.sender.as_deref().map(str::trim));
+        let text = msg.text.trim().to_owned();
+        // Chatter only let through to answer a prompt is not the message a reply quotes.
+        if (!gated || text.starts_with('/'))
+            && let Some(message_ref) = msg.message_ref.as_ref().filter(|r| !r.trim().is_empty())
+        {
             self.last_inbound_ref
                 .insert(chat.clone(), message_ref.clone());
         }
@@ -2414,7 +2475,6 @@ impl<T: ChatTransport> CoreState<T> {
             Some(c) => conversation_scope(&chat, &c.key),
             None => chat.clone(),
         };
-        let text = msg.text.trim().to_owned();
 
         if let Some(cmd) = parse_command(&text) {
             if let Some((buffered, attachments)) = self.debouncer.flush_key(&scope) {
@@ -2441,6 +2501,11 @@ impl<T: ChatTransport> CoreState<T> {
         }
 
         if text.is_empty() && msg.attachments.is_empty() {
+            return;
+        }
+
+        if gated {
+            debug!(channel = self.kind().as_str(), %chat, "ignoring a group message that does not address the bot");
             return;
         }
 
@@ -3268,6 +3333,9 @@ async fn send_or_enqueue<T: ChatTransport>(
         .collect();
     match send_chunks(transport, &target, &chunks, kind, title.as_deref()).await {
         Ok(message_ref) => {
+            if let Some(message_ref) = message_ref.clone() {
+                let _ = internal_tx.send(Internal::Sent { message_ref }).await;
+            }
             if let (Some(request_id), Some(message_ref)) = (request_id, message_ref) {
                 let _ = internal_tx
                     .send(Internal::PromptSent {

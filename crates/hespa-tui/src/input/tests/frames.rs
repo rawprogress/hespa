@@ -123,6 +123,35 @@ async fn rewind_diff_create_job_and_library_starters_emit_v4_frames() {
         rx.try_recv(),
         Ok(ClientFrame::ListCheckpoints { .. })
     ));
+    // Enter asks for the restore preview and shows the confirmation first.
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    let Ok(ClientFrame::PreviewRewind {
+        session_id,
+        checkpoint_id,
+    }) = rx.try_recv()
+    else {
+        panic!("expected a preview_rewind frame");
+    };
+    assert!(matches!(state.modal, Modal::RewindConfirm { .. }));
+    // Not confirmable before the preview arrived.
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(rx.try_recv().is_err());
+    state.apply_server_frame(hespa_proto::ServerFrame::RewindPreview {
+        session_id,
+        checkpoint_id,
+        workspace: "/tmp/ws".to_owned(),
+        files: Vec::new(),
+    });
     handle_key(
         KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
         &mut state,
@@ -131,7 +160,29 @@ async fn rewind_diff_create_job_and_library_starters_emit_v4_frames() {
     .await;
     assert!(matches!(
         rx.try_recv(),
-        Ok(ClientFrame::RewindCheckpoint { .. })
+        Ok(ClientFrame::RewindCheckpoint { checkpoint_id: c, .. }) if c == checkpoint_id
+    ));
+    state.apply_server_frame(hespa_proto::ServerFrame::RewindResult {
+        session_id,
+        checkpoint_id,
+        message: "Rewound.".to_owned(),
+        undo_ref: Some("refs/hespa/rewind-backups/x".to_owned()),
+    });
+    assert!(matches!(state.modal, Modal::None));
+
+    // `/rewind undo` undoes it with the remembered snapshot ref.
+    state.selected_session_id = Some(session_id);
+    state.composer_set("/rewind undo");
+    state.slash_popup_dismissed = true;
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::UndoRewind { backup_ref: Some(r), .. }) if r == "refs/hespa/rewind-backups/x"
     ));
 
     state.composer_set("/diff");

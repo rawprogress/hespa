@@ -1178,6 +1178,29 @@ impl Store {
         Ok(cps)
     }
 
+    /// Deletes the session's checkpoints beyond the newest `keep`; returns their ids.
+    pub fn prune_checkpoints(&self, session_id: Uuid, keep: usize) -> Result<Vec<Uuid>, DbError> {
+        let conn = self.lock_conn();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM checkpoints
+             WHERE session_id = ?1
+             ORDER BY created_at DESC, seq DESC
+             LIMIT -1 OFFSET ?2",
+        )?;
+        let offset = i64::try_from(keep).unwrap_or(i64::MAX);
+        let ids: Vec<String> = stmt
+            .query_map(params![session_id.to_string(), offset], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        drop(stmt);
+        for id in &ids {
+            conn.execute("DELETE FROM checkpoints WHERE id = ?1", params![id])?;
+        }
+        Ok(ids
+            .iter()
+            .filter_map(|id| Uuid::parse_str(id).ok())
+            .collect())
+    }
+
     pub fn get_checkpoint(&self, checkpoint_id: Uuid) -> Result<Checkpoint, DbError> {
         let conn = self.lock_conn();
         conn.query_row(

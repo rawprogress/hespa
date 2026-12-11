@@ -38,6 +38,24 @@ impl TelegramApi {
         })
     }
 
+    /// The bot's own user id: the numeric prefix of the token (`<id>:<secret>`).
+    pub(super) fn bot_user_id(&self) -> Option<i64> {
+        self.token.split(':').next()?.parse().ok()
+    }
+
+    /// The bot's `@username` (`getMe`), used to detect mentions in group chats.
+    pub(super) async fn get_me_username(&self) -> Result<Option<String>, ChannelError> {
+        #[derive(Deserialize)]
+        struct Me {
+            #[serde(default)]
+            username: Option<String>,
+        }
+        Ok(self
+            .post_json_with_retry::<Me>("getMe", &json!({}))
+            .await?
+            .and_then(|me| me.username))
+    }
+
     pub(super) fn method_url(&self, method: &str) -> String {
         format!("{}/bot{}/{method}", self.base_url, self.token)
     }

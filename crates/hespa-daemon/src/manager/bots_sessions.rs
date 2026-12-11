@@ -243,10 +243,17 @@ impl SessionManager {
 
     pub async fn delete_bot(&self, bot_id: Uuid) -> Result<(), ManagerError> {
         let sessions = self.store.list_sessions(bot_id)?;
-        for s in sessions {
+        let bot = self.store.get_bot(bot_id).ok();
+        for s in &sessions {
             self.stop_session_process(s.id).await;
         }
         self.store.delete_bot(bot_id)?;
+        if let Some(bot) = bot {
+            for s in &sessions {
+                let workspace = super::worktrees::session_workspace(s, &bot);
+                crate::worktree::delete_session_checkpoint_refs(&workspace, s.id).await;
+            }
+        }
         let _ = self.tx.send(DaemonBroadcast::BotDeleted(bot_id));
         Ok(())
     }
@@ -425,7 +432,15 @@ impl SessionManager {
         session_id: Uuid,
     ) -> Result<(Uuid, Uuid), ManagerError> {
         let _ = self.interrupt(session_id).await;
+        let workspace = self.store.get_session(session_id).ok().and_then(|s| {
+            let bot = self.store.get_bot(s.bot_id).ok()?;
+            Some(super::worktrees::session_workspace(&s, &bot))
+        });
         let (bot_id, deleted_id) = self.store.delete_session(session_id)?;
+        if let Some(workspace) = workspace {
+            // Its checkpoints are gone (cascade): release their Git refs too.
+            crate::worktree::delete_session_checkpoint_refs(&workspace, deleted_id).await;
+        }
         crate::tool_images::remove_session_tool_images(self.store.data_dir(), deleted_id);
         let _ = self.tx.send(DaemonBroadcast::SessionDeleted {
             bot_id,

@@ -23,6 +23,7 @@ impl BridgeState {
             bots_loaded: false,
             daemon_info: None,
             bots: Vec::new(),
+            bot_username: None,
             sessions_by_bot: HashMap::new(),
             subscribed_sessions: HashSet::new(),
             session_last_seq: HashMap::new(),

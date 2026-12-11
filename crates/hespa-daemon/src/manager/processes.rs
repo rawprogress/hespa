@@ -579,6 +579,8 @@ impl SessionManager {
         for h in handles {
             let _ = h.stop().await;
         }
+        // Gates, hooks, pre-checks and previews still running: stop their process groups.
+        crate::proc_group::terminate_all().await;
     }
 }
 

@@ -2,7 +2,8 @@
 //!
 //! Safety guarantees:
 //! - Zero `unsafe`, zero panics.
-//! - Shell hooks run with bounded timeouts (`kill_on_drop(true)`) and receive event JSON on stdin.
+//! - Shell hooks run with bounded timeouts in their own process group (a timeout stops the
+//!   whole tree, captured output is capped) and receive event JSON on stdin.
 //! - `HookEvent::ToolPre` hooks decide per tool call: `exit 2` or stdout JSON
 //!   `{"decision": "deny", "reason": "..."}` (legacy: `{"block": true}`) rejects the call,
 //!   `{"decision": "allow"}` approves it without a prompt, `{"decision": "ask"}` forces an
@@ -18,9 +19,7 @@ use chrono::Utc;
 use hespa_engine::ToolHookVerdict;
 use hespa_proto::{HookAction, HookConfig, HookEvent};
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
-use tokio::time::timeout;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -256,42 +255,26 @@ pub async fn run_shell_hook(
     let mut cmd = Command::new("sh");
     cmd.arg("-c")
         .arg(trimmed)
-        .env("HESPA_HOOK_EVENT", event.as_str())
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+        .env("HESPA_HOOK_EVENT", event.as_str());
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(err) => {
-            return ShellHookResult::failure(format!("failed spawning shell hook: {err}"));
-        }
-    };
-
-    let stdin_opt = child.stdin.take();
-    let run_fut = async move {
-        let write_fut = async move {
-            if let Some(mut stdin) = stdin_opt {
-                let _ = stdin.write_all(&payload_bytes).await;
-                let _ = stdin.shutdown().await;
-            }
-        };
-        let wait_fut = child.wait_with_output();
-        let (_, out_res) = tokio::join!(write_fut, wait_fut);
-        out_res
-    };
-
-    let output = match timeout(dur, run_fut).await {
-        Ok(Ok(out)) => out,
-        Ok(Err(err)) => {
-            return ShellHookResult::failure(format!("shell hook I/O error: {err}"));
-        }
-        Err(_) => {
+    // Own process group: a timeout stops everything the hook started. Background jobs a
+    // hook deliberately leaves behind (notifications) keep running after it exits.
+    let opts = crate::proc_group::RunOptions::new(dur)
+        .with_stdin(payload_bytes)
+        .keep_background();
+    let output = match crate::proc_group::run(cmd, opts).await {
+        Ok(out) => out,
+        Err(crate::proc_group::RunError::TimedOut { .. }) => {
             return ShellHookResult::failure(format!(
                 "shell hook timed out after {}s",
                 dur.as_secs()
             ));
+        }
+        Err(crate::proc_group::RunError::Spawn(err)) => {
+            return ShellHookResult::failure(format!("failed spawning shell hook: {err}"));
+        }
+        Err(crate::proc_group::RunError::Io(err)) => {
+            return ShellHookResult::failure(format!("shell hook I/O error: {err}"));
         }
     };
 
@@ -470,6 +453,7 @@ mod tests {
     use axum::routing::post;
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
+    use tokio::time::timeout;
 
     use super::*;
 

@@ -332,6 +332,40 @@ pub(super) async fn open_checkpoints(
     }
 }
 
+/// Undoes the last checkpoint restore of the selected session (its pre-rewind snapshot;
+/// the workspace's newest one when this TUI did not run the restore).
+pub(super) async fn undo_last_rewind(
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(session_id) = state.selected_session_id else {
+        state.status_banner = Some("Select a session first".to_owned());
+        return;
+    };
+    let backup_ref = state
+        .last_rewind_undo
+        .as_ref()
+        .filter(|(sid, _)| *sid == session_id)
+        .map(|(_, r)| r.clone());
+    if state.demo_mode {
+        state.last_rewind_undo = None;
+        state.status_banner =
+            Some("Undid the restore: the workspace is back to its pre-rewind state".to_owned());
+        state.modal = Modal::None;
+        return;
+    }
+    if let Some(tx) = client_tx {
+        let _ = tx
+            .send(ClientFrame::UndoRewind {
+                session_id,
+                backup_ref,
+            })
+            .await;
+        state.status_banner = Some("Undoing the last restore…".to_owned());
+        state.modal = Modal::None;
+    }
+}
+
 pub(super) async fn open_library(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
@@ -1100,6 +1134,7 @@ pub(super) async fn execute_command_action(
             run_worktree_action(WorktreeActionKind::Diff, state, client_tx).await;
         }
         CommandAction::OpenCheckpoints => open_checkpoints(state, client_tx).await,
+        CommandAction::UndoRewind => undo_last_rewind(state, client_tx).await,
         CommandAction::ForkSession => open_fork_modal(state),
         CommandAction::MessageActions => open_message_actions(None, state, client_tx).await,
         CommandAction::EditLastMessage => edit_last_message(state),
@@ -2050,6 +2085,7 @@ pub(super) async fn execute_slash_command(
                 state.status_banner = Some(format!("No message #{seq} in this thread"));
             }
         }
+        SlashCommand::RewindUndo => undo_last_rewind(state, client_tx).await,
         SlashCommand::Library => open_library(state, client_tx).await,
         SlashCommand::Catalog => super::modals_catalog::open_catalog(state, client_tx).await,
         SlashCommand::Recipes => {
@@ -2541,12 +2577,8 @@ pub(super) async fn run_message_action(
                 return;
             };
             if let Some(cp) = state.rewind_checkpoint_for(seq) {
-                state.modal = Modal::ConfirmRewind {
-                    session_id,
-                    checkpoint_id: cp.id,
-                    seq,
-                    label: cp.label,
-                };
+                let label = format!("message #{seq} ({})", cp.label);
+                open_rewind_confirm(session_id, cp.id, label, None, state, client_tx).await;
             } else if !state.checkpoints_loaded() {
                 if let Some(tx) = client_tx {
                     let _ = tx.send(ClientFrame::ListCheckpoints { session_id }).await;
@@ -2570,25 +2602,36 @@ pub(super) async fn run_message_action(
     }
 }
 
-/// Restores the checkpoint confirmed in `Modal::ConfirmRewind`.
-pub(super) async fn confirm_rewind(
+/// Opens the restore confirmation for a checkpoint and asks the daemon what the restore
+/// would change (demo mode: a canned preview). `back_selected` is the `Checkpoints` row to
+/// return to on Esc (`None`: close).
+pub(super) async fn open_rewind_confirm(
     session_id: Uuid,
     checkpoint_id: Uuid,
-    label: &str,
+    label: String,
+    back_selected: Option<usize>,
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
-    state.modal = Modal::None;
-    if state.demo_mode {
-        state.status_banner = Some(format!("Rewound files to `{label}` (demo)"));
-    } else if let Some(tx) = client_tx {
+    state.rewind_preview = state
+        .demo_mode
+        .then(|| crate::app::demo_rewind_preview(checkpoint_id));
+    state.modal = Modal::RewindConfirm {
+        session_id,
+        checkpoint_id,
+        label,
+        back_selected,
+        scroll: 0,
+    };
+    if !state.demo_mode
+        && let Some(tx) = client_tx
+    {
         let _ = tx
-            .send(ClientFrame::RewindCheckpoint {
+            .send(ClientFrame::PreviewRewind {
                 session_id,
                 checkpoint_id,
             })
             .await;
-        state.status_banner = Some(format!("Rewinding files to `{label}`…"));
     }
 }
 

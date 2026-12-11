@@ -2619,3 +2619,32 @@ fn demo_engine_quotas(now: i64) -> Vec<EngineQuota> {
         },
     ]
 }
+
+/// Demo-mode restore preview: two files the restore would change.
+pub(crate) fn demo_rewind_preview(checkpoint_id: Uuid) -> super::RewindPreviewState {
+    let file = |path: &str, status: &str, additions: u32, deletions: u32, patch: &str| {
+        hespa_proto::WorktreeDiffFile {
+            path: path.to_owned(),
+            status: status.to_owned(),
+            additions,
+            deletions,
+            patch: patch.to_owned(),
+        }
+    };
+    super::RewindPreviewState {
+        checkpoint_id,
+        result: Ok((
+            "~/projects/demo-app".to_owned(),
+            vec![
+                file(
+                    "src/server.rs",
+                    "M",
+                    3,
+                    11,
+                    "@@ -40,11 +40,3 @@\n-    let pool = Pool::new(16);\n+    let pool = Pool::new(4);\n",
+                ),
+                file("src/cache.rs", "D", 0, 42, ""),
+            ],
+        )),
+    }
+}

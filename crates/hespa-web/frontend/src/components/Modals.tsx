@@ -12,6 +12,7 @@ import {
   Search,
   Target,
   Trash2,
+  Undo2,
   XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -33,7 +34,7 @@ import {
   modelsForEngine,
   shortEngine,
 } from "@/lib/format";
-import { useHespa } from "@/lib/store";
+import { useHespa, type RewindPreviewState } from "@/lib/store";
 import {
   ACP_CUSTOM,
   acpConfigFromDraft,
@@ -186,7 +187,7 @@ function EngineStatusNote({
     }
     const detailSuffix = details.length > 0 ? ` (${details.join(" · ")})` : "";
     return (
-      <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-600 dark:text-emerald-400">
+      <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-500">
         <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate">
           {shortEngine(engine)} CLI ready{detailSuffix}
@@ -273,6 +274,11 @@ export function WorkspaceModals() {
     setRewindOpen,
     checkpoints,
     checkpointsLoading,
+    rewindPreview,
+    previewRewind,
+    cancelRewindPreview,
+    confirmRewind,
+    undoRewind,
     lightbox,
     setLightbox,
     confirmDialog,
@@ -1423,55 +1429,75 @@ export function WorkspaceModals() {
 
       {/* Rewind Checkpoints */}
       <Dialog open={rewindOpen} onOpenChange={setRewindOpen}>
-        <DialogContent>
+        <DialogContent className={rewindPreview ? "sm:max-w-2xl" : undefined}>
           <DialogHeader>
-            <DialogTitle>Turn Checkpoints (/rewind)</DialogTitle>
+            <DialogTitle>
+              {rewindPreview ? "Restore checkpoint?" : "Turn Checkpoints (/rewind)"}
+            </DialogTitle>
           </DialogHeader>
-          <div className="max-h-72 space-y-2 overflow-y-auto">
-            {checkpointsLoading ? (
-              <div className="py-8 text-center text-xs text-muted-foreground">
-                Loading checkpoints…
-              </div>
-            ) : checkpoints.length === 0 ? (
-              <div className="py-8 text-center text-xs text-muted-foreground">
-                No Git checkpoints available for this session.
-              </div>
-            ) : (
-              checkpoints.map((cp) => (
-                <div
-                  key={cp.id}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-medium text-foreground">{cp.label}</div>
-                    <div className="font-mono text-[11px] text-muted-foreground">
-                      {cp.git_head.slice(0, 8)} · {formatDateTime(cp.created_at)}
-                    </div>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    onClick={() => {
-                      if (activeSessionId) {
-                        sendFrame({
-                          type: "rewind_checkpoint",
-                          session_id: activeSessionId,
-                          checkpoint_id: cp.id,
-                        });
-                      }
-                    }}
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    Restore
-                  </Button>
+          {rewindPreview ? (
+            <RewindPreviewBody preview={rewindPreview} />
+          ) : (
+            <div className="max-h-72 space-y-2 overflow-y-auto">
+              {checkpointsLoading ? (
+                <div className="py-8 text-center text-xs text-muted-foreground">
+                  Loading checkpoints…
                 </div>
-              ))
-            )}
-          </div>
+              ) : checkpoints.length === 0 ? (
+                <div className="py-8 text-center text-xs text-muted-foreground">
+                  No Git checkpoints available for this session.
+                </div>
+              ) : (
+                checkpoints.map((cp) => (
+                  <div
+                    key={cp.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-foreground">{cp.label}</div>
+                      <div className="font-mono text-[11px] text-muted-foreground">
+                        {cp.git_head.slice(0, 8)} · {formatDateTime(cp.created_at)}
+                      </div>
+                    </div>
+                    <Button variant="outline" size="xs" onClick={() => previewRewind(cp)}>
+                      <RotateCcw className="h-3 w-3" />
+                      Restore…
+                    </Button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setRewindOpen(false)}>
-              Close
-            </Button>
+            {rewindPreview ? (
+              <>
+                <Button variant="outline" onClick={cancelRewindPreview}>
+                  Back
+                </Button>
+                <Button
+                  variant="default"
+                  disabled={rewindPreview.loading || Boolean(rewindPreview.error)}
+                  onClick={confirmRewind}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Restore
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="outline"
+                  onClick={undoRewind}
+                  title="Bring back the files from before the last restore"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  Undo last restore
+                </Button>
+                <Button variant="outline" onClick={() => setRewindOpen(false)}>
+                  Close
+                </Button>
+              </>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1529,5 +1555,68 @@ export function WorkspaceModals() {
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+/** What a checkpoint restore changes: files with status and line counts, patches on demand. */
+function RewindPreviewBody({ preview }: { preview: RewindPreviewState }) {
+  if (preview.loading) {
+    return (
+      <div className="py-8 text-center text-xs text-muted-foreground">Loading the changes…</div>
+    );
+  }
+  if (preview.error) {
+    return <div className="py-4 text-xs text-destructive">Cannot restore: {preview.error}</div>;
+  }
+  const additions = preview.files.reduce((n, f) => n + f.additions, 0);
+  const deletions = preview.files.reduce((n, f) => n + f.deletions, 0);
+  return (
+    <div className="space-y-3">
+      <div className="space-y-1 text-xs text-muted-foreground">
+        <div>
+          <span className="font-medium text-foreground">{preview.label}</span>
+        </div>
+        <div>
+          {preview.files.length === 0
+            ? "No file changes: the workspace already matches this checkpoint."
+            : `${preview.files.length} file(s) change in `}
+          {preview.files.length > 0 && (
+            <span className="font-mono">{preview.workspace}</span>
+          )}
+          {preview.files.length > 0 && (
+            <>
+              {" "}
+              (<span className="text-emerald-500">+{additions}</span>{" "}
+              <span className="text-destructive">−{deletions}</span>). Untracked
+              files are kept.
+            </>
+          )}
+        </div>
+        <div>The current state is saved first, so you can undo the restore afterwards.</div>
+      </div>
+      {preview.files.length > 0 && (
+        <div className="max-h-80 space-y-1 overflow-y-auto">
+          {preview.files.map((f) => (
+            <details key={f.path} className="rounded-md border border-border bg-muted/30">
+              <summary className="flex cursor-pointer items-center gap-2 px-2.5 py-1.5 text-xs">
+                <span className="w-4 font-mono text-muted-foreground">{f.status}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-foreground">{f.path}</span>
+                <span className="font-mono text-emerald-500">+{f.additions}</span>
+                <span className="font-mono text-destructive">−{f.deletions}</span>
+              </summary>
+              {f.patch ? (
+                <pre className="max-h-64 overflow-auto border-t border-border px-2.5 py-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+                  {f.patch}
+                </pre>
+              ) : (
+                <div className="border-t border-border px-2.5 py-2 text-[11px] text-muted-foreground">
+                  Patch not shown (too large).
+                </div>
+              )}
+            </details>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

@@ -835,11 +835,14 @@ pub async fn capture_checkpoint(workspace: &Path) -> Option<(String, Option<Stri
 }
 
 /// Restores a Git workspace to `git_head` and optionally reapplies `stash_ref`.
+///
+/// Returns the message and the ref of the pre-rewind safety snapshot (see
+/// [`undo_rewind`]).
 pub async fn restore_checkpoint(
     workspace: &Path,
     git_head: &str,
     stash_ref: Option<&str>,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     if !is_git_repo(workspace).await {
         return Err(format!(
             "workspace `{}` is not a Git repository",
@@ -848,11 +851,13 @@ pub async fn restore_checkpoint(
     }
 
     // Fail closed: never discard the current state without a recoverable snapshot of it.
-    let backup_ref = snapshot_before_rewind(workspace).await.map_err(|err| {
-        format!("refusing to rewind: could not snapshot the current state first: {err}")
-    })?;
+    let backup_ref = snapshot_before_rewind(workspace, "Hespa safety snapshot before /rewind")
+        .await
+        .map_err(|err| {
+            format!("refusing to rewind: could not snapshot the current state first: {err}")
+        })?;
     let backup_note = format!(
-        " The previous state is saved as `{backup_ref}`; bring it back with `git restore --source={backup_ref} --worktree -- .`."
+        " The previous state is saved as `{backup_ref}`; use \"Undo restore\" (or `hespa rewind <session> --undo`) to bring it back."
     );
 
     let reset = run_git(workspace, &["reset", "--hard", git_head]).await?;
@@ -873,17 +878,22 @@ pub async fn restore_checkpoint(
                 ));
             }
         }
-        Ok(format!(
-            "Rewound workspace to commit `{short_head}` and restored uncommitted snapshot.{backup_note}"
+        Ok((
+            format!(
+                "Rewound workspace to commit `{short_head}` and restored uncommitted snapshot.{backup_note}"
+            ),
+            backup_ref,
         ))
     } else {
-        Ok(format!(
-            "Rewound workspace to commit `{short_head}`.{backup_note}"
+        Ok((
+            format!("Rewound workspace to commit `{short_head}`.{backup_note}"),
+            backup_ref,
         ))
     }
 }
 
-/// Ref namespace for per-checkpoint refs (`refs/hespa/checkpoints/<checkpoint id>`).
+/// Ref namespace pinning turn checkpoints so `git gc` never prunes their commits
+/// (`refs/hespa/checkpoints/<session>/<checkpoint>`; older builds used `<checkpoint>`).
 pub const CHECKPOINT_REF_PREFIX: &str = "refs/hespa/checkpoints/";
 
 /// Deletes the checkpoint refs of `checkpoint_ids` in `workspace` after their checkpoints
@@ -928,6 +938,210 @@ pub async fn release_checkpoint_refs(workspace: &Path, checkpoint_ids: &[Uuid]) 
     }
 }
 
+/// The commit a checkpoint restores: its `git stash create` commit (working tree of
+/// tracked files) when it captured uncommitted changes, otherwise its `HEAD`.
+fn checkpoint_target<'a>(git_head: &'a str, stash_ref: Option<&'a str>) -> &'a str {
+    stash_ref
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| git_head.trim())
+}
+
+/// `refs/hespa/checkpoints/<session>/<checkpoint>`.
+pub fn checkpoint_ref(session_id: Uuid, checkpoint_id: Uuid) -> String {
+    format!("{CHECKPOINT_REF_PREFIX}{session_id}/{checkpoint_id}")
+}
+
+/// Pins a checkpoint's commit (the stash commit, whose parent is `HEAD`, or `HEAD`) under
+/// [`checkpoint_ref`] so `git gc` keeps it.
+pub async fn pin_checkpoint(
+    workspace: &Path,
+    session_id: Uuid,
+    checkpoint_id: Uuid,
+    git_head: &str,
+    stash_ref: Option<&str>,
+) -> Result<(), String> {
+    let target = checkpoint_target(git_head, stash_ref);
+    let ref_name = checkpoint_ref(session_id, checkpoint_id);
+    let out = run_git(workspace, &["update-ref", &ref_name, target]).await?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(git_error_detail(&out))
+    }
+}
+
+/// Deletes every checkpoint ref of `session_id` (session deleted). No-op outside Git.
+pub async fn delete_session_checkpoint_refs(workspace: &Path, session_id: Uuid) {
+    if !is_git_repo(workspace).await {
+        return;
+    }
+    let prefix = format!("{CHECKPOINT_REF_PREFIX}{session_id}/");
+    let Ok(list) = run_git(workspace, &["for-each-ref", "--format=%(refname)", &prefix]).await
+    else {
+        return;
+    };
+    if !list.status.success() {
+        return;
+    }
+    for name in String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with(&prefix))
+    {
+        let _ = run_git(workspace, &["update-ref", "-d", name]).await;
+    }
+}
+
+/// Total patch text kept in a rewind preview; files beyond it are listed without a patch.
+const REWIND_PREVIEW_PATCH_BUDGET: usize = 256 * 1024;
+
+/// What restoring a checkpoint would change in the working tree: one entry per file, as a
+/// diff from the current files to the checkpoint's (untracked files are left alone by a
+/// restore and not listed).
+pub async fn checkpoint_preview(
+    workspace: &Path,
+    git_head: &str,
+    stash_ref: Option<&str>,
+) -> Result<Vec<WorktreeDiffFile>, String> {
+    if !is_git_repo(workspace).await {
+        return Err(format!(
+            "workspace `{}` is not a Git repository",
+            workspace.display()
+        ));
+    }
+    let target = checkpoint_target(git_head, stash_ref);
+    let exists = run_git(
+        workspace,
+        &["cat-file", "-e", &format!("{target}^{{commit}}")],
+    )
+    .await?;
+    if !exists.status.success() {
+        return Err(format!(
+            "checkpoint commit `{}` no longer exists in this repository",
+            target.get(..8).unwrap_or(target)
+        ));
+    }
+    // `-R` (working tree -> checkpoint) also swaps the path prefixes; swap them back so
+    // the headers read `a/<path> b/<path>` like every other diff.
+    let out = run_git(
+        workspace,
+        &[
+            "diff",
+            "-R",
+            "--src-prefix=b/",
+            "--dst-prefix=a/",
+            "--no-color",
+            "--no-ext-diff",
+            "-M",
+            target,
+        ],
+    )
+    .await?;
+    if !out.status.success() {
+        return Err(git_error_detail(&out));
+    }
+    let mut files = parse_unified_diff_files(&String::from_utf8_lossy(&out.stdout));
+    let mut budget = REWIND_PREVIEW_PATCH_BUDGET;
+    for file in &mut files {
+        if file.patch.len() > budget {
+            budget = 0;
+            file.patch.clear();
+        } else {
+            budget -= file.patch.len();
+        }
+    }
+    Ok(files)
+}
+
+/// Undoes a rewind: brings back the working tree saved in a pre-rewind snapshot
+/// (`backup_ref`, or the newest one when `None`). The current state is snapshotted first,
+/// so an undo can itself be undone.
+pub async fn undo_rewind(workspace: &Path, backup_ref: Option<&str>) -> Result<String, String> {
+    if !is_git_repo(workspace).await {
+        return Err(format!(
+            "workspace `{}` is not a Git repository",
+            workspace.display()
+        ));
+    }
+    let backup = match backup_ref.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(r) => {
+            if !r.starts_with(REWIND_BACKUP_REF_PREFIX) || r.contains("..") {
+                return Err(format!(
+                    "`{r}` is not a Hespa rewind snapshot (expected `{REWIND_BACKUP_REF_PREFIX}…`)"
+                ));
+            }
+            r.to_owned()
+        }
+        None => newest_rewind_backup(workspace)
+            .await?
+            .ok_or_else(|| "there is no restore to undo in this workspace".to_owned())?,
+    };
+    let verify = run_git(
+        workspace,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{backup}^{{commit}}"),
+        ],
+    )
+    .await?;
+    if !verify.status.success() {
+        return Err(format!("rewind snapshot `{backup}` no longer exists"));
+    }
+
+    let safety = snapshot_before_rewind(workspace, "Hespa safety snapshot before undoing /rewind")
+        .await
+        .map_err(|err| {
+            format!("refusing to undo: could not snapshot the current state first: {err}")
+        })?;
+
+    // The snapshot is a commit on top of the HEAD the rewind started from.
+    let reset = run_git(workspace, &["reset", "--hard", &format!("{backup}^")]).await?;
+    if !reset.status.success() {
+        return Err(format!(
+            "git reset to the pre-rewind commit failed: {}",
+            git_error_detail(&reset)
+        ));
+    }
+    let checkout = run_git(workspace, &["checkout", &backup, "--", "."]).await?;
+    if !checkout.status.success() {
+        return Err(format!(
+            "restoring the files of `{backup}` failed: {}. The state before this undo is saved as `{safety}`.",
+            git_error_detail(&checkout)
+        ));
+    }
+    // Leave the restored changes unstaged, as they were before the rewind.
+    let _ = run_git(workspace, &["reset", "-q"]).await;
+    Ok(format!(
+        "Undid the restore: the workspace is back to the state saved in `{backup}`. The state before this undo is saved as `{safety}`."
+    ))
+}
+
+/// The newest pre-rewind snapshot ref of the repository, if any.
+async fn newest_rewind_backup(workspace: &Path) -> Result<Option<String>, String> {
+    let list = run_git(
+        workspace,
+        &[
+            "for-each-ref",
+            "--sort=-refname",
+            "--count=1",
+            "--format=%(refname)",
+            REWIND_BACKUP_REF_PREFIX,
+        ],
+    )
+    .await?;
+    if !list.status.success() {
+        return Err(git_error_detail(&list));
+    }
+    Ok(String::from_utf8_lossy(&list.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_owned))
+}
+
 /// Ref namespace pinning pre-rewind snapshots so `git gc` never prunes them.
 const REWIND_BACKUP_REF_PREFIX: &str = "refs/hespa/rewind-backups/";
 /// Number of pre-rewind snapshots kept per repository.
@@ -938,7 +1152,7 @@ const REWIND_BACKUPS_KEPT: usize = 20;
 ///
 /// Uses a temporary index file, so the working tree, the real index and the stash stay
 /// untouched. Returns the new ref name. Only the newest snapshots are kept.
-async fn snapshot_before_rewind(workspace: &Path) -> Result<String, String> {
+async fn snapshot_before_rewind(workspace: &Path, message: &str) -> Result<String, String> {
     let git_dir_out = run_git(workspace, &["rev-parse", "--absolute-git-dir"]).await?;
     if !git_dir_out.status.success() {
         return Err(git_error_detail(&git_dir_out));
@@ -972,14 +1186,7 @@ async fn snapshot_before_rewind(workspace: &Path) -> Result<String, String> {
         ];
         let commit_out = run_git_env(
             workspace,
-            &[
-                "commit-tree",
-                &tree,
-                "-p",
-                "HEAD",
-                "-m",
-                "Hespa safety snapshot before /rewind",
-            ],
+            &["commit-tree", &tree, "-p", "HEAD", "-m", message],
             &ident,
         )
         .await?;
@@ -1263,15 +1470,50 @@ mod tests {
             "dirty working tree must produce stash_ref"
         );
 
+        // The checkpoint is pinned under a ref, so `git gc --prune=now` keeps the
+        // otherwise unreachable `git stash create` commit.
+        let (session_id, checkpoint_id) = (Uuid::new_v4(), Uuid::new_v4());
+        pin_checkpoint(
+            &repo,
+            session_id,
+            checkpoint_id,
+            &head,
+            stash_ref.as_deref(),
+        )
+        .await
+        .unwrap();
+        let gc = run_git(&repo, &["gc", "--prune=now", "--quiet"])
+            .await
+            .unwrap();
+        assert!(gc.status.success(), "{}", git_error_detail(&gc));
+        let stash = stash_ref.clone().unwrap();
+        let alive = run_git(&repo, &["cat-file", "-e", &format!("{stash}^{{commit}}")])
+            .await
+            .unwrap();
+        assert!(
+            alive.status.success(),
+            "pinned checkpoint commit was pruned"
+        );
+
         // Now overwrite README.md as if a bad turn broke it, and add a new untracked file
         // the user wants to keep.
         std::fs::write(repo.join("README.md"), "BROKEN BY BAD TURN\n").unwrap();
         std::fs::write(repo.join("notes.txt"), "work since the checkpoint\n").unwrap();
 
-        let rewind_msg = restore_checkpoint(&repo, &head, stash_ref.as_deref())
+        // The preview lists what a restore changes (untracked files are left alone).
+        let preview = checkpoint_preview(&repo, &head, stash_ref.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(preview.len(), 1, "{preview:?}");
+        assert_eq!(preview[0].path, "README.md");
+        assert!(preview[0].patch.contains("+Checkpoint dirty state"));
+        assert!(preview[0].patch.contains("-BROKEN BY BAD TURN"));
+
+        let (rewind_msg, undo_ref) = restore_checkpoint(&repo, &head, stash_ref.as_deref())
             .await
             .unwrap();
         assert!(rewind_msg.contains("Rewound workspace"));
+        assert!(undo_ref.starts_with(REWIND_BACKUP_REF_PREFIX));
         assert_eq!(
             std::fs::read_to_string(repo.join("README.md")).unwrap(),
             "# Hespa Repo\nCheckpoint dirty state\n"
@@ -1307,6 +1549,36 @@ mod tests {
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&staged.stdout).trim().is_empty());
+
+        // Undo brings the pre-rewind files back (unstaged) and is itself recoverable.
+        assert!(undo_rewind(&repo, Some("refs/heads/main")).await.is_err());
+        let undo_msg = undo_rewind(&repo, Some(&undo_ref)).await.unwrap();
+        assert!(undo_msg.contains("Undid the restore"), "{undo_msg}");
+        assert_eq!(
+            std::fs::read_to_string(repo.join("README.md")).unwrap(),
+            "BROKEN BY BAD TURN\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("notes.txt")).unwrap(),
+            "work since the checkpoint\n"
+        );
+        let staged = run_git(&repo, &["diff", "--cached", "--name-only"])
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&staged.stdout).trim().is_empty());
+        // Undoing the undo (newest snapshot) returns to the restored checkpoint state.
+        undo_rewind(&repo, None).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.join("README.md")).unwrap(),
+            "# Hespa Repo\nCheckpoint dirty state\n"
+        );
+
+        // Deleting the session drops its checkpoint refs.
+        delete_session_checkpoint_refs(&repo, session_id).await;
+        let left = run_git(&repo, &["for-each-ref", CHECKPOINT_REF_PREFIX])
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&left.stdout).trim().is_empty());
     }
 
     #[tokio::test]

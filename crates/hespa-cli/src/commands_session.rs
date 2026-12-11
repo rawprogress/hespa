@@ -504,20 +504,36 @@ pub async fn run_rewind(
             (index, cp)
         }
     };
-    let workspace = resolved
-        .session
-        .worktree_path
-        .as_deref()
-        .unwrap_or(resolved.bot.workspace_path.as_str());
+    let checkpoint_id = checkpoint.id;
+    send_frame(
+        &mut ws,
+        &ClientFrame::PreviewRewind {
+            session_id,
+            checkpoint_id,
+        },
+    )
+    .await?;
+    let (workspace, files) = await_reply(&mut ws, |frame| match frame {
+        ServerFrame::RewindPreview {
+            checkpoint_id: cid,
+            workspace,
+            files,
+            ..
+        } if cid == checkpoint_id => Some((workspace, files)),
+        _ => None,
+    })
+    .await?;
+    if !json_output {
+        print_rewind_preview(&workspace, &files);
+    }
     let question = format!(
-        "Rewind {label} to checkpoint {}? Files in {workspace} are restored to that state.",
+        "Rewind {label} to checkpoint {}? The files above in {workspace} are restored to that state (the current state is saved first; undo with `hespa rewind {session} --undo`).",
         checkpoint_line(index, checkpoint)
     );
     if !confirm(yes, "rewind", question).await? {
         eprintln!("Aborted.");
         return Ok(());
     }
-    let checkpoint_id = checkpoint.id;
     send_frame(
         &mut ws,
         &ClientFrame::RewindCheckpoint {
@@ -526,12 +542,13 @@ pub async fn run_rewind(
         },
     )
     .await?;
-    let message = await_reply(&mut ws, |frame| match frame {
+    let (message, undo_ref) = await_reply(&mut ws, |frame| match frame {
         ServerFrame::RewindResult {
             session_id: sid,
             message,
+            undo_ref,
             ..
-        } if sid == session_id => Some(message),
+        } if sid == session_id => Some((message, undo_ref)),
         _ => None,
     })
     .await?;
@@ -541,6 +558,82 @@ pub async fn run_rewind(
             serde_json::to_string_pretty(&json!({
                 "session_id": session_id,
                 "checkpoint_id": checkpoint_id,
+                "message": message,
+                "undo_ref": undo_ref,
+                "files": files,
+            }))?
+        );
+    } else {
+        println!("{}", message.trim());
+    }
+    Ok(())
+}
+
+/// Prints what a restore changes: one line per file with its +/- line counts.
+fn print_rewind_preview(workspace: &str, files: &[hespa_proto::WorktreeDiffFile]) {
+    if files.is_empty() {
+        println!("No file changes: {workspace} already matches this checkpoint.");
+        return;
+    }
+    let adds: u32 = files.iter().map(|f| f.additions).sum();
+    let dels: u32 = files.iter().map(|f| f.deletions).sum();
+    println!(
+        "Restoring changes {} file(s) in {workspace} (+{adds} -{dels}); untracked files are kept:",
+        files.len()
+    );
+    for f in files {
+        println!(
+            "  {:<2} {}  +{} -{}",
+            f.status, f.path, f.additions, f.deletions
+        );
+    }
+}
+
+/// `hespa rewind <session> --undo [REF]`: brings back the state from before the last
+/// restore (`backup_ref`, or the workspace's newest pre-rewind snapshot).
+pub async fn run_rewind_undo(
+    url: &str,
+    session: &str,
+    backup_ref: Option<String>,
+    yes: bool,
+    json_output: bool,
+) -> Result<()> {
+    let mut ws = connect_and_hello(url).await?;
+    let resolved = resolve_session(&mut ws, session).await?;
+    let session_id = resolved.session.id;
+    let label = session_label(&resolved);
+    let backup_ref = backup_ref.filter(|r| !r.trim().is_empty());
+    let which = backup_ref.as_deref().map_or_else(
+        || "the last restore".to_owned(),
+        |r| format!("the restore saved as {r}"),
+    );
+    let question =
+        format!("Undo {which} in {label}? Its files come back (the current state is saved first).");
+    if !confirm(yes, "undo", question).await? {
+        eprintln!("Aborted.");
+        return Ok(());
+    }
+    send_frame(
+        &mut ws,
+        &ClientFrame::UndoRewind {
+            session_id,
+            backup_ref,
+        },
+    )
+    .await?;
+    let message = await_reply(&mut ws, |frame| match frame {
+        ServerFrame::RewindUndone {
+            session_id: sid,
+            message,
+        } if sid == session_id => Some(message),
+        _ => None,
+    })
+    .await?;
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "session_id": session_id,
                 "message": message,
             }))?
         );

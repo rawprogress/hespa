@@ -1134,6 +1134,25 @@ fn migrate_v3_to_v4_creates_backup_and_supports_rooms_checkpoints_audit() {
         "abcdef123456"
     );
     assert_eq!(store.list_checkpoints(main_id).unwrap().len(), 1);
+    // Retention keeps the newest checkpoints and reports the dropped ids.
+    let newer: Vec<_> = (6..9)
+        .map(|seq| {
+            store
+                .create_checkpoint(main_id, seq, "abcdef123456", None, "later turn")
+                .unwrap()
+        })
+        .collect();
+    let pruned = store.prune_checkpoints(main_id, 2).unwrap();
+    let kept: Vec<_> = store
+        .list_checkpoints(main_id)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(kept, vec![newer[2].id, newer[1].id]);
+    assert_eq!(pruned.len(), 2);
+    assert!(pruned.contains(&cp.id) && pruned.contains(&newer[0].id));
+    assert!(store.prune_checkpoints(main_id, 2).unwrap().is_empty());
 
     // Audit log CRUD + filtering
     store

@@ -28,16 +28,17 @@ use crate::common::{
     BotUpdateKind, ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES,
     MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, MultipartBuilder, NO_INBOX_TARGET,
     PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd,
-    PlatformStatus, SAVE_USAGE, TELEGRAM_MAX_UPLOAD_BYTES, build_attachment_from_download,
-    channel_delivery_result, check_upload_size, clamp_retry_after_secs, connect_daemon_ws,
-    export_mime_type, format_bot_updated, format_btw_reply, format_deliverable_fallback,
-    format_export_caption, format_goal_status_changed, format_goal_updated, format_handoff_result,
-    format_kanban_board, format_kanban_task_updated, format_loop_tick, format_loop_updated,
-    format_pairing_reply, format_permission_prompt, format_recalled_memory, format_task_event,
-    inbound_attachment_dest, now_epoch_secs, parse_effort_arg, parse_export_format_arg,
-    parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg, parse_permission_mode_arg,
-    pick_session, prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token,
-    should_send_telegram_as_photo, spawn_status_reporter, transcribe_inbound_audio, truncate_chars,
+    PlatformStatus, SAVE_USAGE, TELEGRAM_MAX_UPLOAD_BYTES, addresses_hespa_bot,
+    build_attachment_from_download, channel_delivery_result, check_upload_size,
+    clamp_retry_after_secs, connect_daemon_ws, contains_mention, export_mime_type,
+    format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
+    format_goal_status_changed, format_goal_updated, format_handoff_result, format_kanban_board,
+    format_kanban_task_updated, format_loop_tick, format_loop_updated, format_pairing_reply,
+    format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
+    now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
+    parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
+    prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo,
+    spawn_status_reporter, strip_leading_mention, transcribe_inbound_audio, truncate_chars,
 };
 use crate::continuity::{self, ChatContinuity};
 use crate::interactive::{
@@ -201,6 +202,8 @@ enum BridgeInternal {
     },
     /// A queued outbound message exhausted its retry window.
     DeadLetter(Box<DeadLetter>),
+    /// The bot's `@username` from `getMe` (mention detection in group chats).
+    BotUsername(String),
 }
 
 #[derive(Debug, Clone)]
@@ -377,6 +380,8 @@ impl TelegramBridge {
             shutdown_rx.clone(),
             platform_status.clone(),
         );
+        let identity_task =
+            spawn_bot_identity_lookup(self.api.clone(), internal_tx.clone(), shutdown_rx.clone());
         let send_task = spawn_telegram_sender(
             self.api.clone(),
             data_dir,
@@ -437,10 +442,39 @@ impl TelegramBridge {
         drop(state);
         ws_task.abort();
         poll_task.abort();
+        identity_task.abort();
         status_task.abort();
         let _ = send_task.await;
         Ok(())
     }
+}
+
+/// Looks up the bot's `@username` (`getMe`) until it succeeds, for mention gating.
+fn spawn_bot_identity_lookup(
+    api: TelegramApi,
+    internal_tx: mpsc::Sender<BridgeInternal>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match api.get_me_username().await {
+                Ok(Some(username)) => {
+                    let _ = internal_tx
+                        .send(BridgeInternal::BotUsername(username))
+                        .await;
+                    return;
+                }
+                Ok(None) => return,
+                Err(err) => {
+                    debug!(error = %err, "Telegram getMe failed; retrying");
+                }
+            }
+            tokio::select! {
+                _ = shutdown_rx.changed() => return,
+                () = tokio::time::sleep(Duration::from_secs(30)) => {}
+            }
+        }
+    })
 }
 
 type PendingBotUpdateWaiters = HashMap<Uuid, Vec<(Instant, (i64, BotUpdateKind))>>;
@@ -463,6 +497,8 @@ struct BridgeState {
     bots_loaded: bool,
     daemon_info: Option<DaemonInfo>,
     bots: Vec<Bot>,
+    /// The bot's own `@username` (from `getMe`; `None` until known).
+    bot_username: Option<String>,
     sessions_by_bot: HashMap<Uuid, Vec<Session>>,
     subscribed_sessions: HashSet<Uuid>,
     session_last_seq: HashMap<Uuid, i64>,

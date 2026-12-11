@@ -23,7 +23,6 @@ use std::time::Duration;
 
 use hespa_proto::{ConfigIssue, QualityGate};
 use serde::{Deserialize, Serialize};
-use tokio::time::timeout;
 use tracing::{info, warn};
 
 use crate::shell_exec::{CommandOrigin, ShellExec};
@@ -32,6 +31,8 @@ use crate::shell_exec::{CommandOrigin, ShellExec};
 pub const DEFAULT_WORKTREE_CONCURRENCY: usize = 3;
 
 const SETUP_CMD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Characters of a failed setup step's output kept in the error (the tail).
+const SETUP_ERROR_MAX_CHARS: usize = 4000;
 
 /// Repository-local Hespa automation manifest (`.hespa.toml`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -261,37 +262,38 @@ impl RepoManifest {
                     .filter(|(k, _)| k != "HESPA_MAIN_REPO" && k != "HESPA_WORKTREE")
                     .cloned(),
             );
-            let mut cmd = exec
+            let cmd = exec
                 .command(worktree_dir, trimmed, &setup_env)
                 .map_err(|err| format!(".hespa.toml worktree_setup `{trimmed}` not run: {err}"))?;
 
-            match timeout(
-                SETUP_CMD_TIMEOUT,
-                hespa_engine::output_with_busy_retry(&mut cmd),
-            )
-            .await
+            match crate::proc_group::run(cmd, crate::proc_group::RunOptions::new(SETUP_CMD_TIMEOUT))
+                .await
             {
-                Ok(Ok(out)) if out.status.success() => {
+                Ok(out) if out.status.success() => {
                     info!(cmd = trimmed, worktree = %worktree_dir.display(), ".hespa.toml worktree_setup step passed");
                     notes.push(format!("setup `{trimmed}` ok"));
                 }
-                Ok(Ok(out)) => {
-                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                    let detail = if !stderr.is_empty() { stderr } else { stdout };
+                Ok(out) => {
+                    let stderr = crate::proc_group::text(&out.stderr);
+                    let detail = if stderr.is_empty() {
+                        crate::proc_group::text(&out.stdout)
+                    } else {
+                        stderr
+                    };
                     return Err(format!(
-                        ".hespa.toml worktree_setup `{trimmed}` failed: {detail}"
+                        ".hespa.toml worktree_setup `{trimmed}` failed: {}",
+                        crate::proc_group::tail_text(&detail, SETUP_ERROR_MAX_CHARS)
                     ));
                 }
-                Ok(Err(err)) => {
-                    return Err(format!(
-                        ".hespa.toml worktree_setup `{trimmed}` failed to launch: {err}"
-                    ));
-                }
-                Err(_) => {
+                Err(crate::proc_group::RunError::TimedOut { .. }) => {
                     return Err(format!(
                         ".hespa.toml worktree_setup `{trimmed}` timed out after {}s",
                         SETUP_CMD_TIMEOUT.as_secs()
+                    ));
+                }
+                Err(err) => {
+                    return Err(format!(
+                        ".hespa.toml worktree_setup `{trimmed}` failed to launch: {err}"
                     ));
                 }
             }

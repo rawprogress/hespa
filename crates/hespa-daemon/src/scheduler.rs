@@ -24,7 +24,6 @@ use croner::Cron;
 use hespa_proto::{Job, JobKind, JobRunOutcome, JobTarget};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
-use tokio::time::timeout;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -63,34 +62,35 @@ pub fn utilization_to_pct(raw: f64) -> f64 {
     }
 }
 
-/// Executes a job's `pre_check_cmd` via `sh -c` inside `workspace` with a 15s timeout,
+/// Executes a job's `pre_check_cmd` via `sh -c` inside `workspace` with a 15s timeout (own
+/// process group, capped output),
 /// on the host or in the bot's sandbox container depending on `exec`.
 pub async fn run_pre_check(exec: &ShellExec, workspace: &Path, cmd: &str) -> PreCheckOutcome {
-    let mut command = match exec.command(workspace, cmd, &[]) {
+    let command = match exec.command(workspace, cmd, &[]) {
         Ok(command) => command,
         Err(err) => return PreCheckOutcome::Refused(format!("pre_check_cmd not run: {err}")),
     };
 
-    let output = match timeout(
-        PRE_CHECK_TIMEOUT,
-        hespa_engine::output_with_busy_retry(&mut command),
+    let output = match crate::proc_group::run(
+        command,
+        crate::proc_group::RunOptions::new(PRE_CHECK_TIMEOUT),
     )
     .await
     {
-        Ok(Ok(out)) => out,
-        Ok(Err(err)) => {
-            return PreCheckOutcome::Trigger(format!("pre_check_cmd failed to launch: {err}"));
-        }
-        Err(_) => {
+        Ok(out) => out,
+        Err(crate::proc_group::RunError::TimedOut { .. }) => {
             return PreCheckOutcome::Trigger(format!(
                 "pre_check_cmd timed out after {}s",
                 PRE_CHECK_TIMEOUT.as_secs()
             ));
         }
+        Err(err) => {
+            return PreCheckOutcome::Trigger(format!("pre_check_cmd failed to launch: {err}"));
+        }
     };
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let stdout = crate::proc_group::text(&output.stdout);
+    let stderr = crate::proc_group::text(&output.stderr);
 
     if output.status.success() && stdout.is_empty() {
         return PreCheckOutcome::Skip;

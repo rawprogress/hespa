@@ -337,6 +337,7 @@ pub enum CommandAction {
     WorktreeThread,
     WorktreeDiff,
     OpenCheckpoints,
+    UndoRewind,
     OpenTasks,
     OpenToolOutput,
     MessageActions,
@@ -487,6 +488,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         label: "Rewind Checkpoint",
         shortcut: "/rewind",
         keywords: "git checkpoint restore rollback undo",
+    },
+    PaletteCommand {
+        category: MenuCategory::Workspace,
+        action: CommandAction::UndoRewind,
+        label: "Undo Restore",
+        shortcut: "/rewind undo",
+        keywords: "git checkpoint rewind restore undo revert",
     },
     PaletteCommand {
         category: MenuCategory::Workspace,
@@ -1054,7 +1062,7 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/rewind",
-        tooltip: "Restore git checkpoint ([#seq]: to a message)",
+        tooltip: "Restore git checkpoint ([#seq]: to a message, undo: revert the last restore)",
         takes_arg: true,
     },
     SlashCommandDef {
@@ -1381,6 +1389,8 @@ pub enum SlashCommand {
     Audit,
     /// `/rewind [#seq]`: the checkpoint list, or "Rewind to here" for a message.
     Rewind(Option<i64>),
+    /// `/rewind undo`: undo the last checkpoint restore.
+    RewindUndo,
     Library,
     Catalog,
     Recipes,
@@ -1467,6 +1477,7 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/remember" => Some(SlashCommand::Remember(arg)),
         "/room" | "/rooms" => Some(SlashCommand::Room),
         "/audit" => Some(SlashCommand::Audit),
+        "/rewind" if arg.eq_ignore_ascii_case("undo") => Some(SlashCommand::RewindUndo),
         "/rewind" => Some(SlashCommand::Rewind(parse_message_ref(&arg))),
         "/library" => Some(SlashCommand::Library),
         "/catalog" => Some(SlashCommand::Catalog),

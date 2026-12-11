@@ -2826,6 +2826,11 @@ async fn telegram_routes_pick_bot_per_chat_user_and_pin_sessions() {
         ),
         route(tg, "-500", Some("7"), Some("ops"), Some("main"), false),
         route(ChannelKind::Slack, "42", None, Some("ops"), None, false),
+        // Routing is under test here, not mention gating.
+        ChannelRoute {
+            require_mention: Some(false),
+            ..route(tg, "-500", None, None, None, false)
+        },
     ]);
     state.handle_ws_event(WsBridgeEvent::Connected).await;
     let mut mains = HashMap::new();
@@ -2986,7 +2991,19 @@ async fn telegram_linked_identities_share_threads_and_latest_surface_gets_replie
 async fn telegram_replies_quote_the_message_that_started_the_turn() {
     use crate::chat_core::testkit::assistant_text;
     use crate::common::route_fixtures::{bot, session};
-    let (mut state, mut ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42, -500], false);
+    let (state, mut ws_out_rx, mut tg_out_rx) = tg_route_state(vec![42, -500], false);
+    // Reply quoting is under test here, not mention gating.
+    let mut state = state.with_routes(vec![ChannelRoute {
+        require_mention: Some(false),
+        ..crate::common::route_fixtures::route(
+            ChannelKind::Telegram,
+            "-500",
+            None,
+            None,
+            None,
+            false,
+        )
+    }]);
     state.handle_ws_event(WsBridgeEvent::Connected).await;
     let b = bot("coder");
     let main = session(b.id, "main", "Main");
@@ -3451,4 +3468,84 @@ async fn telegram_turn_keeps_its_chat_when_a_local_message_is_queued_behind_it()
         .handle_session_event(turn_complete(sid, 11, Some("Local answer.")))
         .await;
     assert!(sent().is_empty());
+}
+
+#[tokio::test]
+async fn group_messages_reach_the_bot_only_when_they_address_it() {
+    use crate::common::route_fixtures::{bot, route, session};
+    let (mut state, mut ws_out_rx, _tg_out_rx) = tg_route_state(vec![42, -500], false);
+    // The bot's own id is the token prefix; its username comes from `getMe`.
+    state.api = TelegramApi::new("777:SECRET".to_owned()).expect("api");
+    state
+        .handle_internal_event(BridgeInternal::BotUsername("hespa_bot".to_owned()))
+        .await;
+    state.handle_ws_event(WsBridgeEvent::Connected).await;
+    let b = bot("coder");
+    let main = session(b.id, "main", "Main");
+    state
+        .handle_server_frame(ServerFrame::BotCreated {
+            bot: b,
+            main_session: main,
+        })
+        .await;
+    state.bots_loaded = true;
+    while ws_out_rx.try_recv().is_ok() {}
+    let sent = |rx: &mut mpsc::Receiver<ClientFrame>| -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|f| match f {
+                ClientFrame::SendMessage { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Group chatter is ignored; a private chat is not gated.
+    state
+        .handle_message(tg_text(-500, 7, "lunch at noon?"))
+        .await;
+    assert!(sent(&mut ws_out_rx).is_empty());
+    state
+        .handle_message(tg_text(42, 42, "direct question"))
+        .await;
+    assert_eq!(sent(&mut ws_out_rx), ["direct question"]);
+
+    // A mention (stripped), a reply to the bot and an `@bot` prefix address it; a reply to
+    // someone else does not.
+    state
+        .handle_message(tg_text(-500, 7, "@Hespa_Bot run the tests"))
+        .await;
+    let reply_to = |from: i64| TgReplyRef {
+        message_id: 5,
+        from: Some(TgUser { id: from }),
+        ..TgReplyRef::default()
+    };
+    state
+        .handle_message(TgMessage {
+            reply_to_message: Some(reply_to(777)),
+            ..tg_text(-500, 7, "and the linter")
+        })
+        .await;
+    state
+        .handle_message(TgMessage {
+            reply_to_message: Some(reply_to(8)),
+            ..tg_text(-500, 7, "agreed")
+        })
+        .await;
+    state
+        .handle_message(tg_text(-500, 7, "@coder deploy"))
+        .await;
+    assert_eq!(
+        sent(&mut ws_out_rx),
+        ["run the tests", "and the linter", "deploy"]
+    );
+
+    // `require_mention = false` on a route opens the group again.
+    let mut state = state.with_routes(vec![ChannelRoute {
+        require_mention: Some(false),
+        ..route(ChannelKind::Telegram, "-500", None, None, None, false)
+    }]);
+    state
+        .handle_message(tg_text(-500, 7, "lunch at noon?"))
+        .await;
+    assert_eq!(sent(&mut ws_out_rx), ["lunch at noon?"]);
 }

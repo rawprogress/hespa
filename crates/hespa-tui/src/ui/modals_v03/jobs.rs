@@ -1104,10 +1104,113 @@ pub(in crate::ui) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &A
             frame.render_widget(Paragraph::new(lines), layout[0]);
             frame.render_widget(
                 Paragraph::new(modal_hint(
-                    "↑/↓ select   Enter rewind   r refresh   Esc close",
+                    "↑/↓ select   Enter preview & restore   u undo last restore   r refresh   Esc close",
                     t,
                 )),
                 layout[1],
+            );
+        }
+        Modal::RewindConfirm {
+            checkpoint_id,
+            label,
+            scroll,
+            ..
+        } => {
+            let popup = centered_rect(96, 28, area);
+            state.last_floating_modal_rect.set(popup);
+            frame.render_widget(Clear, popup);
+            let block = modal_block(" Restore checkpoint ", t);
+            let inner = block.inner(popup);
+            frame.render_widget(block, popup);
+            let layout = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([
+                    Constraint::Length(3),
+                    Constraint::Min(3),
+                    Constraint::Length(1),
+                ])
+                .split(inner);
+
+            let preview = state
+                .rewind_preview
+                .as_ref()
+                .filter(|p| p.checkpoint_id == *checkpoint_id);
+            let muted = Style::default().fg(t.text_muted);
+            let mut header = vec![Line::from(vec![
+                Span::styled("Restore ", Style::default().fg(t.text)),
+                Span::styled(
+                    truncate(label, inner.width.saturating_sub(12) as usize),
+                    Style::default().fg(t.text).add_modifier(Modifier::BOLD),
+                ),
+            ])];
+            let mut rows: Vec<Line<'static>> = Vec::new();
+            match preview.map(|p| &p.result) {
+                None => {
+                    header.push(Line::from(Span::styled("Loading the changes…", muted)));
+                }
+                Some(Err(err)) => {
+                    header.push(Line::from(Span::styled(
+                        format!("Cannot restore: {err}"),
+                        Style::default().fg(t.danger),
+                    )));
+                }
+                Some(Ok((workspace, files))) => {
+                    let adds: u32 = files.iter().map(|f| f.additions).sum();
+                    let dels: u32 = files.iter().map(|f| f.deletions).sum();
+                    header.push(Line::from(Span::styled(
+                        format!(
+                            "{} file(s) in {} change (+{adds} −{dels}); untracked files are kept.",
+                            files.len(),
+                            truncate(workspace, 48)
+                        ),
+                        muted,
+                    )));
+                    header.push(Line::from(Span::styled(
+                        "The current state is saved first: undo with /rewind undo.",
+                        muted,
+                    )));
+                    if files.is_empty() {
+                        rows.push(Line::from(Span::styled(
+                            "  No file changes: the workspace already matches this checkpoint.",
+                            muted,
+                        )));
+                    }
+                    let path_w = inner.width.saturating_sub(22).max(12) as usize;
+                    for f in files {
+                        let color = match f.status.as_str() {
+                            "A" => t.success,
+                            "D" => t.danger,
+                            _ => t.warning,
+                        };
+                        rows.push(Line::from(vec![
+                            Span::styled(format!("  {:<2} ", f.status), Style::default().fg(color)),
+                            Span::styled(
+                                format!("{:<path_w$} ", truncate(&f.path, path_w)),
+                                Style::default().fg(t.text),
+                            ),
+                            Span::styled(
+                                format!("+{}", f.additions),
+                                Style::default().fg(t.success),
+                            ),
+                            Span::styled(
+                                format!(" −{}", f.deletions),
+                                Style::default().fg(t.danger),
+                            ),
+                        ]));
+                    }
+                }
+            }
+            frame.render_widget(Paragraph::new(header), layout[0]);
+            let max_scroll = rows.len().saturating_sub(layout[1].height as usize);
+            let top = (*scroll as usize).min(max_scroll);
+            let visible: Vec<Line<'static>> = rows.into_iter().skip(top).collect();
+            frame.render_widget(Paragraph::new(visible), layout[1]);
+            frame.render_widget(
+                Paragraph::new(modal_hint(
+                    "Enter/y restore   ↑/↓ scroll   n back   Esc close",
+                    t,
+                )),
+                layout[2],
             );
         }
         Modal::DiffView {

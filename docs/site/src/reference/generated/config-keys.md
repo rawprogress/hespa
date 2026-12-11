@@ -283,6 +283,7 @@ One `[[routes]]` entry: which bot (and optionally which session) answers a chat,
 | `chat` | string |  | Chat / channel id (Telegram chat id, Discord channel id, Slack channel id). TOML integers are accepted for Telegram ids. |
 | `inbox` | boolean |  | Push Inbox items to this chat. When any route of a channel sets it, Inbox pushes go only to those chats; otherwise they go to direct messages only. |
 | `mirror` | boolean |  | Mirror every reply of the chat's session here, also for turns started from a local client (TUI, Web, CLI) or another chat. By default a reply goes only to where the message that started it came from. |
+| `require_mention` | boolean |  | Group chats only: the bot reacts only to messages that mention it, reply to one of its messages or start with an `@bot` prefix (default `true`). `false` lets every (allowed) message in the chat reach the bot. Direct messages are never gated. |
 | `session` | string |  | Session the chat talks to: `main`, a thread title or a session id. Defaults to the chat's active thread, then the bot's Main session. |
 | `user` | string |  | Optional sender id: the route only applies to messages from this user. |
 

@@ -247,7 +247,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/diff", hint: "", desc: "Review the active worktree thread's diff" },
   { name: "/merge", hint: "[rebase]", desc: "Merge the active worktree thread into its base branch" },
   { name: "/discard", hint: "", desc: "Discard the active worktree thread's changes and branch" },
-  { name: "/rewind", hint: "", desc: "Inspect & restore turn checkpoints" },
+  { name: "/rewind", hint: "[undo]", desc: "Inspect & restore turn checkpoints (undo: revert the last restore)" },
   { name: "/copy", hint: "", desc: "Copy the last assistant reply" },
   { name: "/room", hint: "[name]", desc: "Open a War-Room (or list them)" },
   { name: "/hosts", hint: "", desc: "Show remote Hespa hosts" },
@@ -309,6 +309,16 @@ export interface WorktreeModalState {
   title: string;
   output: string;
   action: WorktreeActionKind;
+}
+
+/** Confirmation of a checkpoint restore: the files it changes (`rewind_preview`). */
+export interface RewindPreviewState {
+  checkpointId: string;
+  label: string;
+  loading: boolean;
+  workspace: string;
+  files: WorktreeDiffFile[];
+  error: string | null;
 }
 
 export interface DiffReviewState {
@@ -559,6 +569,15 @@ export interface HespaStore extends SelfUpdateState {
   proposals: UserCoreProposal[];
   checkpoints: Checkpoint[];
   checkpointsLoading: boolean;
+  /** Restore awaiting confirmation; `null` = the checkpoint list is shown. */
+  rewindPreview: RewindPreviewState | null;
+  /** Asks the daemon what restoring `cp` changes and shows the confirmation. */
+  previewRewind: (cp: Checkpoint) => void;
+  cancelRewindPreview: () => void;
+  /** Restores the previewed checkpoint. */
+  confirmRewind: () => void;
+  /** Undoes the last restore of the active session (pre-rewind snapshot). */
+  undoRewind: () => void;
 
   // v0.4.0 Competitive Upgrades state
   botSandboxes: Record<string, BotSandboxConfig>;
@@ -935,6 +954,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const [proposals, setProposals] = useState<UserCoreProposal[]>([]);
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([]);
   const [checkpointsLoading, setCheckpointsLoading] = useState(false);
+  const [rewindPreview, setRewindPreview] = useState<RewindPreviewState | null>(null);
+  const rewindPreviewRef = useRef<RewindPreviewState | null>(null);
+  rewindPreviewRef.current = rewindPreview;
+  /** Session and pre-rewind snapshot ref of the last restore run from this tab. */
+  const lastRewindUndoRef = useRef<{ sessionId: string; ref: string } | null>(null);
 
   // v0.4.0 state
   const [botSandboxes, setBotSandboxes] = useState<Record<string, BotSandboxConfig>>({});
@@ -1850,9 +1874,51 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     }
     setCheckpoints([]);
     setCheckpointsLoading(true);
+    setRewindPreview(null);
     setRewindOpen(true);
     const sent = sendFrame({ type: "list_checkpoints", session_id: sid });
     if (!sent) setCheckpointsLoading(false);
+  }, [sendFrame, showToast]);
+
+  const previewRewind = useCallback(
+    (cp: Checkpoint) => {
+      const preview: RewindPreviewState = {
+        checkpointId: cp.id,
+        label: cp.label,
+        loading: true,
+        workspace: "",
+        files: [],
+        error: null,
+      };
+      setRewindPreview(preview);
+      const sent = sendFrame({
+        type: "preview_rewind",
+        session_id: cp.session_id,
+        checkpoint_id: cp.id,
+      });
+      if (!sent) setRewindPreview({ ...preview, loading: false, error: "Not connected" });
+    },
+    [sendFrame]
+  );
+
+  const cancelRewindPreview = useCallback(() => setRewindPreview(null), []);
+
+  const confirmRewind = useCallback(() => {
+    const sid = activeSessionRef.current;
+    const preview = rewindPreviewRef.current;
+    if (!sid || !preview || preview.loading || preview.error) return;
+    sendFrame({ type: "rewind_checkpoint", session_id: sid, checkpoint_id: preview.checkpointId });
+  }, [sendFrame]);
+
+  const undoRewind = useCallback(() => {
+    const sid = activeSessionRef.current;
+    if (!sid) {
+      showToast("Select a local session first", false);
+      return;
+    }
+    const last = lastRewindUndoRef.current;
+    const backupRef = last && last.sessionId === sid ? last.ref : null;
+    sendFrame({ type: "undo_rewind", session_id: sid, backup_ref: backupRef });
   }, [sendFrame, showToast]);
 
   const updateActiveBot = useCallback(
@@ -2639,7 +2705,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           return true;
         }
-        if (cmd === "/rewind") { openRewindModal(); return true; }
+        if (cmd === "/rewind") {
+          if (arg.toLowerCase() === "undo") undoRewind();
+          else openRewindModal();
+          return true;
+        }
         if (cmd === "/search") {
           setSearchOpen(true);
           if (arg) runHistorySearch(arg, null);
@@ -2951,6 +3021,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       openKanbanShipDialog,
       openRemind,
       openRewindModal,
+      undoRewind,
       openSendToChannel,
       openThreadModal,
       pinSession,
@@ -3866,22 +3937,34 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
                 false
               );
             } else {
-              confirmAction({
-                title: `Rewind files to message #${pending.seq}?`,
-                description: `Restores the workspace files to checkpoint "${cp.label}". The current state is backed up first; the conversation is kept.`,
-                confirmLabel: "Rewind files",
-                destructive: true,
-                onConfirm: () => {
-                  sendFrame({ type: "rewind_checkpoint", session_id: pending.sid, checkpoint_id: cp.id });
-                },
-              });
+              // Same confirm step as the Checkpoints dialog: what changes, then Restore.
+              setRewindOpen(true);
+              previewRewind(cp);
             }
           }
           break;
         }
         case "rewind_result":
           setRewindOpen(false);
-          showToast(String(msg.message || "Checkpoint restored"), true);
+          setRewindPreview(null);
+          lastRewindUndoRef.current = msg.undo_ref
+            ? { sessionId: msg.session_id, ref: msg.undo_ref }
+            : null;
+          showToast(String(msg.message || "Checkpoint restored"), true, {
+            label: "Undo restore",
+            onAction: () => undoRewind(),
+          });
+          break;
+        case "rewind_preview":
+          setRewindPreview((prev) =>
+            prev && prev.checkpointId === msg.checkpoint_id
+              ? { ...prev, loading: false, workspace: msg.workspace, files: msg.files || [] }
+              : prev
+          );
+          break;
+        case "rewind_undone":
+          lastRewindUndoRef.current = null;
+          showToast(String(msg.message || "Restore undone"), true);
           break;
         case "btw_reply":
           setBtwState({
@@ -4232,6 +4315,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const errMsg = String(msg.message || msg.code || "Daemon error");
           setDiffReview((prev) => (prev ? { ...prev, loading: false, prBusy: false } : prev));
           setCheckpointsLoading(false);
+          setRewindPreview((prev) =>
+            prev && prev.loading ? { ...prev, loading: false, error: errMsg } : prev
+          );
           setJobScratchLoading({});
           setBtwState((prev) =>
             prev && prev.loading ? { ...prev, loading: false, error: errMsg } : prev
@@ -4336,6 +4422,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     sendFrame,
     setEvolutionOpen,
     showToast,
+    undoRewind,
+    previewRewind,
     handleUpdateFrame,
     noteDaemonVersion,
     handleRemoteFrame,
@@ -4690,6 +4778,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       proposals,
       checkpoints,
       checkpointsLoading,
+      rewindPreview,
+      previewRewind,
+      cancelRewindPreview,
+      confirmRewind,
+      undoRewind,
       botSandboxes,
       hostAuthByHost,
       pairingCodes,
@@ -4912,6 +5005,11 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       proposals,
       checkpoints,
       checkpointsLoading,
+      rewindPreview,
+      previewRewind,
+      cancelRewindPreview,
+      confirmRewind,
+      undoRewind,
       botSandboxes,
       hostAuthByHost,
       pairingCodes,

@@ -105,11 +105,12 @@ impl SessionManager {
         Ok(self.store.list_checkpoints(session_id)?)
     }
 
-    pub async fn rewind_checkpoint(
+    /// The session's checkpoint and the workspace a rewind acts on.
+    fn checkpoint_workspace(
         &self,
         session_id: Uuid,
         checkpoint_id: Uuid,
-    ) -> Result<String, ManagerError> {
+    ) -> Result<(Session, Bot, Checkpoint, PathBuf), ManagerError> {
         let session = self.store.get_session(session_id)?;
         let bot = self.store.get_bot(session.bot_id)?;
         let cp = self.store.get_checkpoint(checkpoint_id)?;
@@ -118,14 +119,34 @@ impl SessionManager {
                 "checkpoint `{checkpoint_id}` does not belong to session `{session_id}`"
             )));
         }
+        let workspace = session_workspace(&session, &bot);
+        Ok((session, bot, cp, workspace))
+    }
 
-        let workspace = session
-            .worktree_path
-            .as_deref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(&bot.workspace_path));
+    /// What restoring `checkpoint_id` would change (shown before the user confirms).
+    pub async fn preview_rewind(
+        &self,
+        session_id: Uuid,
+        checkpoint_id: Uuid,
+    ) -> Result<(String, Vec<hespa_proto::WorktreeDiffFile>), ManagerError> {
+        let (_, _, cp, workspace) = self.checkpoint_workspace(session_id, checkpoint_id)?;
+        let files =
+            crate::worktree::checkpoint_preview(&workspace, &cp.git_head, cp.stash_ref.as_deref())
+                .await
+                .map_err(ManagerError::Worktree)?;
+        Ok((workspace.to_string_lossy().into_owned(), files))
+    }
 
-        let msg =
+    /// Restores the session's workspace to a checkpoint. Returns the message and the ref of
+    /// the pre-rewind snapshot ([`Self::undo_rewind`] brings it back).
+    pub async fn rewind_checkpoint(
+        &self,
+        session_id: Uuid,
+        checkpoint_id: Uuid,
+    ) -> Result<(String, String), ManagerError> {
+        let (session, bot, cp, workspace) = self.checkpoint_workspace(session_id, checkpoint_id)?;
+
+        let (msg, undo_ref) =
             crate::worktree::restore_checkpoint(&workspace, &cp.git_head, cp.stash_ref.as_deref())
                 .await
                 .map_err(ManagerError::Worktree)?;
@@ -140,10 +161,73 @@ impl SessionManager {
             ),
         );
         let _ = self.record_system_notice(session_id, bot.id, msg.clone());
+        Ok((msg, undo_ref))
+    }
+
+    /// Undoes a rewind in the session's workspace: restores the pre-rewind snapshot
+    /// `backup_ref` (the newest one when `None`).
+    pub async fn undo_rewind(
+        &self,
+        session_id: Uuid,
+        backup_ref: Option<&str>,
+    ) -> Result<String, ManagerError> {
+        let session = self.store.get_session(session_id)?;
+        let bot = self.store.get_bot(session.bot_id)?;
+        let workspace = session_workspace(&session, &bot);
+        let msg = crate::worktree::undo_rewind(&workspace, backup_ref)
+            .await
+            .map_err(ManagerError::Worktree)?;
+        self.record_audit(
+            Some(bot.id),
+            Some(session_id),
+            "rewind",
+            &format!("undid the last restore of session `{}`", session.title),
+        );
+        let _ = self.record_system_notice(session_id, bot.id, msg.clone());
         Ok(msg)
+    }
+
+    /// Pins a freshly captured checkpoint under a Git ref (so `git gc` keeps it) and drops
+    /// the session's checkpoints beyond [`CHECKPOINTS_KEPT_PER_SESSION`] (rows and refs).
+    pub(crate) async fn pin_and_prune_checkpoints(&self, workspace: &Path, cp: &Checkpoint) {
+        if let Err(err) = crate::worktree::pin_checkpoint(
+            workspace,
+            cp.session_id,
+            cp.id,
+            &cp.git_head,
+            cp.stash_ref.as_deref(),
+        )
+        .await
+        {
+            warn!(session_id = %cp.session_id, error = %err, "failed pinning checkpoint ref");
+        }
+        match self
+            .store
+            .prune_checkpoints(cp.session_id, CHECKPOINTS_KEPT_PER_SESSION)
+        {
+            Ok(pruned) if !pruned.is_empty() => {
+                crate::worktree::release_checkpoint_refs(workspace, &pruned).await;
+            }
+            Ok(_) => {}
+            Err(err) => {
+                warn!(session_id = %cp.session_id, error = %err, "failed pruning old checkpoints");
+            }
+        }
     }
 
     // =========================================================================
     // Live Tailscale Multi-Host Federation & Quota Analytics
     // =========================================================================
+}
+
+/// Turn checkpoints kept per session (older ones and their Git refs are dropped).
+pub(crate) const CHECKPOINTS_KEPT_PER_SESSION: usize = 100;
+
+/// The directory a session's turns run in: its worktree, else the bot workspace.
+pub(crate) fn session_workspace(session: &Session, bot: &Bot) -> PathBuf {
+    session
+        .worktree_path
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(&bot.workspace_path))
 }

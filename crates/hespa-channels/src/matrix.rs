@@ -55,8 +55,8 @@ use crate::chat_core::{
     OutboundFile, OutboundMessage, TextStyle, TransportCaps, channels_dir, write_private_file,
 };
 use crate::common::{
-    MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS, clamp_retry_after_secs, format_bytes,
-    inbound_attachment_dest,
+    MAX_INBOUND_ATTACHMENT_BYTES, MAX_RATE_LIMIT_ATTEMPTS, clamp_retry_after_secs,
+    contains_mention, format_bytes, inbound_attachment_dest, strip_leading_mention,
 };
 use crate::{BridgeOptions, ChannelError, MatrixSecrets};
 
@@ -860,7 +860,9 @@ fn process_sync(
                 }
                 Some("m.room.message") => {
                     // Decided per sender in `MatrixTransport::admit` (pins, allowlist).
-                    if let Some(msg) = inbound_from_event(room_id, ev, false) {
+                    if let Some(mut msg) = inbound_from_event(room_id, ev, false) {
+                        msg.addressed = event_mentions_user(ev, &policy.me);
+                        msg.text = strip_leading_mention(&msg.text, &policy.me).to_owned();
                         out.messages.push(msg);
                     }
                 }
@@ -869,6 +871,29 @@ fn process_sync(
         }
     }
     out
+}
+
+/// Whether an `m.room.message` mentions `user_id`: listed in `m.mentions`, named in the body
+/// or linked as a pill (`https://matrix.to/#/@user:server`) in the formatted body.
+fn event_mentions_user(ev: &Value, user_id: &str) -> bool {
+    let user_id = user_id.trim();
+    if user_id.is_empty() {
+        return false;
+    }
+    let Some(content) = ev.get("content") else {
+        return false;
+    };
+    let listed = content
+        .get("m.mentions")
+        .and_then(|m| m.get("user_ids"))
+        .and_then(Value::as_array)
+        .is_some_and(|ids| ids.iter().any(|id| id.as_str() == Some(user_id)));
+    let text_of = |key: &str| content.get(key).and_then(Value::as_str).unwrap_or("");
+    let encoded = user_id.replace('@', "%40").replace(':', "%3A");
+    listed
+        || contains_mention(text_of("body"), user_id)
+        || text_of("formatted_body").contains(user_id)
+        || text_of("formatted_body").contains(&encoded)
 }
 
 /// Strips the quoted reply fallback (`> <@user> ...` lines) from a reply body.
@@ -1062,6 +1087,11 @@ impl MatrixTransport {
             return Some(msg);
         }
         if policy.allowed_rooms.contains(&room) {
+            // Still a shared room for `allowed_user_ids`, but with only the bot and the
+            // sender joined there is nobody else to talk to: no mention gating.
+            if lock(&self.rooms).is_one_to_one(&room) == Some(true) {
+                msg.addressed = true;
+            }
             msg.is_dm = false;
             return Some(msg);
         }

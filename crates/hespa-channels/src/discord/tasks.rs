@@ -435,9 +435,12 @@ pub(super) fn spawn_discord_gateway(
                                             }
                                             Some("MESSAGE_CREATE") => {
                                                 if let Some(data) = payload.d
-                                                    && let Ok(msg) = serde_json::from_value::<DiscordMessageCreate>(data)
+                                                    && let Ok(mut msg) = serde_json::from_value::<DiscordMessageCreate>(data)
                                                     && !should_ignore_message(&msg, self_user_id.as_deref())
-                                                    && event_tx.send(DiscordGatewayEvent::Message(msg)).await.is_err()
+                                                    && {
+                                                        msg.mark_addressing(self_user_id.as_deref());
+                                                        event_tx.send(DiscordGatewayEvent::Message(msg)).await.is_err()
+                                                    }
                                                 {
                                                     if let Some(task) = heartbeat_task.take() {
                                                         task.abort();

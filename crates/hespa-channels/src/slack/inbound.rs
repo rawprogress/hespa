@@ -1,5 +1,8 @@
 use super::*;
 
+/// Remembered channel threads the bot was addressed in (cleared when full).
+const MAX_ENGAGED_THREADS: usize = 2048;
+
 impl SlackBridgeState {
     pub(super) async fn handle_slack_message(&mut self, msg: SlackInboundMessage) {
         if !self.check_authorized(&msg.channel_id) {
@@ -11,9 +14,41 @@ impl SlackBridgeState {
             warn!(channel_id = %msg.channel_id, "rejected Slack message from a user not in allowed_user_ids");
             return;
         }
-        self.router
-            .note_sender(msg.channel_id.trim(), Some(&msg.user_id));
         self.platform_status.note_inbound();
+        // Mention gating: in channels only messages addressing the bot (and commands) count.
+        let cleaned_text = strip_slack_mentions(&msg.text);
+        let channel_key = msg.channel_id.trim().to_owned();
+        let in_engaged_thread = msg.thread_ts.as_ref().is_some_and(|t| {
+            self.engaged_threads
+                .contains(&(channel_key.clone(), t.clone()))
+        });
+        let addressed =
+            msg.addressed || in_engaged_thread || addresses_hespa_bot(cleaned_text, &self.bots);
+        if addressed
+            && !msg.is_dm()
+            && let Some(thread) = msg.reply_thread_ts()
+        {
+            if self.engaged_threads.len() >= MAX_ENGAGED_THREADS {
+                self.engaged_threads.clear();
+            }
+            self.engaged_threads.insert((channel_key, thread));
+        }
+        let gated = self.router.mention_gate_blocks(
+            msg.channel_id.trim(),
+            Some(&msg.user_id),
+            msg.is_dm(),
+            addressed,
+        );
+        // Commands and answers to open prompts still count; audio and other text do not.
+        if gated && !msg.audio_files.is_empty() {
+            debug!(channel_id = %msg.channel_id, "ignoring a channel message that does not address the bot");
+            return;
+        }
+        // Chatter only let through to answer a prompt must not become the routed sender.
+        if !gated || cleaned_text.starts_with('/') {
+            self.router
+                .note_sender(msg.channel_id.trim(), Some(&msg.user_id));
+        }
         if msg.is_dm() {
             self.continuity
                 .note_dm_user(msg.channel_id.trim(), &msg.user_id);
@@ -43,6 +78,10 @@ impl SlackBridgeState {
         }
 
         if self.try_answer_prompt(&msg, cleaned).await {
+            return;
+        }
+        if gated {
+            debug!(channel_id = %msg.channel_id, "ignoring a channel message that does not address the bot");
             return;
         }
 

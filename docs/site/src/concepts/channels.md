@@ -35,8 +35,11 @@ All chat bridges share the same behavior:
 - **Replies follow the message.** A reply goes to the chat whose message started the
   turn; turns started from the TUI, Web or CLI stay local. `[[routes]] mirror = true`
   makes a chat receive every reply of its session.
-- **Routes.** `[[routes]]` pick which bot answers a chat, which chats get Inbox pushes and
-  which chats mirror every reply.
+- **Group chats.** In groups, channels and shared rooms a bot reacts only when it is
+  mentioned or replied to (or addressed with `@bot`, a command or a prompt answer); DMs are
+  unchanged. `[[routes]] require_mention = false` opts a chat out.
+- **Routes.** `[[routes]]` pick which bot answers a chat, which chats get Inbox pushes,
+  which chats mirror every reply and which group chats skip mention gating.
 - **Status.** `hespa channels`, TUI `/channels` and the Web "Channels" dialog show every
   bridge's state, account, allowed chats (the allowlist plus chats paired while the daemon
   runs), routes and outbound queue.

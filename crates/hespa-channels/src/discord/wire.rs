@@ -144,6 +144,49 @@ pub struct DiscordMessageCreate {
     /// Set when the message replies to another message.
     #[serde(default)]
     pub message_reference: Option<DiscordMessageReference>,
+    /// Users mentioned in the message (mention gating).
+    #[serde(default)]
+    pub mentions: Vec<DiscordAuthor>,
+    /// The message this one replies to (its author decides whether a reply addresses the
+    /// bot).
+    #[serde(default)]
+    pub referenced_message: Option<Box<DiscordReferencedMessage>>,
+    /// The message mentions this bot user or replies to it (set by the gateway from the
+    /// `READY` user id, see [`DiscordMessageCreate::mark_addressing`]).
+    #[serde(skip)]
+    pub addressed: bool,
+}
+
+/// The replied-to message embedded in a `MESSAGE_CREATE` dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DiscordReferencedMessage {
+    #[serde(default)]
+    pub author: Option<DiscordAuthor>,
+}
+
+impl DiscordMessageCreate {
+    /// Marks whether the message addresses the bot user `self_id` (a mention or a reply to
+    /// one of its messages) and strips a leading mention of it from the content.
+    pub fn mark_addressing(&mut self, self_id: Option<&str>) {
+        let Some(id) = self_id.map(str::trim).filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let tags = [format!("<@{id}>"), format!("<@!{id}>")];
+        self.addressed = self.mentions.iter().any(|u| u.id == id)
+            || tags.iter().any(|t| self.content.contains(t.as_str()))
+            || self
+                .referenced_message
+                .as_ref()
+                .and_then(|m| m.author.as_ref())
+                .is_some_and(|a| a.id == id);
+        for tag in &tags {
+            let stripped = crate::common::strip_leading_mention(&self.content, tag);
+            if stripped.len() != self.content.len() {
+                self.content = stripped.to_owned();
+                break;
+            }
+        }
+    }
 }
 
 /// Reference to the message a Discord message replies to.
@@ -165,10 +208,11 @@ pub fn parse_gateway_message_create(
         return None;
     }
     let data = payload.d?;
-    let msg: DiscordMessageCreate = serde_json::from_value(data).ok()?;
+    let mut msg: DiscordMessageCreate = serde_json::from_value(data).ok()?;
     if should_ignore_message(&msg, self_user_id) {
         return None;
     }
+    msg.mark_addressing(self_user_id);
     Some(msg)
 }
 

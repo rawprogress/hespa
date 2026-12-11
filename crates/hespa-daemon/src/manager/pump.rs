@@ -121,14 +121,17 @@ impl SessionManager {
             if let Some((git_head, stash_ref)) = crate::worktree::capture_checkpoint(&ws_path).await
             {
                 let label = checkpoint_label_from_turn(&item.text, &item.attachments);
-                if let Err(err) = self.store.create_checkpoint(
+                match self.store.create_checkpoint(
                     session_id,
                     sess.last_seq,
                     &git_head,
                     stash_ref.as_deref(),
                     &label,
                 ) {
-                    warn!(%session_id, error = %err, "failed persisting pre-turn checkpoint");
+                    Ok(cp) => self.pin_and_prune_checkpoints(&ws_path, &cp).await,
+                    Err(err) => {
+                        warn!(%session_id, error = %err, "failed persisting pre-turn checkpoint");
+                    }
                 }
             }
         }

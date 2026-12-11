@@ -650,10 +650,42 @@ impl AppState {
             } => {
                 self.checkpoints_by_session.insert(session_id, checkpoints);
             }
-            ServerFrame::RewindResult { message, .. } => {
-                if matches!(self.modal, Modal::Checkpoints { .. }) {
+            ServerFrame::RewindResult {
+                session_id,
+                message,
+                undo_ref,
+                ..
+            } => {
+                if matches!(
+                    self.modal,
+                    Modal::Checkpoints { .. } | Modal::RewindConfirm { .. }
+                ) {
                     self.modal = Modal::None;
                 }
+                self.rewind_preview = None;
+                self.last_rewind_undo = undo_ref.map(|r| (session_id, r));
+                self.status_banner = Some(if self.last_rewind_undo.is_some() {
+                    format!("{} Undo with /rewind undo.", message.trim_end())
+                } else {
+                    message
+                });
+            }
+            ServerFrame::RewindPreview {
+                checkpoint_id,
+                workspace,
+                files,
+                ..
+            } => {
+                if matches!(&self.modal, Modal::RewindConfirm { checkpoint_id: c, .. } if *c == checkpoint_id)
+                {
+                    self.rewind_preview = Some(super::RewindPreviewState {
+                        checkpoint_id,
+                        result: Ok((workspace, files)),
+                    });
+                }
+            }
+            ServerFrame::RewindUndone { message, .. } => {
+                self.last_rewind_undo = None;
                 self.status_banner = Some(message);
             }
             ServerFrame::AuditLog { entries } => {
@@ -1249,6 +1281,15 @@ impl AppState {
                 ));
             }
             ServerFrame::Error { code, message } => {
+                // A failed restore preview would otherwise leave the dialog loading forever.
+                if let Modal::RewindConfirm { checkpoint_id, .. } = &self.modal
+                    && self.rewind_preview.is_none()
+                {
+                    self.rewind_preview = Some(super::RewindPreviewState {
+                        checkpoint_id: *checkpoint_id,
+                        result: Err(message.clone()),
+                    });
+                }
                 self.status_banner = Some(format!("Error ({code}): {message}"));
             }
         }

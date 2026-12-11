@@ -93,12 +93,14 @@ fn dm(from: &str, ts: i64, text: &str) -> Value {
     )
 }
 
+/// A group message that mentions the bridge's account (group chats gate on mentions).
 fn group_msg(from: &str, group: &str, ts: i64, text: &str) -> Value {
     envelope(
         from,
         ts,
         json!({
-            "timestamp": ts, "message": text,
+            "timestamp": ts, "message": format!("\u{FFFC} {text}"),
+            "mentions": [{ "start": 0, "length": 1, "number": ME }],
             "groupInfo": { "groupId": group, "groupName": "Team", "type": "DELIVER" }
         }),
     )
@@ -431,7 +433,8 @@ fn direct_and_group_messages_are_parsed_with_refs() {
 
 #[test]
 fn mentions_are_rewritten_and_own_mentions_removed() {
-    let mut m = group_msg(ALICE, GROUP, 3, "\u{FFFC} ask \u{FFFC} about 😀 \u{FFFC}");
+    let mut m = group_msg(ALICE, GROUP, 3, "");
+    m["envelope"]["dataMessage"]["message"] = json!("\u{FFFC} ask \u{FFFC} about 😀 \u{FFFC}");
     m["envelope"]["dataMessage"]["mentions"] = json!([
         { "name": ME, "number": ME, "uuid": "u-me", "start": 0, "length": 1 },
         { "name": "Bob", "number": BOB, "uuid": "u-bob", "start": 6, "length": 1 },
@@ -440,6 +443,14 @@ fn mentions_are_rewritten_and_own_mentions_removed() {
     ]);
     let msg = parse_receive(&m, &ctx()).unwrap();
     assert_eq!(msg.text, " ask @Bob about 😀 @u-carol");
+    // Mentioning the bridge's account addresses it (mention gating); others do not.
+    assert!(msg.addressed);
+    m["envelope"]["dataMessage"]["mentions"] =
+        json!([{ "name": "Bob", "number": BOB, "uuid": "u-bob", "start": 6, "length": 1 }]);
+    assert!(!parse_receive(&m, &ctx()).unwrap().addressed);
+    // So does quoting one of its messages.
+    m["envelope"]["dataMessage"]["quote"] = json!({ "id": 99, "authorNumber": ME });
+    assert!(parse_receive(&m, &ctx()).unwrap().addressed);
 }
 
 #[test]

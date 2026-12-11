@@ -467,10 +467,39 @@ pub(super) async fn dispatch_frame(
         } => manager
             .rewind_checkpoint(session_id, checkpoint_id)
             .await
-            .map(|message| {
+            .map(|(message, undo_ref)| {
                 Some(ServerFrame::RewindResult {
                     session_id,
                     checkpoint_id,
+                    message,
+                    undo_ref: Some(undo_ref),
+                })
+            })
+            .map_err(|e| e.to_string()),
+        ClientFrame::PreviewRewind {
+            session_id,
+            checkpoint_id,
+        } => manager
+            .preview_rewind(session_id, checkpoint_id)
+            .await
+            .map(|(workspace, files)| {
+                Some(ServerFrame::RewindPreview {
+                    session_id,
+                    checkpoint_id,
+                    workspace,
+                    files,
+                })
+            })
+            .map_err(|e| e.to_string()),
+        ClientFrame::UndoRewind {
+            session_id,
+            backup_ref,
+        } => manager
+            .undo_rewind(session_id, backup_ref.as_deref())
+            .await
+            .map(|message| {
+                Some(ServerFrame::RewindUndone {
+                    session_id,
                     message,
                 })
             })

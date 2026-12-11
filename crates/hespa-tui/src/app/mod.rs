@@ -10,6 +10,7 @@ pub mod commands;
 pub mod composer;
 pub mod config_issues;
 mod demo;
+pub(crate) use demo::demo_rewind_preview;
 pub mod devices;
 mod events;
 pub mod history;
@@ -270,6 +271,10 @@ pub struct AppState {
     pub room_scroll: u16,
     pub audit_entries: Vec<AuditEntry>,
     pub checkpoints_by_session: HashMap<Uuid, Vec<Checkpoint>>,
+    /// Preview of the restore awaiting confirmation in `Modal::RewindConfirm`.
+    pub rewind_preview: Option<RewindPreviewState>,
+    /// Session and pre-rewind snapshot ref of the last restore ("Undo restore").
+    pub last_rewind_undo: Option<(Uuid, String)>,
     pub library_items: Vec<LibraryItem>,
     /// Curated catalog evaluated by the daemon (`Catalog` frame); empty until loaded.
     pub catalog_entries: Vec<hespa_proto::CatalogEntry>,
@@ -588,6 +593,8 @@ impl AppState {
             room_scroll: 0,
             audit_entries: Vec::new(),
             checkpoints_by_session: HashMap::new(),
+            rewind_preview: None,
+            last_rewind_undo: None,
             library_items: Vec::new(),
             catalog_entries: Vec::new(),
             gallery_entries: Vec::new(),
@@ -1142,4 +1149,11 @@ pub fn reminder_job_name(text: &str) -> String {
 pub fn parse_remind_arg(arg: &str) -> Option<(String, String)> {
     let (when, text) = arg.split_once('|')?;
     Some((when.trim().to_owned(), text.trim().to_owned()))
+}
+
+/// What restoring a checkpoint changes (`RewindPreview` frame), or why it can't be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RewindPreviewState {
+    pub checkpoint_id: Uuid,
+    pub result: Result<(String, Vec<hespa_proto::WorktreeDiffFile>), String>,
 }
