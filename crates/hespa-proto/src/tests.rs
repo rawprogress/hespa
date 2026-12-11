@@ -856,7 +856,10 @@ fn hello_ack_v4_compat_and_v5_roundtrip() {
     let json = serde_json::to_value(&request).unwrap();
     assert_eq!(json["type"], "request");
     assert_eq!(json["frame"]["type"], "list_bots");
-    assert_eq!(serde_json::from_value::<ClientFrame>(json).unwrap(), request);
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(json).unwrap(),
+        request
+    );
     assert_server_frame(
         &ServerFrame::Reply {
             request_id: "r1".to_owned(),

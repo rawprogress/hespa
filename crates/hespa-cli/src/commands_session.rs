@@ -578,7 +578,7 @@ fn print_rewind_preview(workspace: &str, files: &[hespa_proto::WorktreeDiffFile]
     let adds: u32 = files.iter().map(|f| f.additions).sum();
     let dels: u32 = files.iter().map(|f| f.deletions).sum();
     println!(
-        "Restoring changes {} file(s) in {workspace} (+{adds} -{dels}); untracked files are kept:",
+        "Restoring changes {} file(s) in {workspace} (+{adds} -{dels}); files created later are removed:",
         files.len()
     );
     for f in files {

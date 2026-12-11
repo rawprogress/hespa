@@ -1861,7 +1861,11 @@ async fn ws_requests_are_answered_with_their_id_amid_broadcasts() {
         .await;
         match next(ws).await {
             ServerFrame::HelloAck { features, .. } => {
-                assert!(features.iter().any(|f| f == hespa_proto::FEATURE_REQUEST_IDS));
+                assert!(
+                    features
+                        .iter()
+                        .any(|f| f == hespa_proto::FEATURE_REQUEST_IDS)
+                );
             }
             other => panic!("{other:?}"),
         }
@@ -1876,7 +1880,11 @@ async fn ws_requests_are_answered_with_their_id_amid_broadcasts() {
     let listed = answers(&frames, "r1");
     assert_eq!(listed.len(), 1, "{frames:?}");
     assert!(matches!(listed[0], ServerFrame::Bots { ref bots } if bots.len() == 1));
-    assert!(frames.iter().any(|f| matches!(f, ServerFrame::BotUpdated { .. })));
+    assert!(
+        frames
+            .iter()
+            .any(|f| matches!(f, ServerFrame::BotUpdated { .. }))
+    );
 
     // A change without a direct answer: its broadcast arrives before `request_done`.
     send(&mut a, &request("r2", rename("Mine"))).await;
@@ -1888,14 +1896,25 @@ async fn ws_requests_are_answered_with_their_id_amid_broadcasts() {
     // Failures are tagged too, including nested requests.
     send(
         &mut a,
-        &request("r3", ClientFrame::DeleteBot { bot_id: Uuid::new_v4() }),
+        &request(
+            "r3",
+            ClientFrame::DeleteBot {
+                bot_id: Uuid::new_v4(),
+            },
+        ),
     )
     .await;
     let frames = until_done(&mut a, "r3").await;
-    assert!(matches!(answers(&frames, "r3")[..], [ServerFrame::Error { .. }]));
+    assert!(matches!(
+        answers(&frames, "r3")[..],
+        [ServerFrame::Error { .. }]
+    ));
     send(&mut a, &request("r4", request("inner", ClientFrame::Ping))).await;
     let frames = until_done(&mut a, "r4").await;
-    assert!(matches!(answers(&frames, "r4")[..], [ServerFrame::Error { .. }]));
+    assert!(matches!(
+        answers(&frames, "r4")[..],
+        [ServerFrame::Error { .. }]
+    ));
 
     // Untagged frames keep working as before.
     send(&mut a, &ClientFrame::Ping).await;

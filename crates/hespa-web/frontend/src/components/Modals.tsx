@@ -1641,8 +1641,8 @@ function RewindPreviewBody({ preview }: { preview: RewindPreviewState }) {
             <>
               {" "}
               (<span className="text-success">+{additions}</span>{" "}
-              <span className="text-destructive">−{deletions}</span>). Untracked
-              files are kept.
+              <span className="text-destructive">−{deletions}</span>). Files
+              created later are removed.
             </>
           )}
         </div>
