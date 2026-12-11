@@ -498,7 +498,15 @@ pub async fn run_evolve_command(url: &str, action: EvolveAction, json_output: bo
                 )
                 .await?;
                 loop {
-                    match recv_frame(&mut ws).await? {
+                    match crate::client::recv_matching(&mut ws, |f| {
+                        matches!(
+                            f,
+                            ServerFrame::EvolutionVariantUpdated { .. }
+                                | ServerFrame::EvolutionSnapshot { .. }
+                        )
+                    })
+                    .await?
+                    {
                         ServerFrame::EvolutionVariantUpdated { variant }
                             if variant.id == variant_id =>
                         {

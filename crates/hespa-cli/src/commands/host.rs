@@ -123,13 +123,8 @@ pub async fn run_host_command(url: &str, action: HostAction) -> Result<()> {
                 },
             )
             .await?;
-            // SendRemoteMessage returns no error frame on success; send Ping as sync barrier.
-            send_frame(&mut ws, &ClientFrame::Ping).await?;
-            match recv_frame(&mut ws).await? {
-                ServerFrame::Pong => println!("Delivered message to {host}/{bot}."),
-                ServerFrame::Error { message, .. } => bail!("{message}"),
-                other => bail!("unexpected reply: {other:?}"),
-            }
+            crate::client::recv_ack(&mut ws).await?;
+            println!("Delivered message to {host}/{bot}.");
         }
         HostAction::Auth {
             host,
@@ -163,7 +158,11 @@ pub async fn run_host_command(url: &str, action: HostAction) -> Result<()> {
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::HostAuthUpdated { .. })
+                })
+                .await?
+                {
                     ServerFrame::HostAuthUpdated {
                         host_id,
                         auth_token_env: saved,

@@ -338,7 +338,9 @@ pub(crate) async fn create_endpoint_starter_bot(
     )
     .await?;
     loop {
-        match recv_frame(ws).await? {
+        match crate::client::recv_matching(ws, |f| matches!(f, ServerFrame::BotCreated { .. }))
+            .await?
+        {
             ServerFrame::BotCreated { bot, .. } => {
                 if let Some(key) = key {
                     crate::commands::store_api_key(ws, bot.id, key).await?;

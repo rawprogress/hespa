@@ -239,7 +239,11 @@ pub async fn run_library_command(
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::LibraryMeta { .. })
+                })
+                .await?
+                {
                     ServerFrame::LibraryMeta { items } => {
                         if let Some(meta) = items.into_iter().find(|m| m.item_id == id) {
                             println!(

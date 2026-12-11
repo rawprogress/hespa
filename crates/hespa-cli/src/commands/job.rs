@@ -510,7 +510,11 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::JobUpdated { .. })
+                })
+                .await?
+                {
                     ServerFrame::JobUpdated { job } => {
                         if json_output {
                             println!("{}", serde_json::to_string_pretty(&job)?);
@@ -618,7 +622,11 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::JobUpdated { .. })
+                })
+                .await?
+                {
                     ServerFrame::JobUpdated { job } if job.id == job_id => {
                         if json_output {
                             println!("{}", serde_json::to_string_pretty(&job)?);
@@ -686,7 +694,11 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::JobUpdated { .. })
+                })
+                .await?
+                {
                     ServerFrame::JobUpdated { job } => {
                         if json_output {
                             println!("{}", serde_json::to_string_pretty(&job)?);
@@ -710,7 +722,11 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             let job_id = resolve_job_id(&mut ws, &job_id).await?;
             send_frame(&mut ws, &ClientFrame::RunJobNow { job_id }).await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::JobRunUpdated { .. })
+                })
+                .await?
+                {
                     ServerFrame::JobRunUpdated { run }
                         if run.job_id == job_id && run.outcome != JobRunOutcome::Running =>
                     {
@@ -759,7 +775,11 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             let id = resolve_job_id(&mut ws, &id).await?;
             send_frame(&mut ws, &ClientFrame::DeleteJob { job_id: id }).await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::JobDeleted { .. })
+                })
+                .await?
+                {
                     ServerFrame::JobDeleted { .. } => {
                         println!("Deleted job {id}.");
                         break;
@@ -780,7 +800,11 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::JobUpdated { .. })
+                })
+                .await?
+                {
                     ServerFrame::JobUpdated { job } => {
                         println!(
                             "Job `{}` is now {}.",
@@ -802,7 +826,11 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
                 send_frame(&mut ws, &ClientFrame::GetJobScratch { job_id }).await?;
             }
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::JobScratch { .. })
+                })
+                .await?
+                {
                     ServerFrame::JobScratch {
                         job_id: resp_id,
                         scratch,

@@ -1351,6 +1351,7 @@ async fn lagged_forwarder_resyncs_persisted_events_from_the_store() {
         out_tx,
         subs,
         ClientPushes::default(),
+        mpsc::channel(1).1,
     );
 
     let mut seqs = Vec::new();
@@ -1757,4 +1758,153 @@ async fn attachment_image_endpoint_serves_only_stored_raster_image_attachments()
         .await
         .unwrap();
     assert_eq!(remote.status(), StatusCode::UNAUTHORIZED);
+}
+
+/// Tagged requests: the answer carries the request id, broadcasts stay untagged, and a
+/// request that only broadcasts ends with `request_done` after its broadcasts.
+#[tokio::test]
+async fn ws_requests_are_answered_with_their_id_amid_broadcasts() {
+    use hespa_proto::UpdateBotSpec;
+    use tokio_tungstenite::tungstenite::Message as WsMsg;
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+    let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+    let (bot, _main) = mgr
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "relay".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
+            persona: "Relay".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(Arc::clone(&mgr))).await;
+    });
+    let url = format!("ws://{addr}/ws");
+
+    async fn send(ws: &mut Ws, frame: &ClientFrame) {
+        let text = serde_json::to_string(frame).unwrap();
+        ws.send(WsMsg::Text(text.into())).await.unwrap();
+    }
+    async fn next(ws: &mut Ws) -> ServerFrame {
+        let deadline = tokio::time::sleep(std::time::Duration::from_secs(5));
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                _ = &mut deadline => panic!("timed out waiting for a frame"),
+                msg = ws.next() => {
+                    if let Some(Ok(WsMsg::Text(txt))) = msg {
+                        return serde_json::from_str::<ServerFrame>(txt.as_str()).unwrap();
+                    }
+                }
+            }
+        }
+    }
+    /// Frames up to the `request_done` of `id` (exclusive).
+    async fn until_done(ws: &mut Ws, id: &str) -> Vec<ServerFrame> {
+        let mut frames = Vec::new();
+        loop {
+            match next(ws).await {
+                ServerFrame::RequestDone { request_id } if request_id == id => return frames,
+                frame => frames.push(frame),
+            }
+        }
+    }
+    /// The tagged answers of `id` among `frames`.
+    fn answers(frames: &[ServerFrame], id: &str) -> Vec<ServerFrame> {
+        frames
+            .iter()
+            .filter_map(|f| match f {
+                ServerFrame::Reply { request_id, frame } if request_id == id => {
+                    Some((**frame).clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    let request = |id: &str, frame: ClientFrame| ClientFrame::Request {
+        request_id: id.to_owned(),
+        frame: Box::new(frame),
+    };
+    let rename = |name: &str| ClientFrame::UpdateBot {
+        bot_id: bot.id,
+        spec: UpdateBotSpec {
+            persona: Some(name.to_owned()),
+            ..Default::default()
+        },
+    };
+
+    let (mut a, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let (mut b, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    for ws in [&mut a, &mut b] {
+        send(
+            ws,
+            &ClientFrame::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client_name: "req-test".to_owned(),
+                client_version: "0".to_owned(),
+                features: Vec::new(),
+            },
+        )
+        .await;
+        match next(ws).await {
+            ServerFrame::HelloAck { features, .. } => {
+                assert!(features.iter().any(|f| f == hespa_proto::FEATURE_REQUEST_IDS));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // Another client's changes broadcast to `a` while it asks for the bot list.
+    for i in 0..5 {
+        send(&mut b, &rename(&format!("Persona {i}"))).await;
+    }
+    send(&mut a, &request("r1", ClientFrame::ListBots)).await;
+    let frames = until_done(&mut a, "r1").await;
+    let listed = answers(&frames, "r1");
+    assert_eq!(listed.len(), 1, "{frames:?}");
+    assert!(matches!(listed[0], ServerFrame::Bots { ref bots } if bots.len() == 1));
+    assert!(frames.iter().any(|f| matches!(f, ServerFrame::BotUpdated { .. })));
+
+    // A change without a direct answer: its broadcast arrives before `request_done`.
+    send(&mut a, &request("r2", rename("Mine"))).await;
+    let frames = until_done(&mut a, "r2").await;
+    assert!(answers(&frames, "r2").is_empty());
+    assert!(frames.iter().any(|f| matches!(f,
+        ServerFrame::BotUpdated { bot, .. } if bot.persona == "Mine")));
+
+    // Failures are tagged too, including nested requests.
+    send(
+        &mut a,
+        &request("r3", ClientFrame::DeleteBot { bot_id: Uuid::new_v4() }),
+    )
+    .await;
+    let frames = until_done(&mut a, "r3").await;
+    assert!(matches!(answers(&frames, "r3")[..], [ServerFrame::Error { .. }]));
+    send(&mut a, &request("r4", request("inner", ClientFrame::Ping))).await;
+    let frames = until_done(&mut a, "r4").await;
+    assert!(matches!(answers(&frames, "r4")[..], [ServerFrame::Error { .. }]));
+
+    // Untagged frames keep working as before.
+    send(&mut a, &ClientFrame::Ping).await;
+    loop {
+        match next(&mut a).await {
+            ServerFrame::Pong => break,
+            ServerFrame::Reply { .. } | ServerFrame::RequestDone { .. } => panic!("tagged"),
+            _ => {}
+        }
+    }
+    server_task.abort();
 }

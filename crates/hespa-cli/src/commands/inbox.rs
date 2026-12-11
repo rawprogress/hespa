@@ -79,7 +79,11 @@ pub async fn run_inbox_command(url: &str, action: InboxAction, json_output: bool
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::ProposalUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::ProposalUpdated { proposal } => {
                     if json_output {
                         println!("{}", serde_json::to_string_pretty(&proposal)?);
@@ -104,7 +108,11 @@ pub async fn run_inbox_command(url: &str, action: InboxAction, json_output: bool
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::ProposalUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::ProposalUpdated { proposal } => {
                     if json_output {
                         println!("{}", serde_json::to_string_pretty(&proposal)?);
@@ -122,17 +130,8 @@ pub async fn run_inbox_command(url: &str, action: InboxAction, json_output: bool
         }
         InboxAction::Read { id } => {
             send_frame(&mut ws, &ClientFrame::MarkPostfachRead { item_id: id }).await?;
-            send_frame(&mut ws, &ClientFrame::Ping).await?;
-            loop {
-                match recv_frame(&mut ws).await? {
-                    ServerFrame::Pong | ServerFrame::Postfach { .. } => {
-                        println!("Marked Inbox item {id} as read.");
-                        break;
-                    }
-                    ServerFrame::Error { message, .. } => bail!("{message}"),
-                    _ => {}
-                }
-            }
+            crate::client::recv_ack(&mut ws).await?;
+            println!("Marked Inbox item {id} as read.");
         }
     }
     Ok(())

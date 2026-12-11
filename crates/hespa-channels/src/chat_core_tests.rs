@@ -1142,6 +1142,7 @@ async fn status_is_reported_on_connect_and_on_change() {
             kanban_open_count: 0,
             hooks_count: 0,
             config_issues: Vec::new(),
+            features: Vec::new(),
         })
         .await;
     let reports = |frames: Vec<ClientFrame>| -> Vec<ChannelStatusReport> {

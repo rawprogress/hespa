@@ -333,6 +333,7 @@ fn empty_bots_triggers_two_step_onboarding_with_detected_engines() {
         kanban_open_count: 0,
         hooks_count: 0,
         config_issues: Vec::new(),
+        features: Vec::new(),
     });
     app.apply_server_frame(ServerFrame::Bots { bots: Vec::new() });
     assert!(matches!(

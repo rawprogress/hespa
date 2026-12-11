@@ -182,6 +182,7 @@ fn hello_ack() -> ServerFrame {
         kanban_open_count: 0,
         hooks_count: 0,
         config_issues: Vec::new(),
+        features: Vec::new(),
     }
 }
 

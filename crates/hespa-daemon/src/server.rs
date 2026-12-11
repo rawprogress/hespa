@@ -105,6 +105,92 @@ struct RemoteProxyHandle {
 
 type RemoteProxies = Arc<RwLock<HashMap<(String, Uuid), RemoteProxyHandle>>>;
 
+/// Where `dispatch_frame` sends the answers to one client frame: the connection's outbound
+/// queue. Answers to a `request` frame are wrapped in a `reply` carrying its id.
+#[derive(Clone)]
+struct ReplyTx {
+    tx: mpsc::Sender<ServerFrame>,
+    request_id: Option<Arc<str>>,
+    state: Arc<ReplyState>,
+}
+
+/// The client connection closed (its outbound queue is gone).
+#[derive(Debug)]
+struct ConnectionClosed;
+
+#[derive(Default)]
+struct ReplyState {
+    /// A background task answers later (see [`ReplyTx::deferred`]).
+    deferred: AtomicBool,
+}
+
+impl ReplyTx {
+    fn new(tx: mpsc::Sender<ServerFrame>, request_id: Option<String>) -> Self {
+        Self {
+            tx,
+            request_id: request_id.map(Arc::from),
+            state: Arc::default(),
+        }
+    }
+
+    fn wrap(&self, frame: ServerFrame) -> ServerFrame {
+        match &self.request_id {
+            Some(id) => ServerFrame::Reply {
+                request_id: id.to_string(),
+                frame: Box::new(frame),
+            },
+            None => frame,
+        }
+    }
+
+    /// Queues `frame`; fails once the connection is gone.
+    async fn send(&self, frame: ServerFrame) -> Result<(), ConnectionClosed> {
+        self.tx
+            .send(self.wrap(frame))
+            .await
+            .map_err(|_| ConnectionClosed)
+    }
+
+    /// The untagged queue, for frames that are not the answer (relayed event streams).
+    fn untagged(&self) -> mpsc::Sender<ServerFrame> {
+        self.tx.clone()
+    }
+
+    /// A handle for a background task that answers later; dropping it ends the request
+    /// (`request_done`).
+    fn deferred(&self) -> DeferredReply {
+        self.state.deferred.store(true, Ordering::Relaxed);
+        DeferredReply(self.clone())
+    }
+
+    /// The id for the `request_done` that ends the request once `dispatch_frame` returns
+    /// (a deferred answer sends its own when the background task finishes).
+    fn done_id(&self) -> Option<String> {
+        let id = self.request_id.as_ref()?;
+        (!self.state.deferred.load(Ordering::Relaxed)).then(|| id.to_string())
+    }
+}
+
+/// [`ReplyTx`] owned by a background task (see [`ReplyTx::deferred`]).
+struct DeferredReply(ReplyTx);
+
+impl std::ops::Deref for DeferredReply {
+    type Target = ReplyTx;
+    fn deref(&self) -> &ReplyTx {
+        &self.0
+    }
+}
+
+impl Drop for DeferredReply {
+    fn drop(&mut self) {
+        if let Some(id) = &self.0.request_id {
+            let _ = self.0.tx.try_send(ServerFrame::RequestDone {
+                request_id: id.to_string(),
+            });
+        }
+    }
+}
+
 /// Builds the Axum `Router` backed by `SessionManager`.
 pub fn build_router(manager: Arc<SessionManager>) -> Router {
     Router::new()

@@ -1045,9 +1045,10 @@ mod tests {
         }
         assert!(connected);
 
-        let (mut ws, _) = tokio_tungstenite::connect_async(ws_url.as_str())
+        let (raw, _) = tokio_tungstenite::connect_async(ws_url.as_str())
             .await
             .unwrap();
+        let mut ws = WsStream::from(raw);
         send_frame(
             &mut ws,
             &ClientFrame::Hello {

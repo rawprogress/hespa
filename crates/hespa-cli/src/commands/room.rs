@@ -49,7 +49,11 @@ pub async fn run_room_command(url: &str, action: RoomAction) -> Result<()> {
                 bot_ids.push(found.id);
             }
             send_frame(&mut ws, &ClientFrame::CreateRoom { name, bot_ids }).await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::RoomUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::RoomUpdated { room } => {
                     println!(
                         "Created War-Room `{}` (id={}, {} bots).",
@@ -81,14 +85,8 @@ pub async fn run_room_command(url: &str, action: RoomAction) -> Result<()> {
                 },
             )
             .await?;
-            send_frame(&mut ws, &ClientFrame::Ping).await?;
-            match recv_frame(&mut ws).await? {
-                ServerFrame::Pong | ServerFrame::RoomMessageAdded { .. } => {
-                    println!("Posted to War-Room `{}`.", target.name);
-                }
-                ServerFrame::Error { message, .. } => bail!("{message}"),
-                other => bail!("unexpected reply: {other:?}"),
-            }
+            crate::client::recv_ack(&mut ws).await?;
+            println!("Posted to War-Room `{}`.", target.name);
         }
     }
     Ok(())

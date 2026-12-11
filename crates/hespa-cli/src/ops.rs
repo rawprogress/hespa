@@ -100,7 +100,11 @@ pub async fn run_pairing_command(
             )
             .await?;
             let (approved, channel, external_id, persisted, persist_error) = loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::PairingResolved { .. })
+                })
+                .await?
+                {
                     ServerFrame::PairingResolved {
                         code: resolved_code,
                         approved,
@@ -157,7 +161,11 @@ pub async fn run_pairing_command(
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::PairingResolved { .. })
+                })
+                .await?
+                {
                     ServerFrame::PairingResolved {
                         code: resolved_code,
                         ..
@@ -1137,7 +1145,9 @@ async fn create_starter_bot(
     )
     .await?;
     loop {
-        match recv_frame(ws).await? {
+        match crate::client::recv_matching(ws, |f| matches!(f, ServerFrame::BotCreated { .. }))
+            .await?
+        {
             ServerFrame::BotCreated { bot, .. } => {
                 println!(
                     "  ✓ Created bot `@{}` ({}) at {}.",

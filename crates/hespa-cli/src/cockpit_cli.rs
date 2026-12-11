@@ -1316,9 +1316,10 @@ mod tests {
                 }
             }
         });
-        let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
+        let (raw, _) = tokio_tungstenite::connect_async(url.as_str())
             .await
             .unwrap();
+        let mut ws = crate::client::WsStream::from(raw);
         assert!(fetch_needs(&mut ws, false).await.unwrap().items.is_empty());
         assert!(fetch_running(&mut ws).await.unwrap().turns.is_empty());
     }

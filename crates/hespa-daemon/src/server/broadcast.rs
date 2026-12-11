@@ -23,11 +23,47 @@ pub(super) fn spawn_broadcast_forwarder(
     out_bcast: mpsc::Sender<ServerFrame>,
     subs_bcast: Subscriptions,
     pushes: ClientPushes,
+    mut barriers: mpsc::Receiver<ServerFrame>,
 ) -> JoinHandle<()> {
+    use tokio::sync::broadcast::error::{RecvError, TryRecvError};
     let wants_update_status = pushes.update_status;
     tokio::spawn(async move {
+        // A `request_done` (barrier) goes out only after the broadcasts that were queued
+        // when it arrived, i.e. after everything its request broadcast.
+        let mut barrier: Option<(ServerFrame, usize)> = None;
         loop {
-            match bcast_rx.recv().await {
+            let next = match barrier.take() {
+                Some((frame, 0)) => {
+                    if out_bcast.send(frame).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                Some((frame, left)) => match bcast_rx.try_recv() {
+                    Ok(msg) => {
+                        barrier = Some((frame, left - 1));
+                        Ok(msg)
+                    }
+                    Err(TryRecvError::Lagged(skipped)) => {
+                        barrier = Some((frame, 0));
+                        Err(RecvError::Lagged(skipped))
+                    }
+                    Err(TryRecvError::Empty) => {
+                        barrier = Some((frame, 0));
+                        continue;
+                    }
+                    Err(TryRecvError::Closed) => Err(RecvError::Closed),
+                },
+                None => tokio::select! {
+                    biased;
+                    msg = bcast_rx.recv() => msg,
+                    Some(frame) = barriers.recv() => {
+                        barrier = Some((frame, bcast_rx.len()));
+                        continue;
+                    }
+                },
+            };
+            match next {
                 Ok(other) if pushes.peer && !matches!(other, DaemonBroadcast::Event(_)) => {}
                 Ok(DaemonBroadcast::HubRequestUpdated(request)) => {
                     if pushes.hub
@@ -475,7 +511,7 @@ pub(super) fn spawn_broadcast_forwarder(
                 Ok(
                     DaemonBroadcast::TurnDispatched { .. } | DaemonBroadcast::DeliveryFailed { .. },
                 ) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                Err(RecvError::Lagged(skipped)) => {
                     // Persisted events must never be lost: refill them from the store.
                     warn!(
                         skipped,
@@ -487,7 +523,7 @@ pub(super) fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                Err(RecvError::Closed) => break,
             }
         }
     })

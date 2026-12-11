@@ -213,7 +213,9 @@ pub async fn apply_gallery_recipe(
     )
     .await?;
     loop {
-        match recv_frame(ws).await? {
+        match crate::client::recv_matching(ws, |f| matches!(f, ServerFrame::JobUpdated { .. }))
+            .await?
+        {
             ServerFrame::JobUpdated { job } if job.name == recipe.id && job.bot_id == bot_id => {
                 return Ok((job, true));
             }
