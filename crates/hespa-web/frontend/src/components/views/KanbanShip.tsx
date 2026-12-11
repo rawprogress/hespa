@@ -255,7 +255,7 @@ export function ShipCardBadges({ task }: { task: KanbanTask }) {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0 space-y-0.5">
-      <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+      <div className="text-xs font-medium text-muted-foreground">
         {label}
       </div>
       <div className="min-w-0 truncate text-xs text-foreground">{children}</div>
@@ -332,7 +332,7 @@ export function KanbanShipSection({
   return (
     <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+        <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
           <GitPullRequest className="h-3.5 w-3.5" />
           Ship
         </div>
@@ -355,7 +355,7 @@ export function KanbanShipSection({
           )}
           {ship.stack_parent && (
             <div className="min-w-0 space-y-0.5">
-              <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+              <div className="text-xs font-medium text-muted-foreground">
                 Stacked on
               </div>
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -447,7 +447,7 @@ export function KanbanShipSection({
 
       {ship.failing_checks.length > 0 && (
         <div className="space-y-1">
-          <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="text-xs font-medium text-muted-foreground">
             Failing checks ({ship.failing_checks.length})
           </div>
           <div className="flex flex-wrap gap-1">
@@ -461,7 +461,7 @@ export function KanbanShipSection({
       )}
       {ship.pending_checks.length > 0 && (
         <div className="space-y-1">
-          <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="text-xs font-medium text-muted-foreground">
             Pending checks ({ship.pending_checks.length})
           </div>
           <div className="flex flex-wrap gap-1">
@@ -476,7 +476,7 @@ export function KanbanShipSection({
 
       {ship.ci_batch && (
         <div className="space-y-1">
-          <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="text-xs font-medium text-muted-foreground">
             CI failures collected at {ship.ci_batch.head_sha.slice(0, 7)} ({ship.ci_batch.runs.length})
           </div>
           <div className="flex flex-wrap gap-1">
@@ -499,7 +499,7 @@ export function KanbanShipSection({
 
       {(ship.integrity_flags?.length ?? 0) > 0 && (
         <div className="space-y-1.5" data-testid="gate-integrity">
-          <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <ShieldAlert className="h-3 w-3" />
             Gate integrity
           </div>
@@ -529,7 +529,7 @@ export function KanbanShipSection({
 
       {feedbackSummary(ship) && (
         <div className="space-y-1.5" data-testid="pr-feedback">
-          <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
             <MessageSquare className="h-3 w-3" />
             PR review feedback
           </div>
@@ -624,7 +624,7 @@ export function KanbanShipSection({
 
       {task.status === "review" && (
         <div className="space-y-2 border-t border-border pt-3">
-          <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="text-xs font-medium text-muted-foreground">
             Review verdict
           </div>
           <Textarea

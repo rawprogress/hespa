@@ -109,7 +109,7 @@ export function ChannelsDialog() {
         <div className="hidden overflow-x-auto rounded-lg border border-border sm:block">
           <table className="w-full text-xs">
             <thead>
-              <tr className="border-b border-border text-left text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+              <tr className="border-b border-border text-left text-xs font-medium text-muted-foreground">
                 <th className="px-3 py-2 font-medium">Channel</th>
                 <th className="px-3 py-2 font-medium">State</th>
                 <th className="px-3 py-2 font-medium">Account</th>

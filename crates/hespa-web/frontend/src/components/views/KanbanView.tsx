@@ -649,7 +649,7 @@ export function KanbanView() {
                               <Button
                                 variant="outline"
                                 size="xs"
-                                className="border-warning/30 bg-warning-soft text-warning hover:bg-warning-soft hover:text-warning  dark:hover:text-warning"
+                                className="border-warning/30 bg-warning-soft text-warning hover:bg-warning-soft hover:text-warning"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   openTaskDetail(task, { focusReply: true });
@@ -1050,7 +1050,7 @@ export function KanbanView() {
                   Boolean(selectedKanbanTask.task.last_error)) && (
                   <div className="rounded-xl border border-warning/30 bg-warning/[0.08] p-3.5 space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-warning ">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-warning">
                         <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning" />
                         <span>
                           {selectedKanbanTask.task.status === "blocked"
@@ -1078,7 +1078,7 @@ export function KanbanView() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label
                           htmlFor="kanban-answer-resume"
-                          className="text-2xs font-medium uppercase tracking-wider text-warning/90 /90"
+                          className="text-xs font-medium text-warning"
                         >
                           Answer &amp; Resume
                         </label>
@@ -1145,7 +1145,7 @@ export function KanbanView() {
                 )}
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                    <label className="text-xs font-medium text-muted-foreground">
                       Status
                     </label>
                     <NativeSelect
@@ -1163,7 +1163,7 @@ export function KanbanView() {
                     </NativeSelect>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                    <label className="text-xs font-medium text-muted-foreground">
                       Assignee
                     </label>
                     <NativeSelect
@@ -1187,7 +1187,7 @@ export function KanbanView() {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                  <label className="text-xs font-medium text-muted-foreground">
                     Cross-Engine Reviewer
                   </label>
                   <NativeSelect
@@ -1266,7 +1266,7 @@ export function KanbanView() {
 
                 {selectedKanbanTask.task.body && (
                   <div className="space-y-1.5">
-                    <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-xs font-medium text-muted-foreground">
                       Description
                     </div>
                     <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs whitespace-pre-wrap break-words text-foreground">
@@ -1277,7 +1277,7 @@ export function KanbanView() {
 
                 {selectedKanbanTask.task.parent_ids.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-xs font-medium text-muted-foreground">
                       Parent Dependencies ({selectedKanbanTask.task.parent_ids.length})
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -1324,7 +1324,7 @@ export function KanbanView() {
 
                 {selectedKanbanTask.task.quality_gate_cmd && (
                   <div className="space-y-1.5">
-                    <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-xs font-medium text-muted-foreground">
                       Quality Gate
                     </div>
                     <pre className="rounded-lg border border-border bg-background p-2.5 font-mono text-xs text-foreground">
@@ -1335,7 +1335,7 @@ export function KanbanView() {
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-xs font-medium text-muted-foreground">
                       CI Completion Contract
                     </div>
                     {selectedTaskContract && (
@@ -1379,7 +1379,7 @@ export function KanbanView() {
                 </div>
 
                 <div className="space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                     <MessageSquare className="h-3.5 w-3.5" />
                     Comments ({selectedKanbanTask.comments.length})
                   </div>

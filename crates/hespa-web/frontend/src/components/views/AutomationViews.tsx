@@ -1286,7 +1286,7 @@ export function JobsView() {
           {/* 1-Click Routine Presets bar (only when creating a new routine) */}
           {!editingJob && (
             <div className="space-y-1.5">
-              <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+              <div className="text-xs font-medium text-muted-foreground">
                 1-Click Presets
               </div>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">

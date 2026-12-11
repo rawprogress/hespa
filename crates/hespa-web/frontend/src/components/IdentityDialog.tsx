@@ -48,7 +48,7 @@ export function IdentityDialog() {
           ) : (
             identityGroups.map((group, i) => (
               <section key={group.id} className="space-y-1.5">
-                <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-xs font-medium text-muted-foreground">
                   Person {i + 1}
                 </h3>
                 <ul className="divide-y divide-border rounded-lg border border-border">

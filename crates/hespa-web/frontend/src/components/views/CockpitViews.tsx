@@ -144,7 +144,7 @@ function LoadingState() {
 
 function SectionHeading({ label, count }: { label: string; count: number }) {
   return (
-    <h2 className="flex items-center gap-2 px-0.5 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
+    <h2 className="flex items-center gap-2 px-0.5 text-xs font-medium text-muted-foreground">
       {label}
       <span className="font-mono tabular-nums text-muted-foreground/70">{count}</span>
     </h2>

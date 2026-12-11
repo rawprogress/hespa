@@ -687,7 +687,7 @@ export function PlaybooksView() {
             {/* Chapter-Level FTS5 BM25 Search */}
             <div className="space-y-3 rounded-xl border border-border bg-card p-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-sm font-semibold text-foreground">
                   Instant Chapter FTS5 BM25 Search
                 </h3>
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -756,7 +756,7 @@ export function PlaybooksView() {
 
             {/* Grounded Expert Consult */}
             <div className="space-y-3 rounded-xl border border-border bg-card p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <h3 className="text-sm font-semibold text-foreground">
                 Ask Playbook (Grounded Consult with Citations)
               </h3>
               <div className="flex gap-2">
@@ -812,7 +812,7 @@ export function PlaybooksView() {
             {/* Multi-Media Source Ingest */}
             <div className="space-y-4 rounded-xl border border-border bg-card p-4">
               <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-sm font-semibold text-foreground">
                   Multi-Media & Multi-Source Ingest
                 </h3>
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -941,7 +941,7 @@ export function PlaybooksView() {
             {/* Batch Queue */}
             <div className="space-y-3 rounded-xl border border-border bg-card p-4">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <h3 className="text-sm font-semibold text-foreground">
                   Batch Queue ({pendingQueue.length} pending)
                 </h3>
                 <Button
@@ -981,7 +981,7 @@ export function PlaybooksView() {
 
             {/* Direct Self-Learning Note / Contribution */}
             <div className="space-y-3 rounded-xl border border-border bg-card p-4">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              <h3 className="text-sm font-semibold text-foreground">
                 Quick Craft Note / Direct Contribution
               </h3>
               <Input

@@ -30,7 +30,7 @@ function Keys({ keys }: { keys: string[] }) {
 function Section({ title, rows }: { title: string; rows: ShortcutHelpRow[] }) {
   return (
     <section className="space-y-1.5">
-      <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+      <h3 className="text-xs font-medium text-muted-foreground">
         {title}
       </h3>
       <ul className="divide-y divide-border rounded-lg border border-border">
@@ -66,7 +66,7 @@ export function ShortcutsDialog() {
         <Section title="Anywhere" rows={rows.global} />
         <Section title="Composer" rows={rows.composer} />
         <section className="space-y-1.5">
-          <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
+          <h3 className="text-xs font-medium text-muted-foreground">
             Slash commands
           </h3>
           <ul className="max-h-56 overflow-y-auto rounded-lg border border-border">

@@ -282,7 +282,7 @@ export function UpdatesDialog() {
             </div>
 
             {st.phase === "error" && st.error && (
-              <div className="flex gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2.5 text-xs text-warning ">
+              <div className="flex gap-2 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2.5 text-xs text-warning">
                 <TriangleAlert className="mt-px h-3.5 w-3.5 shrink-0" />
                 <span className="min-w-0 break-words">{st.error}</span>
               </div>

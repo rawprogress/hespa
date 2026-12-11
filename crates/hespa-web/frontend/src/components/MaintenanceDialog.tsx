@@ -17,7 +17,7 @@ import type { MaintenanceReport } from "@/lib/types";
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
-    <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">{children}</h3>
+    <h3 className="text-xs font-medium text-muted-foreground">{children}</h3>
   );
 }
 

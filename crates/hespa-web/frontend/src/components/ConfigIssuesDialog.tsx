@@ -29,7 +29,7 @@ export function ConfigIssuesIndicator() {
         recheckConfig();
       }}
       title={`${configIssueCount(configIssues.length)}: open the list`}
-      className="inline-flex items-center gap-1 rounded-md border border-warning/30 bg-warning-soft px-2 py-1 font-mono text-2xs text-warning transition-colors hover:bg-warning-soft "
+      className="inline-flex items-center gap-1 rounded-md border border-warning/30 bg-warning-soft px-2 py-1 font-mono text-2xs text-warning transition-colors hover:bg-warning-soft"
     >
       <AlertTriangle className="h-3 w-3" />
       {configIssues.length} config
