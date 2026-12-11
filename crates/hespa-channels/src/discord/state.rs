@@ -180,23 +180,34 @@ impl DiscordBridgeState {
                 targets => Ok(targets),
             },
         };
-        let result = match targets {
-            Ok(targets) => {
-                let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
-                for channel_id in &targets {
-                    self.send_inbox_digest(channel_id.clone(), text.clone())
-                        .await;
-                    if !delivery.files.is_empty() {
-                        self.send_deliverables(channel_id, delivery.files.clone())
-                            .await;
-                    }
-                }
-                Ok(targets)
+        let targets = match targets {
+            Ok(targets) => targets,
+            Err(err) => {
+                self.send_ws(channel_delivery_result(delivery.id, Err(err)))
+                    .await;
+                return;
             }
-            Err(err) => Err(err),
         };
-        self.send_ws(channel_delivery_result(delivery.id, result))
-            .await;
+        let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
+        let mut uploads = Vec::new();
+        for channel_id in &targets {
+            self.send_inbox_digest(channel_id.clone(), text.clone())
+                .await;
+            if !delivery.files.is_empty() {
+                let (report, upload) = tokio::sync::oneshot::channel();
+                let _ = self
+                    .discord_out_tx
+                    .send(DiscordOutbound::Deliverables {
+                        channel_id: channel_id.clone(),
+                        files: delivery.files.clone(),
+                        report: Some(report),
+                    })
+                    .await;
+                uploads.push(upload);
+            }
+        }
+        // Confirmed once the files are uploaded (or failed), not when they are queued.
+        report_delivery_after_uploads(self.ws_out_tx.clone(), delivery.id, targets, uploads).await;
     }
 
     pub(super) async fn flush_debounced(&mut self, now: Instant) {
@@ -419,6 +430,13 @@ impl DiscordBridgeState {
             .should_deliver(session_id, channel_id, self.router.mirrors(channel_id))
     }
 
+    /// Other chats that mirror every reply of `session_id` (`[[routes]] mirror = true`)
+    /// and are paired with it.
+    pub(super) fn mirror_chats(&self, session_id: Uuid, primary: Option<&str>) -> Vec<String> {
+        self.continuity
+            .mirror_chats(session_id, primary, |c| self.router.mirrors(c))
+    }
+
     pub(super) fn voice_on(&self, channel_id: &str) -> bool {
         voice_reply::voice_enabled(
             &self.data_dir(),
@@ -480,6 +498,7 @@ impl DiscordBridgeState {
             .send(DiscordOutbound::Deliverables {
                 channel_id: channel_id.to_owned(),
                 files,
+                report: None,
             })
             .await;
     }

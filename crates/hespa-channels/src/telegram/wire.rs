@@ -49,6 +49,9 @@ pub(super) struct TgMessage {
     pub(super) audio: Option<TgAudio>,
     #[serde(default)]
     pub(super) video: Option<TgVideo>,
+    /// Shared by the messages of one album (several photos or files sent together).
+    #[serde(default)]
+    pub(super) media_group_id: Option<String>,
     /// The message this one replies to (prompt answers use its id; its text is quoted).
     #[serde(default)]
     pub(super) reply_to_message: Option<TgReplyRef>,

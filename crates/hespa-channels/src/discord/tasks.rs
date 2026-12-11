@@ -828,7 +828,12 @@ pub(super) fn spawn_discord_sender(
                         let _ = api.send_message(&channel_id, &fallback).await;
                     }
                 }
-                DiscordOutbound::Deliverables { channel_id, files } => {
+                DiscordOutbound::Deliverables {
+                    channel_id,
+                    files,
+                    report,
+                } => {
+                    let mut failed = Vec::new();
                     let mut batch: Vec<(String, String, Vec<u8>)> = Vec::new();
                     let mut batch_files: Vec<DeliverableFile> = Vec::new();
                     let mut batch_bytes: u64 = 0;
@@ -837,6 +842,7 @@ pub(super) fn spawn_discord_sender(
                         if let Err(reason) =
                             check_upload_size(file.size_bytes, DISCORD_MAX_UPLOAD_BYTES)
                         {
+                            failed.push(format!("{}: {reason}", file.filename));
                             let _ = api
                                 .send_message(
                                     &channel_id,
@@ -849,6 +855,7 @@ pub(super) fn spawn_discord_sender(
                             match crate::common::read_registered_deliverable(&file.path).await {
                                 Ok(b) => b,
                                 Err(err) => {
+                                    failed.push(format!("{}: {err}", file.filename));
                                     let _ = api
                                         .send_message(
                                             &channel_id,
@@ -862,6 +869,7 @@ pub(super) fn spawn_discord_sender(
                         if let Err(reason) =
                             check_upload_size(actual_size, DISCORD_MAX_UPLOAD_BYTES)
                         {
+                            failed.push(format!("{}: {reason}", file.filename));
                             let _ = api
                                 .send_message(
                                     &channel_id,
@@ -877,13 +885,15 @@ pub(super) fn spawn_discord_sender(
                                 || batch_bytes.saturating_add(actual_size)
                                     > DISCORD_MAX_UPLOAD_BYTES)
                         {
-                            flush_discord_deliverable_batch(
-                                &api,
-                                &channel_id,
-                                &batch,
-                                &batch_files,
-                            )
-                            .await;
+                            failed.extend(
+                                flush_discord_deliverable_batch(
+                                    &api,
+                                    &channel_id,
+                                    &batch,
+                                    &batch_files,
+                                )
+                                .await,
+                            );
                             batch.clear();
                             batch_files.clear();
                             batch_bytes = 0;
@@ -895,8 +905,18 @@ pub(super) fn spawn_discord_sender(
                     }
 
                     if !batch.is_empty() {
-                        flush_discord_deliverable_batch(&api, &channel_id, &batch, &batch_files)
-                            .await;
+                        failed.extend(
+                            flush_discord_deliverable_batch(
+                                &api,
+                                &channel_id,
+                                &batch,
+                                &batch_files,
+                            )
+                            .await,
+                        );
+                    }
+                    if let Some(report) = report {
+                        let _ = report.send(failed);
                     }
                 }
             }
@@ -909,7 +929,7 @@ pub(super) async fn flush_discord_deliverable_batch(
     channel_id: &str,
     batch: &[(String, String, Vec<u8>)],
     files: &[DeliverableFile],
-) {
+) -> Vec<String> {
     if let Err(err) = api.send_message_with_files(channel_id, None, batch).await {
         warn!(
             %channel_id,
@@ -923,5 +943,10 @@ pub(super) async fn flush_discord_deliverable_batch(
             .collect::<Vec<_>>()
             .join("\n");
         let _ = api.send_message(channel_id, &fallback).await;
+        return files
+            .iter()
+            .map(|f| format!("{}: {err}", f.filename))
+            .collect();
     }
+    Vec::new()
 }

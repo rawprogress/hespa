@@ -21,6 +21,8 @@ pub(crate) type ChannelSendWaiter = oneshot::Sender<(Vec<String>, Option<String>
 
 /// How long a send waits for its bridge to confirm.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(10);
+/// With files the bridge confirms after the uploads, which can take a while.
+const CONFIRM_TIMEOUT_WITH_FILES: Duration = Duration::from_secs(180);
 
 fn failed(target: impl Into<String>, error: impl Into<String>) -> ChannelSendReport {
     ChannelSendReport {
@@ -99,7 +101,12 @@ impl SessionManager {
                 files,
             },
         )));
-        let outcome = tokio::time::timeout(CONFIRM_TIMEOUT, rx).await;
+        let wait = if file_count > 0 {
+            CONFIRM_TIMEOUT_WITH_FILES
+        } else {
+            CONFIRM_TIMEOUT
+        };
+        let outcome = tokio::time::timeout(wait, rx).await;
         if let Ok(mut waiters) = self.channel_send_waiters.lock() {
             waiters.remove(&id);
         }
@@ -122,7 +129,7 @@ impl SessionManager {
                 format!(
                     "no confirmation from the {} bridge within {} s",
                     channel.label(),
-                    CONFIRM_TIMEOUT.as_secs()
+                    wait.as_secs()
                 ),
             ),
         }

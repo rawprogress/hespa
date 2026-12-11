@@ -28,11 +28,13 @@ export function SendToChannelDialog() {
   const [channel, setChannel] = useState("");
   const [chat, setChat] = useState("");
   const [text, setText] = useState("");
+  const [file, setFile] = useState("");
 
   useEffect(() => {
     if (!open) return;
     setText(sendToChannelDraft ?? "");
     setChat("");
+    setFile("");
     if (connected) sendFrame({ type: "list_channels" }, { silent: true });
   }, [open, sendToChannelDraft, connected, sendFrame]);
 
@@ -41,9 +43,9 @@ export function SendToChannelDialog() {
   }, [live, channel]);
 
   const target = chat.trim() ? `${channel}:${chat.trim()}` : channel;
-  const canSend = connected && channel !== "" && text.trim() !== "";
+  const canSend = connected && channel !== "" && (text.trim() !== "" || file.trim() !== "");
   const submit = () => {
-    if (canSend && sendToChannel(target, text)) closeSendToChannel();
+    if (canSend && sendToChannel(target, text, file)) closeSendToChannel();
   };
 
   return (
@@ -97,6 +99,16 @@ export function SendToChannelDialog() {
               }
             }}
           />
+          <label className="grid gap-1 text-xs text-muted-foreground">
+            File (optional)
+            <Input
+              aria-label="File path"
+              placeholder="Absolute path on the daemon host"
+              value={file}
+              onChange={(e) => setFile(e.target.value)}
+              className="font-mono"
+            />
+          </label>
         </div>
         <DialogFooter>
           <Button variant="ghost" onClick={closeSendToChannel}>

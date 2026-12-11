@@ -1156,7 +1156,7 @@ pub(super) async fn execute_command_action(
         CommandAction::SendToChannel => {
             state.composer_set("/send ");
             state.status_banner = Some(
-                "/send <telegram|discord|slack|matrix|signal|email>[:chat] [text] — without text the last reply"
+                "/send <telegram|discord|slack|matrix|signal|email>[:chat] [--file <path>] [text] — without text the last reply"
                     .to_owned(),
             );
         }
@@ -2999,21 +2999,46 @@ pub(super) async fn add_library_item_now(
     }
 }
 
-/// `/send <target> [text]`: sends `text`, or the active session's last reply, to a chat
-/// channel now. The daemon answers with `channel_sent`.
+/// Splits a leading `--file <path>` (or `--file "<path with spaces>"`) off `rest`.
+pub(crate) fn split_file_flag(rest: &str) -> (Option<String>, &str) {
+    let rest = rest.trim();
+    let Some(after) = rest.strip_prefix("--file") else {
+        return (None, rest);
+    };
+    if !after.starts_with(char::is_whitespace) {
+        return (None, rest);
+    }
+    let after = after.trim_start();
+    let (path, tail) = match after.strip_prefix('"') {
+        Some(quoted) => match quoted.split_once('"') {
+            Some((path, tail)) => (path, tail),
+            None => (quoted, ""),
+        },
+        None => after.split_once(char::is_whitespace).unwrap_or((after, "")),
+    };
+    let path = path.trim();
+    ((!path.is_empty()).then(|| path.to_owned()), tail.trim())
+}
+
+/// `/send <target> [--file <path>] [text]`: sends `text` (or, without text and file, the
+/// active session's last reply) and optionally a file on the daemon host to a chat channel
+/// now. The daemon answers with `channel_sent`.
 async fn send_to_channel(
     arg: &str,
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
     let arg = arg.trim();
-    let (target, text) = match arg.split_once(char::is_whitespace) {
-        Some((target, text)) => (target.trim(), text.trim().to_owned()),
-        None => (arg, String::new()),
+    let (target, rest) = match arg.split_once(char::is_whitespace) {
+        Some((target, rest)) => (target.trim(), rest),
+        None => (arg, ""),
     };
+    let (file, text) = split_file_flag(rest);
+    let text = text.to_owned();
     if target.is_empty() {
         state.status_banner = Some(
-            "Usage: /send <telegram|discord|slack|matrix|signal|email>[:chat] [text]".to_owned(),
+            "Usage: /send <telegram|discord|slack|matrix|signal|email>[:chat] [--file <path>] [text]"
+                .to_owned(),
         );
         return;
     }
@@ -3021,7 +3046,7 @@ async fn send_to_channel(
         state.status_banner = Some(err);
         return;
     }
-    let text = if text.is_empty() {
+    let text = if text.is_empty() && file.is_none() {
         match state.latest_assistant_text() {
             Some(reply) => reply.to_owned(),
             None => {
@@ -3045,7 +3070,7 @@ async fn send_to_channel(
         .send(ClientFrame::SendToChannel {
             target: target.to_owned(),
             text,
-            file: None,
+            file,
             bot_id,
         })
         .await;

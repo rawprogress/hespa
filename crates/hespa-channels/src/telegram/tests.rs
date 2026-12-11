@@ -110,6 +110,19 @@ fn authorization_filter_strictly_enforces_allowlist() {
 }
 
 #[test]
+fn commands_for_other_bots_are_recognised() {
+    let own = Some("hespa_bot");
+    assert!(command_for_other_bot("/status@other_bot", own));
+    assert!(command_for_other_bot("  /help@Other_Bot please", own));
+    assert!(!command_for_other_bot("/status@Hespa_Bot", own));
+    assert!(!command_for_other_bot("/status", own));
+    assert!(!command_for_other_bot("mail me at a@b.c", own));
+    assert!(!command_for_other_bot("/status hi@other", own));
+    // Without its own username the bridge cannot tell, so nothing is dropped.
+    assert!(!command_for_other_bot("/status@other_bot", None));
+}
+
+#[test]
 fn command_parser_handles_builtin_commands_and_passthrough() {
     assert_eq!(parse_command("/bots"), Some(TelegramCommand::Bots));
     assert_eq!(
@@ -333,6 +346,7 @@ async fn platform_status_tracks_daemon_connection_and_authorized_inbound() {
         document: None,
         audio: None,
         video: None,
+        media_group_id: None,
         reply_to_message: None,
         location: None,
         venue: None,
@@ -434,6 +448,7 @@ async fn new_mobile_commands_emit_update_bot_recall_memory_and_enforce_allowlist
         document: None,
         audio: None,
         video: None,
+        media_group_id: None,
         reply_to_message: None,
         location: None,
         venue: None,
@@ -646,6 +661,7 @@ async fn v5_power_commands_deliverables_and_save_upload_work_end_to_end() {
         document: None,
         audio: None,
         video: None,
+        media_group_id: None,
         reply_to_message: None,
         location: None,
         venue: None,
@@ -928,7 +944,7 @@ async fn v5_power_commands_deliverables_and_save_upload_work_end_to_end() {
         .await;
     assert!(matches!(
         tg_out_rx.try_recv().ok(),
-        Some(TgOutbound::SendDeliverables { chat_id: 42, files })
+        Some(TgOutbound::SendDeliverables { chat_id: 42, files, .. })
             if files.len() == 1 && files[0].kind == DeliverableKind::Image
     ));
 
@@ -960,7 +976,7 @@ async fn v5_power_commands_deliverables_and_save_upload_work_end_to_end() {
         .await;
     assert!(matches!(
         tg_out_rx.try_recv().ok(),
-        Some(TgOutbound::SendDeliverables { chat_id: 42, files })
+        Some(TgOutbound::SendDeliverables { chat_id: 42, files, .. })
             if files.len() == 1 && files[0].id == "img1"
     ));
 
@@ -1152,6 +1168,7 @@ async fn inbound_document_audio_video_deserialization_size_guard_and_dispatch() 
             target_bot: "coder".to_owned(),
             text: String::new(),
             attachments: vec![pdf_att.clone()],
+            album: None,
         })
         .await;
     assert!(matches!(
@@ -1163,6 +1180,44 @@ async fn inbound_document_audio_video_deserialization_size_guard_and_dispatch() 
         Some(ClientFrame::SendMessage { session_id, text, attachments, .. })
             if session_id == main_session_id && text.is_empty() && attachments == vec![pdf_att]
     ));
+
+    // 4. The items of an album (one caption) make one message once the album is quiet.
+    let photos: Vec<Attachment> = (0..3)
+        .map(|i| Attachment::from_path(format!("/tmp/tg-1/photo-{i}.jpg"), 100))
+        .collect();
+    let start = Instant::now();
+    for (i, photo) in photos.iter().enumerate() {
+        state
+            .handle_internal_event(BridgeInternal::DispatchMessage {
+                chat_id: 42,
+                target_bot: "coder".to_owned(),
+                text: if i == 1 {
+                    "compare these".to_owned()
+                } else {
+                    String::new()
+                },
+                attachments: vec![photo.clone()],
+                album: Some("album-1".to_owned()),
+            })
+            .await;
+    }
+    assert!(
+        ws_out_rx.try_recv().is_err(),
+        "nothing goes out while the album is open"
+    );
+    let deadline = state.next_album_deadline().unwrap();
+    assert!(deadline >= start + ALBUM_QUIET);
+    state.flush_debounced(deadline).await;
+    let Some(ClientFrame::SendMessage {
+        text, attachments, ..
+    }) = ws_out_rx.try_recv().ok()
+    else {
+        panic!("expected one message for the album");
+    };
+    assert_eq!(text, "compare these");
+    assert_eq!(attachments, photos);
+    assert!(ws_out_rx.try_recv().is_err());
+    assert!(state.next_album_deadline().is_none());
 }
 
 #[tokio::test]
@@ -1521,6 +1576,7 @@ async fn telegram_replay_stop_error_and_permission_markup_clear() {
             document: None,
             audio: None,
             video: None,
+            media_group_id: None,
             reply_to_message: None,
             location: None,
             venue: None,
@@ -1655,6 +1711,7 @@ async fn telegram_dm_pairing_stays_fail_closed_until_approved_and_adds_live_allo
         document: None,
         audio: None,
         video: None,
+        media_group_id: None,
         reply_to_message: None,
         location: None,
         venue: None,
@@ -1803,6 +1860,7 @@ async fn group_chats_honor_allowed_user_ids_for_messages_and_permission_buttons(
         document: None,
         audio: None,
         video: None,
+        media_group_id: None,
         reply_to_message: None,
         location: None,
         venue: None,
@@ -2251,6 +2309,7 @@ fn tg_msg(chat_id: i64, message_id: i64, text: Option<&str>, reply_to: Option<i6
         document: None,
         audio: None,
         video: None,
+        media_group_id: None,
         reply_to_message: reply_to.map(|message_id| TgReplyRef {
             message_id,
             ..TgReplyRef::default()
@@ -2785,6 +2844,7 @@ fn tg_text(chat_id: i64, sender: i64, text: &str) -> TgMessage {
         document: None,
         audio: None,
         video: None,
+        media_group_id: None,
         reply_to_message: None,
         location: None,
         venue: None,
@@ -3094,39 +3154,76 @@ async fn telegram_channel_delivery_is_fail_closed_and_defaults_to_private_chats(
             .collect::<Vec<_>>()
     };
 
-    // A direct send with a file: text, then the upload, then the result for the daemon.
-    let mut with_file = delivery(tg, Some("-500"), bot_id);
-    with_file.files = vec![DeliverableFile {
-        id: "d1".to_owned(),
-        path: "/nonexistent/report.pdf".to_owned(),
-        filename: "report.pdf".to_owned(),
-        kind: DeliverableKind::Document,
-        mime_type: "application/pdf".to_owned(),
-        size_bytes: 4,
-    }];
-    state
-        .handle_server_frame(ServerFrame::ChannelDelivery {
-            delivery: with_file,
-        })
-        .await;
-    let mut uploads = 0;
-    let mut sent = Vec::new();
-    while let Ok(item) = tg_out_rx.try_recv() {
-        match item {
-            TgOutbound::InboxDigest { chat_id, text } => sent.push((chat_id, text)),
-            TgOutbound::SendDeliverables { chat_id, files } => {
-                assert_eq!((chat_id, files.len()), (-500, 1));
-                uploads += 1;
+    // A direct send with a file: text, then the upload, then (once the upload finished)
+    // the result for the daemon. A failed upload fails the delivery.
+    for upload_fails in [false, true] {
+        let mut with_file = delivery(tg, Some("-500"), bot_id);
+        with_file.files = vec![DeliverableFile {
+            id: "d1".to_owned(),
+            path: "/nonexistent/report.pdf".to_owned(),
+            filename: "report.pdf".to_owned(),
+            kind: DeliverableKind::Document,
+            mime_type: "application/pdf".to_owned(),
+            size_bytes: 4,
+        }];
+        state
+            .handle_server_frame(ServerFrame::ChannelDelivery {
+                delivery: with_file,
+            })
+            .await;
+        let mut reports = Vec::new();
+        let mut sent = Vec::new();
+        while let Ok(item) = tg_out_rx.try_recv() {
+            match item {
+                TgOutbound::InboxDigest { chat_id, text } => sent.push((chat_id, text)),
+                TgOutbound::SendDeliverables {
+                    chat_id,
+                    files,
+                    report,
+                } => {
+                    assert_eq!((chat_id, files.len()), (-500, 1));
+                    reports.push(report.expect("channel_send waits for the upload"));
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, -500);
+        assert!(sent[0].1.contains("Morning briefing"));
+        assert!(sent[0].1.contains("3 PRs need review."));
+        assert_eq!(reports.len(), 1);
+        tokio::task::yield_now().await;
+        assert!(results().is_empty(), "no result before the upload finished");
+        let failed = if upload_fails {
+            vec!["report.pdf: file too large".to_owned()]
+        } else {
+            Vec::new()
+        };
+        for report in reports {
+            let _ = report.send(failed.clone());
+        }
+        let mut got = Vec::new();
+        for _ in 0..100 {
+            got = results();
+            if !got.is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        if upload_fails {
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(got[0].0.is_empty());
+            assert!(
+                got[0]
+                    .1
+                    .as_deref()
+                    .is_some_and(|e| e.contains("report.pdf: file too large")),
+                "{got:?}"
+            );
+        } else {
+            assert_eq!(got, vec![(vec!["-500".to_owned()], None)]);
         }
     }
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, -500);
-    assert!(sent[0].1.contains("Morning briefing"));
-    assert!(sent[0].1.contains("3 PRs need review."));
-    assert_eq!(uploads, 1);
-    assert_eq!(results(), vec![(vec!["-500".to_owned()], None)]);
 
     // Not allowlisted / not a chat id / another channel: dropped.
     for chat in [Some("999"), Some("not-a-number")] {

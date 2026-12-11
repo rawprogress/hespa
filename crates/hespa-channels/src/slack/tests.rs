@@ -69,7 +69,7 @@ fn strip_slack_mentions_and_route_bots() {
 }
 
 #[test]
-fn file_share_messages_collect_audio_files_only() {
+fn file_share_messages_collect_every_downloadable_file() {
     let raw = json!({
             "envelope_id": "env-9",
             "type": "events_api",
@@ -102,14 +102,12 @@ fn file_share_messages_collect_audio_files_only() {
     let Some(SlackSocketEvent::Message(m)) = ev else {
         panic!("expected a message event");
     };
-    assert_eq!(m.audio_files.len(), 1);
-    assert_eq!(m.audio_files[0].name, "audio_message.m4a");
-    assert_eq!(m.audio_files[0].size, 2048);
-    assert!(
-        m.audio_files[0]
-            .url
-            .ends_with("/download/audio_message.m4a")
-    );
+    assert_eq!(m.files.len(), 2);
+    assert_eq!(m.files[0].name, "audio_message.m4a");
+    assert_eq!(m.files[0].size, 2048);
+    assert!(m.files[0].url.ends_with("/download/audio_message.m4a"));
+    assert_eq!(m.files[1].name, "spec.pdf");
+    assert_eq!(m.files[1].mimetype.as_deref(), Some("application/pdf"));
 }
 
 #[test]
@@ -228,7 +226,7 @@ async fn slack_permission_click_responds_and_clears_buttons() {
             ts: "1700.001".to_owned(),
             thread_ts: None,
             addressed: true,
-            audio_files: Vec::new(),
+            files: Vec::new(),
         })
         .await;
     assert!(matches!(
@@ -327,7 +325,7 @@ async fn slack_dm_pairing_fail_closed_and_live_allowlist() {
         ts: "1700.010".to_owned(),
         thread_ts: None,
         addressed: true,
-        audio_files: Vec::new(),
+        files: Vec::new(),
     };
 
     state.handle_slack_message(dm.clone()).await;
@@ -384,6 +382,49 @@ async fn slack_dm_pairing_fail_closed_and_live_allowlist() {
         Some(ClientFrame::SendMessage { session_id, ref text, .. })
             if session_id == sid && text == "hi there"
     ));
+}
+
+/// Slack sends a mention in a channel as `message` and `app_mention`: one turn.
+#[tokio::test]
+async fn a_mention_delivered_twice_makes_one_turn() {
+    let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
+    let (slack_out_tx, _slack_out_rx) = mpsc::channel(16);
+    let mut state = SlackBridgeState::new(test_config(vec!["C100"]), ws_out_tx, slack_out_tx);
+    state.connected = true;
+    let (bot, session) = seed_bot();
+    state
+        .handle_server_frame(ServerFrame::BotCreated {
+            bot,
+            main_session: session,
+        })
+        .await;
+    state.bots_loaded = true;
+    let msg = SlackInboundMessage {
+        channel_id: "C100".to_owned(),
+        channel_type: Some("channel".to_owned()),
+        user_id: "U77".to_owned(),
+        text: "<@UBOT> run the tests".to_owned(),
+        ts: "1700.020".to_owned(),
+        thread_ts: None,
+        addressed: true,
+        files: Vec::new(),
+    };
+    state.handle_slack_message(msg.clone()).await;
+    state.handle_slack_message(msg.clone()).await;
+    // A new message with the same text is a new turn.
+    state
+        .handle_slack_message(SlackInboundMessage {
+            ts: "1700.021".to_owned(),
+            ..msg
+        })
+        .await;
+    let mut sends = 0;
+    while let Ok(frame) = ws_out_rx.try_recv() {
+        if matches!(frame, ClientFrame::SendMessage { .. }) {
+            sends += 1;
+        }
+    }
+    assert_eq!(sends, 2);
 }
 
 #[tokio::test]
@@ -696,7 +737,7 @@ fn slack_msg(text: &str, ts: &str, thread_ts: Option<&str>) -> SlackInboundMessa
         ts: ts.to_owned(),
         thread_ts: thread_ts.map(str::to_owned),
         addressed: true,
-        audio_files: Vec::new(),
+        files: Vec::new(),
     }
 }
 
@@ -979,7 +1020,7 @@ fn sl_text(channel_id: &str, user: &str, text: &str, ts: &str) -> SlackInboundMe
         ts: ts.to_owned(),
         thread_ts: None,
         addressed: true,
-        audio_files: Vec::new(),
+        files: Vec::new(),
     }
 }
 

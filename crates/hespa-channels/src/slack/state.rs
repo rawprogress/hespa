@@ -19,6 +19,7 @@ impl SlackBridgeState {
             daemon_info: None,
             bots: Vec::new(),
             engaged_threads: HashSet::new(),
+            handled_messages: VecDeque::new(),
             sessions_by_bot: HashMap::new(),
             subscribed_sessions: HashSet::new(),
             session_last_seq: HashMap::new(),
@@ -133,6 +134,13 @@ impl SlackBridgeState {
             .should_deliver(session_id, channel_id, self.router.mirrors(channel_id))
     }
 
+    /// Other chats that mirror every reply of `session_id` (`[[routes]] mirror = true`)
+    /// and are paired with it.
+    pub(super) fn mirror_chats(&self, session_id: Uuid, primary: Option<&str>) -> Vec<String> {
+        self.continuity
+            .mirror_chats(session_id, primary, |c| self.router.mirrors(c))
+    }
+
     pub(super) fn voice_on(&self, target: &SlackTarget) -> bool {
         self.voice_data_dir.as_ref().is_some_and(|dir| {
             voice_reply::voice_enabled(dir, &voice_reply::chat_key("slack", &target.channel_id))
@@ -180,9 +188,10 @@ impl SlackBridgeState {
         self
     }
 
-    /// Downloads and transcribes the audio files of `msg` in the background, then dispatches
-    /// the transcript (plus `text`) via [`SlackInternal::DispatchMessage`].
-    pub(super) fn spawn_audio_dispatch(
+    /// Downloads the files of a message in the background (transcribing audio), then
+    /// dispatches `text`, transcripts and the other files as attachments via
+    /// [`SlackInternal::DispatchMessage`].
+    pub(super) fn spawn_file_dispatch(
         &self,
         target: SlackTarget,
         text: String,
@@ -202,7 +211,7 @@ impl SlackBridgeState {
                     continue;
                 }
                 let dest =
-                    inbound_attachment_dest(&media.media_dir, "sl", Some(&file.name), "audio.m4a");
+                    inbound_attachment_dest(&media.media_dir, "sl", Some(&file.name), "file.bin");
                 match media
                     .api
                     .download_private_file(&file.url, &dest, MAX_INBOUND_ATTACHMENT_BYTES)
@@ -214,7 +223,7 @@ impl SlackBridgeState {
                         file.mimetype.as_deref(),
                     )),
                     Err(err) => {
-                        warn!(file = %file.name, error = %err, "failed to download Slack audio file");
+                        warn!(file = %file.name, error = %err, "failed to download a Slack file");
                         notices.push(format!("Failed to download `{}`: {err}", file.name));
                     }
                 }
@@ -330,29 +339,35 @@ impl SlackBridgeState {
                 targets => Ok(targets),
             },
         };
-        let result = match targets {
-            Ok(targets) => {
-                let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
-                for channel_id in &targets {
-                    self.send_inbox_digest(channel_id.clone(), text.clone())
-                        .await;
-                    if !delivery.files.is_empty() {
-                        let _ = self
-                            .slack_out_tx
-                            .send(SlackOutbound::Deliverables {
-                                channel_id: channel_id.clone(),
-                                thread_ts: None,
-                                files: delivery.files.clone(),
-                            })
-                            .await;
-                    }
-                }
-                Ok(targets)
+        let targets = match targets {
+            Ok(targets) => targets,
+            Err(err) => {
+                self.send_ws(channel_delivery_result(delivery.id, Err(err)))
+                    .await;
+                return;
             }
-            Err(err) => Err(err),
         };
-        self.send_ws(channel_delivery_result(delivery.id, result))
-            .await;
+        let text = format_channel_delivery(&delivery, self.bot_name_by_id(delivery.bot_id));
+        let mut uploads = Vec::new();
+        for channel_id in &targets {
+            self.send_inbox_digest(channel_id.clone(), text.clone())
+                .await;
+            if !delivery.files.is_empty() {
+                let (report, upload) = tokio::sync::oneshot::channel();
+                let _ = self
+                    .slack_out_tx
+                    .send(SlackOutbound::Deliverables {
+                        channel_id: channel_id.clone(),
+                        thread_ts: None,
+                        files: delivery.files.clone(),
+                        report: Some(report),
+                    })
+                    .await;
+                uploads.push(upload);
+            }
+        }
+        // Confirmed once the files are uploaded (or failed), not when they are queued.
+        report_delivery_after_uploads(self.ws_out_tx.clone(), delivery.id, targets, uploads).await;
     }
 
     /// `/main`: back to the bot's Main session. A route session pin would otherwise win

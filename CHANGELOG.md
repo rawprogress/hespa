@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Added
 - **Request ids in the WebSocket protocol.** Clients may wrap a frame in `request { request_id, frame }`; the daemon tags its answer (`reply`) and ends every request with `request_done`, after the broadcasts the request caused. Advertised as `request_ids` in `hello_ack.features`. The CLI uses it for every command, so its answers are no longer confused with other clients' broadcasts (see the [protocol reference](docs/site/src/reference/protocol.md#request-ids)).
+- **Send a file from the TUI and the Web PWA.** `/send <channel>[:chat] --file <path> [text]` attaches a file from the daemon host (quote paths with spaces), like `hespa channels send --file`; the Web PWA's *Send to channel* dialog has a file field.
 
 ### Fixed
 - **Rewind removes files the agent created.** A checkpoint now covers tracked and untracked (not ignored) files; restoring it removes files created after it, and the preview lists them. *Undo restore* restores the pre-rewind state exactly, including deleted files. Ignored files (build output) are never touched; in workspaces with more than 2,000 or 64 MiB of untracked files checkpoints keep covering tracked files only.
@@ -21,6 +22,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **Config:** with a `config.toml` that does not load, `hespa doctor` and `hespa restore` run on the defaults, and every other command points to `hespa config validate` and the backups. The onboarding wizard asks again after a mistyped bind address.
 - **Update:** `hespa update` no longer replaces the binary under a daemon that runs on another address than `daemon_bind`; it asks for `--url` or to stop the daemon first.
 - **Remote hosts:** an offline host shows why (unreachable, authentication failed, …) in `hespa host live`, the TUI and the Web PWA; host URLs must be `ws://` or `wss://`; `hespa host remove` takes the host name.
+- **Chat channels:**
+  - `mirror = true` on a route now reaches every mirroring chat that wrote to the session (or got it by `/handoff`), not only the chat that wrote last.
+  - A mention in a Slack channel starts one turn instead of two (Slack delivers it as both a message and a mention event).
+  - Files sent to the bot on Slack (PDFs, images, archives, …) reach the session as attachments; before, only audio was taken.
+  - Several photos or files sent as one Telegram album make one prompt with all of them instead of one turn per item.
+  - `channel_send` and `hespa channels send` with a file are confirmed once the upload finished; a file the platform rejects (for example because it is too large) is reported as an error instead of as sent.
+  - Telegram ignores commands addressed to another bot (`/status@other_bot`) in group chats.
+  - Docs: the full list of Slack bot scopes and event subscriptions, and that the chat a session answers is kept in memory (after a daemon restart a chat gets replies again once it writes).
 
 ## [0.5.7] - 2026-12-11
 

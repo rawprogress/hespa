@@ -78,8 +78,8 @@ Every view has its own URL, so browser back/forward, reload, bookmarks and the i
 Besides the engine's own slash commands, the Web composer understands the Hespa commands
 of the TUI, for example `/memory [review | export md|json]`, `/hub [bot@host message]`,
 `/channels`, `/identity`, `/config-issues`, `/maintenance` (retention settings, last run, database size; run now, dry run, full vacuum), `/handoff telegram|discord|slack` and
-`/send <channel>[:chat] [text]` (without text: the last reply; every reply also has a
-**send** action). Typing
+`/send <channel>[:chat] [--file <path>] [text]` (without text and file: the last reply;
+every reply also has a **send** action). Typing
 `@bot@host` at the start of a message sends it to a bot on another host through the
 [hub](../guides/hub.md). Every dialog is also in the command palette (`⌘/Ctrl+K`).
 

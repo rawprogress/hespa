@@ -546,12 +546,19 @@ impl BridgeState {
         self.continuity.observe(event.session_id, &event.payload);
         // The chat whose message started the current turn, even when another chat wrote
         // to the session since; else the chat that wrote last.
-        let Some(chat_id) = self
+        let primary = self
             .continuity
             .turn_chat(event.session_id)
             .and_then(|chat| chat.parse::<i64>().ok())
-            .or_else(|| self.session_origin_chat.get(&event.session_id).copied())
-        else {
+            .or_else(|| self.session_origin_chat.get(&event.session_id).copied());
+        if let EventPayload::AssistantText { text, .. } = &event.payload
+            && !text.trim().is_empty()
+        {
+            for mirror in self.mirror_chats(event.session_id, primary) {
+                self.reply(mirror, text.clone()).await;
+            }
+        }
+        let Some(chat_id) = primary else {
             return;
         };
         // The session's current turn came from a local client, a linked identity or

@@ -123,6 +123,14 @@ impl BridgeState {
         ) {
             return;
         }
+        if msg
+            .text
+            .as_deref()
+            .is_some_and(|t| command_for_other_bot(t, self.bot_username.as_deref()))
+        {
+            debug!(chat_id, "ignoring a command addressed to another bot");
+            return;
+        }
         let sender = msg.from.as_ref().map(|u| u.id.to_string());
         self.platform_status.note_inbound();
         // Mention gating: in groups only messages addressing the bot (and commands) count.
@@ -172,7 +180,7 @@ impl BridgeState {
         if let Some(photos) = msg.photo
             && !photos.is_empty()
         {
-            self.handle_photo_message(chat_id, photos, msg.caption)
+            self.handle_photo_message(chat_id, photos, msg.caption, msg.media_group_id)
                 .await;
             return;
         }
@@ -194,6 +202,7 @@ impl BridgeState {
                 "document.bin",
                 "document",
                 msg.caption,
+                msg.media_group_id,
             )
             .await;
             return;
@@ -210,6 +219,7 @@ impl BridgeState {
                 "audio.mp3",
                 "audio",
                 msg.caption,
+                msg.media_group_id,
             )
             .await;
             return;
@@ -226,6 +236,7 @@ impl BridgeState {
                 "video.mp4",
                 "video",
                 msg.caption,
+                msg.media_group_id,
             )
             .await;
             return;
@@ -280,6 +291,7 @@ impl BridgeState {
         chat_id: i64,
         photos: Vec<TgPhotoSize>,
         caption: Option<String>,
+        album: Option<String>,
     ) {
         let Some(largest) = photos.into_iter().max_by_key(|p| {
             p.file_size
@@ -307,6 +319,7 @@ impl BridgeState {
                             target_bot: target_bot.to_owned(),
                             text: routed_text.to_owned(),
                             attachments: vec![attachment],
+                            album,
                         })
                         .await;
                 }
@@ -339,6 +352,7 @@ impl BridgeState {
             "voice.ogg",
             "voice message",
             caption,
+            None,
         )
         .await;
     }
@@ -354,6 +368,7 @@ impl BridgeState {
         fallback_name: &'static str,
         kind_label: &'static str,
         caption: Option<String>,
+        album: Option<String>,
     ) {
         if let Some(size) = file_size
             && let Err(reason) = check_upload_size(size, MAX_INBOUND_ATTACHMENT_BYTES)
@@ -403,6 +418,7 @@ impl BridgeState {
                             target_bot: target_bot.to_owned(),
                             text: routed_text.to_owned(),
                             attachments: heard.attachments,
+                            album,
                         })
                         .await;
                 }
@@ -426,6 +442,23 @@ impl BridgeState {
                 target_bot,
                 text,
                 attachments,
+                album: Some(album),
+            } => {
+                self.collect_album_item(
+                    chat_id,
+                    album,
+                    target_bot,
+                    text,
+                    attachments,
+                    Instant::now(),
+                );
+            }
+            BridgeInternal::DispatchMessage {
+                chat_id,
+                target_bot,
+                text,
+                attachments,
+                album: None,
             } => {
                 self.dispatch_to_bot(chat_id, &target_bot, text, attachments)
                     .await;
