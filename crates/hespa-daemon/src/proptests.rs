@@ -224,3 +224,58 @@ proptest! {
         let _ = crate::evolution::archive::parse_porcelain_paths(&text);
     }
 }
+
+/// TOML-shaped text mixing real sections and keys, unknown and misspelled keys,
+/// non-ASCII quoted keys and wrongly typed values.
+fn config_toml() -> impl Strategy<Value = String> {
+    let header = prop::sample::select(vec![
+        "[[routes]]", "[jobs]", "[telegram]", "[discord]", "[matrix]", "[email]", "[knowledge]",
+        "[notifications]", "[remote]", "[network]", "[[webhooks]]", "[voice]", "[retention]",
+        "[log]", "[engine]", "[tui]", "[\"ünïcödé\"]", "[routes]", "[[jobs]]",
+    ]);
+    let key = prop::sample::select(vec![
+        "config_version", "theme", "daemon_bind", "bots_dir", "channel", "chat", "user", "bot",
+        "inbox", "mirror", "deliver_to", "enabled", "token", "allowed_chats", "vault_path",
+        "routs", "chnnel", "\"😀\"", "\"a.b\"", "x", "max_age_days", "level",
+    ]);
+    let value = prop_oneof![
+        Just("true".to_owned()),
+        Just("[]".to_owned()),
+        Just("{}".to_owned()),
+        any::<i64>().prop_map(|n| n.to_string()),
+        "\"[^\"\\\\\n]{0,10}\"",
+        Just("[\"inbox\", \"telegram:-100\", \"bogus:\"]".to_owned()),
+        Just("{ a = 1 }".to_owned()),
+        Just("1979-05-27T07:32:00Z".to_owned()),
+    ];
+    let line = prop_oneof![
+        2 => (key, value).prop_map(|(k, v)| format!("{k} = {v}")),
+        1 => header.prop_map(str::to_owned),
+        1 => "[^\n]{0,12}",
+    ];
+    prop::collection::vec(line, 0..14).prop_map(|lines| lines.join("\n"))
+}
+
+proptest! {
+    #![proptest_config(config(128))]
+
+    #[test]
+    fn config_check_never_panics_and_points_into_the_file(raw in prop_oneof![config_toml(), any::<String>()]) {
+        let lines = u32::try_from(raw.lines().count()).unwrap_or(u32::MAX).max(1);
+        match crate::config_validate::check_config_toml("config.toml", &raw) {
+            Ok(checked) => {
+                for issue in &checked.issues {
+                    if let Some(line) = issue.line {
+                        prop_assert!(line >= 1 && line <= lines + 1, "{:?} in\n{}", issue, raw);
+                    }
+                }
+            }
+            Err(issue) => {
+                if let Some(line) = issue.line {
+                    prop_assert!(line >= 1 && line <= lines + 1, "{:?} in\n{}", issue, raw);
+                }
+            }
+        }
+        let _ = crate::config_validate::check_repo_manifest(".hespa.toml", &raw);
+    }
+}
