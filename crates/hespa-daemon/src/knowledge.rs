@@ -45,12 +45,16 @@ pub fn sanitize_doc_name(raw_name: &str) -> Result<String, String> {
         ));
     }
 
-    let without_ext =
-        if trimmed.len() >= 3 && trimmed[trimmed.len() - 3..].eq_ignore_ascii_case(".md") {
-            &trimmed[..trimmed.len() - 3]
-        } else {
-            trimmed
-        };
+    // `get` instead of slicing: the last three bytes may split a multi-byte character.
+    let without_ext = match trimmed.len().checked_sub(3).and_then(|cut| {
+        trimmed
+            .get(cut..)
+            .filter(|ext| ext.eq_ignore_ascii_case(".md"))
+            .map(|_| &trimmed[..cut])
+    }) {
+        Some(stem) => stem,
+        None => trimmed,
+    };
 
     let mut slug = String::with_capacity(without_ext.len());
     let mut prev_dash = false;
@@ -496,6 +500,16 @@ fn build_line_context(lines: &[&str], center: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Found by the knowledge-name property test: the `.md` suffix check sliced the last
+    /// three bytes and panicked inside a multi-byte character.
+    #[test]
+    fn doc_names_ending_in_multibyte_characters_do_not_panic() {
+        assert!(sanitize_doc_name("😀").is_err());
+        assert!(sanitize_doc_name("a😀").is_err());
+        assert_eq!(sanitize_doc_name("Notes.MD").unwrap(), "notes");
+        assert_eq!(sanitize_doc_name("é.md").map_err(|_| ()), Err(()));
+    }
 
     #[test]
     fn save_list_and_search_knowledge_docs() {
