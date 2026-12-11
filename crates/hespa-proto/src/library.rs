@@ -186,6 +186,10 @@ pub struct RemoteHostState {
     pub host: HostNode,
     pub connected: bool,
     pub bots: Vec<Bot>,
+    /// Why the host is not connected (unreachable, authentication failed, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -962,7 +962,16 @@ export type EvolutionCampaignStatus = "idle" | "running" | "paused" | "completed
 /**
  * Layer-A candidate skill, ACE context delta, or memory triple with full trace provenance.
  */
-export type EvolutionCandidate = { id: string, bot_id: string, parent_candidate_id: string | null, artifact_kind: EvolutionArtifactKind, title: string, content: string, hypothesis: string, evidence_summary: string, source_session_id: string | null, status: EvolutionCandidateStatus, pareto_status: ParetoStatus, library_item_id: string | null, uses: number, clean_turns: number, error_turns: number, avg_retries: number, created_at: string, updated_at: string, };
+export type EvolutionCandidate = { id: string, bot_id: string, parent_candidate_id: string | null, artifact_kind: EvolutionArtifactKind, title: string, content: string, hypothesis: string, evidence_summary: string, source_session_id: string | null, status: EvolutionCandidateStatus, pareto_status: ParetoStatus, 
+/**
+ * The library item a `skill` promotion created (a rollback detaches it).
+ */
+library_item_id: string | null, 
+/**
+ * The memory fact a `memory_fact` promotion created (`None` when the fact already
+ * existed); a rollback invalidates only that fact.
+ */
+promoted_fact_id?: string, uses: number, clean_turns: number, error_turns: number, avg_retries: number, created_at: string, updated_at: string, };
 
 /**
  * Lifecycle state of a Layer-A evolved candidate.
@@ -2597,7 +2606,11 @@ public_url?: string | null,
  */
 session_days?: number, };
 
-export type RemoteHostState = { host: HostNode, connected: boolean, bots: Array<Bot>, };
+export type RemoteHostState = { host: HostNode, connected: boolean, bots: Array<Bot>, 
+/**
+ * Why the host is not connected (unreachable, authentication failed, …).
+ */
+error?: string, };
 
 /**
  * Phone notification state shown next to the device list.

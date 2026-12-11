@@ -56,6 +56,8 @@ One of these backends:
   the HTTP endpoint, then Python `whisper`. If one fails, the next one is tried.
 - `ffmpeg` converts every input (including Telegram's Opus/OGG) to 16 kHz mono WAV for
   whisper.cpp, which then detects the language (`-l auto`) unless `language` is set.
+  Without `ffmpeg`, whisper.cpp is not reported ready (`hespa doctor` says why): it could
+  only read WAV files, not the voice notes chats send.
 - Without any backend, chats get a short setup hint and the file is forwarded to the bot
   as is.
 - One transcription is limited to `timeout_secs` (default 300).

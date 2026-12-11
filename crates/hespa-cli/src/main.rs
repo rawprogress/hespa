@@ -119,10 +119,33 @@ async fn main() -> Result<()> {
         std::process::exit(code);
     }
     let config_existed_before = config_path.exists();
-    let mut cfg = if readonly {
-        config::load_config_readonly(&config_path)?
+    let loaded = if readonly {
+        config::load_config_readonly(&config_path)
     } else {
-        config::load_or_create_config(&config_path)?
+        config::load_or_create_config(&config_path)
+    };
+    let mut cfg = match loaded {
+        Ok(cfg) => cfg,
+        // `doctor` and `restore` are how one recovers from a broken config: they run on
+        // the defaults instead of refusing.
+        Err(_)
+            if matches!(
+                cli.command,
+                Some(Commands::Doctor | Commands::Restore { .. })
+            ) =>
+        {
+            eprintln!(
+                "warning: {} does not load; continuing with the default settings (`hespa config validate` shows the problems)",
+                config_path.display()
+            );
+            hespa_proto::HespaConfig::default()
+        }
+        Err(err) => {
+            return Err(err.context(format!(
+                "Hespa cannot start with this config. Run `hespa config validate` to see the problems, fix {} (backups: config.toml.bak.1..5, config.toml.last-good), or run `hespa doctor`",
+                config_path.display()
+            )));
+        }
     };
     let explicit_data_dir = cli.data_dir.is_some();
     let data_dir = config::resolve_data_dir(cli.data_dir)?;

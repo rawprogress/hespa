@@ -1016,11 +1016,13 @@ impl AppState {
                     created_at: now,
                     isolated_profile: None,
                 }],
+                error: None,
             },
             RemoteHostState {
                 host: remote_host2,
                 connected: false,
                 bots: Vec::new(),
+                error: Some("unreachable: connection refused".to_owned()),
             },
         ];
         self.remote_sessions.insert(

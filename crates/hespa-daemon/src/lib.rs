@@ -597,6 +597,10 @@ mod tests {
             let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
             l.local_addr().unwrap().port()
         };
+        // Only WebSocket URLs are accepted.
+        for bad in ["http://127.0.0.1:1/ws", "studio.ts.net", "ws://"] {
+            assert!(local_mgr.add_host("bad", bad, None).is_err(), "{bad}");
+        }
         local_mgr
             .add_host(
                 "offline-box",
@@ -618,6 +622,9 @@ mod tests {
                 let offline = hosts.iter().find(|h| h.host.name == "offline-box").unwrap();
                 assert!(!offline.connected);
                 assert!(offline.bots.is_empty());
+                // The reason is reported, not just "offline".
+                assert!(offline.error.is_some(), "{offline:?}");
+                assert!(studio.error.is_none());
             }
             other => panic!("unexpected frame: {other:?}"),
         }

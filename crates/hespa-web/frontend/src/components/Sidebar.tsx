@@ -998,7 +998,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                       <span className="relative grid h-5 w-5 shrink-0 place-items-center rounded-[5px] border border-border bg-background text-muted-foreground">
                         <Server aria-hidden className="h-3 w-3" />
                         <span
-                          title={rh.connected ? "Connected" : "Offline"}
+                          title={rh.connected ? "Connected" : rh.error ? `Offline: ${rh.error}` : "Offline"}
                           className={cn(
                             "absolute -right-0.5 -bottom-0.5 h-2 w-2 rounded-full ring-2 ring-sidebar",
                             rh.connected ? "bg-success" : "bg-subtle-foreground"
@@ -1008,7 +1008,9 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                       <span className="min-w-0 truncate font-medium text-foreground" translate="no">
                         {hName}
                       </span>
-                      <span className="sr-only">{rh.connected ? "connected" : "offline"}</span>
+                      <span className="sr-only">
+                        {rh.connected ? "connected" : rh.error ? `offline: ${rh.error}` : "offline"}
+                      </span>
                       <div className="ml-auto flex shrink-0 items-center gap-px">
                         <button
                           type="button"

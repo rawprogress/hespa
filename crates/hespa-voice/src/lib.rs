@@ -331,8 +331,14 @@ impl Transcriber {
             let bin = self.whisper_cpp_bin();
             let model = self.model_path();
             let model_ok = model.as_ref().is_some_and(|m| m.is_file());
+            // whisper.cpp reads WAV only: voice notes (OGG/Opus, WebM, M4A) need ffmpeg.
+            let ffmpeg_ok = self.ffmpeg().is_some();
             let detail = match (&bin, &model) {
                 (None, _) => "whisper-cli not found on PATH (install whisper.cpp)".to_owned(),
+                (Some(_), Some(m)) if model_ok && !ffmpeg_ok => format!(
+                    "ffmpeg not found on PATH: whisper.cpp needs it to convert voice notes (model {})",
+                    m.file_name().and_then(|n| n.to_str()).unwrap_or("model")
+                ),
                 (Some(_), None) => format!(
                     "no ggml model: set [voice] model or ${MODEL_ENV}, or put ggml-*.bin into {}",
                     self.data_dir.as_ref().map_or_else(
@@ -353,10 +359,12 @@ impl Transcriber {
                 (Some(bin), Some(model)) if model_ok => Some(Plan::WhisperCpp { bin, model }),
                 _ => None,
             };
+            // Without ffmpeg it still transcribes WAV files, but is not reported ready:
+            // the voice notes chats send would fail.
             push(
                 BackendStatus {
                     kind: BackendKind::WhisperCpp,
-                    ready: plan.is_some(),
+                    ready: plan.is_some() && ffmpeg_ok,
                     detail,
                 },
                 plan,

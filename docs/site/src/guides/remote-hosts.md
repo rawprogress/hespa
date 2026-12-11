@@ -68,8 +68,9 @@ To reach a remote bot from a chat or a composer with `@bot@host` and get the rep
 ## How it works
 
 - Hosts talk over the same WebSocket API as every other client (`/ws`), authenticated with the remote daemon's token as a Bearer header and checked against its `Origin` rules.
-- Every daemon stays the single owner of its own databases. Nothing is replicated; a host that is offline is shown as offline and skipped.
-- Remove a host with `hespa host remove <id>`; clear its token setting with `hespa host auth mini --clear`.
+- Every daemon stays the single owner of its own databases. Nothing is replicated; a host that is offline is shown as offline, with the reason (unreachable, authentication failed, …) in `hespa host live`, the TUI hosts view and the Web PWA, and skipped.
+- Host URLs must be WebSocket URLs (`ws://<host>:<port>/ws` or `wss://<host>/ws`).
+- Remove a host with `hespa host remove <name>` (or its id); clear its token setting with `hespa host auth mini --clear`.
 
 ## Troubleshooting
 

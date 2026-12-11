@@ -256,6 +256,7 @@ impl AppState {
                     host: node.clone(),
                     connected: false,
                     bots: Vec::new(),
+                    error: None,
                 });
             }
         }

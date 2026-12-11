@@ -48,11 +48,68 @@ pub async fn run_update_command(
     }
     let daemon_running = TcpStream::connect(normalize_local_bind_addr(bind))
         .await
-        .is_ok();
+        .is_ok()
+        || ws_url_reachable(ws_url).await;
     if daemon_running {
-        run_via_daemon(ws_url, args).await
+        return run_via_daemon(ws_url, args).await;
+    }
+    // A daemon started with another `--bind` is not reachable at the configured address;
+    // replacing the binary under it would leave it running the old build.
+    if let Some(pid) = live_daemon_pid(data_dir) {
+        bail!(
+            "a Hespa daemon is running (pid {pid}) but not on {bind}: pass `--url ws://<its address>/ws` so it updates itself, or stop it first (`hespa daemon stop`)"
+        );
+    }
+    run_standalone(data_dir, config_path, cfg, args).await
+}
+
+/// Whether the daemon `--url` points at accepts connections.
+async fn ws_url_reachable(ws_url: &str) -> bool {
+    let Some(rest) = ws_url
+        .strip_prefix("ws://")
+        .or_else(|| ws_url.strip_prefix("wss://"))
+    else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() {
+        return false;
+    }
+    let addr = if authority.contains(':') {
+        authority.to_owned()
+    } else if ws_url.starts_with("wss://") {
+        format!("{authority}:443")
     } else {
-        run_standalone(data_dir, config_path, cfg, args).await
+        format!("{authority}:80")
+    };
+    tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(addr))
+        .await
+        .is_ok_and(|r| r.is_ok())
+}
+
+/// The pid in `daemon.pid` when that process is alive (Unix; `None` elsewhere).
+fn live_daemon_pid(data_dir: &Path) -> Option<u32> {
+    let pid: u32 = std::fs::read_to_string(crate::config::pid_file_path(data_dir))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    if pid == std::process::id() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+            .then_some(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        None
     }
 }
 
@@ -480,4 +537,39 @@ async fn restart_daemon_if_running(exe: &Path, data_dir: &Path, bind: SocketAddr
         bail!("`hespa daemon start` exited with {status}");
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_daemon_pid_is_detected() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(live_daemon_pid(tmp.path()), None);
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        std::fs::write(
+            crate::config::pid_file_path(tmp.path()),
+            child.id().to_string(),
+        )
+        .unwrap();
+        assert_eq!(live_daemon_pid(tmp.path()), Some(child.id()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(live_daemon_pid(tmp.path()), None);
+    }
+
+    #[tokio::test]
+    async fn ws_urls_without_a_listener_are_unreachable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(ws_url_reachable(&format!("ws://127.0.0.1:{port}/ws")).await);
+        drop(listener);
+        assert!(!ws_url_reachable(&format!("ws://127.0.0.1:{port}/ws")).await);
+        assert!(!ws_url_reachable("http://127.0.0.1/ws").await);
+    }
 }
