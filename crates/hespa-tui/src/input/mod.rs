@@ -430,7 +430,6 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::ConfirmDeleteBot { .. }
         | Modal::ConfirmDeleteSession { .. }
         | Modal::MessageActions { .. }
-        | Modal::ConfirmRewind { .. }
         | Modal::Postfach { .. }
         | Modal::Jobs { .. }
         | Modal::Audit { .. }

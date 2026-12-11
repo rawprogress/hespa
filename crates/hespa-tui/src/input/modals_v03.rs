@@ -778,26 +778,15 @@ pub(super) async fn handle_v03_modal_key(
                 KeyCode::Enter => {
                     if let Some((session_id, checkpoint_id, label, _)) = cps.get(clamped).cloned() {
                         // Confirm first, showing the files the restore changes.
-                        state.rewind_preview = state
-                            .demo_mode
-                            .then(|| crate::app::demo_rewind_preview(checkpoint_id));
-                        state.modal = Modal::RewindConfirm {
+                        super::actions::open_rewind_confirm(
                             session_id,
                             checkpoint_id,
                             label,
-                            back_selected: clamped,
-                            scroll: 0,
-                        };
-                        if !state.demo_mode
-                            && let Some(tx) = client_tx
-                        {
-                            let _ = tx
-                                .send(ClientFrame::PreviewRewind {
-                                    session_id,
-                                    checkpoint_id,
-                                })
-                                .await;
-                        }
+                            Some(clamped),
+                            state,
+                            client_tx,
+                        )
+                        .await;
                     }
                 }
                 KeyCode::Char('u') => {
@@ -869,8 +858,9 @@ pub(super) async fn handle_v03_modal_key(
             }
             KeyCode::Char('n') | KeyCode::Backspace | KeyCode::Char('q') => {
                 state.rewind_preview = None;
-                state.modal = Modal::Checkpoints {
-                    selected: back_selected,
+                state.modal = match back_selected {
+                    Some(selected) => Modal::Checkpoints { selected },
+                    None => Modal::None,
                 };
             }
             _ => {}

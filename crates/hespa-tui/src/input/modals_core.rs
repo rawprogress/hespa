@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::actions::{
-    apply_bot_effort, apply_bot_mode, apply_bot_model, confirm_rewind, create_demo_bot_from_spec,
+    apply_bot_effort, apply_bot_mode, apply_bot_model, create_demo_bot_from_spec,
     create_thread_now, delete_session_now, execute_command_action, fork_session_now,
     rename_session_now, run_message_action, select_bot_by_idx, slugify_folder,
     unsubscribe_if_leaving,
@@ -827,18 +827,6 @@ pub(super) async fn handle_modal_key(
                 _ => {}
             }
         }
-        Modal::ConfirmRewind {
-            session_id,
-            checkpoint_id,
-            label,
-            ..
-        } => match key.code {
-            KeyCode::Enter | KeyCode::Char('y') => {
-                confirm_rewind(session_id, checkpoint_id, &label, state, client_tx).await;
-            }
-            KeyCode::Char('n') => state.modal = Modal::None,
-            _ => {}
-        },
         Modal::RenameSession { .. } => {
             if let Modal::RenameSession { session_id, title } = &mut state.modal {
                 match key.code {

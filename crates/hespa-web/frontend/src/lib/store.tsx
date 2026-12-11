@@ -3937,15 +3937,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
                 false
               );
             } else {
-              confirmAction({
-                title: `Rewind files to message #${pending.seq}?`,
-                description: `Restores the workspace files to checkpoint "${cp.label}". The current state is backed up first; the conversation is kept.`,
-                confirmLabel: "Rewind files",
-                destructive: true,
-                onConfirm: () => {
-                  sendFrame({ type: "rewind_checkpoint", session_id: pending.sid, checkpoint_id: cp.id });
-                },
-              });
+              // Same confirm step as the Checkpoints dialog: what changes, then Restore.
+              setRewindOpen(true);
+              previewRewind(cp);
             }
           }
           break;
@@ -4429,6 +4423,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     setEvolutionOpen,
     showToast,
     undoRewind,
+    previewRewind,
     handleUpdateFrame,
     noteDaemonVersion,
     handleRemoteFrame,

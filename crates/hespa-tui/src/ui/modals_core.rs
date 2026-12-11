@@ -682,38 +682,6 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             ));
             frame.render_widget(Paragraph::new(lines).block(block), popup);
         }
-        Modal::ConfirmRewind { seq, label, .. } => {
-            let popup = centered_rect(64, 9, area);
-            state.last_floating_modal_rect.set(popup);
-            frame.render_widget(Clear, popup);
-            let block = Block::default()
-                .title(Span::styled(
-                    " Rewind files ",
-                    Style::default().fg(t.warning).add_modifier(Modifier::BOLD),
-                ))
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(t.warning))
-                .style(Style::default().bg(t.surface_elevated));
-            let lines = vec![
-                Line::from(""),
-                Line::from(Span::styled(
-                    format!("  Restore the workspace files to message #{seq}?"),
-                    Style::default().fg(t.text),
-                )),
-                Line::from(Span::styled(
-                    format!("  Checkpoint: {}", truncate(label, 48)),
-                    Style::default().fg(t.text_muted),
-                )),
-                Line::from(Span::styled(
-                    "  The current state is backed up first; the conversation is kept.",
-                    Style::default().fg(t.text_muted),
-                )),
-                Line::from(""),
-                modal_hint("y / Enter rewind   n / Esc cancel", t),
-            ];
-            frame.render_widget(Paragraph::new(lines).block(block), popup);
-        }
         Modal::RenameSession { title, .. } => {
             let popup = centered_rect(56, 8, area);
             state.last_floating_modal_rect.set(popup);

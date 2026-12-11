@@ -2577,12 +2577,8 @@ pub(super) async fn run_message_action(
                 return;
             };
             if let Some(cp) = state.rewind_checkpoint_for(seq) {
-                state.modal = Modal::ConfirmRewind {
-                    session_id,
-                    checkpoint_id: cp.id,
-                    seq,
-                    label: cp.label,
-                };
+                let label = format!("message #{seq} ({})", cp.label);
+                open_rewind_confirm(session_id, cp.id, label, None, state, client_tx).await;
             } else if !state.checkpoints_loaded() {
                 if let Some(tx) = client_tx {
                     let _ = tx.send(ClientFrame::ListCheckpoints { session_id }).await;
@@ -2606,25 +2602,36 @@ pub(super) async fn run_message_action(
     }
 }
 
-/// Restores the checkpoint confirmed in `Modal::ConfirmRewind`.
-pub(super) async fn confirm_rewind(
+/// Opens the restore confirmation for a checkpoint and asks the daemon what the restore
+/// would change (demo mode: a canned preview). `back_selected` is the `Checkpoints` row to
+/// return to on Esc (`None`: close).
+pub(super) async fn open_rewind_confirm(
     session_id: Uuid,
     checkpoint_id: Uuid,
-    label: &str,
+    label: String,
+    back_selected: Option<usize>,
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
-    state.modal = Modal::None;
-    if state.demo_mode {
-        state.status_banner = Some(format!("Rewound files to `{label}` (demo)"));
-    } else if let Some(tx) = client_tx {
+    state.rewind_preview = state
+        .demo_mode
+        .then(|| crate::app::demo_rewind_preview(checkpoint_id));
+    state.modal = Modal::RewindConfirm {
+        session_id,
+        checkpoint_id,
+        label,
+        back_selected,
+        scroll: 0,
+    };
+    if !state.demo_mode
+        && let Some(tx) = client_tx
+    {
         let _ = tx
-            .send(ClientFrame::RewindCheckpoint {
+            .send(ClientFrame::PreviewRewind {
                 session_id,
                 checkpoint_id,
             })
             .await;
-        state.status_banner = Some(format!("Rewinding files to `{label}`…"));
     }
 }
 

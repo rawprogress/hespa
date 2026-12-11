@@ -589,13 +589,6 @@ pub enum Modal {
         seq: i64,
         selected: usize,
     },
-    /// Confirmation before "Rewind files to here" restores a checkpoint.
-    ConfirmRewind {
-        session_id: Uuid,
-        checkpoint_id: Uuid,
-        seq: i64,
-        label: String,
-    },
     RenameSession {
         session_id: Uuid,
         title: String,
@@ -694,8 +687,9 @@ pub enum Modal {
         session_id: Uuid,
         checkpoint_id: Uuid,
         label: String,
-        /// Row selected in `Checkpoints` (restored on Esc).
-        back_selected: usize,
+        /// Row selected in `Checkpoints` (restored on Esc); `None` when opened from a
+        /// message ("Rewind files to here"), where Esc closes the confirmation.
+        back_selected: Option<usize>,
         scroll: u16,
     },
     DiffView {

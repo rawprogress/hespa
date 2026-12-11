@@ -869,11 +869,11 @@ Options:
       --to <TO>
           Checkpoint to restore: 1-based index from `--list` (1 = newest), checkpoint UUID or unique id prefix. The files that change are shown before you confirm
 
-      --undo [<REF>]
-          Undo the last restore: bring back the files from before it (optionally a specific `refs/hespa/rewind-backups/...` snapshot)
-
       --message <SEQ>
           Rewind to a message instead (its `#seq`, as shown by `hespa history`): restores the files to the checkpoint taken right after it (for your own message: just before its turn ran). The conversation itself is kept
+
+      --undo [<REF>]
+          Undo the last restore: bring back the files from before it (optionally a specific `refs/hespa/rewind-backups/...` snapshot)
 
   -y, --yes
           Do not ask for confirmation (required when stdin is not a terminal)
