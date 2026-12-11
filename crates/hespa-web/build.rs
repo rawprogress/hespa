@@ -28,11 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     for name in &names {
         let path = chunks_dir.join(name);
-        writeln!(
-            out,
-            "    ({name:?}, include_str!({:?})),",
-            path_str(&path)
-        )?;
+        writeln!(out, "    ({name:?}, include_str!({:?})),", path_str(&path))?;
     }
     out.push_str("];\n");
 
