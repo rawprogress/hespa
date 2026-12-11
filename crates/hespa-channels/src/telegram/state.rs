@@ -526,6 +526,29 @@ impl BridgeState {
             .map(|s| s.id)
     }
 
+    /// The chats sessions were paired with, from the daemon (`channel_chats`, oldest
+    /// first): after a daemon restart their replies reach the chat again. Sessions this
+    /// bridge already follows keep their live state.
+    pub(super) async fn seed_session_chats(&mut self, chats: Vec<hespa_proto::ChannelSessionChat>) {
+        let known: HashSet<Uuid> = self.session_origin_chat.keys().copied().collect();
+        for c in chats {
+            let Ok(chat_id) = c.chat.trim().parse::<i64>() else {
+                continue;
+            };
+            if known.contains(&c.session_id)
+                || !is_chat_authorized(&self.config.allowed_chat_ids, chat_id)
+            {
+                continue;
+            }
+            self.session_origin_chat.insert(c.session_id, chat_id);
+            self.continuity.retarget(c.session_id, &chat_id.to_string());
+            self.session_last_seq
+                .entry(c.session_id)
+                .or_insert(c.last_seq);
+            self.ensure_subscribed(c.session_id, c.last_seq).await;
+        }
+    }
+
     /// `/handoff` moved a session to `chat_id`: route the chat there and deliver replies.
     pub(super) async fn retarget_chat(&mut self, chat_id: i64, bot_id: Uuid, session_id: Uuid) {
         if !self.check_authorized(chat_id) {

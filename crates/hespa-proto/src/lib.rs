@@ -54,9 +54,9 @@ pub use cockpit::{
 };
 pub use config_issues::{ConfigIssue, ConfigIssueKind};
 pub use delivery::{
-    ChannelDelivery, ChannelRoute, ChannelSendReport, DeliveryTarget, FEATURE_CHANNEL_DELIVERY,
-    FEATURE_TURN_STARTED, JobsConfig, inbox_route_chats, mention_required, resolve_route,
-    route_mirrors, routes_for,
+    ChannelDelivery, ChannelRoute, ChannelSendReport, ChannelSessionChat, DeliveryTarget,
+    FEATURE_CHANNEL_DELIVERY, FEATURE_TURN_STARTED, JobsConfig, inbox_route_chats,
+    mention_required, resolve_route, route_mirrors, routes_for,
 };
 pub use endpoint::{
     BotEndpoint, EndpointModelInfo, MANAGED_KEY_ENV_PREFIX, OPENCODE_PRESET, SecretString,

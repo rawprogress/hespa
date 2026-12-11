@@ -25,6 +25,10 @@ impl DiscordBridgeState {
                     })
                     .await;
                 }
+                self.send_ws(ClientFrame::ListChannelChats {
+                    channel: ChannelKind::Discord,
+                })
+                .await;
             }
             WsBridgeEvent::Disconnected => {
                 warn!("Discord bridge disconnected from Hespa daemon WebSocket; will reconnect");
@@ -478,6 +482,10 @@ impl DiscordBridgeState {
                 }
             }
             ServerFrame::IdentityLinks { groups } => continuity::set_groups(&groups),
+            ServerFrame::ChannelChats {
+                channel: ChannelKind::Discord,
+                chats,
+            } => self.seed_session_chats(chats).await,
             ServerFrame::ChatRetargeted {
                 channel: ChannelKind::Discord,
                 chat_id,

@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 31;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 32;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -929,6 +929,25 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             "ALTER TABLE evolution_candidates ADD COLUMN promoted_fact_id TEXT;"
         };
         apply_step(conn, 31, sql)?;
+    }
+
+    if user_version < 32 {
+        // The chats each session was paired with (they wrote to it or got it by
+        // `/handoff`), so channel bridges deliver its replies across daemon restarts.
+        apply_step(
+            conn,
+            32,
+            "CREATE TABLE IF NOT EXISTS channel_session_chats (
+                channel TEXT NOT NULL,
+                chat TEXT NOT NULL,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                bot_id TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (channel, chat, session_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_channel_session_chats_recent
+                ON channel_session_chats(channel, updated_at);",
+        )?;
     }
 
     Ok(())

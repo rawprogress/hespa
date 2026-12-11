@@ -1688,6 +1688,10 @@ pub(super) async fn dispatch_frame(
             .resolve_pairing_code(&code, false)
             .map(|_| None)
             .map_err(|e| e.to_string()),
+        ClientFrame::ListChannelChats { channel } => manager
+            .list_channel_chats(channel)
+            .map(|chats| Some(ServerFrame::ChannelChats { channel, chats }))
+            .map_err(|e| e.to_string()),
         ClientFrame::ListIdentityLinks => manager
             .list_identity_links()
             .map(|groups| Some(ServerFrame::IdentityLinks { groups }))

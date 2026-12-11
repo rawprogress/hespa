@@ -393,6 +393,11 @@ async fn new_mobile_commands_emit_update_bot_recall_memory_and_enforce_allowlist
         internal_tx,
     );
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let bot_id = Uuid::new_v4();
     let main_session_id = Uuid::new_v4();
@@ -609,6 +614,11 @@ async fn v5_power_commands_deliverables_and_save_upload_work_end_to_end() {
         internal_tx,
     );
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let bot_id = Uuid::new_v4();
     let main_session_id = Uuid::new_v4();
@@ -1107,6 +1117,11 @@ async fn inbound_document_audio_video_deserialization_size_guard_and_dispatch() 
         internal_tx,
     );
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let bot_id = Uuid::new_v4();
     let main_session_id = Uuid::new_v4();
@@ -1496,6 +1511,11 @@ async fn telegram_replay_stop_error_and_permission_markup_clear() {
         internal_tx,
     );
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let bot_id = Uuid::new_v4();
     let sid = Uuid::new_v4();
@@ -1809,6 +1829,11 @@ async fn group_chats_honor_allowed_user_ids_for_messages_and_permission_buttons(
         internal_tx,
     );
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
     let bot_id = Uuid::new_v4();
     let bot: Bot = serde_json::from_value(json!({
         "id": bot_id,
@@ -2687,6 +2712,11 @@ async fn needs_command_lists_with_buttons_and_acts() {
         internal_tx,
     );
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
     while ws_out_rx.try_recv().is_ok() {}
     while tg_out_rx.try_recv().is_ok() {}
 
@@ -3694,4 +3724,81 @@ async fn telegram_turn_replies_go_to_the_chat_that_started_the_turn() {
         }
     }
     assert_eq!(chats, vec![42]);
+}
+
+#[tokio::test]
+async fn stored_session_chats_get_replies_after_a_daemon_restart() {
+    let (ws_out_tx, mut ws_out_rx) = mpsc::channel(16);
+    let (tg_out_tx, mut tg_out_rx) = mpsc::channel(16);
+    let (internal_tx, _internal_rx) = mpsc::channel(16);
+    let cfg = TelegramConfig {
+        bot_token_env: "TELEGRAM_TOKEN".to_owned(),
+        allowed_chat_ids: vec![42],
+        allowed_user_ids: Vec::new(),
+        default_bot: "coder".to_owned(),
+        whisper_cmd: None,
+        push_postfach: false,
+    };
+    let api = TelegramApi::new("tok".to_owned()).expect("api");
+    let mut state = BridgeState::new(
+        cfg,
+        PathBuf::from("/tmp/hespa-tg-test"),
+        api,
+        ws_out_tx,
+        tg_out_tx,
+        internal_tx,
+    );
+    // A fresh bridge (the daemon restarted) knows no session yet and asks for the chats.
+    state.handle_ws_event(WsBridgeEvent::Connected).await;
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats {
+            channel: ChannelKind::Telegram
+        })
+    ));
+
+    let (sid, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let chat = |session_id: Uuid, chat: &str| hespa_proto::ChannelSessionChat {
+        session_id,
+        bot_id: Uuid::new_v4(),
+        chat: chat.to_owned(),
+        last_seq: 7,
+        updated_at: chrono::Utc::now(),
+    };
+    state
+        .handle_server_frame(ServerFrame::ChannelChats {
+            channel: ChannelKind::Telegram,
+            // A chat that is no longer allowed is skipped.
+            chats: vec![chat(sid, "42"), chat(other, "-999")],
+        })
+        .await;
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::Subscribe { session_id, after_seq: 7, .. }) if session_id == sid
+    ));
+    assert!(ws_out_rx.try_recv().is_err());
+
+    // A turn that resumed after the restart answers in the chat; older events do not.
+    let event = |seq: i64, text: &str| -> SessionEvent {
+        serde_json::from_value(json!({
+            "seq": seq,
+            "session_id": sid,
+            "ts": "2026-12-06T00:00:02Z",
+            "payload": { "kind": "assistant_text", "text": text }
+        }))
+        .expect("event")
+    };
+    state
+        .handle_server_frame(ServerFrame::Replay {
+            session_id: sid,
+            events: vec![event(7, "already delivered"), event(8, "resumed reply")],
+            pending_permissions: Vec::new(),
+            window: None,
+        })
+        .await;
+    assert!(matches!(
+        tg_out_rx.try_recv().ok(),
+        Some(TgOutbound::SendMessage { chat_id: 42, ref text, .. }) if text == "resumed reply"
+    ));
+    assert!(tg_out_rx.try_recv().is_err());
 }

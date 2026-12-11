@@ -157,8 +157,13 @@ A reply goes where the message that started it came from:
 - Turns the daemon starts on its own (goal continuations, loop ticks) follow the turn
   before them. Job and routine runs deliver through their `deliver_to` targets
   ([Reminders and routines](reminders-and-routines.md#delivery)), not through the chat.
-- Which chat a session answers is kept in memory: after a daemon restart, a chat gets a
-  session's replies again once it writes to it (or after `/handoff`).
+- The daemon stores which chats wrote to a session (or got it by `/handoff`), so after a
+  daemon restart or an update the bridges pick the chats up again: a turn that resumes
+  after the restart, a goal continuation or a loop tick still answers in the chat that
+  started the conversation. On Slack, such a reply is posted in the channel, not in the
+  thread it belonged to. Which thread a chat is switched to (`/thread`, `/switch`) is
+  not part of this: after a restart, Telegram, Discord and Slack chats start on the bot's
+  main session again.
 
 To get every reply of a session in a chat, whoever started the turn, set `mirror = true`
 on a [route](#routes) for the chat. Every mirroring chat that wrote to the session (or got

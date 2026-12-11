@@ -6,14 +6,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [Unreleased]
 
 ### Upgrade notes
-- Database schema v31 (adds one column for evolution rollbacks); a pre-migration backup is written as usual.
+- Database schema v32 (v31 adds one column for evolution rollbacks, v32 a table of the chats each session talks to); a pre-migration backup is written as usual.
+- Saving a knowledge doc under the name of an existing one no longer replaces it silently: `hespa knowledge save` needs `--overwrite`, and `save_knowledge` clients pass `overwrite: true`.
+- Open `@bot@host` requests of a peer that stays offline fail after 30 s (`[hub] offline_timeout_secs`, `0` keeps the old wait-forever behaviour).
 - `/rewind` now also removes files created after the checkpoint (checkpoints include untracked, non-ignored files). *Undo restore* brings them back.
 
 ### Added
+- **Cancel hub requests.** `hespa hub cancel <id>`, `c` in the TUI `/hub` dialog and the ✕ on an open request in the Web Hub dialog stop waiting for an `@bot@host` reply.
+- **Run onboarding again.** TUI `/onboard` (or `/setup`) and *Run Onboarding Again* in the TUI Main Menu, the Web top-bar menu and the Web command palette reopen the setup wizard; with bots present it suggests a free name (`main-2`, …).
+- **Delete knowledge docs** in every client: `hespa knowledge delete <name>`, `d` twice in the TUI knowledge view, the trash button in the Web editor.
+- **`hespa memory remember --bot <name|id>`** and a *Scope* field in the TUI memory form.
 - **Request ids in the WebSocket protocol.** Clients may wrap a frame in `request { request_id, frame }`; the daemon tags its answer (`reply`) and ends every request with `request_done`, after the broadcasts the request caused. Advertised as `request_ids` in `hello_ack.features`. The CLI uses it for every command, so its answers are no longer confused with other clients' broadcasts (see the [protocol reference](docs/site/src/reference/protocol.md#request-ids)).
 - **Send a file from the TUI and the Web PWA.** `/send <channel>[:chat] --file <path> [text]` attaches a file from the daemon host (quote paths with spaces), like `hespa channels send --file`; the Web PWA's *Send to channel* dialog has a file field.
 
 ### Fixed
+- **Chat replies survive daemon restarts.** The daemon stores which chats wrote to a session (or got it by `/handoff`); Telegram, Discord, Slack, Matrix, Signal and email bridges read it when they start, so a turn that resumes after a restart or update, a goal continuation or a loop tick still answers in the chat.
+- **Hub:** a request to a peer that went offline no longer stays open forever (see the upgrade note).
+- **Memory scope** is the same everywhere: `/remember` stores the fact for the bot you are talking to; the memory forms and the CLI store shared facts unless you pick a bot.
+- **Knowledge:** the Web PWA shows "Saved" / "Deleted" only after the daemon confirmed it (before, the toast appeared even when the save failed); saving over another doc asks first in the TUI and the Web PWA.
 - **Rewind removes files the agent created.** A checkpoint now covers tracked and untracked (not ignored) files; restoring it removes files created after it, and the preview lists them. *Undo restore* restores the pre-rewind state exactly, including deleted files. Ignored files (build output) are never touched; in workspaces with more than 2,000 or 64 MiB of untracked files checkpoints keep covering tracked files only.
 - **CLI commands recognise their own answer.** Every request/response command (`bot`, `session`, `job`, `memory`, `room`, `host`, `kanban`, `inbox`, `library`, import, …) matches its answer by request id instead of taking the first frame that looks right; `hespa kanban dispatch` lists the tasks it started.
 - **Web PWA connections** of a session that ended without a revocation reaching them (for example evicted by the session limit) are closed; busy connections and peer connections are rechecked regularly.

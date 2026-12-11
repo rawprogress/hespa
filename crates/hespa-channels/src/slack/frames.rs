@@ -77,6 +77,10 @@ impl SlackBridgeState {
                     })
                     .await;
                 }
+                self.send_ws(ClientFrame::ListChannelChats {
+                    channel: ChannelKind::Slack,
+                })
+                .await;
             }
             WsBridgeEvent::Disconnected => {
                 warn!("Slack bridge disconnected from Hespa daemon WebSocket; will reconnect");
@@ -486,6 +490,10 @@ impl SlackBridgeState {
                 }
             }
             ServerFrame::IdentityLinks { groups } => continuity::set_groups(&groups),
+            ServerFrame::ChannelChats {
+                channel: ChannelKind::Slack,
+                chats,
+            } => self.seed_session_chats(chats).await,
             ServerFrame::ChatRetargeted {
                 channel: ChannelKind::Slack,
                 chat_id,

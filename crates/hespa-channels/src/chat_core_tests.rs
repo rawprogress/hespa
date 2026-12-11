@@ -272,6 +272,48 @@ async fn dm_message_goes_to_main_and_replies_stream_back() {
     assert!(texts[0].2.contains("Bot @ghost not found"), "{texts:?}");
 }
 
+#[tokio::test]
+async fn stored_session_chats_get_replies_after_a_daemon_restart() {
+    let mut h = harness();
+    h.state.handle_ws_event(WsEvent::Connected).await;
+    assert!(h.frames().iter().any(|f| matches!(
+        f,
+        ClientFrame::ListChannelChats {
+            channel: ChannelKind::Matrix
+        }
+    )));
+    let stored = |chat: &str| hespa_proto::ChannelSessionChat {
+        session_id: h.main.id,
+        bot_id: h.bot.id,
+        chat: chat.to_owned(),
+        last_seq: 3,
+        updated_at: chrono::Utc::now(),
+    };
+    let chats = vec![stored("!gone:example.org"), stored(DM)];
+    h.state
+        .handle_server_frame(ServerFrame::ChannelChats {
+            channel: ChannelKind::Matrix,
+            chats,
+        })
+        .await;
+    let frames = h.frames();
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        ClientFrame::Subscribe { session_id, after_seq: 3, .. } if *session_id == h.main.id
+    )));
+
+    // A turn that resumed after the restart answers in the chat.
+    h.state
+        .handle_session_event(assistant_text(h.main.id, 4, "resumed reply"))
+        .await;
+    let texts = h.texts();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_eq!(
+        (texts[0].0.as_str(), texts[0].2.as_str()),
+        (DM, "resumed reply")
+    );
+}
+
 /// An engine error is posted once: the turn's `TurnComplete` repeats it as
 /// `result_text` (ACP, Codex, OpenCode), which must not become a second message.
 #[tokio::test]

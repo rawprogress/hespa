@@ -404,6 +404,27 @@ impl DiscordBridgeState {
             .share_thread(channel_id, bot_id, session, main_id);
     }
 
+    /// The channels sessions were paired with, from the daemon (`channel_chats`, oldest
+    /// first): after a daemon restart their replies reach the channel again. Sessions this
+    /// bridge already follows keep their live state.
+    pub(super) async fn seed_session_chats(&mut self, chats: Vec<hespa_proto::ChannelSessionChat>) {
+        let known: HashSet<Uuid> = self.session_origin_channel.keys().copied().collect();
+        for c in chats {
+            let channel_id = c.chat.trim().to_owned();
+            if known.contains(&c.session_id)
+                || !is_channel_authorized(&self.config.allowed_channel_ids, &channel_id)
+            {
+                continue;
+            }
+            self.continuity.retarget(c.session_id, &channel_id);
+            self.session_origin_channel.insert(c.session_id, channel_id);
+            self.session_last_seq
+                .entry(c.session_id)
+                .or_insert(c.last_seq);
+            self.ensure_subscribed(c.session_id, c.last_seq).await;
+        }
+    }
+
     /// `/handoff` moved a session to `channel_id`: route the channel there and deliver
     /// replies.
     pub(super) async fn retarget_chat(&mut self, channel_id: &str, bot_id: Uuid, session_id: Uuid) {

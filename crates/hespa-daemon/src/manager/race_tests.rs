@@ -951,6 +951,10 @@ async fn each_turn_starts_with_the_origin_of_its_own_message() {
         .unwrap();
     wait_for_sends(&h.factory, 1).await;
     assert_eq!(turn_starts(&h.store, sid), [(first, Some(tg.clone()))]);
+    // The chat is stored with the session, so bridges find it after a daemon restart.
+    let chats = h.mgr.list_channel_chats(ChannelKind::Telegram).unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!((chats[0].session_id, chats[0].chat.as_str()), (sid, "42"));
 
     // A local message is queued behind it: no new turn yet.
     let local = Uuid::new_v4();
