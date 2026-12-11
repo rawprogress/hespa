@@ -20,9 +20,38 @@ hespa onboard          # also available as `hespa setup`
    Linux) so it keeps running after you log out.
 4. **Daemon and starter bots.** Starts the daemon, creates your first bot and offers
    ready-made [routine recipes](../guides/reminders-and-routines.md) such as a weekday
-   morning briefing.
+   morning briefing. You pick the bot's engine and its permission mode (see below).
 5. **Ready.** Prints the config path, data directory, Web PWA URL and what was created,
    and offers to open the TUI.
+
+## Engine and permission mode of the first bot
+
+Every client (`hespa onboard`, the TUI and the Web PWA wizard, and New Bot) lists the
+engines with their state and only creates a bot that can run:
+
+- **ready**: installed and signed in.
+- **sign in needed**: installed, but no sign-in was detected. The bot can still be
+  created (API-key setups are not always detected); the sign-in command is shown
+  (`claude auth login`, `codex login`).
+- **not installed**: the bot is not created; the install command is shown instead.
+- **OpenAI-compatible endpoint** (Venice, OpenRouter, Ollama, LM Studio, vLLM, …): needs
+  [OpenCode](../guides/openai-compatible-endpoints.md) on `PATH`; the wizard then asks
+  for the base URL, an optional API key and a model from the endpoint's list.
+
+The permission mode decides what the bot may do without asking you, and each choice is
+explained in one sentence where you pick it:
+
+| Mode | What the bot may do without asking |
+|---|---|
+| `bypass` (**default**) | Runs shell commands, edits files and uses the network without asking you. |
+| `accept-edits` | Edits files in its workspace without asking; asks before shell commands and other risky actions. |
+| `manual` | Asks you before every shell command, file edit or other risky action. |
+| `plan` | Only reads and plans; shows you a plan to approve before it changes anything. |
+
+Autonomous (`bypass`) stays the default because Hespa is built for bots that work on
+their own; pick another mode if you want to approve actions. You can change it any time
+with `/mode`, the mode pill in the Web composer or
+`hespa bot update <bot> --permissions <mode>` ([Permissions](../concepts/permissions.md)).
 
 ## Non-interactive setup
 
@@ -33,7 +62,10 @@ hespa onboard --yes
 hespa onboard --yes --recipe morning-briefing --recipe home-server-checks
 ```
 
-`--yes` accepts the default answer of every question.
+`--yes` accepts the default answer of every question: the first engine that is ready (or
+only needs a sign-in) and the `bypass` permission mode. Pass
+`--permissions accept-edits|manual|plan|…` to choose another mode. Without an installed
+engine no bot is created.
 
 ## From the TUI and the Web PWA
 

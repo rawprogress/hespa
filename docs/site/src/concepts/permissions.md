@@ -9,14 +9,17 @@ own.
 Each bot has a mode (`--permissions` on create/update, `/mode` or `Shift+Tab` in the TUI,
 the mode pill in the Web composer):
 
-| Mode | Behavior |
-|---|---|
-| `manual` | Ask before every risky tool call |
-| `acceptEdits` | File edits in the workspace are allowed; other risky calls ask |
-| `auto` | Claude Code's classifier-based auto mode; Codex uses its `auto_review` reviewer; other engines treat it like `manual` |
-| `plan` | Read-only planning; the plan is submitted for review before any change |
-| `dontAsk` | Never ask; calls that would need approval are denied |
-| `bypassPermissions` | Run everything without asking (the default, for autonomous work) |
+| Mode | Label in the clients | What the bot may do without asking |
+|---|---|---|
+| `bypassPermissions` | Autonomous (bypass) · default | Runs shell commands, edits files and uses the network without asking you. The default, for autonomous work. |
+| `acceptEdits` | Edit files | Edits files in its workspace without asking; asks before shell commands and other risky actions. |
+| `plan` | Plan only | Only reads and plans; shows you a plan to approve before it changes anything. |
+| `manual` | Ask first | Asks you before every shell command, file edit or other risky action. |
+| `dontAsk` | Never ask, deny | Never asks you; anything that would need your approval is refused. |
+| `auto` | Auto review | Claude Code's classifier-based auto mode; Codex uses its `auto_review` reviewer; other engines treat it like `manual`. |
+
+The bot forms (onboarding, New Bot, Edit Bot, the endpoint form) show this sentence under
+the selected mode in the TUI and the Web PWA; `hespa onboard` lists them before asking.
 
 On the command line the modes are spelled `bypass`, `manual`, `accept-edits`, `plan`,
 `dont-ask` and `auto` (`hespa bot update coder --permissions accept-edits`).

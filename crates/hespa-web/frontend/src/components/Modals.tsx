@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
-  AlertCircle,
   Box,
-  CheckCircle2,
   Copy,
   Download,
   KeyRound,
@@ -13,7 +11,6 @@ import {
   Target,
   Trash2,
   Undo2,
-  XCircle,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -32,10 +29,15 @@ import {
   formatDateTime,
   formatModelOption,
   modelsForEngine,
-  shortEngine,
 } from "@/lib/format";
 import { useHespa, type RewindPreviewState } from "@/lib/store";
 import { EndpointBotFields } from "@/components/EndpointBotFields";
+import {
+  EngineReadinessNote,
+  PermissionModeField,
+  choiceReadiness,
+} from "@/components/BotFormParts";
+import { readinessMessage } from "@/lib/readiness";
 import {
   ENDPOINT_ENGINE,
   OPENCODE_PRESET,
@@ -179,54 +181,38 @@ function AcpAgentEditor({
   );
 }
 
+/** Readiness of the engine picked in New Bot / Edit Bot (ready, sign-in, not installed). */
 function EngineStatusNote({
   engine,
   engines,
+  acp,
+  blocking,
 }: {
-  engine: EngineKind;
+  engine: EngineChoice;
   engines: EngineAvailability[];
+  acp?: AcpDraft | null;
+  blocking: boolean;
 }) {
-  const info = engines.find((e) => e.engine === engine);
-  if (!info || engine === "acp") return null;
-  if (info.available && info.logged_in) {
-    const modelCount = info.models?.length ?? 0;
-    const details: string[] = [];
-    if (info.version) details.push(info.version);
-    if (modelCount > 0) {
-      details.push(`${modelCount} ${modelCount === 1 ? "model" : "models"}`);
-    }
-    const detailSuffix = details.length > 0 ? ` (${details.join(" · ")})` : "";
-    return (
-      <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs text-emerald-500">
-        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-        <span className="truncate">
-          {shortEngine(engine)} CLI ready{detailSuffix}
-        </span>
-      </div>
-    );
-  }
-  if (info.available) {
-    return (
-      <div className="flex items-center gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-600 dark:text-amber-400">
-        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-        <span>
-          {shortEngine(engine)} CLI detected{info.version ? ` (${info.version})` : ""}, but sign-in
-          credentials were not detected yet.
-        </span>
-      </div>
-    );
+  const { readiness, fix, name } = choiceReadiness(engines, engine, acp);
+  let detail: string | undefined;
+  if (engine !== ENDPOINT_ENGINE) {
+    const info = engines.find((e) => e.engine === engine);
+    const parts: string[] = [];
+    if (info?.version) parts.push(info.version);
+    const n = info?.models?.length ?? 0;
+    if (n > 0) parts.push(`${n} ${n === 1 ? "model" : "models"}`);
+    detail = parts.join(" · ") || undefined;
   }
   return (
-    <div className="flex items-center gap-2 rounded-lg border border-destructive/35 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
-      <XCircle className="h-3.5 w-3.5 shrink-0" />
-      <span>
-        {shortEngine(engine)} CLI not found on PATH. Install it or run{" "}
-        <code className="font-mono">hespa doctor</code>.
-      </span>
-    </div>
+    <EngineReadinessNote
+      name={name}
+      readiness={readiness}
+      fix={fix}
+      detail={detail}
+      blocking={blocking}
+    />
   );
 }
-
 
 /** Edit Bot choice for `Bot.isolated_profile` (Antigravity only). */
 type ProfileChoice = "default" | "isolated" | "shared";
@@ -435,9 +421,21 @@ export function WorkspaceModals() {
     }
   };
 
+  const newBotReadiness = choiceReadiness(engines, botEngine, botAcp);
+  const newBotBlocked = newBotReadiness.readiness === "missing";
+
   const handleCreateBot = (e: React.FormEvent) => {
     e.preventDefault();
     if (!botName.trim() || !botWorkspace.trim()) return;
+    if (newBotBlocked) {
+      // Never create a bot that cannot run.
+      showToast(
+        readinessMessage(newBotReadiness.name, newBotReadiness.readiness, newBotReadiness.fix) ||
+          "The engine is not installed",
+        false
+      );
+      return;
+    }
     if (botEngine === ENDPOINT_ENGINE) {
       const url = normalizeBaseUrl(botBaseUrl);
       if ("error" in url) {
@@ -742,9 +740,8 @@ export function WorkspaceModals() {
                 model={botModel}
                 onModel={setBotModel}
               />
-            ) : (
-              <EngineStatusNote engine={botEngine} engines={engines} />
-            )}
+            ) : null}
+            <EngineStatusNote engine={botEngine} engines={engines} acp={botAcp} blocking />
             {botEngine === "acp" && (
               <AcpAgentEditor presets={presets} draft={botAcp} onChange={setBotAcp} />
             )}
@@ -759,20 +756,7 @@ export function WorkspaceModals() {
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1">
-                <label className="text-xs font-medium">Permissions</label>
-                <NativeSelect
-                  value={botPerms}
-                  onChange={(e) => setBotPerms(e.target.value as PermissionMode)}
-                >
-                  <option value="bypassPermissions">Bypass</option>
-                  <option value="acceptEdits">Accept Edits</option>
-                  <option value="plan">Plan</option>
-                  <option value="manual">Manual</option>
-                  <option value="dontAsk">Don't Ask</option>
-                  <option value="auto">Auto (Claude Code)</option>
-                </NativeSelect>
-              </div>
+              <PermissionModeField id="new-bot-perms" value={botPerms} onChange={setBotPerms} />
               <div className="space-y-1">
                 <label className="text-xs font-medium">Reasoning Effort</label>
                 <NativeSelect
@@ -814,7 +798,7 @@ export function WorkspaceModals() {
               <Button type="button" variant="outline" onClick={() => setCreateBotOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit" variant="default">
+              <Button type="submit" variant="default" disabled={newBotBlocked}>
                 Create Bot
               </Button>
             </DialogFooter>
@@ -881,27 +865,18 @@ export function WorkspaceModals() {
                   clearKey={editClearKey}
                   onClearKey={setEditClearKey}
                 />
-              ) : (
-                <EngineStatusNote engine={editEngine} engines={engines} />
-              )}
+              ) : null}
+              <EngineStatusNote
+                engine={editEngine}
+                engines={engines}
+                acp={editAcp}
+                blocking={false}
+              />
               {editEngine === "acp" && (
                 <AcpAgentEditor presets={presets} draft={editAcp} onChange={setEditAcp} />
               )}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Permissions</label>
-                  <NativeSelect
-                    value={editPerms}
-                    onChange={(e) => setEditPerms(e.target.value as PermissionMode)}
-                  >
-                    <option value="bypassPermissions">Bypass</option>
-                    <option value="acceptEdits">Accept Edits</option>
-                    <option value="plan">Plan</option>
-                    <option value="manual">Manual</option>
-                    <option value="dontAsk">Don't Ask</option>
-                  <option value="auto">Auto (Claude Code)</option>
-                  </NativeSelect>
-                </div>
+                <PermissionModeField id="edit-bot-perms" value={editPerms} onChange={setEditPerms} />
                 <div className="space-y-1">
                   <label className="text-xs font-medium">Reasoning Effort</label>
                   <NativeSelect

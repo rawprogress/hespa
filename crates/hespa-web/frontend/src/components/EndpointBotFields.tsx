@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useHespa } from "@/lib/store";
 import {
-  OPENCODE_PRESET,
   capabilityHint,
   endpointHost,
   filterModels,
@@ -12,7 +11,6 @@ import {
   modelLabel,
   normalizeBaseUrl,
 } from "@/lib/endpoint";
-import { acpPresets } from "@/lib/acp";
 
 /** Base URL, API key and searchable model picker of an OpenAI-compatible endpoint bot. */
 export function EndpointBotFields({
@@ -40,7 +38,7 @@ export function EndpointBotFields({
   clearKey?: boolean;
   onClearKey?: (v: boolean) => void;
 }) {
-  const { endpointModels, requestEndpointModels, engines } = useHespa();
+  const { endpointModels, requestEndpointModels } = useHespa();
   const [query, setQuery] = useState("");
   const normalized = normalizeBaseUrl(baseUrl);
   const urlError = baseUrl.trim() && "error" in normalized ? normalized.error : null;
@@ -53,7 +51,6 @@ export function EndpointBotFields({
   const filtered = useMemo(() => filterModels(models, query), [models, query]);
   const selected = models.find((m) => m.id === model.trim()) || null;
   const noTools = models.filter(lacksTools).length;
-  const opencode = acpPresets(engines).find((p) => p.name === OPENCODE_PRESET);
 
   const load = (refresh: boolean) => {
     if (!url) return;
@@ -69,15 +66,6 @@ export function EndpointBotFields({
 
   return (
     <div className="space-y-2.5 rounded-lg border border-border bg-muted/25 p-3">
-      {opencode && !opencode.available && (
-        <div className="flex items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-600 dark:text-amber-400">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>
-            Endpoint bots run on OpenCode, which is not on PATH. Install it (opencode.ai), then run{" "}
-            <code className="font-mono">hespa doctor</code>.
-          </span>
-        </div>
-      )}
       <div className="space-y-1">
         <label className="text-xs font-medium">Base URL</label>
         <Input

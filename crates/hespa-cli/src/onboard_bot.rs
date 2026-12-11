@@ -270,7 +270,9 @@ fn warn_sign_in(option: &StarterOption) {
     if option.readiness == EngineReadiness::NeedsSignIn
         && let Some(msg) = readiness_message(option.engine.label(), option.readiness, option.fix)
     {
-        println!("  ⚠ {msg} The bot is created anyway; its first turn fails until you sign in.");
+        println!(
+            "  ⚠ {msg}\n    The bot is created anyway; its first turn fails until you sign in."
+        );
     }
 }
 
