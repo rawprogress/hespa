@@ -76,6 +76,9 @@ cmd_check() {
   log "Installer smoke tests (offline)..."
   sh scripts/test-install.sh
 
+  log "Packaging template smoke tests (offline)..."
+  sh scripts/test-packaging.sh
+
   if command -v mdbook >/dev/null 2>&1; then
     log "Docs: building the mdBook site (docs/site)..."
     mdbook build docs/site

@@ -36,6 +36,6 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Environment (`hespa doctor`)
-      description: Paste the output of `hespa doctor` (redact any personal hostnames if desired).
+      label: Environment (`hespa --version`, `hespa doctor --json`)
+      description: Paste the output of `hespa --version` and `hespa doctor --json`, and say how you installed Hespa. Redact host names, paths or bot names you consider private.
       render: text

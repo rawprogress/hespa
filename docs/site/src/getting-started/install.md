@@ -37,7 +37,7 @@ build:
 curl -fsSL https://raw.githubusercontent.com/rawprogress/hespa/main/install.sh | sh -s -- --musl
 ```
 
-Static builds are published from the first release after 0.5.3 on, and a static build
+Static builds are published from the first release after 0.5.4 on, and a static build
 updates itself to the static build of the next release.
 
 It also installs [shell completions and man pages](#shell-completions-and-man-pages), but
@@ -108,6 +108,30 @@ cargo install --path crates/hespa-cli --locked
 
 The Web PWA is prebuilt and committed, so Node.js is not needed to build the binary.
 
+## Option F: Nix flake
+
+The repository is a Nix flake that builds `hespa` from source with the locked
+dependencies, including shell completions and man pages:
+
+```bash
+nix run github:rawprogress/hespa -- --version     # try it
+nix profile install github:rawprogress/hespa      # install
+nix profile upgrade hespa                         # update
+```
+
+The flake has not been verified on a machine with Nix yet; reports are welcome. See
+[`packaging/README.md`](https://github.com/rawprogress/hespa/blob/main/packaging/README.md).
+
+## Option G: Arch Linux (AUR template)
+
+There is no AUR package yet. The repository has a `hespa-bin` PKGBUILD template that
+installs the release binary with completions and man pages; render it for a release and
+build it with `makepkg`, as described in
+[`packaging/README.md`](https://github.com/rawprogress/hespa/blob/main/packaging/README.md#aur-hespa-bin).
+
+Nix and AUR installs never replace themselves: Hespa reports new releases, and you update
+through the package manager.
+
 ## Windows (WSL2)
 
 Hespa runs on Windows through [WSL2](https://learn.microsoft.com/windows/wsl/install);
@@ -161,7 +185,7 @@ gh attestation verify "hespa-$tag-$target.tar.gz" --repo rawprogress/hespa
 
 Each release also attaches a CycloneDX SBOM of the binary's dependencies,
 `hespa-<tag>-sbom.cdx.json`. SBOMs and build provenance attestations exist for releases
-after 0.5.3.
+after 0.5.4.
 
 ## Check the installation
 
@@ -196,7 +220,7 @@ off. Package-manager and source installs only report new versions. See
 ```bash
 hespa service uninstall   # if you installed the OS service
 hespa daemon stop
-rm ~/.local/bin/hespa      # or: brew uninstall hespa / rm ~/.cargo/bin/hespa
+rm ~/.local/bin/hespa      # or: brew uninstall hespa / rm ~/.cargo/bin/hespa / nix profile remove hespa / pacman -R hespa-bin
 ```
 
 Completions and man pages that the installer copied are named `hespa`, `_hespa`,

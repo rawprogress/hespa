@@ -156,6 +156,8 @@ Because Hespa relies on Claude Code's `stream-json` wire format and interactive 
 - Keep PRs focused and scoped to a single feature, bug fix, or fixture update.
 - Include unit or integration tests for new behavior (use `hespa-engine`'s replay engine for deterministic daemon/session tests without spawning a live `claude` process).
 - Never commit personal email addresses, credentials, or internal/private paths in code, fixtures, or documentation.
+- Breaking or behaviour-changing work follows the [stability policy](docs/site/src/project/stability.md): renamed config keys keep a serde alias (and bump `CONFIG_VERSION` when the format changes), new wire frames are feature-gated, removals are deprecated first, and anything users must act on goes under **Upgrade notes** in the CHANGELOG.
+- Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Questions go through [SUPPORT.md](SUPPORT.md).
 
 ## License
 

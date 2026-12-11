@@ -11,6 +11,10 @@ request. In short:
   CLI ([ADR 0004](adr/0004-client-parity.md)).
 - No `unsafe`, no `.unwrap()` / `.expect()` outside tests, zero clippy warnings.
 - `make check` runs the same checks as CI.
+- Breaking changes follow the [stability policy](stability.md).
+- Everyone follows the
+  [Code of Conduct](https://github.com/rawprogress/hespa/blob/main/CODE_OF_CONDUCT.md); for
+  help, see [SUPPORT.md](https://github.com/rawprogress/hespa/blob/main/SUPPORT.md).
 
 ## Tests
 

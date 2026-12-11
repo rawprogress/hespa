@@ -1,0 +1,41 @@
+# AUR package template for Hespa: a binary package built from the GitHub Release archives.
+# Render it for one release with scripts/render-aur-pkgbuild.sh (fills in the version and
+# the SHA-256s from that release's signed SHA256SUMS.txt); do not edit the rendered file.
+# Before publishing to the AUR: set the Maintainer line, run `makepkg -si` once and write
+# .SRCINFO with `makepkg --printsrcinfo > .SRCINFO`. See packaging/README.md.
+#
+# The binary lands in /usr/bin, which is not writable by the user, so Hespa only reports new
+# releases there and never replaces itself; update the package instead.
+
+# Maintainer: Your Name <you at example dot org>
+pkgname=hespa-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Agent harness around untouched Claude Code, Codex, Gemini and Antigravity CLIs"
+arch=('x86_64' 'aarch64')
+url="https://github.com/@REPO@"
+license=('MIT')
+depends=('gcc-libs' 'glibc')
+optdepends=(
+  'git: worktrees, diffs and checkpoints'
+  'podman: container sandbox for bots (or docker)'
+  'tailscale: remote hosts and phone access over a tailnet'
+  'ffmpeg: voice notes and Playbook media'
+)
+provides=('hespa')
+conflicts=('hespa')
+options=('!strip' '!debug')
+source_x86_64=("hespa-v${pkgver}-x86_64.tar.gz::${url}/releases/download/v${pkgver}/hespa-v${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("hespa-v${pkgver}-aarch64.tar.gz::${url}/releases/download/v${pkgver}/hespa-v${pkgver}-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('@SHA256_X86_64_UNKNOWN_LINUX_GNU@')
+sha256sums_aarch64=('@SHA256_AARCH64_UNKNOWN_LINUX_GNU@')
+
+package() {
+  install -Dm755 hespa "${pkgdir}/usr/bin/hespa"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 README.md CHANGELOG.md -t "${pkgdir}/usr/share/doc/${pkgname}/"
+  install -Dm644 completions/hespa.bash "${pkgdir}/usr/share/bash-completion/completions/hespa"
+  install -Dm644 completions/_hespa "${pkgdir}/usr/share/zsh/site-functions/_hespa"
+  install -Dm644 completions/hespa.fish "${pkgdir}/usr/share/fish/vendor_completions.d/hespa.fish"
+  install -Dm644 man/*.1 -t "${pkgdir}/usr/share/man/man1/"
+}
