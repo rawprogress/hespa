@@ -695,10 +695,12 @@ pub enum ParsedLoopCmd {
 #[must_use]
 pub fn parse_duration_token(raw: &str) -> Option<u64> {
     let trimmed = raw.trim().to_ascii_lowercase();
-    if trimmed.len() < 2 {
+    // Split off the last character, not the last byte: `/loop é …` must not panic.
+    let (cut, _) = trimmed.char_indices().next_back()?;
+    let (num_str, unit) = trimmed.split_at(cut);
+    if num_str.is_empty() {
         return None;
     }
-    let (num_str, unit) = trimmed.split_at(trimmed.len() - 1);
     let value: u64 = num_str.parse().ok()?;
     if value == 0 {
         return None;
@@ -2339,6 +2341,11 @@ mod tests {
         assert!(parse_loop_arg("check --times 0").is_err());
         assert!(parse_loop_arg("check --times nope").is_err());
         assert_eq!(parse_duration_token("0s"), None);
+        // Found by the command-parser property test: a trailing multi-byte character
+        // panicked in `split_at`.
+        assert_eq!(parse_duration_token("¡"), None);
+        assert_eq!(parse_duration_token("5é"), None);
+        assert_eq!(parse_loop_arg("é check the build").ok().map(|_| ()), Some(()));
         assert_eq!(parse_duration_token("1d"), Some(86_400));
     }
 
