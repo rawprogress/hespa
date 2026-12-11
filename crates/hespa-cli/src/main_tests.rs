@@ -2607,3 +2607,104 @@ fn parses_completions_and_man() -> Result<()> {
     assert!(is_readonly_command(&cli));
     Ok(())
 }
+
+#[test]
+fn parses_openai_compatible_bot_and_models_commands() -> Result<()> {
+    let cli = Cli::try_parse_from([
+        "hespa",
+        "bot",
+        "create",
+        "venice",
+        "--engine",
+        "openai-compatible",
+        "--base-url",
+        "https://api.example.com/v1",
+        "--api-key-stdin",
+        "--model",
+        "coder",
+    ])?;
+    assert!(matches!(
+        cli.command,
+        Some(Commands::Bot {
+            action: BotAction::Create {
+                engine: commands::CliEngineKind::OpenaiCompatible,
+                api_key_stdin: true,
+                api_key_env: None,
+                base_url: Some(_),
+                ..
+            }
+        })
+    ));
+    // The key never travels in argv: `--api-key-stdin` and `--api-key-env` are exclusive.
+    assert!(
+        Cli::try_parse_from([
+            "hespa",
+            "bot",
+            "create",
+            "x",
+            "--engine",
+            "endpoint",
+            "--api-key-stdin",
+            "--api-key-env",
+            "K",
+        ])
+        .is_err()
+    );
+    let update = Cli::try_parse_from(["hespa", "bot", "update", "venice", "--clear-api-key"])?;
+    assert!(matches!(
+        update.command,
+        Some(Commands::Bot {
+            action: BotAction::Update {
+                clear_api_key: true,
+                ..
+            }
+        })
+    ));
+
+    let models = Cli::try_parse_from([
+        "hespa",
+        "--json",
+        "models",
+        "list",
+        "--base-url",
+        "http://localhost:11434/v1",
+        "--refresh",
+    ])?;
+    assert!(models.json);
+    assert!(matches!(
+        models.command,
+        Some(Commands::Models {
+            action: commands::ModelsAction::List { refresh: true, .. }
+        })
+    ));
+    Ok(())
+}
+
+#[test]
+fn bot_update_auth_mode_switches_to_and_keeps_endpoints() -> Result<()> {
+    use hespa_proto::AuthMode;
+    let endpoint = commands::updated_auth_mode(
+        &AuthMode::Subscription,
+        true,
+        Some("https://api.example.com/v1/models"),
+        None,
+    )?;
+    assert_eq!(
+        endpoint,
+        AuthMode::CustomEndpoint {
+            base_url: "https://api.example.com/v1".to_owned(),
+            api_key_env: String::new(),
+        }
+    );
+    // Only the key variable changes; the URL stays.
+    let rekeyed = commands::updated_auth_mode(&endpoint, false, None, Some("VENICE_API_KEY"))?;
+    assert_eq!(
+        rekeyed,
+        AuthMode::CustomEndpoint {
+            base_url: "https://api.example.com/v1".to_owned(),
+            api_key_env: "VENICE_API_KEY".to_owned(),
+        }
+    );
+    assert!(commands::updated_auth_mode(&AuthMode::Subscription, true, None, None).is_err());
+    Ok(())
+}

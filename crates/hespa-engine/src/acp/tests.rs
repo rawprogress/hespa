@@ -1253,3 +1253,45 @@ fn live_summary(ev: &EventPayload) -> String {
     let raw = serde_json::to_string(ev).unwrap_or_default();
     raw.chars().take(240).collect()
 }
+
+#[test]
+fn endpoint_model_ids_resolve_to_the_unique_provider_option() {
+    let ids = ["hespa/coder", "hespa/chat", "other/chat", "plain"];
+    assert_eq!(resolve_model_id(&ids, "plain").as_deref(), Some("plain"));
+    assert_eq!(
+        resolve_model_id(&ids, "coder").as_deref(),
+        Some("hespa/coder")
+    );
+    assert_eq!(
+        resolve_model_id(&ids, "hespa/coder").as_deref(),
+        Some("hespa/coder")
+    );
+    // Ambiguous across providers, or unknown: left to the caller.
+    assert_eq!(resolve_model_id(&ids, "chat"), None);
+    assert_eq!(resolve_model_id(&ids, "der"), None);
+}
+
+#[test]
+fn endpoint_auth_passes_the_key_under_the_preset_variable_and_allows_keyless() {
+    let opencode = presets::find_preset("opencode");
+    let keyless = AuthMode::CustomEndpoint {
+        base_url: "http://localhost:11434/v1".to_owned(),
+        api_key_env: String::new(),
+    };
+    let env = auth_env(&keyless, opencode).unwrap();
+    assert!(
+        env.iter()
+            .all(|(k, _)| k != presets::OPENCODE_ENDPOINT_KEY_VAR)
+    );
+
+    // An unset variable (unique name) fails the launch with a clear error.
+    let var = "HESPA_TEST_ACP_ENDPOINT_KEY_7f3a";
+    let with_key = AuthMode::CustomEndpoint {
+        base_url: "https://api.example.com/v1".to_owned(),
+        api_key_env: var.to_owned(),
+    };
+    assert!(matches!(
+        auth_env(&with_key, opencode),
+        Err(EngineError::MissingEnvVar(_))
+    ));
+}

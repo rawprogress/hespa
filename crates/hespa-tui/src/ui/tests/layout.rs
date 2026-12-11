@@ -45,6 +45,7 @@ fn renders_structured_main_menu_with_categories_and_filter() {
     assert!(menu_out.contains("NETWORK"));
     assert!(menu_out.contains("SYSTEM"));
     assert!(menu_out.contains("Parallel Worktree Thread"));
+    assert!(menu_out.contains("New Endpoint Bot"));
     assert_clean_macos_ui(&menu_out);
 
     // Entries below the fold (the popup is at most 28 rows) are one filter away.

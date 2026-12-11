@@ -918,6 +918,9 @@ mod autopilot_tests;
 #[cfg(test)]
 mod quota_tests;
 
+#[cfg(test)]
+mod endpoint_tests;
+
 mod cockpit;
 mod taint;
 pub use taint::{TaintSource, ToolTrustOptIns};

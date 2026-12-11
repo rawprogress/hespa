@@ -4,7 +4,7 @@
 use super::*;
 
 use hespa_engine::secrets::{
-    merge_secrets_env, remove_secrets_env, resolve_env_secret, secrets_env_path,
+    lookup_secrets_env, merge_secrets_env, remove_secrets_env, secrets_env_path,
 };
 use hespa_proto::{AuthMode, SandboxMode, SecretString, managed_key_env, normalize_base_url};
 
@@ -23,17 +23,30 @@ fn custom_endpoint(auth: &AuthMode) -> Option<(&str, &str)> {
     }
 }
 
-fn resolve_named_key(name: &str) -> Result<Option<String>, String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Ok(None);
-    }
-    resolve_env_secret(name).map(Some).ok_or_else(|| {
-        format!("`{name}` is not set in the daemon environment or in <data_dir>/secrets.env")
-    })
-}
-
 impl SessionManager {
+    /// `name` from the daemon environment, else from this daemon's `secrets.env`.
+    fn resolve_secret(&self, name: &str) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        std::env::var(name)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+            .or_else(|| lookup_secrets_env(&secrets_env_path(self.store.data_dir()), name))
+    }
+
+    fn resolve_named_key(&self, name: &str) -> Result<Option<String>, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        self.resolve_secret(name).map(Some).ok_or_else(|| {
+            format!("`{name}` is not set in the daemon environment or in <data_dir>/secrets.env")
+        })
+    }
+
     /// Answers `list_endpoint_models`. Unreachable endpoints and rejected keys come back
     /// as `endpoint_models` with `error` set, so clients can show them inline.
     pub async fn list_endpoint_models(
@@ -65,12 +78,12 @@ impl SessionManager {
         let key = if let Some(key) = api_key.filter(|k| !k.is_blank()) {
             Some(key.expose().trim().to_owned())
         } else if let Some(env) = api_key_env.filter(|e| !e.trim().is_empty()) {
-            match resolve_named_key(&env) {
+            match self.resolve_named_key(&env) {
                 Ok(key) => key,
                 Err(err) => return Ok(reply(Vec::new(), false, Some(err))),
             }
         } else if let Some((_, env)) = bot_endpoint {
-            match resolve_named_key(env) {
+            match self.resolve_named_key(env) {
                 Ok(key) => key,
                 Err(err) => return Ok(reply(Vec::new(), false, Some(err))),
             }
@@ -180,7 +193,7 @@ impl SessionManager {
             None
         } else {
             Some(
-                resolve_env_secret(endpoint.api_key_env)
+                self.resolve_secret(endpoint.api_key_env)
                     .ok_or_else(|| EngineError::MissingEnvVar(endpoint.api_key_env.to_owned()))?,
             )
         };

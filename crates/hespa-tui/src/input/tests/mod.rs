@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod bots;
 mod composer;
+mod endpoint;
 mod frames;
 mod kanban;
 mod memory;

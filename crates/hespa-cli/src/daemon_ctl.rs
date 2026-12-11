@@ -913,6 +913,9 @@ pub async fn run_tui_launcher(
     .context("TUI exited with error")
 }
 
+/// How to install OpenCode, the agent behind OpenAI-compatible endpoint bots.
+const OPENCODE_INSTALL_HINT: &str = "install OpenCode (https://opencode.ai, e.g. `brew install opencode` or `npm i -g opencode-ai`)";
+
 fn engine_install_hint(engine: EngineKind) -> &'static str {
     match engine {
         EngineKind::ClaudeCode => "npm install -g @anthropic-ai/claude-code",
@@ -1035,6 +1038,28 @@ pub async fn run_doctor(
         .context("invalid daemon_bind in config.toml")?;
     let connect_addr = normalize_local_bind_addr(bind);
     let daemon_running = TcpStream::connect(connect_addr).await.is_ok();
+    let opencode = engines
+        .iter()
+        .flat_map(|e| e.acp_presets.iter())
+        .find(|p| p.name == hespa_proto::OPENCODE_PRESET)
+        .cloned();
+    let endpoint_checks = if daemon_running {
+        match tokio::time::timeout(
+            Duration::from_secs(30),
+            crate::commands::check_endpoint_bots(&local_ws_url(bind)),
+        )
+        .await
+        {
+            Ok(Ok(checks)) => checks,
+            Ok(Err(err)) => {
+                tracing::debug!(error = %err, "endpoint bot check failed");
+                Vec::new()
+            }
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
     // Local state only: `doctor` never contacts the network for updates.
     let update_status = update::offline_status(UpdaterOptions::detect(
         data_dir,
@@ -1104,6 +1129,13 @@ pub async fn run_doctor(
                 "summary": voice_status.summary(),
                 "status": voice_status,
                 "speak": crate::voice_cmd::build_speaker(cfg, data_dir).status(),
+            },
+            "openai_endpoints": {
+                "opencode_installed": opencode.as_ref().is_some_and(|p| p.available),
+                "opencode_version": opencode.as_ref().and_then(|p| p.version.clone()),
+                "install_hint": (!opencode.as_ref().is_some_and(|p| p.available))
+                    .then_some(OPENCODE_INSTALL_HINT),
+                "bots": endpoint_checks,
             },
             "tailscale_installed": ts_ok,
             "sandbox": {
@@ -1176,6 +1208,22 @@ pub async fn run_doctor(
         for p in &e.acp_presets {
             println!("{}", format_doctor_acp_preset(p));
         }
+    }
+
+    match opencode.as_ref().filter(|p| p.available) {
+        Some(p) => println!(
+            "\nOpenAI-compatible endpoints: OpenCode ready{}",
+            p.version
+                .as_deref()
+                .map(|v| format!(" ({v})"))
+                .unwrap_or_default()
+        ),
+        None => println!(
+            "\nOpenAI-compatible endpoints: OpenCode missing (needed for endpoint bots): {OPENCODE_INSTALL_HINT}"
+        ),
+    }
+    for check in &endpoint_checks {
+        println!("{}", crate::commands::format_endpoint_check(check));
     }
 
     if visible_engines
