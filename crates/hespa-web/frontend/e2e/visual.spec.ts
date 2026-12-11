@@ -230,6 +230,17 @@ test("keyboard focus is visible in view toolbars", async ({ page }) => {
   expect(ring.outline || ring.shadow, "focused button shows a focus ring").toBe(true);
 });
 
+test("a memory fact links to the message it was learned in", async ({ page }) => {
+  await useTheme(page, "dark");
+  await page.goto("/memory");
+  const source = page.getByTestId("memory-fact-source").first();
+  await expect(source).toBeVisible();
+  await expect(source).toContainText(/from .+ · #1/);
+  await source.click();
+  await expect(page).toHaveURL(/#seq-1$/);
+  await expect(page.getByRole("textbox", { name: /^Message claude-dev/ })).toBeVisible();
+});
+
 test("losing the daemon connection shows a banner until it reconnects", async ({ page }) => {
   await useTheme(page, "dark");
   // Proxy the page's WebSocket so the test can drop it and hold off the reconnect.

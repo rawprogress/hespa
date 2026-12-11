@@ -40,6 +40,12 @@ hespa memory invalidate <fact-id> --reason "migrated to us-east-1"
 TUI and Web: `/remember <note>` or `/remember subject | predicate | object`, and the
 Memory view. Saved facts show a short confirmation toast.
 
+Facts a bot saved during a conversation remember where they came from (the thread and
+message). The Web Memory view shows a "from <thread> · #<seq>" link on every such fact
+that opens the thread at that message; in the TUI the selected fact shows its source and
+`o` jumps there; `hespa memory list` prints it as `source <session>#<seq>`. Facts you added
+by hand have no source.
+
 ### Export, review and deleting for good
 
 ```bash

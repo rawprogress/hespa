@@ -196,13 +196,15 @@ fn seed_workspace_data(
         "# API conventions\n\n- Errors are `{ code, message }` JSON.\n- Rate-limited requests get `429` with `Retry-After`.\n",
     )?;
 
-    for (bot, subject, predicate, object, epistemic) in [
+    // The second fact was learned in the main conversation (shows a source link).
+    for (bot, subject, predicate, object, epistemic, source) in [
         (
             None,
             "deploy",
             "target_region",
             "eu-central-1",
             EpistemicState::Confirmed,
+            None,
         ),
         (
             Some(bot_id),
@@ -210,6 +212,7 @@ fn seed_workspace_data(
             "error_format",
             "code + message JSON",
             EpistemicState::Confirmed,
+            Some(main_id),
         ),
         (
             Some(bot_id),
@@ -217,6 +220,7 @@ fn seed_workspace_data(
             "algorithm",
             "token bucket",
             EpistemicState::Inferred,
+            None,
         ),
     ] {
         mgr.remember_memory(&RememberFactSpec {
@@ -225,8 +229,8 @@ fn seed_workspace_data(
             predicate: predicate.to_owned(),
             object: object.to_owned(),
             valid_from: None,
-            source_session_id: None,
-            source_seq: None,
+            source_session_id: source,
+            source_seq: source.map(|_| 1),
             epistemic,
             base_salience: None,
         })?;

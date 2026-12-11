@@ -216,7 +216,7 @@ pub struct OnboardOutcome {
 }
 
 /// Built-in Hespa UX themes (strict parity across TUI and Web PWA).
-pub const BUILTIN_THEMES: &[&str] = &["neutral", "obsidian", "slate", "forest", "light", "sand"];
+pub const BUILTIN_THEMES: &[&str] = &["neutral", "obsidian", "slate", "light"];
 
 /// Official install & login guidance for an engine CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,14 +274,8 @@ pub fn normalize_theme_choice(raw: &str) -> Result<String> {
     if trimmed.eq_ignore_ascii_case("slate") {
         return Ok("slate".to_owned());
     }
-    if trimmed.eq_ignore_ascii_case("forest") || trimmed.eq_ignore_ascii_case("sage") {
-        return Ok("forest".to_owned());
-    }
     if trimmed.eq_ignore_ascii_case("light") {
         return Ok("light".to_owned());
-    }
-    if trimmed.eq_ignore_ascii_case("sand") || trimmed.eq_ignore_ascii_case("paper") {
-        return Ok("sand".to_owned());
     }
     if Path::new(trimmed).is_file() {
         return Ok(trimmed.to_owned());
@@ -1176,14 +1170,14 @@ mod tests {
     }
 
     #[test]
-    fn normalize_theme_choice_accepts_all_six_themes_aliases_and_rejects_unknown() -> Result<()> {
+    fn normalize_theme_choice_accepts_builtin_themes_aliases_and_rejects_unknown() -> Result<()> {
         assert_eq!(normalize_theme_choice("")?, "neutral");
         assert_eq!(normalize_theme_choice("dark")?, "neutral");
         assert_eq!(normalize_theme_choice("oled")?, "obsidian");
         assert_eq!(normalize_theme_choice("slate")?, "slate");
-        assert_eq!(normalize_theme_choice("sage")?, "forest");
         assert_eq!(normalize_theme_choice("light")?, "light");
-        assert_eq!(normalize_theme_choice("paper")?, "sand");
+        assert!(normalize_theme_choice("forest").is_err());
+        assert!(normalize_theme_choice("sand").is_err());
         assert!(normalize_theme_choice("unknown-theme-xyz").is_err());
         Ok(())
     }

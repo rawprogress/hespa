@@ -52,7 +52,7 @@ resolved by `secret_cmd` (for example `op read {ref}`, `bws secret get {ref}`,
 
 ```toml
 config_version = 1
-theme = "neutral"                 # neutral (dark), light, …, or a path to a TOML theme
+theme = "neutral"                 # neutral (dark), obsidian, slate, light, or a path to a TOML theme
 daemon_bind = "127.0.0.1:7420"    # keep it on loopback; use Tailscale for other devices
 claude_bin = "claude"             # engine binaries (looked up on PATH)
 codex_bin = "codex"

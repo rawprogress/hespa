@@ -576,7 +576,7 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         action: CommandAction::OpenMemory,
         label: "Memory",
         shortcut: "/memory",
-        keywords: "bi-temporal cognitive facts recall confirm invalidate review export forget delete",
+        keywords: "long-term memory remembered facts history recall confirm invalidate review export forget delete",
     },
     PaletteCommand {
         category: MenuCategory::Automation,
@@ -995,7 +995,7 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
     },
     SlashCommandDef {
         name: "/memory",
-        tooltip: "Bi-temporal facts (review · export md|json · <query>)",
+        tooltip: "Remembered facts (review · export md|json · <query>)",
         takes_arg: false,
     },
     SlashCommandDef {

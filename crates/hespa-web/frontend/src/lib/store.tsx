@@ -214,7 +214,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/playbooks", hint: "", desc: "Open multi-media AI Playbooks" },
   { name: "/hooks", hint: "", desc: "Open event hooks & outbound webhooks" },
   { name: "/config-issues", hint: "", desc: "Config problems (unknown keys, newer version)" },
-  { name: "/memory", hint: "[review | export md|json]", desc: "Open bi-temporal ACT-R memory" },
+  { name: "/memory", hint: "[review | export md|json]", desc: "Open long-term memory (remembered facts)" },
   {
     name: "/remember",
     hint: "<subject | predicate | object> or <note>",
@@ -268,22 +268,20 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   },
   {
     name: "/theme",
-    hint: "[dark | obsidian | slate | forest | light | sand]",
+    hint: "[dark | obsidian | slate | light]",
     desc: "Switch neutral architectural appearance theme",
   },
   { name: "/onboard", hint: "", desc: "Open first-run setup & onboarding wizard" },
   { name: "/update", hint: "[check | now]", desc: "Show Hespa version, check for or install updates" },
 ];
 
-export type ThemeMode = "dark" | "obsidian" | "slate" | "forest" | "light" | "sand";
+export type ThemeMode = "dark" | "obsidian" | "slate" | "light";
 
 export const THEME_MODES: readonly { id: ThemeMode; label: string; isDark: boolean; metaColor: string }[] = [
   { id: "dark", label: "Neutral Dark", isDark: true, metaColor: "#09090b" },
   { id: "obsidian", label: "Obsidian (OLED)", isDark: true, metaColor: "#000000" },
   { id: "slate", label: "Linear Slate", isDark: true, metaColor: "#0b0e14" },
-  { id: "forest", label: "Sage Dark", isDark: true, metaColor: "#0b0f0d" },
   { id: "light", label: "Neutral Light", isDark: false, metaColor: "#ffffff" },
-  { id: "sand", label: "Editorial Sand", isDark: false, metaColor: "#faf8f4" },
 ] as const;
 
 export function isDarkTheme(mode: ThemeMode): boolean {
@@ -1031,7 +1029,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const root = document.documentElement;
     const def = THEME_MODES.find((t) => t.id === theme) ?? THEME_MODES[0];
-    root.classList.remove("theme-obsidian", "theme-slate", "theme-forest", "theme-sand");
+    root.classList.remove("theme-obsidian", "theme-slate");
     if (def.isDark) {
       root.classList.add("dark");
     } else {
@@ -2580,11 +2578,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
               ? "dark"
               : normalized === "oled"
                 ? "obsidian"
-                : normalized === "sage"
-                  ? "forest"
-                  : normalized === "paper"
-                    ? "sand"
-                    : normalized;
+                : normalized;
           const matched = THEME_MODES.find((t) => t.id === aliased);
           if (matched) {
             setTheme(matched.id);

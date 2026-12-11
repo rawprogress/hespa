@@ -141,58 +141,6 @@
   --sidebar-border: oklch(0.75 0.03 255.0 / 12%);
 }
 
-/* Muted Architectural Sage Dark (`forest`) */
-.theme-forest {
-  --background: oklch(0.152 0.011 160.0);
-  --foreground: oklch(0.965 0.006 155.0);
-  --card: oklch(0.188 0.013 160.0);
-  --card-foreground: oklch(0.965 0.006 155.0);
-  --popover: oklch(0.2 0.014 160.0);
-  --popover-foreground: oklch(0.965 0.006 155.0);
-  --primary: oklch(0.95 0.01 155.0);
-  --primary-foreground: oklch(0.152 0.011 160.0);
-  --secondary: oklch(0.238 0.016 160.0);
-  --secondary-foreground: oklch(0.95 0.008 155.0);
-  --muted: oklch(0.222 0.014 160.0);
-  --muted-foreground: oklch(0.69 0.016 158.0);
-  --accent: oklch(0.258 0.018 160.0);
-  --accent-foreground: oklch(0.98 0.006 155.0);
-  --border: oklch(0.76 0.025 158.0 / 13%);
-  --input: oklch(0.76 0.025 158.0 / 18%);
-  --ring: oklch(0.72 0.07 158.0);
-  --sidebar: oklch(0.168 0.012 160.0);
-  --sidebar-foreground: oklch(0.965 0.006 155.0);
-  --sidebar-accent: oklch(0.235 0.015 160.0);
-  --sidebar-accent-foreground: oklch(0.98 0.006 155.0);
-  --sidebar-border: oklch(0.76 0.025 158.0 / 11%);
-}
-
-/* Warm Editorial Paper Light (`sand`) */
-.theme-sand {
-  --background: oklch(0.978 0.008 85.0);
-  --foreground: oklch(0.18 0.01 60.0);
-  --card: oklch(0.992 0.005 85.0);
-  --card-foreground: oklch(0.18 0.01 60.0);
-  --popover: oklch(0.992 0.005 85.0);
-  --popover-foreground: oklch(0.18 0.01 60.0);
-  --primary: oklch(0.22 0.012 58.0);
-  --primary-foreground: oklch(0.985 0.005 85.0);
-  --secondary: oklch(0.945 0.01 82.0);
-  --secondary-foreground: oklch(0.22 0.012 58.0);
-  --muted: oklch(0.942 0.01 82.0);
-  --muted-foreground: oklch(0.47 0.014 68.0);
-  --accent: oklch(0.928 0.012 80.0);
-  --accent-foreground: oklch(0.18 0.01 60.0);
-  --border: oklch(0.875 0.012 78.0);
-  --input: oklch(0.84 0.013 78.0);
-  --ring: oklch(0.55 0.03 65.0);
-  --sidebar: oklch(0.956 0.009 82.0);
-  --sidebar-foreground: oklch(0.18 0.01 60.0);
-  --sidebar-accent: oklch(0.918 0.012 80.0);
-  --sidebar-accent-foreground: oklch(0.18 0.01 60.0);
-  --sidebar-border: oklch(0.885 0.012 78.0);
-}
-
 @layer base {
   * {
     @apply border-border outline-ring/50;

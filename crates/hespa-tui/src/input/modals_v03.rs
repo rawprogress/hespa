@@ -1330,6 +1330,38 @@ async fn handle_memory_modal_key(
                             Some(format!("Exporting memory as {}…", format.as_str()));
                     }
                 }
+                KeyCode::Char('o') => {
+                    let source = state
+                        .visible_memory_facts(&query, include_invalidated)
+                        .get(clamped)
+                        .map(|f| (f.source_session_id, f.source_seq));
+                    match source {
+                        Some((Some(sid), seq)) => match state.find_session(sid).map(|s| s.bot_id) {
+                            Some(bot_id) => {
+                                super::modals_core::open_session_at(
+                                    bot_id,
+                                    sid,
+                                    seq.unwrap_or(0),
+                                    state,
+                                    client_tx,
+                                )
+                                .await;
+                                state.status_banner =
+                                    Some("Opened the message this fact came from".to_owned());
+                            }
+                            None => {
+                                state.status_banner = Some(
+                                    "The thread this fact came from no longer exists".to_owned(),
+                                );
+                            }
+                        },
+                        Some((None, _)) => {
+                            state.status_banner =
+                                Some("This fact was added by hand (no source message)".to_owned());
+                        }
+                        None => {}
+                    }
+                }
                 KeyCode::Char('R') => {
                     if state.demo_mode {
                         state.memory_review = Some(state.demo_memory_review());

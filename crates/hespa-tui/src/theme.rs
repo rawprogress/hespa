@@ -181,63 +181,8 @@ impl Theme {
         }
     }
 
-    /// Muted architectural monochrome-sage dark palette (`forest`).
-    pub fn forest() -> Self {
-        Self {
-            name: "forest".to_owned(),
-            bg: Color::Rgb(11, 15, 13),      // #0b0f0d charcoal-pine
-            surface: Color::Rgb(16, 22, 19), // #101613 rail
-            surface_elevated: Color::Rgb(23, 31, 27), // #171f1b cards
-            surface_active: Color::Rgb(33, 44, 38), // #212c26 active
-            border: Color::Rgb(40, 52, 46),
-            border_focus: Color::Rgb(156, 179, 166),
-            text: Color::Rgb(240, 245, 242),
-            text_muted: Color::Rgb(125, 145, 134),
-            accent: Color::Rgb(226, 236, 230),
-            accent_secondary: Color::Rgb(110, 214, 164), // muted sage-mint
-            user_badge: Color::Rgb(226, 236, 230),
-            assistant_badge: Color::Rgb(156, 179, 166),
-            tool_accent: Color::Rgb(234, 179, 8),
-            success: Color::Rgb(74, 222, 128),
-            warning: Color::Rgb(251, 191, 36),
-            danger: Color::Rgb(248, 113, 113),
-            code_bg: Color::Rgb(15, 20, 17),
-            diff_add_bg: Color::Rgb(15, 42, 28),
-            diff_del_bg: Color::Rgb(44, 19, 22),
-            shimmer_peak: Color::Rgb(240, 253, 244),
-        }
-    }
-
-    /// Warm editorial paper light palette (`sand`).
-    pub fn sand() -> Self {
-        Self {
-            name: "sand".to_owned(),
-            bg: Color::Rgb(250, 248, 244),      // #faf8f4 warm paper
-            surface: Color::Rgb(243, 240, 234), // #f3f0ea stone rail
-            surface_elevated: Color::Rgb(235, 231, 223), // #ebe7df warm card
-            surface_active: Color::Rgb(224, 219, 209), // #e0dbd1 selection
-            border: Color::Rgb(218, 212, 202),
-            border_focus: Color::Rgb(41, 37, 36), // #292524 warm charcoal
-            text: Color::Rgb(28, 25, 23),         // #1c1917 stone-900
-            text_muted: Color::Rgb(120, 113, 108), // #78716c stone-500
-            accent: Color::Rgb(41, 37, 36),
-            accent_secondary: Color::Rgb(180, 83, 9), // restrained warm amber-ochre
-            user_badge: Color::Rgb(28, 25, 23),
-            assistant_badge: Color::Rgb(87, 83, 78),
-            tool_accent: Color::Rgb(161, 98, 7),
-            success: Color::Rgb(21, 128, 61),
-            warning: Color::Rgb(180, 83, 9),
-            danger: Color::Rgb(185, 28, 28),
-            code_bg: Color::Rgb(240, 236, 229),
-            diff_add_bg: Color::Rgb(228, 244, 233),
-            diff_del_bg: Color::Rgb(250, 232, 230),
-            shimmer_peak: Color::Rgb(180, 83, 9),
-        }
-    }
-
     /// Ordered list of built-in neutral/architectural theme names.
-    pub const BUILTIN_NAMES: &'static [&'static str] =
-        &["neutral", "obsidian", "slate", "forest", "light", "sand"];
+    pub const BUILTIN_NAMES: &'static [&'static str] = &["neutral", "obsidian", "slate", "light"];
 
     /// Returns the next built-in theme name when cycling with `/theme`.
     pub fn next_builtin_name(&self) -> &'static str {
@@ -272,14 +217,8 @@ impl Theme {
         if trimmed.eq_ignore_ascii_case("slate") {
             return Self::slate();
         }
-        if trimmed.eq_ignore_ascii_case("forest") || trimmed.eq_ignore_ascii_case("sage") {
-            return Self::forest();
-        }
         if trimmed.eq_ignore_ascii_case("light") {
             return Self::light();
-        }
-        if trimmed.eq_ignore_ascii_case("sand") || trimmed.eq_ignore_ascii_case("paper") {
-            return Self::sand();
         }
         let p = Path::new(trimmed);
         if p.exists()
@@ -399,23 +338,23 @@ code_bg = "#1a1e28"
     }
 
     #[test]
-    fn resolves_and_cycles_all_six_builtin_themes() {
+    fn resolves_and_cycles_all_builtin_themes() {
         assert_eq!(
             Theme::BUILTIN_NAMES,
-            ["neutral", "obsidian", "slate", "forest", "light", "sand"]
+            ["neutral", "obsidian", "slate", "light"]
         );
         assert_eq!(Theme::resolve("oled").name, "obsidian");
-        assert_eq!(Theme::resolve("sage").name, "forest");
-        assert_eq!(Theme::resolve("paper").name, "sand");
         assert!(!Theme::obsidian().is_light());
         assert!(!Theme::slate().is_light());
-        assert!(!Theme::forest().is_light());
         assert!(Theme::light().is_light());
-        assert!(Theme::sand().is_light());
+        // Removed novelty themes fall back to the neutral dark default.
+        for removed in ["forest", "sage", "sand", "paper"] {
+            assert_eq!(Theme::resolve(removed).name, "neutral");
+        }
 
         let mut current = Theme::neutral();
         let mut visited = vec![current.name.clone()];
-        for _ in 0..5 {
+        for _ in 1..Theme::BUILTIN_NAMES.len() {
             let next_name = current.next_builtin_name();
             current = Theme::resolve(next_name);
             visited.push(current.name.clone());

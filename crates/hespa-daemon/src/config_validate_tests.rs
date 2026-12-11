@@ -189,3 +189,23 @@ fn unreadable_stored_settings_fall_back_and_are_recorded() {
             .any(|i| i.file == "bot:test-unreadable")
     );
 }
+
+#[test]
+fn removed_themes_get_a_one_line_warning() {
+    for (raw, warned) in [
+        ("theme = \"forest\"\n", true),
+        ("theme = \"Sand\"\n", true),
+        ("theme = \"neutral\"\n", false),
+        ("theme = \"light\"\n", false),
+        ("theme = \"/themes/forest.toml\"\n", false),
+    ] {
+        let checked = check_config_toml("config.toml", raw).unwrap();
+        let warnings = deprecation_warnings(&checked.value);
+        assert_eq!(
+            warnings.iter().any(|w| w.contains("was removed")),
+            warned,
+            "{raw}: {warnings:?}"
+        );
+        assert!(warnings.iter().all(|w| !w.contains('\n')));
+    }
+}

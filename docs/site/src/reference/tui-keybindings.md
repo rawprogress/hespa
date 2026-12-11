@@ -45,5 +45,7 @@ repaints fully when its window regains focus (terminals with focus reporting) an
 
 ## Themes
 
-The TUI follows a neutral design: `neutral` (dark, default), `light`, and further built-in
-themes, or a path to a custom TOML theme (`theme` in `config.toml`, `--theme`, `/theme`).
+The TUI follows a neutral design: `neutral` (dark, default), `obsidian` (true black),
+`slate` and `light`, or a path to a custom TOML theme (`theme` in `config.toml`, `--theme`,
+`/theme`). The former `forest` and `sand` themes were removed; a config that still names
+one uses `neutral`, and `hespa config validate` / `hespa doctor` print a one-line warning.
