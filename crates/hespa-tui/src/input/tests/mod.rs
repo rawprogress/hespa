@@ -23,6 +23,7 @@ mod composer;
 mod frames;
 mod kanban;
 mod memory;
+mod message_actions;
 mod modals;
 mod navigation;
 mod prompts;

@@ -237,6 +237,12 @@ pub(super) enum Commands {
         #[arg(long)]
         to: Option<String>,
 
+        /// Rewind to a message instead (its `#seq`, as shown by `hespa history`): restores
+        /// the files to the checkpoint taken right after it (for your own message: just
+        /// before its turn ran). The conversation itself is kept.
+        #[arg(long, value_name = "SEQ", conflicts_with_all = ["to", "list"], value_parser = crate::commands_session::parse_message_seq)]
+        message: Option<i64>,
+
         /// Do not ask for confirmation (required when stdin is not a terminal).
         #[arg(long, short = 'y')]
         yes: bool,

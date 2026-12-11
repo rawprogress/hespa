@@ -325,13 +325,67 @@ impl SessionManager {
         Ok(thread)
     }
 
-    /// Creates a new thread forked from an existing session's engine conversation.
-    pub fn fork_session(&self, session_id: Uuid, title: &str) -> Result<Session, ManagerError> {
-        let forked = self.store.create_forked_session(session_id, title)?;
+    /// Creates a new thread forked from an existing session's engine conversation, or
+    /// with `at_seq` from one message of it: the fork then holds the events up to that
+    /// message and its fresh engine conversation receives them as context with the
+    /// first message. Forking at (or after) the latest event forks the whole conversation.
+    pub fn fork_session(
+        &self,
+        session_id: Uuid,
+        title: &str,
+        at_seq: Option<i64>,
+    ) -> Result<Session, ManagerError> {
+        let parent = self.store.get_session(session_id)?;
+        let forked = match at_seq.filter(|seq| *seq < parent.last_seq) {
+            None => self.store.create_forked_session(session_id, title)?,
+            Some(seq) => {
+                if seq < 1 {
+                    return Err(ManagerError::Db(DbError::InvalidInput(format!(
+                        "cannot fork at message #{seq}"
+                    ))));
+                }
+                let bot = self.store.get_bot(parent.bot_id)?;
+                let events = self.store.replay_events(session_id, 0)?;
+                let upto: Vec<_> = events.into_iter().filter(|e| e.seq <= seq).collect();
+                let context = crate::session_ops::build_fork_context(&bot, &parent, &upto, seq);
+                let forked = self
+                    .store
+                    .create_forked_session_at(session_id, title, seq, &context)?;
+                let _ = self.record_system_notice(
+                    forked.id,
+                    forked.bot_id,
+                    format!(
+                        "Forked from `{}` at message #{seq}. The conversation up to here goes to the engine with your first message.",
+                        parent.title
+                    ),
+                );
+                self.store.get_session(forked.id)?
+            }
+        };
         let _ = self
             .tx
             .send(DaemonBroadcast::SessionUpdated(forked.clone()));
         Ok(forked)
+    }
+
+    /// The unsent diff review of a session.
+    pub fn review_draft(&self, session_id: Uuid) -> Result<ReviewDraft, ManagerError> {
+        Ok(self.store.review_draft(session_id)?)
+    }
+
+    /// Stores (or with an empty draft deletes) the unsent diff review of a session and
+    /// broadcasts it to every client.
+    pub fn save_review_draft(
+        &self,
+        session_id: Uuid,
+        draft: &ReviewDraft,
+    ) -> Result<ReviewDraft, ManagerError> {
+        let stored = self.store.save_review_draft(session_id, draft)?;
+        let _ = self.tx.send(DaemonBroadcast::ReviewDraft {
+            session_id,
+            draft: Box::new(stored.clone()),
+        });
+        Ok(stored)
     }
 
     /// Renames a session/thread and broadcasts `SessionUpdated`.

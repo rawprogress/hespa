@@ -371,6 +371,15 @@ pub async fn run_pr(
 
 /// Picks a checkpoint (newest first, as listed) by 1-based index, full UUID or unique id
 /// prefix. Returns the 1-based index and the checkpoint.
+/// Parses a message reference: its event seq, with or without a leading `#`.
+pub fn parse_message_seq(raw: &str) -> Result<i64, String> {
+    let trimmed = raw.trim().trim_start_matches('#');
+    match trimmed.parse::<i64>() {
+        Ok(seq) if seq > 0 => Ok(seq),
+        _ => Err(format!("`{raw}` is not a message number (e.g. 42 or #42)")),
+    }
+}
+
 pub fn select_checkpoint<'a>(
     checkpoints: &'a [Checkpoint],
     selector: &str,
@@ -430,10 +439,19 @@ fn checkpoint_line(index: usize, cp: &Checkpoint) -> String {
     )
 }
 
+/// What `hespa rewind` restores.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewindTarget {
+    /// `--to <#|id-prefix>`: a checkpoint from the list.
+    Checkpoint(String),
+    /// `--message <seq>`: the checkpoint "Rewind to here" picks for that message.
+    Message(i64),
+}
+
 pub async fn run_rewind(
     url: &str,
     session: &str,
-    to: Option<String>,
+    to: Option<RewindTarget>,
     yes: bool,
     json_output: bool,
 ) -> Result<()> {
@@ -451,7 +469,7 @@ pub async fn run_rewind(
     })
     .await?;
 
-    let Some(selector) = to else {
+    let Some(target) = to else {
         if json_output {
             let rows: Vec<_> = checkpoints
                 .iter()
@@ -471,7 +489,21 @@ pub async fn run_rewind(
         return Ok(());
     };
 
-    let (index, checkpoint) = select_checkpoint(&checkpoints, &selector)?;
+    let (index, checkpoint) = match target {
+        RewindTarget::Checkpoint(selector) => select_checkpoint(&checkpoints, &selector)?,
+        RewindTarget::Message(seq) => {
+            let cp = Checkpoint::for_message(&checkpoints, seq).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "no checkpoint at or after message #{seq} in {label}: no turn started since, so the files are already at that state"
+                )
+            })?;
+            let index = checkpoints
+                .iter()
+                .position(|c| c.id == cp.id)
+                .map_or(1, |i| i + 1);
+            (index, cp)
+        }
+    };
     let workspace = resolved
         .session
         .worktree_path

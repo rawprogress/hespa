@@ -384,6 +384,18 @@ pub(super) fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
+                Ok(DaemonBroadcast::ReviewDraft { session_id, draft }) => {
+                    if out_bcast
+                        .send(ServerFrame::ReviewDraft {
+                            session_id,
+                            draft: *draft,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Ok(DaemonBroadcast::KanbanContracts(contracts)) => {
                     if out_bcast
                         .send(ServerFrame::KanbanContracts { contracts })

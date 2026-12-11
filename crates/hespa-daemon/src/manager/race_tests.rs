@@ -365,7 +365,7 @@ async fn forked_claude_session_resumes_its_own_transcript_after_restart() {
     );
     let (_bot, main) = mgr.create_bot(&bot_spec(&tmp)).unwrap();
     store.mark_engine_started(main.id).unwrap();
-    let fork = mgr.fork_session(main.id, "fork").unwrap();
+    let fork = mgr.fork_session(main.id, "fork", None).unwrap();
     let parent_engine_id = store.get_session(main.id).unwrap().engine_session_id;
 
     let mut bcast = mgr.subscribe();
@@ -993,4 +993,65 @@ async fn each_turn_starts_with_the_origin_of_its_own_message() {
         turn_starts(&h.store, sid).last().map(|t| t.1.clone()),
         Some(None)
     );
+}
+
+#[tokio::test]
+async fn fork_from_a_message_hands_the_earlier_conversation_to_the_first_turn_only() {
+    let h = harness().await;
+    let main = h.session.id;
+    let bot_id = h.session.bot_id;
+    for text in ["alpha question", "beta answer", "gamma later"] {
+        h.store
+            .append_event(
+                main,
+                bot_id,
+                EventPayload::AssistantText {
+                    text: text.to_owned(),
+                    thinking_duration_ms: None,
+                },
+            )
+            .unwrap();
+    }
+
+    let fork = h.mgr.fork_session(main, "", Some(2)).unwrap();
+    assert_eq!(fork.parent_id, Some(main));
+    let (events, _) = h.store.events_after(fork.id, 0, 100).unwrap();
+    assert!(events.iter().any(|e| matches!(
+        &e.payload,
+        EventPayload::SystemNotice { message } if message.contains("Forked from")
+    )));
+    assert!(
+        events
+            .iter()
+            .filter(|e| matches!(e.payload, EventPayload::AssistantText { .. }))
+            .all(|e| e.seq <= 2)
+    );
+
+    h.mgr
+        .send_message(fork.id, Uuid::new_v4(), "next".to_owned(), InboxMode::Queue)
+        .await
+        .unwrap();
+    let sends = wait_for_sends(&h.factory, 1).await;
+    let first = &sends[0].text;
+    assert!(first.contains("beta answer"), "{first}");
+    assert!(!first.contains("gamma later"), "{first}");
+    assert!(first.ends_with("next"), "{first}");
+    assert_eq!(h.store.fork_context(fork.id).unwrap(), None);
+
+    h.factory.reply(0, "ok").await;
+    h.mgr
+        .send_message(
+            fork.id,
+            Uuid::new_v4(),
+            "again".to_owned(),
+            InboxMode::Queue,
+        )
+        .await
+        .unwrap();
+    let sends = wait_for_sends(&h.factory, 2).await;
+    assert_eq!(sends[1].text, "again");
+
+    // Forking at (or after) the newest message keeps the native whole-thread fork.
+    assert!(h.mgr.fork_session(main, "whole", Some(i64::MAX)).is_ok());
+    assert!(h.mgr.fork_session(main, "bad", Some(0)).is_err());
 }

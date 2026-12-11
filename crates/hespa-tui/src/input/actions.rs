@@ -782,7 +782,6 @@ index 8b21d40..a3f9c12 100644
                     diff: sample_diff,
                     scroll: 0,
                     selected_file: 0,
-                    review_comments: Vec::new(),
                     typing_comment: false,
                     comment_input: String::new(),
                 };
@@ -806,6 +805,7 @@ index 8b21d40..a3f9c12 100644
     } else if let Some(tx) = client_tx {
         if action == WorktreeActionKind::Diff {
             let _ = tx.send(ClientFrame::WorktreeDiffFiles { session_id }).await;
+            let _ = tx.send(ClientFrame::GetReviewDraft { session_id }).await;
             state.status_banner = Some("Loading file-by-file worktree diff…".to_owned());
         } else {
             let _ = tx
@@ -1101,6 +1101,8 @@ pub(super) async fn execute_command_action(
         }
         CommandAction::OpenCheckpoints => open_checkpoints(state, client_tx).await,
         CommandAction::ForkSession => open_fork_modal(state),
+        CommandAction::MessageActions => open_message_actions(None, state, client_tx).await,
+        CommandAction::EditLastMessage => edit_last_message(state),
         CommandAction::SearchHistory => open_search_modal(state),
         CommandAction::OpenMemory => open_memory(String::new(), state, client_tx).await,
         CommandAction::OpenRooms => open_rooms(state, client_tx).await,
@@ -1932,13 +1934,18 @@ pub(super) async fn execute_slash_command(
                 create_thread_now(title, true, state, client_tx).await;
             }
         }
-        SlashCommand::ForkSession(title) => {
-            if title.is_empty() {
+        SlashCommand::ForkSession(arg) => {
+            let (at_seq, title) = crate::app::commands::parse_fork_arg(&arg);
+            if at_seq.is_some() {
+                fork_session_at(title, at_seq, state, client_tx).await;
+            } else if title.is_empty() {
                 open_fork_modal(state);
             } else {
                 fork_session_now(title, state, client_tx).await;
             }
         }
+        SlashCommand::MessageActions(seq) => open_message_actions(seq, state, client_tx).await,
+        SlashCommand::EditLastMessage => edit_last_message(state),
         SlashCommand::PinSession => {
             if let Some(sid) = state.selected_session_id {
                 toggle_pin_session(sid, state, client_tx).await;
@@ -2023,7 +2030,20 @@ pub(super) async fn execute_slash_command(
         }
         SlashCommand::Room => open_rooms(state, client_tx).await,
         SlashCommand::Audit => open_audit(state, client_tx).await,
-        SlashCommand::Rewind => open_checkpoints(state, client_tx).await,
+        SlashCommand::Rewind(None) => open_checkpoints(state, client_tx).await,
+        SlashCommand::Rewind(Some(seq)) => {
+            if state.chat_message(seq).is_some() {
+                run_message_action(
+                    crate::app::message_actions::MessageAction::Rewind,
+                    seq,
+                    state,
+                    client_tx,
+                )
+                .await;
+            } else {
+                state.status_banner = Some(format!("No message #{seq} in this thread"));
+            }
+        }
         SlashCommand::Library => open_library(state, client_tx).await,
         SlashCommand::Catalog => super::modals_catalog::open_catalog(state, client_tx).await,
         SlashCommand::Recipes => {
@@ -2350,6 +2370,17 @@ pub(super) async fn fork_session_now(
     state: &mut AppState,
     client_tx: Option<&mpsc::Sender<ClientFrame>>,
 ) {
+    fork_session_at(title, None, state, client_tx).await;
+}
+
+/// Forks the selected session: the whole conversation, or with `at_seq` the events up
+/// to that message (the daemon hands them to the fork's fresh engine conversation).
+pub(super) async fn fork_session_at(
+    title: String,
+    at_seq: Option<i64>,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
     let Some(session_id) = state.selected_session_id else {
         state.status_banner = Some("Select a session first".to_owned());
         return;
@@ -2366,12 +2397,24 @@ pub(super) async fn fork_session_now(
             .cloned()
             .unwrap_or_default()
             .into_iter()
+            .filter(|ev| at_seq.is_none_or(|at| ev.seq <= at))
             .map(|mut ev| {
                 ev.session_id = new_id;
                 ev
             })
             .collect();
         let last_seq = cloned_events.iter().map(|e| e.seq).max().unwrap_or(0);
+        let title = if title.trim().is_empty() {
+            let parent = state
+                .find_session(session_id)
+                .map_or_else(|| "thread".to_owned(), |s| s.title.clone());
+            at_seq.map_or_else(
+                || format!("Fork of {parent}"),
+                |at| format!("Fork of {parent} at #{at}"),
+            )
+        } else {
+            title
+        };
         state.events_by_session.insert(new_id, cloned_events);
         state
             .sessions_by_bot
@@ -2399,9 +2442,147 @@ pub(super) async fn fork_session_now(
         state.scroll_offset = 0;
         state.status_banner = Some(format!("Forked `{title}`"));
     } else if let Some(tx) = client_tx {
+        if at_seq.is_some() {
+            state.pending_fork_parent = Some(session_id);
+            state.status_banner = Some("Forking…".to_owned());
+        }
         let _ = tx
-            .send(ClientFrame::ForkSession { session_id, title })
+            .send(ClientFrame::ForkSession {
+                session_id,
+                title,
+                at_seq,
+            })
             .await;
+    }
+}
+
+/// `/resend`: puts the newest user message back into the composer.
+pub(super) fn edit_last_message(state: &mut AppState) {
+    match state.last_user_message_seq() {
+        Some(seq) => {
+            if let Some(message) = state.chat_message(seq) {
+                state.composer_set(&message.text);
+                state.focus = Focus::Composer;
+                state.status_banner =
+                    Some("Edit the message and press Enter to send it again".to_owned());
+            }
+        }
+        None => state.status_banner = Some("No message of yours in this thread".to_owned()),
+    }
+}
+
+/// Opens the actions popup for the message at `seq` (default: the newest message) and
+/// loads the session's checkpoints for "Rewind to here".
+pub(super) async fn open_message_actions(
+    seq: Option<i64>,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(session_id) = state
+        .selected_session_id
+        .filter(|_| state.active_remote.is_none())
+    else {
+        state.status_banner = Some("Select a local thread first".to_owned());
+        return;
+    };
+    let target = match seq {
+        Some(seq) => state.chat_message(seq),
+        None => state.chat_messages().pop(),
+    };
+    let Some(message) = target else {
+        state.status_banner = Some(match seq {
+            Some(seq) => format!("No message #{seq} in this thread"),
+            None => "No messages in this thread yet".to_owned(),
+        });
+        return;
+    };
+    state.request_chat_jump(session_id, message.seq);
+    state.modal = Modal::MessageActions {
+        seq: message.seq,
+        selected: 0,
+    };
+    if !state.demo_mode
+        && let Some(tx) = client_tx
+    {
+        let _ = tx.send(ClientFrame::ListCheckpoints { session_id }).await;
+    }
+}
+
+/// Runs one message action.
+pub(super) async fn run_message_action(
+    action: crate::app::message_actions::MessageAction,
+    seq: i64,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    use crate::app::message_actions::MessageAction;
+    let Some(message) = state.chat_message(seq) else {
+        state.modal = Modal::None;
+        return;
+    };
+    match action {
+        MessageAction::Copy => {
+            copy_to_clipboard(&message.text);
+            state.status_banner = Some(format!("Copied message #{seq}"));
+            state.modal = Modal::None;
+        }
+        MessageAction::Fork => {
+            state.modal = Modal::None;
+            fork_session_at(String::new(), Some(seq), state, client_tx).await;
+        }
+        MessageAction::Rewind => {
+            let Some(session_id) = state.selected_session_id else {
+                return;
+            };
+            if let Some(cp) = state.rewind_checkpoint_for(seq) {
+                state.modal = Modal::ConfirmRewind {
+                    session_id,
+                    checkpoint_id: cp.id,
+                    seq,
+                    label: cp.label,
+                };
+            } else if !state.checkpoints_loaded() {
+                if let Some(tx) = client_tx {
+                    let _ = tx.send(ClientFrame::ListCheckpoints { session_id }).await;
+                }
+                state.status_banner =
+                    Some("Loading checkpoints… press r again in a moment".to_owned());
+            } else {
+                state.status_banner = Some(format!(
+                    "No checkpoint after #{seq}: no turn started since, so the files are already at this state"
+                ));
+                state.modal = Modal::None;
+            }
+        }
+        MessageAction::EditResend => {
+            state.modal = Modal::None;
+            state.composer_set(&message.text);
+            state.focus = Focus::Composer;
+            state.status_banner =
+                Some("Edit the message and press Enter to send it again".to_owned());
+        }
+    }
+}
+
+/// Restores the checkpoint confirmed in `Modal::ConfirmRewind`.
+pub(super) async fn confirm_rewind(
+    session_id: Uuid,
+    checkpoint_id: Uuid,
+    label: &str,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    state.modal = Modal::None;
+    if state.demo_mode {
+        state.status_banner = Some(format!("Rewound files to `{label}` (demo)"));
+    } else if let Some(tx) = client_tx {
+        let _ = tx
+            .send(ClientFrame::RewindCheckpoint {
+                session_id,
+                checkpoint_id,
+            })
+            .await;
+        state.status_banner = Some(format!("Rewinding files to `{label}`…"));
     }
 }
 

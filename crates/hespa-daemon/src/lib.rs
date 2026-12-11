@@ -519,6 +519,7 @@ mod tests {
             &ClientFrame::ForkSession {
                 session_id: main_session.id,
                 title: "Branch Experiment".to_owned(),
+                at_seq: None,
             },
         )
         .await;

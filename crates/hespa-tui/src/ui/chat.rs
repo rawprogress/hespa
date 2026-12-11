@@ -9,7 +9,6 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
-use similar::{ChangeTag, TextDiff};
 
 use super::chat_tasks::{
     TaskIndex, TaskListPlacement, has_running_agent, push_agent_card, push_orphan_step,
@@ -353,35 +352,64 @@ fn build_history_entries(state: &AppState, wrap_width: Option<usize>) -> History
                     ));
 
                     if expanded {
-                        if tool_name == "Edit"
-                            && let (Some(old_s), Some(new_s)) = (
-                                input.get("old_string").and_then(serde_json::Value::as_str),
-                                input.get("new_string").and_then(serde_json::Value::as_str),
-                            )
-                        {
-                            let diff = TextDiff::from_lines(old_s, new_s);
-                            let total = diff.iter_all_changes().count();
-                            for change in diff.iter_all_changes().take(24) {
-                                let (sign, fg, bg) = match change.tag() {
-                                    ChangeTag::Delete => ("-", t.danger, t.diff_del_bg),
-                                    ChangeTag::Insert => ("+", t.success, t.diff_add_bg),
-                                    ChangeTag::Equal => (" ", t.text_muted, t.code_bg),
-                                };
-                                let text_line = change.to_string_lossy();
-                                entries.push((
-                                    Line::from(vec![
-                                        Span::styled("    │   ▎ ", Style::default().fg(t.border)),
-                                        Span::styled(
-                                            format!("{sign} {}", text_line.trim_end_matches('\n')),
-                                            Style::default().fg(fg).bg(bg),
-                                        ),
-                                    ]),
-                                    None,
-                                ));
+                        let diffs = crate::app::tool_diff::tool_file_diffs(
+                            tool_name,
+                            input,
+                            result.map(|(c, _)| c),
+                        );
+                        if !diffs.is_empty() {
+                            // One heading per file when several files changed (MultiEdit,
+                            // Codex file_change), then up to 24 diff lines in total.
+                            let total: usize = diffs.iter().map(|d| d.lines.len()).sum();
+                            let mut shown = 0usize;
+                            for diff in &diffs {
+                                if shown >= 24 {
+                                    break;
+                                }
+                                if diffs.len() > 1 || !diff.label.is_empty() {
+                                    entries.push((
+                                        Line::from(vec![
+                                            Span::styled(
+                                                "    │   ▎ ",
+                                                Style::default().fg(t.border),
+                                            ),
+                                            Span::styled(
+                                                diff.heading(),
+                                                Style::default()
+                                                    .fg(t.text_muted)
+                                                    .add_modifier(Modifier::BOLD),
+                                            ),
+                                        ]),
+                                        None,
+                                    ));
+                                }
+                                for l in diff.lines.iter().take(24 - shown) {
+                                    use crate::app::tool_diff::DiffLineKind;
+                                    let (sign, fg, bg) = match l.kind {
+                                        DiffLineKind::Removed => ("-", t.danger, t.diff_del_bg),
+                                        DiffLineKind::Added => ("+", t.success, t.diff_add_bg),
+                                        DiffLineKind::Context => (" ", t.text_muted, t.code_bg),
+                                        DiffLineKind::Hunk => (" ", t.accent_secondary, t.code_bg),
+                                    };
+                                    entries.push((
+                                        Line::from(vec![
+                                            Span::styled(
+                                                "    │   ▎ ",
+                                                Style::default().fg(t.border),
+                                            ),
+                                            Span::styled(
+                                                format!("{sign} {}", l.text),
+                                                Style::default().fg(fg).bg(bg),
+                                            ),
+                                        ]),
+                                        None,
+                                    ));
+                                    shown += 1;
+                                }
                             }
-                            if total > 24 {
+                            if total > shown {
                                 entries.push(more_lines_entry(
-                                    total - 24,
+                                    total - shown,
                                     "    │   ▎ ",
                                     more_target.clone(),
                                     state,

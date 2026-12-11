@@ -206,6 +206,142 @@ pub struct DiffReviewComment {
     pub body: String,
 }
 
+impl Checkpoint {
+    /// The checkpoint "Rewind to here" restores for the message at event `seq`: the first
+    /// one taken at or after it. Checkpoints are captured right before a turn starts, so
+    /// for a user message this is the state before its turn ran, and for a reply the
+    /// state right after it. `None` when no turn started since (nothing to rewind).
+    pub fn for_message(checkpoints: &[Self], seq: i64) -> Option<&Self> {
+        checkpoints
+            .iter()
+            .filter(|cp| cp.seq >= seq)
+            .min_by_key(|cp| (cp.seq, cp.created_at))
+    }
+}
+
+/// Side of a diff line a review comment is anchored to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewSide {
+    /// A deleted line (old line number).
+    Old,
+    /// An added or context line (new line number), or the whole file.
+    #[default]
+    New,
+}
+
+/// An inline comment of an unsent diff review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct ReviewDraftComment {
+    pub file: String,
+    #[serde(default)]
+    pub line: Option<u32>,
+    #[serde(default)]
+    pub side: ReviewSide,
+    pub body: String,
+}
+
+/// A file marked as reviewed ("seen"). `fingerprint` identifies the patch that was seen
+/// (FNV-1a 64 of its UTF-8 bytes, hex); a changed patch counts as unseen again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct ReviewSeenFile {
+    pub path: String,
+    #[serde(default)]
+    pub fingerprint: String,
+}
+
+/// Unsent diff review of a session's worktree: inline comments, the summary and the
+/// files marked as seen. Stored by the daemon per session, so it survives reloads and
+/// is shared between the TUI and the Web PWA; cleared when the review is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct ReviewDraft {
+    #[serde(default)]
+    pub comments: Vec<ReviewDraftComment>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub seen: Vec<ReviewSeenFile>,
+    /// Set by the daemon when it stores the draft.
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl ReviewDraft {
+    /// Whether there is nothing worth keeping.
+    pub fn is_empty(&self) -> bool {
+        self.comments.is_empty() && self.summary.trim().is_empty() && self.seen.is_empty()
+    }
+
+    /// Whether `path` is marked seen for exactly `fingerprint`.
+    pub fn is_seen(&self, path: &str, fingerprint: &str) -> bool {
+        self.seen
+            .iter()
+            .any(|s| s.path == path && s.fingerprint == fingerprint)
+    }
+
+    /// Marks `path` (at `fingerprint`) seen or unseen; returns the new state.
+    pub fn toggle_seen(&mut self, path: &str, fingerprint: &str) -> bool {
+        if self.is_seen(path, fingerprint) {
+            self.seen.retain(|s| s.path != path);
+            false
+        } else {
+            self.seen.retain(|s| s.path != path);
+            self.seen.push(ReviewSeenFile {
+                path: path.to_owned(),
+                fingerprint: fingerprint.to_owned(),
+            });
+            true
+        }
+    }
+
+    /// The comments as sent with `submit_review_comments` (comments on deleted lines
+    /// say so in their body).
+    pub fn wire_comments(&self) -> Vec<DiffReviewComment> {
+        self.comments
+            .iter()
+            .map(|c| DiffReviewComment {
+                file: c.file.clone(),
+                line: c.line,
+                body: match (c.side, c.line) {
+                    (ReviewSide::Old, Some(line)) => format!("[deleted L{line}] {}", c.body),
+                    _ => c.body.clone(),
+                },
+            })
+            .collect()
+    }
+}
+
+/// Fingerprint of a file patch for [`ReviewSeenFile`]: FNV-1a 64 over its UTF-8 bytes,
+/// as 16 lowercase hex digits (the Web PWA computes the same value).
+pub fn review_patch_fingerprint(patch: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in patch.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(
     feature = "ts",

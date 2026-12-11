@@ -17,13 +17,17 @@ import {
   Kanban,
   ListChecks,
   Loader2,
+  Pencil,
   Repeat,
+  RotateCcw,
   Sparkles,
   Target,
   X,
   XCircle,
 } from "lucide-react";
-import { DiffBlock } from "@/components/DiffBlock";
+import { ToolDiffs } from "@/components/DiffBlock";
+import { diffStats, toolFileDiffs } from "@/lib/diff";
+import { lastUserSeq } from "@/lib/messageActions";
 import { HespaMark } from "@/components/HespaMark";
 import { PromptStack } from "@/components/PromptCards";
 import { TaskStatusIcon, statusTextClass, useNowTicker } from "@/components/BackgroundTasks";
@@ -39,7 +43,6 @@ import {
   formatTime,
   formatTokens,
   handleMarkdownCopyClick,
-  isEditTool,
   summarizeToolInput,
 } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
@@ -74,11 +77,11 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
   const [open, setOpen] = useState(false);
   const hasResult = item.result !== null;
   const summary = summarizeToolInput(item.tool_name, item.input);
-  const edit = isEditTool(item.tool_name, item.input);
-  const inputObj =
-    item.input && typeof item.input === "object"
-      ? (item.input as Record<string, unknown>)
-      : null;
+  const diffs = useMemo(
+    () => toolFileDiffs(item.tool_name, item.input, item.result),
+    [item.tool_name, item.input, item.result]
+  );
+  const stats = useMemo(() => (diffs.length ? diffStats(diffs) : null), [diffs]);
 
   return (
     <div
@@ -105,6 +108,12 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
             {summary}
           </span>
         )}
+        {stats && (
+          <span className="shrink-0 font-mono text-[11px] tabular-nums" data-testid="tool-diff-stat">
+            <span className="text-emerald-600 dark:text-emerald-400">+{stats.add}</span>{" "}
+            <span className="text-destructive">-{stats.del}</span>
+          </span>
+        )}
         <ChevronRight
           className={cn(
             "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
@@ -120,24 +129,8 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
 
       {open && (
         <div className="space-y-3 border-t border-border p-3">
-          {edit && inputObj ? (
-            Array.isArray(inputObj.edits) ? (
-              (inputObj.edits as { old_string?: string; new_string?: string }[]).map((e, idx) => (
-                <div key={idx} className="space-y-1">
-                  <div className="font-mono text-[11px] font-medium text-muted-foreground">
-                    Diff #{idx + 1}
-                  </div>
-                  <DiffBlock oldStr={e.old_string} newStr={e.new_string} />
-                </div>
-              ))
-            ) : (
-              <div className="space-y-1">
-                <div className="font-mono text-[11px] font-medium text-muted-foreground">
-                  Diff{inputObj.file_path ? ` · ${String(inputObj.file_path)}` : ""}
-                </div>
-                <DiffBlock oldStr={inputObj.old_string} newStr={inputObj.new_string} />
-              </div>
-            )
+          {diffs.length > 0 ? (
+            <ToolDiffs diffs={diffs} />
           ) : item.input != null ? (
             <div className="space-y-1">
               <div className="font-mono text-[11px] font-medium text-muted-foreground">Input</div>
@@ -692,16 +685,35 @@ const DeliverablesStrip = React.memo(function DeliverablesStrip({
   );
 });
 
-const AssistantMessage = React.memo(function AssistantMessage({
+/** What the per-message actions may do in the current view. */
+interface MessageActionsCtx {
+  /** Fork / rewind need a local session (not a remote host or room). */
+  canBranch: boolean;
+  lastUserSeq: number | null;
+  onEdit: (text: string) => void;
+}
+
+const MessageActionsContext = React.createContext<MessageActionsCtx | null>(null);
+
+const MSG_ACTION =
+  "inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0";
+
+/** Copy · send · fork from here · rewind files to here · edit & resend (last user message). */
+function MessageActionBar({
   text,
-  streaming,
+  seq,
+  role,
+  align = "start",
 }: {
   text: string;
-  streaming?: boolean;
+  seq?: number;
+  role: "user" | "assistant";
+  align?: "start" | "end";
 }) {
   const [copied, setCopied] = useState(false);
-  const { openSendToChannel } = useHespa();
-  const renderedHtml = useMemo(() => renderMarkdown(text), [text]);
+  const { openSendToChannel, forkFromMessage, rewindToMessage } = useHespa();
+  const ctx = React.useContext(MessageActionsContext);
+  const branch = ctx?.canBranch && seq != null;
 
   const handleCopy = async () => {
     const ok = await copyToClipboard(text);
@@ -712,32 +724,86 @@ const AssistantMessage = React.memo(function AssistantMessage({
   };
 
   return (
+    <div
+      data-testid="message-actions"
+      className={cn(
+        "touch-visible flex flex-wrap items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100",
+        align === "end" && "justify-end"
+      )}
+    >
+      <button type="button" onClick={handleCopy} className={MSG_ACTION}>
+        {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+        {copied ? "copied" : "copy"}
+      </button>
+      {role === "assistant" && (
+        <button
+          type="button"
+          onClick={() => openSendToChannel(text)}
+          title="Send to a chat channel"
+          className={MSG_ACTION}
+        >
+          <Send className="h-3 w-3" />
+          send
+        </button>
+      )}
+      {branch && (
+        <>
+          <button
+            type="button"
+            onClick={() => forkFromMessage(seq)}
+            title="New thread with the conversation up to this message"
+            aria-label="Fork from here"
+            className={MSG_ACTION}
+          >
+            <GitBranch className="h-3 w-3" />
+            fork
+          </button>
+          <button
+            type="button"
+            onClick={() => rewindToMessage(seq)}
+            title="Restore the workspace files to this point (asks first; the conversation is kept)"
+            aria-label="Rewind files to here"
+            className={MSG_ACTION}
+          >
+            <RotateCcw className="h-3 w-3" />
+            rewind
+          </button>
+        </>
+      )}
+      {role === "user" && ctx && seq != null && ctx.lastUserSeq === seq && (
+        <button
+          type="button"
+          onClick={() => ctx.onEdit(text)}
+          title="Put this message back into the composer to edit and send it again"
+          aria-label="Edit & resend"
+          className={MSG_ACTION}
+        >
+          <Pencil className="h-3 w-3" />
+          edit
+        </button>
+      )}
+    </div>
+  );
+}
+
+const AssistantMessage = React.memo(function AssistantMessage({
+  text,
+  seq,
+  streaming,
+}: {
+  text: string;
+  seq?: number;
+  streaming?: boolean;
+}) {
+  const renderedHtml = useMemo(() => renderMarkdown(text), [text]);
+
+  return (
     <div className="group flex flex-col gap-1">
       <div
         className={cn("hespa-md", streaming && "hespa-streaming")}
         dangerouslySetInnerHTML={{ __html: renderedHtml }}
       />
-      {!streaming && (
-        <div className="touch-visible flex items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100">
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0"
-          >
-            {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-            {copied ? "copied" : "copy"}
-          </button>
-          <button
-            type="button"
-            onClick={() => openSendToChannel(text)}
-            title="Send to a chat channel"
-            className="inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0"
-          >
-            <Send className="h-3 w-3" />
-            send
-          </button>
-        </div>
-      )}
+      {!streaming && <MessageActionBar text={text} seq={seq} role="assistant" />}
     </div>
   );
 });
@@ -932,21 +998,21 @@ function isRenderedItem(item: TimelineItem): boolean {
 const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineItem }) {
   if (item.kind === "user") {
     return (
-      <div
-        key={item.id}
-        className="self-end max-w-[85%] rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground"
-      >
-        <UserAttachmentRow attachments={item.attachments} />
-        {item.text && (
-          <div className="whitespace-pre-wrap break-words leading-relaxed">
-            {item.text}
-          </div>
-        )}
-        {item.ts && (
-          <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
-            {formatTime(item.ts)}
-          </div>
-        )}
+      <div key={item.id} className="group flex max-w-[85%] flex-col items-end gap-1 self-end">
+        <div className="max-w-full rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground">
+          <UserAttachmentRow attachments={item.attachments} />
+          {item.text && (
+            <div className="whitespace-pre-wrap break-words leading-relaxed">
+              {item.text}
+            </div>
+          )}
+          {item.ts && (
+            <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+              {formatTime(item.ts)}
+            </div>
+          )}
+        </div>
+        {item.text && <MessageActionBar text={item.text} seq={item.seq} role="user" align="end" />}
       </div>
     );
   }
@@ -960,7 +1026,7 @@ const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineIt
     );
   }
   if (item.kind === "assistant") {
-    return <AssistantMessage key={item.id} text={item.text} />;
+    return <AssistantMessage key={item.id} text={item.text} seq={item.seq} />;
   }
   if (item.kind === "tool") {
     return isAgentToolItem(item) ? (
@@ -1059,7 +1125,7 @@ const USER_SCROLL_MS = 600;
 /** Keys that scroll the timeline when it has focus. */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
-export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillComposer: (text: string) => void }) {
+export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: string) => void }) {
   const {
     bots,
     engines,
@@ -1348,241 +1414,253 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     timelineItems.length === 0 &&
     !isStreaming;
 
+  const newestUserSeq = useMemo(() => lastUserSeq(timelineItems), [timelineItems]);
+  const messageActions = useMemo<MessageActionsCtx>(
+    () => ({
+      canBranch: !activeRoom && !activeRemote && Boolean(activeSession),
+      lastUserSeq: newestUserSeq,
+      onEdit: onPrefillComposer,
+    }),
+    [activeRoom, activeRemote, activeSession, newestUserSeq, onPrefillComposer]
+  );
+
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
-      <div
-        ref={scrollerRef}
-        data-testid="timeline-scroll"
-        onScroll={handleScroll}
-        onWheel={noteUserScroll}
-        onTouchMove={noteUserScroll}
-        onKeyDown={noteUserScrollKey}
-        onPointerDown={() => {
-          // Dragging the scrollbar: every scroll while the pointer is down is the user's.
-          pointerDownRef.current = true;
-        }}
-        onClick={handleMarkdownCopyClick}
-        className="relative min-h-0 flex-1 overflow-y-auto px-3 py-6 sm:px-6"
-      >
-        <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
-          {/* Room Mode */}
-          {activeRoom ? (
-            currentRoomMsgs.length === 0 ? (
-              <div className="mx-auto mt-16 flex max-w-md flex-col items-center gap-2 text-center">
-                <h2 className="text-base font-semibold tracking-tight text-foreground">
-                  # {activeRoom.name}
-                </h2>
-                <p className="text-xs text-muted-foreground">
-                  Mention any participating bot with <code className="font-mono">@name</code> to start a multi-bot War-Room turn.
-                </p>
-              </div>
-            ) : (
-              currentRoomMsgs.map((m) =>
-                m.sender === "user" ? (
-                  <div
-                    key={m.id}
-                    className="self-end max-w-[85%] rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground"
-                  >
-                    <div className="whitespace-pre-wrap break-words">{m.text}</div>
-                    <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
-                      {formatTime(m.ts)}
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    key={m.id}
-                    className="rounded-xl border border-border bg-card p-3.5 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono text-xs font-semibold text-foreground">
-                        @{m.sender}
-                      </span>
-                      <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                        {formatTime(m.ts)}
-                      </span>
-                    </div>
-                    <AssistantMessage text={m.text} />
-                  </div>
-                )
-              )
-            )
-          ) : !activeBot && !activeRemote ? (
-            /* No bots / guided onboarding with engine readiness */
-            <div className="mx-auto mt-12 flex w-full max-w-xl flex-col items-center gap-4 text-center">
-              <div className="grid h-12 w-12 place-items-center rounded-xl border border-border bg-card text-foreground">
-                <HespaMark className="h-8 w-8" />
-              </div>
-              <div className="space-y-1.5">
-                <h2 className="text-base font-semibold tracking-tight text-foreground">
-                  {bots.length ? "Select a thread" : "Welcome to Hespa"}
-                </h2>
-                <p className="text-xs text-muted-foreground">
-                  Run official Claude Code, Codex, and Antigravity CLIs untouched with multi-agent Kanban, cognitive memory, and Tailscale streaming.
-                </p>
-              </div>
-              {!bots.length && <EngineReadinessCard engines={engines} />}
-              <div className="flex flex-wrap justify-center gap-2 pt-1">
-                {!bots.length && (
-                  <Button variant="default" size="sm" onClick={() => setCreateBotOpen(true)}>
-                    + New Bot
-                  </Button>
-                )}
-                <Button variant="outline" size="sm" onClick={() => setPaletteOpen(true)}>
-                  Command Palette (⌘K)
-                </Button>
-              </div>
-            </div>
-          ) : isEmptySession && activeBot && activeSession ? (
-            /* Empty local session quick actions */
-            <div className="mx-auto mt-16 flex max-w-lg flex-col items-center gap-3 text-center">
-              <h2 className="text-base font-semibold tracking-tight text-foreground">
-                {activeBot.name} / {activeSession.title || "Main"}
-              </h2>
-              <p className="font-mono text-xs text-muted-foreground break-all">
-                {activeSession.worktree_path || activeBot.workspace_path}
-              </p>
-              <div className="flex flex-wrap justify-center gap-2 pt-2">
-                <Button variant="outline" size="sm" onClick={() => setActiveView("kanban")}>
-                  <Kanban className="h-3.5 w-3.5" />
-                  Kanban
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setGoalModalOpen(true)}
-                >
-                  <Target className="h-3.5 w-3.5" />
-                  Set /goal
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setLoopModalOpen(true)}
-                >
-                  <Repeat className="h-3.5 w-3.5" />
-                  Set /loop
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setActiveView("memory")}>
-                  <Brain className="h-3.5 w-3.5" />
-                  Memory
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => openThreadModal("thread", true)}
-                >
-                  <GitBranch className="h-3.5 w-3.5" />
-                  Worktree
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => setPaletteOpen(true)}>
-                  <Sparkles className="h-3.5 w-3.5" />
-                  ⌘K Palette
-                </Button>
-              </div>
-            </div>
-          ) : (
-            /* Standard session / remote live session timeline */
-            <>
-              {virtual && pagedWindow && !pagedWindow.hasOlder && (
-                // Same height as the button it replaces, so the rows below do not move.
-                <div className="flex h-8 items-center justify-center text-xs text-muted-foreground">
-                  Start of the conversation
-                </div>
-              )}
-              {pagedWindow?.hasOlder && (
-                <div className="flex h-8 items-center justify-center">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={pagedWindow.loading}
-                    onClick={() => loadOlderHistory()}
-                    className="text-xs text-muted-foreground"
-                  >
-                    {pagedWindow.loading ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    )}
-                    {pagedWindow.loading ? "Loading older messages…" : "Load older messages"}
-                  </Button>
-                </div>
-              )}
-              {virtual ? (
-                <div
-                  ref={listRef}
-                  data-testid="timeline-virtual"
-                  className="relative w-full"
-                  style={{ height: virtualizer.getTotalSize() }}
-                >
-                  {virtualizer.getVirtualItems().map((row) => {
-                    const item = renderable[row.index];
-                    return (
-                      <div
-                        key={row.key}
-                        data-index={row.index}
-                        data-tl-id={item.id}
-                        ref={virtualizer.measureElement}
-                        className="absolute left-0 top-0 flex w-full flex-col pb-4"
-                        style={{
-                          transform: `translateY(${row.start - virtualizer.options.scrollMargin}px)`,
-                        }}
-                      >
-                        <TimelineRow item={item} />
-                      </div>
-                    );
-                  })}
+    <MessageActionsContext.Provider value={messageActions}>
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={scrollerRef}
+          data-testid="timeline-scroll"
+          onScroll={handleScroll}
+          onWheel={noteUserScroll}
+          onTouchMove={noteUserScroll}
+          onKeyDown={noteUserScrollKey}
+          onPointerDown={() => {
+            // Dragging the scrollbar: every scroll while the pointer is down is the user's.
+            pointerDownRef.current = true;
+          }}
+          onClick={handleMarkdownCopyClick}
+          className="relative min-h-0 flex-1 overflow-y-auto px-3 py-6 sm:px-6"
+        >
+          <div ref={contentRef} className="mx-auto flex w-full max-w-[780px] flex-col gap-4">
+            {/* Room Mode */}
+            {activeRoom ? (
+              currentRoomMsgs.length === 0 ? (
+                <div className="mx-auto mt-16 flex max-w-md flex-col items-center gap-2 text-center">
+                  <h2 className="text-base font-semibold tracking-tight text-foreground">
+                    # {activeRoom.name}
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    Mention any participating bot with <code className="font-mono">@name</code> to start a multi-bot War-Room turn.
+                  </p>
                 </div>
               ) : (
-                renderable.map((item) => (
-                  // `contents` keeps the flex layout; the wrapper only carries the jump anchor.
-                  <div key={item.id} data-tl-id={item.id} className="contents">
-                    <TimelineRow item={item} />
-                  </div>
-                ))
-              )}
-
-              {pagedWindow?.hasNewer && (
-                <div className="flex h-8 items-center justify-center">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={pagedWindow.loadingNewer}
-                    onClick={() => loadNewerHistory()}
-                    className="text-xs text-muted-foreground"
-                  >
-                    {pagedWindow.loadingNewer ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    )}
-                    {pagedWindow.loadingNewer ? "Loading newer messages…" : "Load newer messages"}
+                currentRoomMsgs.map((m) =>
+                  m.sender === "user" ? (
+                    <div
+                      key={m.id}
+                      className="self-end max-w-[85%] rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground"
+                    >
+                      <div className="whitespace-pre-wrap break-words">{m.text}</div>
+                      <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {formatTime(m.ts)}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      key={m.id}
+                      className="rounded-xl border border-border bg-card p-3.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          @{m.sender}
+                        </span>
+                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {formatTime(m.ts)}
+                        </span>
+                      </div>
+                      <AssistantMessage text={m.text} />
+                    </div>
+                  )
+                )
+              )
+            ) : !activeBot && !activeRemote ? (
+              /* No bots / guided onboarding with engine readiness */
+              <div className="mx-auto mt-12 flex w-full max-w-xl flex-col items-center gap-4 text-center">
+                <div className="grid h-12 w-12 place-items-center rounded-xl border border-border bg-card text-foreground">
+                  <HespaMark className="h-8 w-8" />
+                </div>
+                <div className="space-y-1.5">
+                  <h2 className="text-base font-semibold tracking-tight text-foreground">
+                    {bots.length ? "Select a thread" : "Welcome to Hespa"}
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    Run official Claude Code, Codex, and Antigravity CLIs untouched with multi-agent Kanban, cognitive memory, and Tailscale streaming.
+                  </p>
+                </div>
+                {!bots.length && <EngineReadinessCard engines={engines} />}
+                <div className="flex flex-wrap justify-center gap-2 pt-1">
+                  {!bots.length && (
+                    <Button variant="default" size="sm" onClick={() => setCreateBotOpen(true)}>
+                      + New Bot
+                    </Button>
+                  )}
+                  <Button variant="outline" size="sm" onClick={() => setPaletteOpen(true)}>
+                    Command Palette (⌘K)
                   </Button>
                 </div>
-              )}
-              {!detached && <LiveStreamTail onGrow={followBottom} />}
-            </>
-          )}
+              </div>
+            ) : isEmptySession && activeBot && activeSession ? (
+              /* Empty local session quick actions */
+              <div className="mx-auto mt-16 flex max-w-lg flex-col items-center gap-3 text-center">
+                <h2 className="text-base font-semibold tracking-tight text-foreground">
+                  {activeBot.name} / {activeSession.title || "Main"}
+                </h2>
+                <p className="font-mono text-xs text-muted-foreground break-all">
+                  {activeSession.worktree_path || activeBot.workspace_path}
+                </p>
+                <div className="flex flex-wrap justify-center gap-2 pt-2">
+                  <Button variant="outline" size="sm" onClick={() => setActiveView("kanban")}>
+                    <Kanban className="h-3.5 w-3.5" />
+                    Kanban
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setGoalModalOpen(true)}
+                  >
+                    <Target className="h-3.5 w-3.5" />
+                    Set /goal
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setLoopModalOpen(true)}
+                  >
+                    <Repeat className="h-3.5 w-3.5" />
+                    Set /loop
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setActiveView("memory")}>
+                    <Brain className="h-3.5 w-3.5" />
+                    Memory
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openThreadModal("thread", true)}
+                  >
+                    <GitBranch className="h-3.5 w-3.5" />
+                    Worktree
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => setPaletteOpen(true)}>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    ⌘K Palette
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              /* Standard session / remote live session timeline */
+              <>
+                {virtual && pagedWindow && !pagedWindow.hasOlder && (
+                  // Same height as the button it replaces, so the rows below do not move.
+                  <div className="flex h-8 items-center justify-center text-xs text-muted-foreground">
+                    Start of the conversation
+                  </div>
+                )}
+                {pagedWindow?.hasOlder && (
+                  <div className="flex h-8 items-center justify-center">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={pagedWindow.loading}
+                      onClick={() => loadOlderHistory()}
+                      className="text-xs text-muted-foreground"
+                    >
+                      {pagedWindow.loading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ArrowUp className="h-3.5 w-3.5" />
+                      )}
+                      {pagedWindow.loading ? "Loading older messages…" : "Load older messages"}
+                    </Button>
+                  </div>
+                )}
+                {virtual ? (
+                  <div
+                    ref={listRef}
+                    data-testid="timeline-virtual"
+                    className="relative w-full"
+                    style={{ height: virtualizer.getTotalSize() }}
+                  >
+                    {virtualizer.getVirtualItems().map((row) => {
+                      const item = renderable[row.index];
+                      return (
+                        <div
+                          key={row.key}
+                          data-index={row.index}
+                          data-tl-id={item.id}
+                          ref={virtualizer.measureElement}
+                          className="absolute left-0 top-0 flex w-full flex-col pb-4"
+                          style={{
+                            transform: `translateY(${row.start - virtualizer.options.scrollMargin}px)`,
+                          }}
+                        >
+                          <TimelineRow item={item} />
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  renderable.map((item) => (
+                    // `contents` keeps the flex layout; the wrapper only carries the jump anchor.
+                    <div key={item.id} data-tl-id={item.id} className="contents">
+                      <TimelineRow item={item} />
+                    </div>
+                  ))
+                )}
+
+                {pagedWindow?.hasNewer && (
+                  <div className="flex h-8 items-center justify-center">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={pagedWindow.loadingNewer}
+                      onClick={() => loadNewerHistory()}
+                      className="text-xs text-muted-foreground"
+                    >
+                      {pagedWindow.loadingNewer ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ArrowDown className="h-3.5 w-3.5" />
+                      )}
+                      {pagedWindow.loadingNewer ? "Loading newer messages…" : "Load newer messages"}
+                    </Button>
+                  </div>
+                )}
+                {!detached && <LiveStreamTail onGrow={followBottom} />}
+              </>
+            )}
+          </div>
         </div>
+
+        {/* Floating Jump-to-Latest Button */}
+        {(showJump || detached) && (
+          <button
+            type="button"
+            data-testid="timeline-latest"
+            onClick={jumpToLatest}
+            className="absolute bottom-3 left-1/2 z-20 inline-flex min-h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover px-3.5 py-1 text-xs font-medium text-foreground shadow-lg hover:bg-accent cursor-pointer sm:min-h-0"
+          >
+            <ArrowDown className="h-3.5 w-3.5" />
+            Latest
+          </button>
+        )}
+
+        {/* /btw Side-Question Panel */}
+        {btwState && <BtwPanel btwState={btwState} onDismiss={() => setBtwState(null)} />}
+
+        {/* Pending permission prompts, questions and plan reviews */}
+        <PromptStack />
       </div>
-
-      {/* Floating Jump-to-Latest Button */}
-      {(showJump || detached) && (
-        <button
-          type="button"
-          data-testid="timeline-latest"
-          onClick={jumpToLatest}
-          className="absolute bottom-3 left-1/2 z-20 inline-flex min-h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border border-border bg-popover px-3.5 py-1 text-xs font-medium text-foreground shadow-lg hover:bg-accent cursor-pointer sm:min-h-0"
-        >
-          <ArrowDown className="h-3.5 w-3.5" />
-          Latest
-        </button>
-      )}
-
-      {/* /btw Side-Question Panel */}
-      {btwState && <BtwPanel btwState={btwState} onDismiss={() => setBtwState(null)} />}
-
-      {/* Pending permission prompts, questions and plan reviews */}
-      <PromptStack />
-    </div>
+    </MessageActionsContext.Provider>
   );
 }

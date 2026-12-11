@@ -4,7 +4,8 @@
 //! `ui::modals_pager`, keys in `input::modals_pager`.
 
 use hespa_proto::EventPayload;
-use similar::{ChangeTag, TextDiff};
+
+use super::tool_diff::DiffLineKind;
 
 use super::{AppState, is_agent_tool};
 
@@ -138,78 +139,37 @@ fn push_text(lines: &mut Vec<PagerLine>, kind: PagerLineKind, text: &str) {
     lines.extend(text.lines().map(|l| PagerLine::new(kind, l)));
 }
 
-fn push_diff(lines: &mut Vec<PagerLine>, old: &str, new: &str) {
-    let diff = TextDiff::from_lines(old, new);
-    for change in diff.iter_all_changes() {
-        let kind = match change.tag() {
-            ChangeTag::Delete => PagerLineKind::Removed,
-            ChangeTag::Insert => PagerLineKind::Added,
-            ChangeTag::Equal => PagerLineKind::Plain,
-        };
-        let text = change.to_string_lossy();
-        lines.push(PagerLine::new(kind, text.trim_end_matches('\n')));
-    }
-}
-
-/// Full pager lines for one tool call: input (a full diff for `Edit` / `MultiEdit`, the
-/// file content for `Write`, pretty JSON otherwise) followed by the complete result.
+/// Full pager lines for one tool call: input (the file diffs of edits, writes and Codex
+/// file changes, pretty JSON otherwise) followed by the complete result.
 pub fn tool_pager_lines(
     tool_name: &str,
     input: &serde_json::Value,
     result: Option<(&str, bool)>,
 ) -> Vec<PagerLine> {
     let mut lines = Vec::new();
-    let str_field = |v: &serde_json::Value, k: &str| {
-        v.get(k)
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    };
-    let path = str_field(input, "file_path").unwrap_or_default();
-    match tool_name {
-        "Edit" if input.get("old_string").is_some() => {
-            lines.push(PagerLine::new(
-                PagerLineKind::Section,
-                format!("Diff {path}"),
-            ));
-            push_diff(
-                &mut lines,
-                &str_field(input, "old_string").unwrap_or_default(),
-                &str_field(input, "new_string").unwrap_or_default(),
-            );
-        }
-        "MultiEdit" if input.get("edits").is_some_and(serde_json::Value::is_array) => {
-            let edits = input
-                .get("edits")
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for (i, edit) in edits.iter().enumerate() {
-                lines.push(PagerLine::new(
-                    PagerLineKind::Section,
-                    format!("Diff {path} · edit {}/{}", i + 1, edits.len()),
-                ));
-                push_diff(
-                    &mut lines,
-                    &str_field(edit, "old_string").unwrap_or_default(),
-                    &str_field(edit, "new_string").unwrap_or_default(),
-                );
+    let diffs = super::tool_diff::tool_file_diffs(tool_name, input, result.map(|(c, _)| c));
+    if diffs.is_empty() {
+        lines.push(PagerLine::new(PagerLineKind::Section, "Input"));
+        let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
+        push_text(&mut lines, PagerLineKind::Plain, &pretty);
+    } else {
+        for (i, diff) in diffs.iter().enumerate() {
+            if i > 0 {
+                lines.push(PagerLine::new(PagerLineKind::Plain, ""));
             }
-        }
-        "Write" if input.get("content").is_some() => {
             lines.push(PagerLine::new(
                 PagerLineKind::Section,
-                format!("Content {path}"),
+                format!("Diff {}", diff.heading()),
             ));
-            push_text(
-                &mut lines,
-                PagerLineKind::Added,
-                &str_field(input, "content").unwrap_or_default(),
-            );
-        }
-        _ => {
-            lines.push(PagerLine::new(PagerLineKind::Section, "Input"));
-            let pretty = serde_json::to_string_pretty(input).unwrap_or_default();
-            push_text(&mut lines, PagerLineKind::Plain, &pretty);
+            lines.extend(diff.lines.iter().map(|l| {
+                let kind = match l.kind {
+                    DiffLineKind::Added => PagerLineKind::Added,
+                    DiffLineKind::Removed => PagerLineKind::Removed,
+                    DiffLineKind::Context => PagerLineKind::Plain,
+                    DiffLineKind::Hunk => PagerLineKind::Section,
+                };
+                PagerLine::new(kind, l.text.clone())
+            }));
         }
     }
     match result {

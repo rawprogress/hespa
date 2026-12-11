@@ -425,6 +425,8 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::ModePicker { .. }
         | Modal::ConfirmDeleteBot { .. }
         | Modal::ConfirmDeleteSession { .. }
+        | Modal::MessageActions { .. }
+        | Modal::ConfirmRewind { .. }
         | Modal::Postfach { .. }
         | Modal::Jobs { .. }
         | Modal::Audit { .. }
@@ -1859,7 +1861,11 @@ pub async fn handle_key(
         }
         _ => match state.focus {
             Focus::Sidebar => handle_sidebar_key(key, state, client_tx).await,
-            Focus::Chat => handle_chat_key(key, state),
+            Focus::Chat => {
+                if !handle_chat_message_key(key, state, client_tx).await {
+                    handle_chat_key(key, state);
+                }
+            }
             Focus::Composer | Focus::Prompt => {
                 handle_composer_key(key, state, client_tx).await;
             }
@@ -2211,6 +2217,22 @@ fn handle_chat_key(key: KeyEvent, state: &mut AppState) {
         }
         _ => {}
     }
+}
+
+/// `m` in the chat pane: actions for the newest message (`←` / `→` step through them).
+async fn handle_chat_message_key(
+    key: KeyEvent,
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) -> bool {
+    if key.code == KeyCode::Char('m') && key.modifiers.is_empty() {
+        actions::open_message_actions(None, state, client_tx).await;
+        if matches!(state.modal, Modal::MessageActions { .. }) {
+            state.trigger_modal_scrim();
+        }
+        return true;
+    }
+    false
 }
 
 async fn handle_composer_key(

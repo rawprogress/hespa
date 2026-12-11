@@ -787,6 +787,9 @@ async fn handle_kanban_modal_key(
                             let _ = tx
                                 .send(ClientFrame::WorktreeDiffFiles { session_id: sid })
                                 .await;
+                            let _ = tx
+                                .send(ClientFrame::GetReviewDraft { session_id: sid })
+                                .await;
                             state.status_banner = Some("Loading file-by-file diff…".to_owned());
                         }
                     }

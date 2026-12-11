@@ -1,10 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Ban, ClipboardList, MessageCircleQuestion, ShieldAlert, X } from "lucide-react";
-import { DiffBlock } from "@/components/DiffBlock";
+import { ToolDiffs } from "@/components/DiffBlock";
+import { toolFileDiffs } from "@/lib/diff";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Textarea } from "@/components/ui/input";
-import { handleMarkdownCopyClick, isEditTool, summarizeToolInput } from "@/lib/format";
+import { handleMarkdownCopyClick, summarizeToolInput } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
 import {
   DEFAULT_PLAN_FEEDBACK,
@@ -92,11 +93,7 @@ function PermissionCard({
   const { respond } = useResponder(perm, responder);
   const [reason, setReason] = useState("");
   const always = useMemo(() => describeSuggestions(perm.suggestions), [perm.suggestions]);
-  const edit = isEditTool(perm.tool_name, perm.input);
-  const inputObj =
-    perm.input && typeof perm.input === "object"
-      ? (perm.input as Record<string, unknown>)
-      : null;
+  const diffs = useMemo(() => toolFileDiffs(perm.tool_name, perm.input, null), [perm.tool_name, perm.input]);
   const deny = () => respond({ kind: "reject", reason: reason.trim() || null });
 
   return (
@@ -110,8 +107,10 @@ function PermissionCard({
         <Badge variant="warning">{perm.tool_name}</Badge>
       </div>
 
-      {edit && inputObj && typeof inputObj.old_string === "string" ? (
-        <DiffBlock oldStr={inputObj.old_string} newStr={inputObj.new_string} />
+      {diffs.length > 0 ? (
+        <div className="max-h-80 overflow-auto">
+          <ToolDiffs diffs={diffs} />
+        </div>
       ) : (
         (perm.description || perm.input != null) && (
           <pre className="max-h-36 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background p-2 font-mono text-xs text-muted-foreground">

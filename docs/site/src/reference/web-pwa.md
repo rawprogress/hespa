@@ -39,3 +39,15 @@ of the TUI, for example `/memory [review | export md|json]`, `/hub [bot@host mes
 **send** action). Typing
 `@bot@host` at the start of a message sends it to a bot on another host through the
 [hub](../guides/hub.md). Every dialog is also in the command palette (`⌘/Ctrl+K`).
+
+## Messages and diffs
+
+Hovering a message shows its actions: **copy**, **send** (replies), **fork** (fork from
+here), **rewind** (rewind files to here, asks first) and **edit** on your newest message
+(edit & resend). See [per-message actions](../concepts/sessions-and-threads.md#per-message-actions).
+
+Tool calls that change files show a diff with syntax highlighting and `+added -removed`
+counts: Claude `Edit` / `MultiEdit` / `Write` (new file or overwrite), Gemini `replace` /
+`write_file`, Codex file changes and ACP edits; permission prompts for such tools show
+the same diff. The worktree diff review (`/diff`) keeps its comments, summary and seen
+marks as a daemon-side draft; `j` / `k` move between files and `v` marks a file as seen.

@@ -5,6 +5,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Upgrade notes
+- Databases migrate automatically on first start (`hespa.db` v29), with a backup taken before migrating.
+
+### Added
+- **Per-message actions.** Every message has **Fork from here**, **Rewind files to here** and, on your newest message, **Edit & resend**:
+  - *Fork from here* opens a new thread with the conversation up to that message. The messages are copied (history search finds them in the fork too), and the fork's fresh engine conversation receives the earlier conversation as context with your first message (shortened for long threads). Forking at the newest message still uses the engine's own fork.
+  - *Rewind files to here* restores the turn checkpoint taken right after the message (before the next turn changed anything), after asking. The conversation is kept.
+  - *Edit & resend* puts the text back into the composer; the earlier message and its reply stay.
+  - **Web PWA**: hover actions on every message (**copy**, **send**, **fork**, **rewind**, **edit**). **TUI**: `m` in the chat pane or `/msg [#seq]` (`←` / `→` step through messages), "Message Actions…" and "Edit & Resend Last Message" in the command menu, `/fork #seq [title]`, `/rewind #seq`, `/resend`; demo mode included. **CLI**: `hespa session fork <session> --at <seq>` (title now optional) and `hespa rewind <session> --message <seq>`.
+  - Protocol: `fork_session` takes an optional `at_seq`. Schema version 29 adds `sessions.fork_context`.
+- **Diff review drafts.** Comments, the summary and per-file **seen** marks of the worktree diff review are stored by the daemon per thread (`get_review_draft` / `save_review_draft`, `review_draft` broadcast): they survive reloads, show up in the TUI and the Web PWA alike, and are cleared when the review is sent. A seen mark belongs to the file's current patch, so a file the agent changes again counts as unseen. Web: `j` / `k` next / previous file, `v` toggles seen; TUI: `v` toggles seen (and jumps to the next unseen file), `u` removes the last note, file list and chips show ✓ and "seen x/y". Schema version 29 adds the `review_drafts` table.
+
+### Changed
+- **Diffs for every file-changing tool.** The Web PWA and the TUI render one diff view for Claude `Edit` / `MultiEdit` / `Write` (labelled new file / overwrite when the result says so), Gemini `replace` / `write_file`, Codex `file_change` (unified diff per file, added / deleted files) and ACP edits. Before, only `Edit` and `MultiEdit` were shown as diffs. The Web PWA adds lightweight syntax highlighting (keywords, strings, comments, numbers for common languages, no extra library), `+added -removed` counts on the tool card, collapsed long diffs, and the same diff in permission prompts and the diff review.
+
 ## [0.5.2] - 2026-12-11
 
 ### Upgrade notes

@@ -2858,3 +2858,114 @@ fn approved_user_core_proposal_is_appended_and_store_sync_refreshes_bots() {
     assert!(gemini.contains("- Works in UTC\n<!-- /hespa:user-core -->"));
     assert!(gemini.len() < USER_CORE_MAX_BYTES + 512);
 }
+
+#[test]
+fn fork_at_message_copies_history_up_to_seq_and_keeps_context_until_cleared() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("bot-fork-at");
+    let (bot, main) = store
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "forkat".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Engineer".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    for text in ["first question", "first answer zebra", "second question"] {
+        store
+            .append_event(
+                main.id,
+                bot.id,
+                EventPayload::AssistantText {
+                    text: text.to_owned(),
+                    thinking_duration_ms: None,
+                },
+            )
+            .unwrap();
+    }
+
+    let fork = store
+        .create_forked_session_at(main.id, "", 2, "[Context] earlier conversation")
+        .unwrap();
+    assert_eq!(fork.parent_id, Some(main.id));
+    assert_eq!(fork.last_seq, 2);
+    assert!(fork.title.ends_with("at #2"), "{}", fork.title);
+    let (events, _) = store.events_after(fork.id, 0, 100).unwrap();
+    assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2]);
+    // History search finds the copied messages in the fork too.
+    let hits = store.search_history("zebra", Some(bot.id), 10).unwrap();
+    assert!(hits.iter().any(|h| h.session_id == fork.id));
+    // The fork is a fresh engine conversation (no native resume of the parent).
+    assert_eq!(store.fork_from_engine_session_id(fork.id).unwrap(), None);
+
+    assert_eq!(
+        store.fork_context(fork.id).unwrap().as_deref(),
+        Some("[Context] earlier conversation")
+    );
+    store.clear_fork_context(fork.id).unwrap();
+    assert_eq!(store.fork_context(fork.id).unwrap(), None);
+    assert_eq!(store.fork_context(main.id).unwrap(), None);
+}
+
+#[test]
+fn review_drafts_roundtrip_and_empty_drafts_are_deleted() {
+    use hespa_proto::{ReviewDraft, ReviewDraftComment, ReviewSide};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("bot-review");
+    let (_bot, main) = store
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "reviewer".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: ws.to_string_lossy().into_owned(),
+            persona: "Engineer".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    assert!(store.review_draft(main.id).unwrap().is_empty());
+
+    let mut draft = ReviewDraft {
+        comments: vec![ReviewDraftComment {
+            file: "src/lib.rs".to_owned(),
+            line: Some(3),
+            side: ReviewSide::Old,
+            body: "why remove this?".to_owned(),
+        }],
+        summary: "almost".to_owned(),
+        ..ReviewDraft::default()
+    };
+    assert!(draft.toggle_seen("src/lib.rs", "abc"));
+    let saved = store.save_review_draft(main.id, &draft).unwrap();
+    assert!(saved.updated_at.is_some());
+
+    let loaded = store.review_draft(main.id).unwrap();
+    assert_eq!(loaded.comments, draft.comments);
+    assert_eq!(loaded.summary, "almost");
+    assert!(loaded.is_seen("src/lib.rs", "abc"));
+    assert!(!loaded.is_seen("src/lib.rs", "changed"));
+    assert_eq!(
+        loaded.wire_comments()[0].body,
+        "[deleted L3] why remove this?"
+    );
+
+    store
+        .save_review_draft(main.id, &ReviewDraft::default())
+        .unwrap();
+    let rows: i64 = {
+        let conn = Connection::open(tmp.path().join("hespa.db")).unwrap();
+        conn.query_row("SELECT COUNT(*) FROM review_drafts", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(rows, 0);
+}

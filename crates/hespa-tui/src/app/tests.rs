@@ -227,7 +227,38 @@ fn slash_command_parser_covers_v03_commands_and_passes_through_unknown() {
     );
     assert_eq!(parse_slash_command("/room"), Some(SlashCommand::Room));
     assert_eq!(parse_slash_command("/audit"), Some(SlashCommand::Audit));
-    assert_eq!(parse_slash_command("/rewind"), Some(SlashCommand::Rewind));
+    assert_eq!(
+        parse_slash_command("/rewind"),
+        Some(SlashCommand::Rewind(None))
+    );
+    assert_eq!(
+        parse_slash_command("/rewind #12"),
+        Some(SlashCommand::Rewind(Some(12)))
+    );
+    assert_eq!(
+        parse_slash_command("/msg"),
+        Some(SlashCommand::MessageActions(None))
+    );
+    assert_eq!(
+        parse_slash_command("/msg 7"),
+        Some(SlashCommand::MessageActions(Some(7)))
+    );
+    assert_eq!(
+        parse_slash_command("/resend"),
+        Some(SlashCommand::EditLastMessage)
+    );
+    assert_eq!(
+        crate::app::commands::parse_fork_arg("#5 alt idea"),
+        (Some(5), "alt idea".to_owned())
+    );
+    assert_eq!(
+        crate::app::commands::parse_fork_arg("#5"),
+        (Some(5), String::new())
+    );
+    assert_eq!(
+        crate::app::commands::parse_fork_arg("plain title"),
+        (None, "plain title".to_owned())
+    );
     assert_eq!(parse_slash_command("/library"), Some(SlashCommand::Library));
     assert_eq!(parse_slash_command("/diff"), Some(SlashCommand::Diff));
     assert_eq!(parse_slash_command("/merge"), Some(SlashCommand::Merge));

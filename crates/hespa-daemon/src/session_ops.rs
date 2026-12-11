@@ -241,6 +241,33 @@ pub fn build_handoff_recap(bot: &Bot, session: &Session, events: &[SessionEvent]
     format!("{header}{safe_body}")
 }
 
+/// Most recent entries and characters of the conversation a "fork from here" thread
+/// hands to its fresh engine conversation.
+const FORK_CONTEXT_ENTRIES: usize = 80;
+const FORK_CONTEXT_CHARS: usize = 24_000;
+
+/// The conversation up to `at_seq` of `parent`, prepended to the first message of a
+/// thread forked there (the fork starts a fresh engine conversation).
+pub fn build_fork_context(
+    bot: &Bot,
+    parent: &Session,
+    events: &[SessionEvent],
+    at_seq: i64,
+) -> String {
+    let transcript = format_compact_transcript(events, FORK_CONTEXT_ENTRIES, FORK_CONTEXT_CHARS);
+    format!(
+        "[Context: this thread was forked from `{}` (bot `{}`) at message #{at_seq}. \
+         Conversation up to that point, oldest first; later messages of the original \
+         thread are not part of this one]\n\n{transcript}\n\n[End of earlier conversation]",
+        parent.title, bot.name
+    )
+}
+
+/// Prepends the fork context to the first message of a forked thread.
+pub fn with_fork_context(context: &str, text: &str) -> String {
+    format!("{context}\n\n{text}")
+}
+
 /// Re-reads the daemon's `config.toml`. A missing file means defaults; an unreadable or
 /// invalid one is an error (with `file:line`) instead of silently falling back.
 pub fn load_hespa_config(path: &std::path::Path) -> Result<HespaConfig, String> {

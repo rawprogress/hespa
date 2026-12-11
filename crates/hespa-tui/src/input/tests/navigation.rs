@@ -198,7 +198,6 @@ async fn mouse_wheel_and_clicks_route_across_views_permission_jump_pill_and_scri
         diff: String::new(),
         scroll: 0,
         selected_file: 0,
-        review_comments: Vec::new(),
         typing_comment: false,
         comment_input: String::new(),
     };

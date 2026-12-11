@@ -20,9 +20,9 @@ use hespa_proto::{
     JobDelivery, JobRun, JobRunOutcome, JobTarget, KanbanTask, KnowledgeDoc, KnowledgeHit,
     LibraryItem, LibraryItemMeta, MemoryFact, MemoryStats, NotificationConfig, PendingPermission,
     PermissionBehavior, PostfachItem, QuotaStats, RecalledFact, RememberFactSpec, RemoteHostState,
-    Room, RoomMessage, SearchHit, ServerFrame, Session, SessionEvent, SessionGoal, SessionKind,
-    SessionLoop, SessionStatus, TelegramConfig, UpdateBotSpec, UpdateJobSpec, UpdatePhase,
-    UpdateStatus, UserCoreProposal, WorktreeActionKind,
+    ReviewDraft, Room, RoomMessage, SearchHit, ServerFrame, Session, SessionEvent, SessionGoal,
+    SessionKind, SessionLoop, SessionStatus, TelegramConfig, UpdateBotSpec, UpdateJobSpec,
+    UpdatePhase, UpdateStatus, UserCoreProposal, WorktreeActionKind,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -240,6 +240,11 @@ pub enum DaemonBroadcast {
         scratch: String,
     },
     KanbanContracts(Vec<(Uuid, String)>),
+    /// The unsent diff review of a session was saved or cleared.
+    ReviewDraft {
+        session_id: Uuid,
+        draft: Box<ReviewDraft>,
+    },
     KanbanPlans(Vec<hespa_proto::KanbanPlan>),
     EvolutionCandidateUpdated(EvolutionCandidate),
     EvolutionVariantUpdated(EvolutionVariant),

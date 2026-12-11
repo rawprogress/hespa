@@ -118,6 +118,7 @@ export function appendEventToTimeline(prev: TimelineItem[], ev: SessionEvent): T
       return pushUnique({
         id: `u-${ev.seq}-${p.delivery_id}`,
         kind: "user",
+        seq: ev.seq,
         text: p.text || "",
         attachments: p.attachments || [],
         ts: ev.ts,
@@ -135,6 +136,7 @@ export function appendEventToTimeline(prev: TimelineItem[], ev: SessionEvent): T
       return pushUnique({
         id: `a-${ev.seq}`,
         kind: "assistant",
+        seq: ev.seq,
         text: p.text,
       });
     case "tool_call":

@@ -146,6 +146,10 @@ async fn rewind_diff_create_job_and_library_starters_emit_v4_frames() {
         rx.try_recv(),
         Ok(ClientFrame::WorktreeDiffFiles { .. })
     ));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::GetReviewDraft { .. })
+    ));
     let sid = state.selected_session_id.unwrap_or_else(Uuid::new_v4);
     state.apply_server_frame(ServerFrame::WorktreeActionResult {
         session_id: sid,
@@ -903,7 +907,6 @@ async fn playbooks_epic_and_diff_review_emit_protocol_v5_frames() {
         diff: "+pub fn ok() {}".to_owned(),
         scroll: 0,
         selected_file: 0,
-        review_comments: Vec::new(),
         typing_comment: false,
         comment_input: String::new(),
     };
@@ -930,6 +933,30 @@ async fn playbooks_epic_and_diff_review_emit_protocol_v5_frames() {
         Some(&tx),
     )
     .await;
+    // The note is saved as a daemon-side draft right away (survives reloads, shared with the Web PWA).
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SaveReviewDraft { session_id, ref draft })
+            if session_id == sid && draft.comments.len() == 1
+    ));
+    // `v` marks the file as seen (stored with the patch fingerprint).
+    handle_key(
+        KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+        &mut state,
+        Some(&tx),
+    )
+    .await;
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ClientFrame::SaveReviewDraft { ref draft, .. })
+            if draft.is_seen("src/lib.rs", &hespa_proto::review_patch_fingerprint("+pub fn ok() {}"))
+    ));
+    assert!(
+        state
+            .review_drafts
+            .get(&sid)
+            .is_some_and(|d| d.seen.len() == 1)
+    );
     handle_key(
         KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
         &mut state,

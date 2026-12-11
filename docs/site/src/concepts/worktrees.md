@@ -15,6 +15,13 @@ hespa discard "Refactor auth" --yes          # delete worktree and branch
 TUI: `/worktree`, then `/diff` (file-by-file review with inline comments), `/merge`,
 `/pr`, `/discard`. Web PWA: the diff view of the thread with the same actions.
 
+Review comments, the summary and the files you marked as **seen** are a draft stored by
+the daemon per thread: they survive a reload and show up in both the TUI and the Web PWA
+until you send the review ("Request changes"), which clears the draft. A seen mark
+belongs to the file's current patch; when the agent changes the file again, it counts as
+unseen. Keys in both clients: `j` / `k` (Web) or `[` / `]` (TUI) next / previous file,
+`v` toggle seen (and jump to the next unseen file).
+
 Kanban tasks and autopilot work always run in worktrees.
 
 ## Setting up new worktrees: `.hespa.toml`
@@ -55,7 +62,10 @@ in `config.toml`. Ports are released when the worktree is merged or discarded.
 ## Checkpoints and rewind
 
 In a Git workspace, Hespa records a checkpoint of the files before every turn. `/rewind` (or
-`hespa rewind <session> --to N`) restores an earlier checkpoint. The current state,
+`hespa rewind <session> --to N`) restores an earlier checkpoint. **Rewind files to here**
+on a message (`/rewind #seq`, `hespa rewind <session> --message <seq>`) picks the first
+checkpoint taken at or after that message, i.e. the files as they were before the next
+turn changed them. The current state,
 including uncommitted and untracked files, is first saved as
 `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can be
 undone with `git restore --source=<ref> --worktree -- .`.

@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
+  Check,
   ExternalLink,
   FileCode2,
   GitBranch,
@@ -15,8 +16,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useHespa } from "@/lib/store";
-import type { DiffReviewComment } from "@/lib/types";
+import { patchFingerprint } from "@/lib/diff";
+import { highlightLine, languageFor, type HighlightState } from "@/lib/highlight";
+import { EMPTY_REVIEW_DRAFT, useHespa } from "@/lib/store";
+import type { DiffReviewComment, ReviewDraft, ReviewDraftComment } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface ParsedPatchLine {
@@ -26,8 +29,29 @@ interface ParsedPatchLine {
   newLine: number | null;
 }
 
-interface IndexedComment extends DiffReviewComment {
-  side: "old" | "new";
+type IndexedComment = ReviewDraftComment;
+
+function isSeen(draft: ReviewDraft, path: string, fingerprint: string): boolean {
+  return draft.seen.some((s) => s.path === path && s.fingerprint === fingerprint);
+}
+
+/** Highlighted text of one patch line (the `+` / `-` / ` ` marker stays plain). */
+function PatchLineText({ text, tokens }: { text: string; tokens: ReturnType<typeof highlightLine> | null }) {
+  if (!tokens) return <span className="flex-1">{text}</span>;
+  return (
+    <span className="flex-1">
+      {text.slice(0, 1)}
+      {tokens.map((t, j) =>
+        t.cls ? (
+          <span key={j} className={`tok-${t.cls}`}>
+            {t.text}
+          </span>
+        ) : (
+          <React.Fragment key={j}>{t.text}</React.Fragment>
+        )
+      )}
+    </span>
+  );
 }
 
 function parsePatchLines(patch: string): ParsedPatchLine[] {
@@ -79,9 +103,18 @@ export function DiffReviewDialog() {
     confirmAction,
     sendFrame,
     showToast,
+    updateReviewDraft,
   } = useHespa();
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [comments, setComments] = useState<IndexedComment[]>([]);
+  const draft = diffReview?.draft ?? EMPTY_REVIEW_DRAFT;
+  const comments: IndexedComment[] = draft.comments;
+  const summary = draft.summary;
+  const saveDraft = (next: Partial<ReviewDraft>, debounce = false) => {
+    if (diffReview) updateReviewDraft(diffReview.sessionId, { ...draft, ...next }, debounce);
+  };
+  const setComments = (fn: (prev: IndexedComment[]) => IndexedComment[]) =>
+    saveDraft({ comments: fn(comments) });
+  const setSummary = (value: string) => saveDraft({ summary: value }, true);
   const [draftAnchor, setDraftAnchor] = useState<{
     file: string;
     line: number | null;
@@ -89,10 +122,49 @@ export function DiffReviewDialog() {
     lineIdx: number;
   } | null>(null);
   const [draftBody, setDraftBody] = useState("");
-  const [summary, setSummary] = useState("");
 
   const files = diffReview?.files ?? [];
   const activeFile = files[selectedIdx] ?? files[0] ?? null;
+  const fingerprints = useMemo(() => files.map((f) => patchFingerprint(f.patch)), [files]);
+  const seenFlags = files.map((f, i) => isSeen(draft, f.path, fingerprints[i]));
+  const seenCount = seenFlags.filter(Boolean).length;
+  const activeIdx = activeFile ? files.indexOf(activeFile) : -1;
+
+  const selectFile = (idx: number) => {
+    if (idx < 0 || idx >= files.length) return;
+    setSelectedIdx(idx);
+    setDraftAnchor(null);
+  };
+
+  /** Marks the active file as seen (or not); marking moves on to the next unseen file. */
+  const toggleSeen = () => {
+    if (!activeFile || activeIdx < 0) return;
+    const fp = fingerprints[activeIdx];
+    const wasSeen = seenFlags[activeIdx];
+    const seen = draft.seen.filter((s) => s.path !== activeFile.path);
+    if (!wasSeen) seen.push({ path: activeFile.path, fingerprint: fp });
+    saveDraft({ seen });
+    if (!wasSeen) {
+      const next = files.findIndex((_, i) => i > activeIdx && !seenFlags[i]);
+      if (next >= 0) selectFile(next);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("input, textarea, [contenteditable='true']")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "j" || e.key === "]") {
+      e.preventDefault();
+      selectFile(Math.min(activeIdx + 1, files.length - 1));
+    } else if (e.key === "k" || e.key === "[") {
+      e.preventDefault();
+      selectFile(Math.max(activeIdx - 1, 0));
+    } else if (e.key === "v") {
+      e.preventDefault();
+      toggleSeen();
+    }
+  };
   const prBusy = Boolean(diffReview?.prBusy);
 
   const totals = useMemo(() => {
@@ -109,6 +181,14 @@ export function DiffReviewDialog() {
     () => (activeFile ? parsePatchLines(activeFile.patch) : []),
     [activeFile]
   );
+  const lineTokens = useMemo(() => {
+    const lang = activeFile ? languageFor(activeFile.path) : null;
+    if (!lang) return parsedLines.map(() => null);
+    const state: HighlightState = { inBlockComment: false };
+    return parsedLines.map((l) =>
+      l.kind === "add" || l.kind === "del" || l.kind === "ctx" ? highlightLine(l.text.slice(1), lang, state) : null
+    );
+  }, [parsedLines, activeFile]);
 
   const addComment = () => {
     if (!draftAnchor || !draftBody.trim()) return;
@@ -143,8 +223,8 @@ export function DiffReviewDialog() {
       comments: wireComments,
       summary: summary.trim(),
     });
-    setComments([]);
-    setSummary("");
+    // The daemon clears its stored draft once the review is sent.
+    updateReviewDraft(diffReview.sessionId, EMPTY_REVIEW_DRAFT);
     closeDiffReview();
     showToast("Sent review comments back to bot", true);
   };
@@ -195,7 +275,10 @@ export function DiffReviewDialog() {
         }
       }}
     >
-      <DialogContent className="flex h-[88dvh] max-h-[88dvh] w-[min(1160px,96vw)] max-w-none flex-col gap-0 overflow-hidden p-0">
+      <DialogContent
+        onKeyDown={handleKeyDown}
+        className="flex h-[88dvh] max-h-[88dvh] w-[min(1160px,96vw)] max-w-none flex-col gap-0 overflow-hidden p-0"
+      >
         <DialogTitle className="sr-only">Worktree Code Review</DialogTitle>
 
         {/* Top Bar */}
@@ -211,6 +294,14 @@ export function DiffReviewDialog() {
             <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
               {files.length} files
             </span>
+            {files.length > 0 && (
+              <span
+                data-testid="diff-review-seen-count"
+                className="font-mono text-[11px] text-muted-foreground tabular-nums"
+              >
+                · {seenCount}/{files.length} seen
+              </span>
+            )}
             {diffReview?.prUrl && (
               <a
                 href={diffReview.prUrl}
@@ -261,14 +352,13 @@ export function DiffReviewDialog() {
               {files.map((f, idx) => {
                 const cCount = comments.filter((c) => c.file === f.path).length;
                 const active = activeFile?.path === f.path;
+                const seen = seenFlags[idx];
                 return (
                   <button
                     key={f.path}
                     type="button"
-                    onClick={() => {
-                      setSelectedIdx(idx);
-                      setDraftAnchor(null);
-                    }}
+                    data-seen={seen ? "true" : undefined}
+                    onClick={() => selectFile(idx)}
                     className={cn(
                       "flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer",
                       active
@@ -276,8 +366,12 @@ export function DiffReviewDialog() {
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                     )}
                   >
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                    <span className={cn("flex min-w-0 items-center gap-1.5", seen && !active && "opacity-60")}>
+                      {seen ? (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-label="seen" />
+                      ) : (
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                      )}
                       <span className="truncate font-mono">{f.path}</span>
                     </span>
                     <span className="flex shrink-0 items-center gap-1 font-mono text-[10.5px] tabular-nums">
@@ -301,9 +395,21 @@ export function DiffReviewDialog() {
                       </Badge>
                       <span className="truncate">{activeFile.path}</span>
                     </div>
-                    <span className="hidden text-[11px] text-muted-foreground sm:inline">
-                      Click any line (added, context, or deleted) to add an inline comment
-                    </span>
+                    <div className="flex shrink-0 items-center gap-3">
+                      <span className="hidden text-[11px] text-muted-foreground lg:inline">
+                        Click a line to comment · j/k file · v seen
+                      </span>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground">
+                        <input
+                          type="checkbox"
+                          data-testid="diff-review-seen"
+                          checked={activeIdx >= 0 && seenFlags[activeIdx]}
+                          onChange={toggleSeen}
+                          className="h-3.5 w-3.5 accent-current"
+                        />
+                        Seen
+                      </label>
+                    </div>
                   </div>
 
                   <div className="min-h-0 flex-1 overflow-auto bg-background font-mono text-xs leading-relaxed">
@@ -353,7 +459,7 @@ export function DiffReviewDialog() {
                             <span className="w-4 shrink-0 opacity-0 group-hover:opacity-100 text-muted-foreground">
                               {isCommentable && <MessageSquarePlus className="h-3.5 w-3.5" />}
                             </span>
-                            <span className="flex-1">{line.text}</span>
+                            <PatchLineText text={line.text} tokens={lineTokens[li]} />
                           </div>
 
                           {lineComments.map((c, ci) => (

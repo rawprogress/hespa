@@ -18,8 +18,8 @@ use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
 use crate::commands_session::{
-    HistoryPage, history_start, run_copy, run_diff, run_follow, run_history, run_pr, run_rewind,
-    run_worktree_change,
+    HistoryPage, RewindTarget, history_start, parse_message_seq, run_copy, run_diff, run_follow,
+    run_history, run_pr, run_rewind, run_worktree_change,
 };
 
 const BOT: &str = "b0000000-0000-4000-8000-000000000001";
@@ -334,7 +334,14 @@ async fn rewind_lists_then_rewinds_to_the_selected_checkpoint() -> Result<()> {
     );
 
     let (url, seen) = mock_daemon(None).await;
-    run_rewind(&url, "feature x", Some("2".to_owned()), true, true).await?;
+    run_rewind(
+        &url,
+        "feature x",
+        Some(RewindTarget::Checkpoint("2".to_owned())),
+        true,
+        true,
+    )
+    .await?;
     assert!(sent(&seen).iter().any(|f| matches!(
         f,
         ClientFrame::RewindCheckpoint { session_id, checkpoint_id }
@@ -342,11 +349,70 @@ async fn rewind_lists_then_rewinds_to_the_selected_checkpoint() -> Result<()> {
     )));
 
     let (url, _seen) = mock_daemon(None).await;
-    let err = run_rewind(&url, "feature x", Some("9".to_owned()), true, false)
-        .await
-        .unwrap_err();
+    let err = run_rewind(
+        &url,
+        "feature x",
+        Some(RewindTarget::Checkpoint("9".to_owned())),
+        true,
+        false,
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains('9'), "{err}");
     Ok(())
+}
+
+#[tokio::test]
+async fn rewind_to_a_message_uses_the_first_checkpoint_after_it() -> Result<()> {
+    // Checkpoints at #10 and #40: message #11 rewinds to the state before the turn at #40.
+    let (url, seen) = mock_daemon(None).await;
+    run_rewind(
+        &url,
+        "feature x",
+        Some(RewindTarget::Message(11)),
+        true,
+        true,
+    )
+    .await?;
+    assert!(sent(&seen).iter().any(|f| matches!(
+        f,
+        ClientFrame::RewindCheckpoint { checkpoint_id, .. } if *checkpoint_id == id(CP_NEW)
+    )));
+
+    let (url, seen) = mock_daemon(None).await;
+    run_rewind(
+        &url,
+        "feature x",
+        Some(RewindTarget::Message(3)),
+        true,
+        true,
+    )
+    .await?;
+    assert!(sent(&seen).iter().any(|f| matches!(
+        f,
+        ClientFrame::RewindCheckpoint { checkpoint_id, .. } if *checkpoint_id == id(CP_OLD)
+    )));
+
+    let (url, _seen) = mock_daemon(None).await;
+    let err = run_rewind(
+        &url,
+        "feature x",
+        Some(RewindTarget::Message(41)),
+        true,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("#41"), "{err}");
+    Ok(())
+}
+
+#[test]
+fn message_refs_accept_hash_prefix_and_reject_zero() {
+    assert_eq!(parse_message_seq("42").ok(), Some(42));
+    assert_eq!(parse_message_seq("#7").ok(), Some(7));
+    assert!(parse_message_seq("0").is_err());
+    assert!(parse_message_seq("abc").is_err());
 }
 
 #[tokio::test]
