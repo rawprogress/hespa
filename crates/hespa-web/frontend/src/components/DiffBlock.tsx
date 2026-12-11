@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { diffHeading, diffStats, type DiffLine, type FileDiff } from "@/lib/diff";
 import { highlightLine, languageFor, type HighlightState } from "@/lib/highlight";
-import { computeLineDiff } from "@/lib/markdown";
 
 /** Lines shown before "Show all" (long writes and patches stay compact). */
 const COLLAPSED_LINES = 200;
@@ -91,24 +90,3 @@ export function ToolDiffs({ diffs }: { diffs: FileDiff[] }) {
     </div>
   );
 }
-
-/** Compact line diff of `old_string` -> `new_string` (no file context). */
-export const DiffBlock = React.memo(function DiffBlock({
-  oldStr,
-  newStr,
-  path = "",
-}: {
-  oldStr: unknown;
-  newStr: unknown;
-  path?: string;
-}) {
-  const diff = useMemo<FileDiff>(
-    () => ({
-      path,
-      label: "",
-      lines: computeLineDiff(oldStr, newStr).map((r) => ({ kind: r.type, text: r.line })),
-    }),
-    [oldStr, newStr, path]
-  );
-  return <FileDiffView diff={diff} showHeading={false} />;
-});

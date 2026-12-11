@@ -189,15 +189,6 @@ export function formatModelOption(m: EngineModelInfo, includeId = false): string
   return includeId ? `${name} (${id})` : name;
 }
 
-export function isEditTool(toolName: string, input: unknown): boolean {
-  const n = String(toolName || "").toLowerCase();
-  if (!input || typeof input !== "object") return false;
-  const obj = input as Record<string, unknown>;
-  return (
-    (n === "edit" || n === "multiedit" || n === "edit_file") &&
-    (typeof obj.old_string === "string" || Array.isArray(obj.edits))
-  );
-}
 
 export function summarizeToolInput(toolName: string, input: unknown): string {
   if (!input) return "";
