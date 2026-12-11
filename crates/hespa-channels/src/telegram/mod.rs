@@ -28,7 +28,7 @@ use crate::common::{
     BotUpdateKind, ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES,
     MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, MultipartBuilder, NO_INBOX_TARGET,
     PAIRING_REQUEST_COOLDOWN, PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd,
-    PlatformStatus, SAVE_USAGE, TELEGRAM_MAX_UPLOAD_BYTES, addresses_hespa_bot,
+    PlatformStatus, SAVE_USAGE, TELEGRAM_MAX_UPLOAD_BYTES, UploadReport, addresses_hespa_bot,
     build_attachment_from_download, channel_delivery_result, check_upload_size,
     clamp_retry_after_secs, connect_daemon_ws, contains_mention, export_mime_type,
     format_bot_updated, format_btw_reply, format_deliverable_fallback, format_export_caption,
@@ -37,8 +37,9 @@ use crate::common::{
     format_permission_prompt, format_recalled_memory, format_task_event, inbound_attachment_dest,
     now_epoch_secs, parse_effort_arg, parse_export_format_arg, parse_goal_arg, parse_kanban_arg,
     parse_loop_arg, parse_model_arg, parse_permission_mode_arg, pick_session, prune_waiter_map,
-    prune_waiter_vec, resolve_daemon_auth_token, should_send_telegram_as_photo,
-    spawn_status_reporter, strip_leading_mention, transcribe_inbound_audio, truncate_chars,
+    prune_waiter_vec, report_delivery_after_uploads, resolve_daemon_auth_token,
+    should_send_telegram_as_photo, spawn_status_reporter, strip_leading_mention,
+    transcribe_inbound_audio, truncate_chars,
 };
 use crate::continuity::{self, ChatContinuity};
 use crate::interactive::{
@@ -158,6 +159,8 @@ enum TgOutbound {
     SendDeliverables {
         chat_id: i64,
         files: Vec<DeliverableFile>,
+        /// Gets the files that could not be uploaded (`channel_send`).
+        report: Option<UploadReport>,
     },
     /// Spoken reply: OGG/Opus goes out as a voice note, other audio as an audio file.
     SendVoice {
@@ -182,6 +185,19 @@ enum TgOutbound {
     },
 }
 
+/// The downloaded items of an album so far; dispatched as one message once no item
+/// arrived for [`ALBUM_QUIET`].
+#[derive(Debug)]
+struct PendingAlbum {
+    target_bot: String,
+    text: String,
+    attachments: Vec<Attachment>,
+    deadline: Instant,
+}
+
+/// How long an album waits for its next item.
+const ALBUM_QUIET: Duration = Duration::from_secs(3);
+
 #[derive(Debug)]
 enum BridgeInternal {
     DispatchMessage {
@@ -189,6 +205,8 @@ enum BridgeInternal {
         target_bot: String,
         text: String,
         attachments: Vec<Attachment>,
+        /// Album (`media_group_id`) the message belongs to: its items make one turn.
+        album: Option<String>,
     },
     ReplyNotice {
         chat_id: i64,
@@ -403,8 +421,12 @@ impl TelegramBridge {
         .with_platform_status(platform_status);
 
         loop {
+            let next_deadline = [state.debouncer.next_deadline(), state.next_album_deadline()]
+                .into_iter()
+                .flatten()
+                .min();
             let debounce_sleep = async {
-                if let Some(deadline) = state.debouncer.next_deadline() {
+                if let Some(deadline) = next_deadline {
                     tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
                 } else {
                     std::future::pending::<()>().await;
@@ -541,6 +563,8 @@ struct BridgeState {
     prompts: PromptTracker<i64>,
 
     debouncer: CollectDebouncer<i64>,
+    /// Albums being collected, by (chat, `media_group_id`).
+    albums: HashMap<(i64, String), PendingAlbum>,
     pairing_requested_at: HashMap<i64, Instant>,
     pending_pairing_replies: HashSet<i64>,
 }

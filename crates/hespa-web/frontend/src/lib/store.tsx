@@ -700,8 +700,11 @@ export interface HespaStore extends SelfUpdateState {
   sendToChannelDraft: string | null;
   openSendToChannel: (text: string) => void;
   closeSendToChannel: () => void;
-  /** Sends `send_to_channel`; the daemon answers with `channel_sent` (shown as a toast). */
-  sendToChannel: (target: string, text: string) => boolean;
+  /**
+   * Sends `send_to_channel` (optionally with a file: an absolute path on the daemon host);
+   * the daemon answers with `channel_sent` (shown as a toast).
+   */
+  sendToChannel: (target: string, text: string, file?: string | null) => boolean;
   setKanbanContract: (taskId: string, completionContract: string | null) => boolean;
   openRewindModal: () => void;
   /** "Fork from here": new thread with the conversation up to message `seq` (opened when created). */
@@ -2336,12 +2339,12 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const openSendToChannel = useCallback((text: string) => setSendToChannelDraft(text), []);
   const closeSendToChannel = useCallback(() => setSendToChannelDraft(null), []);
   const sendToChannel = useCallback(
-    (target: string, text: string): boolean =>
+    (target: string, text: string, file?: string | null): boolean =>
       sendFrame({
         type: "send_to_channel",
         target,
         text,
-        file: null,
+        file: file?.trim() || null,
         bot_id: activeBotRef.current ?? null,
       }),
     [sendFrame]
@@ -3036,15 +3039,20 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           const parsed = parseSendCommand(arg);
           if (!parsed) {
-            showToast("Usage: /send telegram|discord|slack|matrix|signal|email[:chat] [text]", false);
+            showToast(
+              "Usage: /send telegram|discord|slack|matrix|signal|email[:chat] [--file <path>] [text]",
+              false
+            );
             return true;
           }
-          const text = parsed.text || reply;
-          if (!text) {
+          // With a file the text is optional; without one it defaults to the last reply.
+          const text = parsed.text || (parsed.file ? "" : reply);
+          if (!text && !parsed.file) {
             showToast("Nothing to send: no reply yet", false);
             return true;
           }
-          if (sendToChannel(parsed.target, text)) showToast(`Sending to ${parsed.target}…`, true);
+          if (sendToChannel(parsed.target, text ?? "", parsed.file))
+            showToast(`Sending to ${parsed.target}…`, true);
           return true;
         }
         if (cmd === "/save" && sid) {

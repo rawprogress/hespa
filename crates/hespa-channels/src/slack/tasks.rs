@@ -473,11 +473,14 @@ pub(super) fn spawn_slack_sender(
                     channel_id,
                     thread_ts,
                     files,
+                    report,
                 } => {
+                    let mut failed = Vec::new();
                     for file in files {
                         if let Err(reason) =
                             check_upload_size(file.size_bytes, SLACK_MAX_UPLOAD_BYTES)
                         {
+                            failed.push(format!("{}: {reason}", file.filename));
                             let _ = api
                                 .post_message(
                                     &channel_id,
@@ -491,6 +494,7 @@ pub(super) fn spawn_slack_sender(
                             match crate::common::read_registered_deliverable(&file.path).await {
                                 Ok(b) => b,
                                 Err(err) => {
+                                    failed.push(format!("{}: {err}", file.filename));
                                     let _ = api
                                         .post_message(
                                             &channel_id,
@@ -518,6 +522,7 @@ pub(super) fn spawn_slack_sender(
                                 error = %err,
                                 "failed to upload Slack deliverable; sending fallback"
                             );
+                            failed.push(format!("{}: {err}", file.filename));
                             let _ = api
                                 .post_message(
                                     &channel_id,
@@ -526,6 +531,9 @@ pub(super) fn spawn_slack_sender(
                                 )
                                 .await;
                         }
+                    }
+                    if let Some(report) = report {
+                        let _ = report.send(failed);
                     }
                 }
             }

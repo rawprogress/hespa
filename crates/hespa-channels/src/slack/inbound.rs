@@ -2,6 +2,8 @@ use super::*;
 
 /// Remembered channel threads the bot was addressed in (cleared when full).
 const MAX_ENGAGED_THREADS: usize = 2048;
+/// Recently handled messages remembered to drop Slack's duplicate events.
+const MAX_HANDLED_MESSAGES: usize = 512;
 
 impl SlackBridgeState {
     pub(super) async fn handle_slack_message(&mut self, msg: SlackInboundMessage) {
@@ -39,8 +41,23 @@ impl SlackBridgeState {
             msg.is_dm(),
             addressed,
         );
-        // Commands and answers to open prompts still count; audio and other text do not.
-        if gated && !msg.audio_files.is_empty() {
+        // The second event of the same message (`message` + `app_mention`). A gated first
+        // event is not remembered, so the addressed `app_mention` still counts.
+        if !msg.ts.is_empty() {
+            let key = (msg.channel_id.trim().to_owned(), msg.ts.clone());
+            if self.handled_messages.contains(&key) {
+                debug!(channel_id = %msg.channel_id, "ignoring a duplicate Slack event");
+                return;
+            }
+            if !gated {
+                if self.handled_messages.len() >= MAX_HANDLED_MESSAGES {
+                    self.handled_messages.pop_front();
+                }
+                self.handled_messages.push_back(key);
+            }
+        }
+        // Commands and answers to open prompts still count; files and other text do not.
+        if gated && !msg.files.is_empty() {
             debug!(channel_id = %msg.channel_id, "ignoring a channel message that does not address the bot");
             return;
         }
@@ -56,12 +73,12 @@ impl SlackBridgeState {
 
         let target = SlackTarget::new(msg.channel_id.clone(), msg.reply_thread_ts());
         let cleaned = strip_slack_mentions(&msg.text);
-        if !msg.audio_files.is_empty() && self.inbound_media.is_some() {
+        if !msg.files.is_empty() && self.inbound_media.is_some() {
             if let Some((buffered, attachments)) = self.debouncer.flush_key(&target) {
                 self.dispatch_plain_text(&target, &buffered, attachments)
                     .await;
             }
-            self.spawn_audio_dispatch(target, cleaned.to_owned(), msg.audio_files.clone());
+            self.spawn_file_dispatch(target, cleaned.to_owned(), msg.files.clone());
             return;
         }
         if cleaned.is_empty() {

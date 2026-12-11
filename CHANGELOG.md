@@ -5,6 +5,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- **Send a file from the TUI and the Web PWA.** `/send <channel>[:chat] --file <path> [text]` attaches a file from the daemon host (quote paths with spaces), like `hespa channels send --file`; the Web PWA's *Send to channel* dialog has a file field.
+
+### Fixed
+- **Chat channels:**
+  - `mirror = true` on a route now reaches every mirroring chat that wrote to the session (or got it by `/handoff`), not only the chat that wrote last.
+  - A mention in a Slack channel starts one turn instead of two (Slack delivers it as both a message and a mention event).
+  - Files sent to the bot on Slack (PDFs, images, archives, …) reach the session as attachments; before, only audio was taken.
+  - Several photos or files sent as one Telegram album make one prompt with all of them instead of one turn per item.
+  - `channel_send` and `hespa channels send` with a file are confirmed once the upload finished; a file the platform rejects (for example because it is too large) is reported as an error instead of as sent.
+  - Telegram ignores commands addressed to another bot (`/status@other_bot`) in group chats.
+  - Docs: the full list of Slack bot scopes and event subscriptions, and that the chat a session answers is kept in memory (after a daemon restart a chat gets replies again once it writes).
+
 ## [0.5.7] - 2026-12-11
 
 ### Upgrade notes

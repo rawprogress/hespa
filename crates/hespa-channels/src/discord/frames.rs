@@ -551,12 +551,19 @@ impl DiscordBridgeState {
         self.continuity.observe(event.session_id, &event.payload);
         // The channel whose message started the current turn, even when another channel
         // wrote to the session since; else the channel that wrote last.
-        let Some(channel_id) = self
+        let primary = self
             .continuity
             .turn_chat(event.session_id)
             .map(str::to_owned)
-            .or_else(|| self.session_origin_channel.get(&event.session_id).cloned())
-        else {
+            .or_else(|| self.session_origin_channel.get(&event.session_id).cloned());
+        if let EventPayload::AssistantText { text, .. } = &event.payload
+            && !text.trim().is_empty()
+        {
+            for mirror in self.mirror_chats(event.session_id, primary.as_deref()) {
+                self.reply(&mirror, text.clone()).await;
+            }
+        }
+        let Some(channel_id) = primary else {
             return;
         };
         // The session's current turn came from a local client, a linked identity or

@@ -15,7 +15,7 @@
 //! - HTTP 429 `Retry-After` retry loop, durable disk-backed `OutboundQueue`, `CollectDebouncer`,
 //!   deliverable uploads, `ServerFrame::Replay` missed-reply delivery, and Bearer daemon WS auth.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -40,7 +40,7 @@ use crate::common::{
     BotUpdateKind, ChatRouter, CollectDebouncer, MAX_INBOUND_ATTACHMENT_BYTES,
     MAX_RATE_LIMIT_ATTEMPTS, MEMORY_RECALL_LIMIT, NO_INBOX_TARGET, PAIRING_REQUEST_COOLDOWN,
     PENDING_WAITER_TTL, ParsedGoalCmd, ParsedKanbanCmd, ParsedLoopCmd, PlatformStatus, SAVE_USAGE,
-    addresses_hespa_bot, build_attachment_from_download, channel_delivery_result,
+    UploadReport, addresses_hespa_bot, build_attachment_from_download, channel_delivery_result,
     check_upload_size, clamp_retry_after_secs, close_daemon_ws, connect_daemon_ws,
     export_mime_type, format_bot_updated, format_btw_reply, format_deliverable_fallback,
     format_export_caption, format_goal_status_changed, format_goal_updated, format_handoff_result,
@@ -48,8 +48,8 @@ use crate::common::{
     format_pairing_reply, format_permission_prompt, format_recalled_memory, format_task_event,
     inbound_attachment_dest, now_epoch_secs, parse_effort_arg, parse_export_format_arg,
     parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg, parse_permission_mode_arg,
-    pick_session, prune_waiter_map, prune_waiter_vec, resolve_daemon_auth_token, sanitize_filename,
-    spawn_status_reporter, transcribe_inbound_audio,
+    pick_session, prune_waiter_map, prune_waiter_vec, report_delivery_after_uploads,
+    resolve_daemon_auth_token, sanitize_filename, spawn_status_reporter, transcribe_inbound_audio,
 };
 use crate::continuity::{self, ChatContinuity};
 use crate::interactive::{
@@ -149,7 +149,7 @@ impl fmt::Debug for SlackToken {
 // Bridge Coordination Types
 // ============================================================================
 
-/// What the bridge state needs to fetch inbound audio files.
+/// What the bridge state needs to fetch inbound files.
 #[derive(Debug, Clone)]
 struct SlackInboundMedia {
     api: SlackApi,
@@ -218,6 +218,8 @@ enum SlackOutbound {
         channel_id: String,
         thread_ts: Option<String>,
         files: Vec<DeliverableFile>,
+        /// Gets the files that could not be uploaded (`channel_send`).
+        report: Option<UploadReport>,
     },
     /// A message with buttons that are not tied to one permission prompt (`/needs`).
     BlocksMessage {
@@ -242,7 +244,7 @@ enum SlackInternal {
     },
     /// A queued outbound message exhausted its retry window.
     DeadLetter(Box<DeadLetter>),
-    /// Inbound message whose audio files were downloaded and transcribed.
+    /// Inbound message whose files were downloaded (audio transcribed).
     DispatchMessage {
         target: SlackTarget,
         text: String,
@@ -535,6 +537,9 @@ struct SlackBridgeState {
     bots: Vec<Bot>,
     /// Channel threads started by a message that addressed the bot: follow-ups in them
     /// address it too (mention gating).
+    /// Recently handled messages (`channel`, `ts`): Slack delivers a mention as both a
+    /// `message` and an `app_mention` event, which must make one turn.
+    handled_messages: VecDeque<(String, String)>,
     engaged_threads: HashSet<(String, String)>,
     sessions_by_bot: HashMap<Uuid, Vec<Session>>,
     subscribed_sessions: HashSet<Uuid>,
@@ -580,7 +585,7 @@ struct SlackBridgeState {
     debouncer: CollectDebouncer<SlackTarget>,
     pairing_requested_at: HashMap<String, Instant>,
     pending_pairing_replies: HashSet<String>,
-    /// Downloads inbound audio files for transcription (`None` in unit tests).
+    /// Downloads inbound files (`None` in unit tests).
     inbound_media: Option<SlackInboundMedia>,
 }
 
