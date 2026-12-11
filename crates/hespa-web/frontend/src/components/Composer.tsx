@@ -809,7 +809,7 @@ export function Composer({
                         setPreviewPasteId((cur) => (cur === block.id ? null : block.id))
                       }
                       className="flex items-center gap-1.5 text-left cursor-pointer"
-                      title="Click to preview pasted text"
+                      data-tip="Click to preview pasted text"
                     >
                       <Badge variant="info" className="text-2xs">
                         PASTE #{block.id}
@@ -932,7 +932,7 @@ export function Composer({
                 size="icon"
                 disabled={!activeSessionId}
                 onClick={() => fileInputRef.current?.click()}
-                title="Attach files, images or audio (audio is transcribed; or drag & drop / paste)"
+                data-tip="Attach files, images or audio (audio is transcribed; or drag & drop / paste)"
                 aria-label="Attach files"
                 className="h-9 w-9 shrink-0 sm:h-7 sm:w-7"
               >
@@ -1008,7 +1008,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => setInboxMode(inboxMode === "queue" ? "steer" : "queue")}
-                  title="Delivery mode while bot is running"
+                  data-tip="Delivery mode while bot is running"
                   className={cn(
                     "h-8 shrink-0 rounded-md px-2 text-xs capitalize cursor-pointer transition-colors sm:h-7",
                     inboxMode === "steer"
@@ -1028,7 +1028,8 @@ export function Composer({
                   variant="secondary"
                   size="sm"
                   onClick={interruptActive}
-                  title="Stop the running turn (Esc)"
+                  data-tip="Stop the running turn"
+                  data-tip-kbd="Esc"
                   data-state={stop.state}
                   inert={stop.state === "closed" || undefined}
                   className="hespa-swap h-9 rounded-full sm:h-8"
@@ -1043,7 +1044,8 @@ export function Composer({
                 disabled={!hasTarget || attachments.some((a) => a.uploading)}
                 onClick={handleSend}
                 aria-label="Send"
-                title="Send (Enter)"
+                data-tip="Send"
+                data-tip-kbd="Enter"
                 className={cn("h-9 w-9 rounded-full sm:h-8 sm:w-8", !isReady && "text-subtle-foreground shadow-none")}
               >
                 {attachments.some((a) => a.uploading) ? (

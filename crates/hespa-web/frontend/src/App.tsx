@@ -17,6 +17,7 @@ import {
   WhatsNewDialog,
 } from "@/components/UpdateUI";
 import { Button } from "@/components/ui/button";
+import { TooltipLayer } from "@/components/ui/TooltipLayer";
 import type { Side } from "@/lib/panels";
 import { useExitList } from "@/lib/motion";
 import { cn } from "@/lib/utils";
@@ -208,6 +209,7 @@ function WorkspaceShell() {
         </EdgePanel>
         <PanelScrim />
 
+        <TooltipLayer />
         <InboxSheet />
         <MountWhen when={paletteOpen}>
           <CommandPalette />

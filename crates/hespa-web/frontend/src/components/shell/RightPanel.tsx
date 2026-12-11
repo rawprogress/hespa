@@ -91,7 +91,7 @@ function AreaContent({ view: activeView }: { view: AreaView }) {
           type="button"
           onClick={() => setActiveView("chat")}
           aria-label="Back to session"
-          title="Back to session"
+          data-tip="Back to session"
           className="hespa-press inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-subtle-foreground hover:bg-accent hover:text-foreground cursor-pointer md:h-7 md:w-7"
         >
           <ArrowLeft className="h-4 w-4" />

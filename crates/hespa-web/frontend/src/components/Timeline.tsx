@@ -770,7 +770,7 @@ function MessageActionBar({
       <button
         type="button"
         onClick={handleCopy}
-        title={copied ? "Copied" : "Copy"}
+        data-tip={copied ? "Copied" : "Copy"}
         aria-label={copied ? "Copied" : "Copy message"}
         className={MSG_ACTION}
       >
@@ -780,7 +780,7 @@ function MessageActionBar({
         <button
           type="button"
           onClick={() => openSendToChannel(text)}
-          title="Send to a chat channel"
+          data-tip="Send to a chat channel"
           aria-label="Send to a chat channel"
           className={MSG_ACTION}
         >
@@ -792,7 +792,7 @@ function MessageActionBar({
           <button
             type="button"
             onClick={() => forkFromMessage(seq)}
-            title="New thread with the conversation up to this message"
+            data-tip="New thread with the conversation up to this message"
             aria-label="Fork from here"
             className={MSG_ACTION}
           >
@@ -801,7 +801,7 @@ function MessageActionBar({
           <button
             type="button"
             onClick={() => rewindToMessage(seq)}
-            title="Restore the workspace files to this point (asks first; the conversation is kept)"
+            data-tip="Restore the workspace files to this point (asks first; the conversation is kept)"
             aria-label="Rewind files to here"
             className={MSG_ACTION}
           >
@@ -813,7 +813,7 @@ function MessageActionBar({
         <button
           type="button"
           onClick={() => ctx.onEdit(text)}
-          title="Put this message back into the composer to edit and send it again"
+          data-tip="Put this message back into the composer to edit and send it again"
           aria-label="Edit & resend"
           className={MSG_ACTION}
         >

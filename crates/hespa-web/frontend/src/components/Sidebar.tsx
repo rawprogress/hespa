@@ -166,7 +166,7 @@ function NavItem({
     <button
       type="button"
       onClick={onClick}
-      title={title}
+      data-tip={title}
       aria-current={active ? "page" : undefined}
       data-glide=""
       data-active={active || undefined}
@@ -447,7 +447,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
               e.preventDefault();
               commitRename(sess.id);
             }}
-            title="Save title"
+            data-tip="Save title"
             aria-label="Save title"
             className={cn(ROW_ACTION, "text-success")}
           >
@@ -459,7 +459,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
               e.preventDefault();
               cancelRename();
             }}
-            title="Cancel rename"
+            data-tip="Cancel rename"
             aria-label="Cancel rename"
             className={ROW_ACTION}
           >
@@ -516,7 +516,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                   e.stopPropagation();
                   pinSession(sess.id, !sess.pinned);
                 }}
-                title={sess.pinned ? "Unpin thread" : "Pin thread"}
+                data-tip={sess.pinned ? "Unpin thread" : "Pin thread"}
                 aria-label={sess.pinned ? `Unpin ${rawTitle}` : `Pin ${rawTitle}`}
                 className={ROW_ACTION}
               >
@@ -529,7 +529,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                 e.stopPropagation();
                 startRename(sess);
               }}
-              title="Rename thread"
+              data-tip="Rename thread"
               aria-label={`Rename ${rawTitle}`}
               className={ROW_ACTION}
             >
@@ -542,7 +542,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                   e.stopPropagation();
                   archiveSession(sess.id, !sess.archived);
                 }}
-                title={sess.archived ? "Restore thread" : "Archive thread"}
+                data-tip={sess.archived ? "Restore thread" : "Archive thread"}
                 aria-label={sess.archived ? `Restore ${rawTitle}` : `Archive ${rawTitle}`}
                 className={ROW_ACTION}
               >
@@ -560,7 +560,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                   e.stopPropagation();
                   requestDeleteSession(sess, rawTitle);
                 }}
-                title="Delete thread"
+                data-tip="Delete thread"
                 aria-label={`Delete ${rawTitle}`}
                 className={cn(ROW_ACTION, "hover:bg-danger-soft hover:text-destructive")}
               >
@@ -684,7 +684,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
           <DropdownMenu.Trigger asChild>
             <button
               type="button"
-              title="Create"
+              data-tip="Create"
               aria-label="Create new"
               className="hespa-press inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border bg-background text-foreground shadow-xs hover:bg-accent cursor-pointer lg:h-7 lg:w-7"
             >
@@ -768,7 +768,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
             <button
               type="button"
               onClick={() => setCreateBotOpen(true)}
-              title="New bot"
+              data-tip="New bot"
               aria-label="New bot"
               className={HEADER_ICON_BTN}
             >
@@ -836,7 +836,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                       <DropdownMenu.Trigger asChild>
                         <button
                           type="button"
-                          title={`Actions for ${bot.name}`}
+                          data-tip={`Actions for ${bot.name}`}
                           aria-label={`Actions for bot ${bot.name}`}
                           className={cn(
                             HEADER_ICON_BTN,
@@ -914,7 +914,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                 <button
                   type="button"
                   onClick={() => setCreateRoomOpen(true)}
-                  title="New room"
+                  data-tip="New room"
                   aria-label="New room"
                   className={HEADER_ICON_BTN}
                 >
@@ -958,7 +958,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                   <button
                     type="button"
                     onClick={() => sendFrame({ type: "list_remote_bots" })}
-                    title="Refresh remote hosts"
+                    data-tip="Refresh remote hosts"
                     aria-label="Refresh remote hosts"
                     className={HEADER_ICON_BTN}
                   >
@@ -967,7 +967,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                   <button
                     type="button"
                     onClick={() => setAddHostOpen(true)}
-                    title="Add remote host"
+                    data-tip="Add remote host"
                     aria-label="Add remote host"
                     className={HEADER_ICON_BTN}
                   >
@@ -1028,7 +1028,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                               onConfirm: () => removeHost(rh.host.id),
                             })
                           }
-                          title={`Remove remote host ${hName}`}
+                          data-tip={`Remove remote host ${hName}`}
                           aria-label={`Remove remote host ${hName}`}
                           className={cn(
                             HEADER_ICON_BTN,
@@ -1157,7 +1157,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
         <button
           type="button"
           onClick={toggleTheme}
-          title={`Theme: ${themeLabel}. Switch to ${nextThemeLabel}`}
+          data-tip={`Theme: ${themeLabel}. Switch to ${nextThemeLabel}`}
           aria-label={`Theme: ${themeLabel}. Switch to ${nextThemeLabel}`}
           className={FOOTER_ICON_BTN}
         >
@@ -1166,7 +1166,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
         <button
           type="button"
           onClick={() => remote.setDevicesOpen(true)}
-          title="Devices & notifications"
+          data-tip="Devices & notifications"
           aria-label="Devices & notifications"
           className={FOOTER_ICON_BTN}
         >
@@ -1175,7 +1175,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
         <button
           type="button"
           onClick={() => setShortcutsOpen(true)}
-          title="Keyboard shortcuts"
+          data-tip="Keyboard shortcuts"
           aria-label="Keyboard shortcuts"
           className={cn(FOOTER_ICON_BTN, "hidden lg:inline-flex")}
         >
