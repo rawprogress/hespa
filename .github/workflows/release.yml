@@ -253,7 +253,10 @@ jobs:
       - name: Attest SBOM for the release archives
         id: sbom-1
         continue-on-error: true
-        uses: actions/attest-sbom@v4
+        uses: actions/attest@v4
+        env:
+          # Same as the deprecated actions/attest-sbom wrapper (large SBOM uploads).
+          NODE_OPTIONS: --max-http-header-size=32768
         with:
           subject-path: dist/*.tar.gz
           sbom-path: dist/hespa-${{ github.ref_name }}-sbom.cdx.json
@@ -266,7 +269,10 @@ jobs:
         id: sbom-2
         if: steps.sbom-1.outcome == 'failure'
         continue-on-error: true
-        uses: actions/attest-sbom@v4
+        uses: actions/attest@v4
+        env:
+          # Same as the deprecated actions/attest-sbom wrapper (large SBOM uploads).
+          NODE_OPTIONS: --max-http-header-size=32768
         with:
           subject-path: dist/*.tar.gz
           sbom-path: dist/hespa-${{ github.ref_name }}-sbom.cdx.json
@@ -279,7 +285,10 @@ jobs:
         id: sbom-3
         if: steps.sbom-2.outcome == 'failure'
         continue-on-error: true
-        uses: actions/attest-sbom@v4
+        uses: actions/attest@v4
+        env:
+          # Same as the deprecated actions/attest-sbom wrapper (large SBOM uploads).
+          NODE_OPTIONS: --max-http-header-size=32768
         with:
           subject-path: dist/*.tar.gz
           sbom-path: dist/hespa-${{ github.ref_name }}-sbom.cdx.json
