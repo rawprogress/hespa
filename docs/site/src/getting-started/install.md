@@ -185,7 +185,9 @@ gh attestation verify "hespa-$tag-$target.tar.gz" --repo rawprogress/hespa
 
 Each release also attaches a CycloneDX SBOM of the binary's dependencies,
 `hespa-<tag>-sbom.cdx.json`. SBOMs and build provenance attestations exist for releases
-after 0.5.4.
+after 0.5.4. If Sigstore is unavailable while a release is published, the release goes out
+without its attestations (the release job notes it) and `gh attestation verify` fails for it
+until they are added; the minisign signature on `SHA256SUMS.txt` is always present.
 
 ## Check the installation
 

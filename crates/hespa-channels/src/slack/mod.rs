@@ -542,6 +542,9 @@ struct SlackBridgeState {
     session_origin_target: HashMap<Uuid, SlackTarget>,
     channel_active_thread: HashMap<(String, Uuid), Uuid>,
     sent_text_in_turn: HashSet<Uuid>,
+    /// Engine error already posted in the session's current turn (its `TurnComplete`
+    /// repeats it as `result_text`, which is then not posted again).
+    error_sent_in_turn: HashMap<Uuid, String>,
     router: ChatRouter,
 
     pending_bot_dispatches: Vec<(Instant, PendingDispatch)>,
