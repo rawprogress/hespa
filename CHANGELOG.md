@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- **Web PWA tooltips and swipe-to-close sheets.** Icon buttons and controls in the top bar, panels, navigation, message actions and composer show a styled tooltip (with the keyboard shortcut where there is one) after a short hover or on keyboard focus, instead of the browser's native one. It scales in from its control; moving on to a neighbouring control swaps it instantly. Never on touch. On phones, bottom-sheet dialogs can be dragged down and side sheets (Inbox, task details) swiped back toward their edge to dismiss them; a quick flick is enough, otherwise they spring back.
+
+### Fixed
+- **Web PWA navigation rows keep a stable accessible name.** Needs you, Running, Inbox, Kanban and Evolution no longer include their live count in their name ("Needs you 1"); screen readers hear the count as the row's description instead.
+
 ## [0.5.6] - 2026-12-11
 
 ### Upgrade notes

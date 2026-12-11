@@ -60,7 +60,7 @@ function CockpitPills() {
         <button
           type="button"
           onClick={() => setActiveView("needs_you")}
-          title={`${waiting} waiting${urgent > 0 ? ` · ${urgent} blocking an agent` : ""}`}
+          data-tip={`${waiting} waiting${urgent > 0 ? ` · ${urgent} blocking an agent` : ""}`}
           className={cn(
             PILL,
             urgent > 0 ? "bg-warning-soft text-warning hover:bg-warning-soft/80" : "bg-muted text-foreground hover:bg-accent"
@@ -77,7 +77,7 @@ function CockpitPills() {
         <button
           type="button"
           onClick={() => setActiveView("mission_control")}
-          title="Mission Control: everything running right now"
+          data-tip="Mission Control: everything running right now"
           className={cn(PILL, "hidden bg-signal-soft text-signal hover:bg-signal-soft/80 @xl:inline-flex")}
         >
           <span aria-hidden className="hespa-live-dot h-1.5 w-1.5 rounded-full bg-current" />
@@ -241,7 +241,7 @@ export function Topbar() {
           <button
             type="button"
             onClick={openNav}
-            title="Switch bot or thread"
+            data-tip="Switch bot or thread"
             className="hespa-press flex h-8 min-w-0 items-center gap-2 rounded-full pl-1 pr-2 text-sm hover:bg-accent cursor-pointer"
           >
             <BotAvatar

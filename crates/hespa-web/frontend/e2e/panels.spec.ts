@@ -101,3 +101,52 @@ test("hover peeks a panel; pinning docks it and survives a reload", async ({ pag
   await page.keyboard.press("Escape");
   await expect(nav(page)).toBeHidden();
 });
+
+/** A one-finger swipe through the DevTools protocol (touch events, not mouse). */
+async function swipe(page: Page, from: { x: number; y: number }, to: { x: number; y: number }): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  const steps = 8;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+  for (let i = 1; i <= steps; i++) {
+    const x = from.x + ((to.x - from.x) * i) / steps;
+    const y = from.y + ((to.y - from.y) * i) / steps;
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+}
+
+test("controls show a tooltip on hover", async ({ page }, info) => {
+  test.skip(info.project.name === "mobile", "tooltips are for mouse and keyboard");
+  await openChat(page);
+  // (The panel triggers peek their panel on hover instead.)
+  await page.locator('[data-tip="Switch bot or thread"]').hover();
+  const tip = page.getByRole("tooltip");
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText("Switch bot or thread");
+  await page.mouse.move(700, 450);
+  await expect(tip).toBeHidden();
+});
+
+test("sheets can be swiped away on a phone", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "touch gesture");
+  await openChat(page);
+  // A side sheet: drag it back toward its edge.
+  await page.getByRole("button", { name: "Inbox", exact: true }).click();
+  const inbox = page.getByRole("dialog", { name: /Inbox/ });
+  await expect(inbox).toBeVisible();
+  const ib = await inbox.boundingBox();
+  if (!ib) throw new Error("inbox sheet not laid out");
+  await swipe(page, { x: ib.x + 60, y: ib.y + ib.height / 2 }, { x: ib.x + 260, y: ib.y + ib.height / 2 });
+  await expect(inbox).toBeHidden();
+
+  // A bottom sheet: drag it down.
+  await page.getByRole("button", { name: "Session panel", exact: true }).click();
+  await page.getByRole("dialog", { name: "Session" }).getByRole("button", { name: /Configure \/goal/ }).click();
+  const sheet = page.locator(".hespa-dialog-sheet[data-state='open']");
+  await expect(sheet).toBeVisible();
+  const sb = await sheet.boundingBox();
+  if (!sb) throw new Error("bottom sheet not laid out");
+  await swipe(page, { x: sb.x + sb.width / 2, y: sb.y + 12 }, { x: sb.x + sb.width / 2, y: sb.y + 300 });
+  await expect(sheet).toBeHidden();
+});

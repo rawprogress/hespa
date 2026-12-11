@@ -393,7 +393,8 @@ export function PanelTrigger({
       aria-label={label}
       aria-expanded={active}
       aria-controls={panelId(side)}
-      title={`${label} (${MOD}${side === "left" ? "B" : "I"})`}
+      data-tip={label}
+      data-tip-kbd={`${MOD}${side === "left" ? "B" : "I"}`}
       onMouseEnter={() => p.hoverEnter(side)}
       onMouseLeave={() => p.hoverLeave(side)}
       onClick={() => p.toggle(side)}
@@ -661,7 +662,7 @@ function ResizeHandle({ side, widthKey }: { side: Side; widthKey: WidthKey }) {
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
       onDoubleClick={() => resetWidth(widthKey)}
-      title="Drag to resize, double-click to reset"
+      data-tip="Drag to resize, double-click to reset"
       className={cn(
         "group absolute inset-y-4 z-10 w-2.5 cursor-col-resize touch-none focus-visible:outline-none",
         side === "left" ? "right-0" : "left-0"
@@ -700,7 +701,7 @@ export function PanelControls({ side, expandable = false }: { side: Side; expand
           type="button"
           onClick={() => p.setExpanded(!p.expanded)}
           aria-label={p.expanded ? "Collapse panel" : "Expand panel"}
-          title={p.expanded ? "Collapse panel" : "Expand panel"}
+          data-tip={p.expanded ? "Collapse panel" : "Expand panel"}
           className={HEADER_BTN}
         >
           {p.expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
@@ -712,7 +713,7 @@ export function PanelControls({ side, expandable = false }: { side: Side; expand
           onClick={() => p.setPinned(side, !p.pinned[side])}
           aria-label={docked ? "Unpin panel" : "Pin panel"}
           aria-pressed={docked}
-          title={docked ? "Unpin: float over the chat" : "Pin: dock beside the chat"}
+          data-tip={docked ? "Unpin: float over the chat" : "Pin: dock beside the chat"}
           className={cn(HEADER_BTN, docked && "text-foreground")}
         >
           {docked ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
@@ -722,7 +723,8 @@ export function PanelControls({ side, expandable = false }: { side: Side; expand
         type="button"
         onClick={() => (docked ? p.toggle(side) : p.close(side))}
         aria-label="Close panel"
-        title="Close (Esc)"
+        data-tip="Close"
+        data-tip-kbd="Esc"
         className={HEADER_BTN}
       >
         <X className="h-4 w-4" />

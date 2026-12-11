@@ -41,6 +41,9 @@ turning ring. All of it uses transforms and opacity and stays short. If your sys
 for reduced motion (`prefers-reduced-motion`), movement is replaced by brief fades and
 the ambient effects stop.
 
+Hover a control (or reach it with the keyboard) to see what it does and its shortcut. On
+a phone, drag a bottom sheet down or swipe a side sheet back toward its edge to close it.
+
 ## Links
 
 Every view has its own URL, so browser back/forward, reload, bookmarks and the installed PWA land where you left off:

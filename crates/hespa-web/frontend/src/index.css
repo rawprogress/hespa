@@ -637,6 +637,52 @@
   to { grid-template-rows: 0fr; opacity: 0; }
 }
 
+/* App-wide tooltip (components/ui/TooltipLayer.tsx): scales and fades in from its
+   trigger's side; a swap to a neighbour within the group window is instant. */
+.hespa-tooltip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 4px 14px -4px rgb(0 0 0 / 0.25);
+  font-size: 12px;
+  line-height: 16px;
+  pointer-events: none;
+  visibility: hidden;
+  opacity: 0;
+  transform: scale(0.96) translateY(-2px);
+  transition:
+    opacity 90ms var(--ease-out),
+    transform 90ms var(--ease-out),
+    visibility 0s linear 90ms;
+}
+.hespa-tooltip[data-side="top"] { transform: scale(0.96) translateY(2px); }
+.hespa-tooltip[data-open] {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 140ms var(--ease-out),
+    transform 160ms var(--ease-out),
+    visibility 0s;
+}
+.hespa-tooltip[data-instant],
+.hespa-tooltip[data-measure] { transition: none; }
+.hespa-tooltip > kbd {
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--subtle-foreground);
+}
+
 /* Odometer digits (components/motion/RollingNumber.tsx). */
 .hespa-roll { display: inline-flex; overflow: hidden; }
 .hespa-roll > span { display: inline-block; }
@@ -730,6 +776,10 @@
   .hespa-swap[data-state="closed"],
   .hespa-latest[data-state="closed"] {
     animation: hespa-fade-out 120ms linear both !important;
+  }
+  .hespa-tooltip,
+  .hespa-tooltip[data-side="top"] {
+    transform: none;
   }
   .hespa-glide,
   .hespa-collapsible,
