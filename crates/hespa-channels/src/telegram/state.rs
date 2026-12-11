@@ -477,6 +477,17 @@ impl BridgeState {
             .should_deliver(session_id, &chat, self.router.mirrors(&chat))
     }
 
+    /// Other chats that mirror every reply of `session_id` (`[[routes]] mirror = true`)
+    /// and are paired with it.
+    pub(super) fn mirror_chats(&self, session_id: Uuid, primary: Option<i64>) -> Vec<i64> {
+        let primary = primary.map(|c| c.to_string());
+        self.continuity
+            .mirror_chats(session_id, primary.as_deref(), |c| self.router.mirrors(c))
+            .iter()
+            .filter_map(|c| c.parse().ok())
+            .collect()
+    }
+
     pub(super) fn voice_on(&self, chat_id: i64) -> bool {
         voice_reply::voice_enabled(
             &self.data_dir(),

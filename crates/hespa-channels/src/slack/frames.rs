@@ -568,9 +568,26 @@ impl SlackBridgeState {
                     .and_then(|targets| targets.get(chat))
                     .cloned()
             });
-        let Some(target) =
-            turn_target.or_else(|| self.session_origin_target.get(&event.session_id).cloned())
-        else {
+        let primary =
+            turn_target.or_else(|| self.session_origin_target.get(&event.session_id).cloned());
+        if let EventPayload::AssistantText { text, .. } = &event.payload
+            && !text.trim().is_empty()
+        {
+            let primary_chat = primary.as_ref().map(|t| t.channel_id.as_str());
+            for chat in self.mirror_chats(event.session_id, primary_chat) {
+                let mirror = self
+                    .session_chat_targets
+                    .get(&event.session_id)
+                    .and_then(|targets| targets.get(&chat))
+                    .cloned()
+                    .unwrap_or(SlackTarget {
+                        channel_id: chat,
+                        thread_ts: None,
+                    });
+                self.reply(&mirror, text.clone()).await;
+            }
+        }
+        let Some(target) = primary else {
             return;
         };
         // The session's current turn came from a local client, a linked identity or

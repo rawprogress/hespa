@@ -157,11 +157,12 @@ A reply goes where the message that started it came from:
 - Turns the daemon starts on its own (goal continuations, loop ticks) follow the turn
   before them. Job and routine runs deliver through their `deliver_to` targets
   ([Reminders and routines](reminders-and-routines.md#delivery)), not through the chat.
-- After a daemon restart, a chat keeps getting the replies of the session it last wrote to
-  until someone writes from elsewhere.
+- Which chat a session answers is kept in memory: after a daemon restart, a chat gets a
+  session's replies again once it writes to it (or after `/handoff`).
 
-To get every reply of a chat's session in that chat, whoever started the turn, set
-`mirror = true` on a [route](#routes) for the chat.
+To get every reply of a session in a chat, whoever started the turn, set `mirror = true`
+on a [route](#routes) for the chat. Every mirroring chat that wrote to the session (or got
+it by `/handoff`) receives the replies.
 
 To continue a session from the terminal in a chat, hand it off: `hespa handoff <session> telegram`
 (or `/handoff telegram|discord|slack [chat]` in the TUI and Web). The chat then continues

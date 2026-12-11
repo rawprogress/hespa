@@ -419,6 +419,13 @@ impl DiscordBridgeState {
             .should_deliver(session_id, channel_id, self.router.mirrors(channel_id))
     }
 
+    /// Other chats that mirror every reply of `session_id` (`[[routes]] mirror = true`)
+    /// and are paired with it.
+    pub(super) fn mirror_chats(&self, session_id: Uuid, primary: Option<&str>) -> Vec<String> {
+        self.continuity
+            .mirror_chats(session_id, primary, |c| self.router.mirrors(c))
+    }
+
     pub(super) fn voice_on(&self, channel_id: &str) -> bool {
         voice_reply::voice_enabled(
             &self.data_dir(),

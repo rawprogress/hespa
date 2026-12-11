@@ -1901,3 +1901,71 @@ async fn a_turn_answers_its_own_chat_when_another_chat_writes_meanwhile() {
     assert_eq!(texts.len(), 1, "{texts:?}");
     assert_eq!(texts[0].0, GROUP);
 }
+
+/// `mirror = true` reaches every mirroring chat paired with the session, not only the
+/// chat that wrote last; non-mirroring chats only get the replies of their own turns.
+#[tokio::test]
+async fn mirrored_replies_reach_every_paired_mirroring_chat() {
+    use super::testkit::{turn_started, user_message};
+    use hespa_proto::MessageOrigin;
+    let mut h = harness_with(caps(), |cfg| {
+        cfg.routes = [DM, GROUP, "other-1"]
+            .into_iter()
+            .map(|chat| {
+                let mut route =
+                    route_fixtures::route(ChannelKind::Matrix, chat, None, None, None, false);
+                route.mirror = chat != "other-1";
+                route
+            })
+            .collect();
+    });
+    h.connect().await;
+    let sid = h.main.id;
+    let from = |chat: &str| Some(MessageOrigin::channel(ChannelKind::Matrix, chat));
+    // All three chats wrote to the session; the group wrote last.
+    h.state
+        .handle_session_event(user_message(sid, 1, from("other-1")))
+        .await;
+    h.state
+        .handle_session_event(user_message(sid, 2, from(DM)))
+        .await;
+    h.state
+        .handle_session_event(user_message(sid, 3, from(GROUP)))
+        .await;
+    let _ = h.texts();
+
+    // A turn from a local client: both mirroring chats get the reply, once each.
+    h.state
+        .handle_session_event(turn_started(sid, 4, Some(MessageOrigin::Local)))
+        .await;
+    h.state
+        .handle_session_event(assistant_text(sid, 5, "Local answer."))
+        .await;
+    let mut chats: Vec<String> = h
+        .texts()
+        .into_iter()
+        .filter(|t| t.2 == "Local answer.")
+        .map(|t| t.0)
+        .collect();
+    chats.sort();
+    assert_eq!(chats, vec![DM.to_owned(), GROUP.to_owned()]);
+
+    // A turn from the non-mirroring chat: it gets its reply, the mirrors get a copy.
+    h.state
+        .handle_session_event(turn_started(sid, 6, from("other-1")))
+        .await;
+    h.state
+        .handle_session_event(assistant_text(sid, 7, "Answer."))
+        .await;
+    let mut chats: Vec<String> = h
+        .texts()
+        .into_iter()
+        .filter(|t| t.2 == "Answer.")
+        .map(|t| t.0)
+        .collect();
+    chats.sort();
+    assert_eq!(
+        chats,
+        vec![DM.to_owned(), GROUP.to_owned(), "other-1".to_owned()]
+    );
+}

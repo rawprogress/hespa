@@ -1740,6 +1740,43 @@ impl<T: ChatTransport> CoreState<T> {
         )
     }
 
+    /// Sends a reply of `session_id` to the other chats paired with it that mirror every
+    /// reply (`[[routes]] mirror = true`): each text as it comes, or the turn's result on
+    /// bridges that answer once per turn (email).
+    async fn mirror_reply(
+        &self,
+        session_id: Uuid,
+        primary: Option<&ChatTarget>,
+        payload: &EventPayload,
+    ) {
+        let text = match payload {
+            EventPayload::AssistantText { text, .. } if !self.caps.reply_per_turn => text,
+            EventPayload::TurnComplete {
+                result_text: Some(text),
+                is_error: false,
+                ..
+            } if self.caps.reply_per_turn => text,
+            _ => return,
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+        let chats = self
+            .reply_origins
+            .mirror_chats(session_id, primary.map(|t| t.chat.as_str()), |c| {
+                self.router.mirrors(c)
+            });
+        for chat in chats {
+            let target = self
+                .chat_targets
+                .get(&session_id)
+                .and_then(|targets| targets.get(&chat))
+                .cloned()
+                .unwrap_or_else(|| ChatTarget::chat(chat));
+            self.reply(&target, text.trim().to_owned()).await;
+        }
+    }
+
     /// Reply target of a session: where its last message came from, else its stored
     /// conversation.
     fn target_for_session(&self, session_id: Uuid) -> Option<ChatTarget> {
@@ -1884,7 +1921,10 @@ impl<T: ChatTransport> CoreState<T> {
                 .or_insert(event.seq);
         }
         self.reply_origins.observe(session_id, &event.payload);
-        let Some(target) = self.target_for_session(session_id) else {
+        let target = self.target_for_session(session_id);
+        self.mirror_reply(session_id, target.as_ref(), &event.payload)
+            .await;
+        let Some(target) = target else {
             return;
         };
         // The session's current turn came from a local client or another chat: its

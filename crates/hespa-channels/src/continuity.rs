@@ -9,7 +9,8 @@
 //!   (TUI, Web, CLI) stays local, a Telegram turn answers in Telegram even when a local
 //!   message is queued behind it, and a person who moved from Telegram to Slack gets the
 //!   answer in Slack and not in both. `[[routes]] mirror = true` opts a chat into every
-//!   reply.
+//!   reply: each mirroring chat that wrote to a session (or got it by `/handoff`) receives
+//!   its replies, whichever chat or app started the turn.
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
@@ -87,6 +88,8 @@ pub(crate) fn is_linked(identities: &[IdentityRef]) -> bool {
 
 /// Messages remembered per bridge until their turn starts.
 const QUEUED_ORIGINS_CAP: usize = 256;
+/// Chats remembered per session as mirror candidates.
+const PAIRED_CHATS_CAP: usize = 16;
 
 /// Where each session's current turn came from, as one bridge saw it.
 ///
@@ -104,6 +107,9 @@ pub(crate) struct ReplyOrigins {
     /// Origins of queued messages by delivery id (oldest first), for `TurnStarted` events
     /// without an origin (the daemon restarted while the message was queued).
     queued: VecDeque<(Uuid, Option<MessageOrigin>)>,
+    /// Chats of this bridge paired with each session (they wrote to it or got it by
+    /// `/handoff`), oldest first: the candidates for mirrored replies.
+    paired: HashMap<Uuid, Vec<String>>,
 }
 
 impl ReplyOrigins {
@@ -112,7 +118,38 @@ impl ReplyOrigins {
             channel,
             turns: HashMap::new(),
             queued: VecDeque::new(),
+            paired: HashMap::new(),
         }
+    }
+
+    fn pair(&mut self, session_id: Uuid, chat: &str) {
+        let chat = chat.trim();
+        if chat.is_empty() {
+            return;
+        }
+        let chats = self.paired.entry(session_id).or_default();
+        chats.retain(|c| c != chat);
+        chats.push(chat.to_owned());
+        if chats.len() > PAIRED_CHATS_CAP {
+            chats.remove(0);
+        }
+    }
+
+    /// Chats paired with `session_id` that mirror every reply (`mirrors`), except
+    /// `primary` (the chat that gets the reply anyway).
+    pub(crate) fn mirror_chats(
+        &self,
+        session_id: Uuid,
+        primary: Option<&str>,
+        mirrors: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        self.paired
+            .get(&session_id)
+            .into_iter()
+            .flatten()
+            .filter(|c| primary.is_none_or(|p| p.trim() != c.as_str()) && mirrors(c))
+            .cloned()
+            .collect()
     }
 
     /// `/handoff` moved `session_id` to `chat`: its replies go there from now on.
@@ -121,10 +158,19 @@ impl ReplyOrigins {
             session_id,
             MessageOrigin::channel(self.channel, chat.trim()),
         );
+        self.pair(session_id, chat);
     }
 
     /// Follows the turns of `session_id` through its events.
     pub(crate) fn observe(&mut self, session_id: Uuid, payload: &EventPayload) {
+        if let EventPayload::UserMessage {
+            origin: Some(MessageOrigin::Channel { channel, chat }),
+            ..
+        } = payload
+            && *channel == self.channel
+        {
+            self.pair(session_id, chat);
+        }
         match payload {
             EventPayload::UserMessage {
                 delivery_id,
@@ -250,6 +296,17 @@ impl ChatContinuity {
         self.origins.retarget(session_id, chat);
     }
 
+    /// Mirroring chats paired with `session_id`, except `primary` (see
+    /// [`ReplyOrigins::mirror_chats`]).
+    pub(crate) fn mirror_chats(
+        &self,
+        session_id: Uuid,
+        primary: Option<&str>,
+        mirrors: impl Fn(&str) -> bool,
+    ) -> Vec<String> {
+        self.origins.mirror_chats(session_id, primary, mirrors)
+    }
+
     /// Follows the turns of a session (`UserMessage` and `TurnStarted` events).
     pub(crate) fn observe(&mut self, session_id: Uuid, payload: &EventPayload) {
         self.origins.observe(session_id, payload);
@@ -357,6 +414,31 @@ mod tests {
         let id = Uuid::new_v4();
         tg.observe(sid, &user_message(id, origin.clone(), false));
         tg.observe(sid, &turn_started(id, origin));
+    }
+
+    #[test]
+    fn mirror_chats_are_the_mirroring_chats_paired_with_the_session() {
+        let mut tg = ReplyOrigins::new(ChannelKind::Telegram);
+        let sid = Uuid::new_v4();
+        let from = |chat: &str| Some(MessageOrigin::channel(ChannelKind::Telegram, chat));
+        tg.observe(sid, &user_message(Uuid::new_v4(), from("1"), false));
+        tg.observe(sid, &user_message(Uuid::new_v4(), from("2"), true));
+        // Another bridge's chats and local messages pair nothing here.
+        tg.observe(
+            sid,
+            &user_message(
+                Uuid::new_v4(),
+                Some(MessageOrigin::channel(ChannelKind::Slack, "C1")),
+                false,
+            ),
+        );
+        tg.observe(sid, &user_message(Uuid::new_v4(), Some(MessageOrigin::Local), false));
+        tg.retarget(sid, "3");
+        let all = |_: &str| true;
+        assert_eq!(tg.mirror_chats(sid, None, all), vec!["1", "2", "3"]);
+        assert_eq!(tg.mirror_chats(sid, Some("2"), all), vec!["1", "3"]);
+        assert_eq!(tg.mirror_chats(sid, None, |c| c != "1"), vec!["2", "3"]);
+        assert!(tg.mirror_chats(Uuid::new_v4(), None, all).is_empty());
     }
 
     #[test]
