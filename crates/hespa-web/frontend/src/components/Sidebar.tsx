@@ -117,9 +117,12 @@ function ExperimentalTag() {
 }
 
 /** Count pill at the end of a navigation row. */
+/** Count badge on a nav row. Hidden from assistive tech: the row describes its count
+ * (`countLabel`), so its name stays stable ("Needs you") while the number changes. */
 function NavCount({ value, tone = "neutral" }: { value: number; tone?: "neutral" | "signal" | "warning" }) {
   return (
     <span
+      aria-hidden
       className={cn(
         "ml-auto inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1.5 text-2xs font-medium tabular-nums",
         tone === "warning"
@@ -154,6 +157,7 @@ function NavItem({
   onClick,
   title,
   trailing,
+  countLabel,
 }: {
   icon: typeof Kanban;
   label: string;
@@ -161,12 +165,15 @@ function NavItem({
   onClick: () => void;
   title?: string;
   trailing?: ReactNode;
+  /** Spoken description of a count badge in `trailing` (e.g. "3 waiting"). */
+  countLabel?: string;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
       data-tip={title}
+      aria-description={countLabel}
       aria-current={active ? "page" : undefined}
       data-glide=""
       data-active={active || undefined}
@@ -251,6 +258,7 @@ function CockpitNav() {
             : "Nothing needs you"
         }
         trailing={waiting > 0 ? <NavCount value={waiting} tone={urgent > 0 ? "warning" : "neutral"} /> : null}
+        countLabel={waiting > 0 ? `${waiting} waiting${urgent > 0 ? `, ${urgent} blocking an agent` : ""}` : undefined}
       />
       <NavItem
         icon={Radar}
@@ -259,6 +267,7 @@ function CockpitNav() {
         onClick={() => setActiveView("mission_control")}
         title="Mission Control: everything running right now"
         trailing={running > 0 ? <NavCount value={running} tone="signal" /> : null}
+        countLabel={running > 0 ? `${running} running` : undefined}
       />
     </>
   );
@@ -751,6 +760,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
             onClick={() => setInboxOpen(true)}
             title="Inbox: digests, pairing requests and proposals"
             trailing={unreadInbox > 0 ? <NavCount value={unreadInbox} tone="signal" /> : null}
+            countLabel={unreadInbox > 0 ? `${unreadInbox} unread` : undefined}
           />
           <CockpitNav />
           <NavItem
@@ -759,6 +769,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
             active={activeView === "kanban"}
             onClick={() => setActiveView("kanban")}
             trailing={kanbanOpenCount > 0 ? <NavCount value={kanbanOpenCount} /> : null}
+            countLabel={kanbanOpenCount > 0 ? `${kanbanOpenCount} open` : undefined}
           />
         </div>
 
@@ -1146,6 +1157,7 @@ export function SidebarContent({ controls }: { controls?: ReactNode }) {
                     <ExperimentalTag />
                   </span>
                 }
+                countLabel={evolutionBadge > 0 ? `${evolutionBadge} to review` : undefined}
               />
             </>
           </Collapsible>
