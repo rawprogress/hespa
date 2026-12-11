@@ -30,6 +30,7 @@ import type {
   Checkpoint,
   ClientFrame,
   ConfirmActionState,
+  ReviewDraft,
   ContextRefSuggestion,
   EngineAvailability,
   EvolutionCampaign,
@@ -96,6 +97,7 @@ import type {
   UpdateBotSpec,
 } from "./types";
 import { upsertKnowledgeDoc } from "./knowledge";
+import { checkpointForMessage } from "./messageActions";
 import {
   EMPTY_TASKS_STATE,
   affectsTaskState,
@@ -316,7 +318,11 @@ export interface DiffReviewState {
   baseBranch: string;
   files: WorktreeDiffFile[];
   prUrl: string | null;
+  /** Unsent comments, summary and "seen" files, stored by the daemon per session. */
+  draft: ReviewDraft;
 }
+
+export const EMPTY_REVIEW_DRAFT: ReviewDraft = { comments: [], summary: "", seen: [], updated_at: null };
 
 export interface StreamingState {
   liveText: string;
@@ -388,6 +394,8 @@ export interface HespaStore extends SelfUpdateState {
   openDiffReview: (sessionId: string, taskId?: string | null) => void;
   startDiffPr: (sessionId: string, taskId: string | null, body: string | null) => void;
   closeDiffReview: () => void;
+  /** Updates the open review's draft and saves it daemon-side (`debounce` for typing). */
+  updateReviewDraft: (sessionId: string, draft: ReviewDraft, debounce?: boolean) => void;
   rewindOpen: boolean;
   setRewindOpen: (v: boolean) => void;
   lightbox: { src: string; filename: string } | null;
@@ -644,6 +652,10 @@ export interface HespaStore extends SelfUpdateState {
   sendToChannel: (target: string, text: string) => boolean;
   setKanbanContract: (taskId: string, completionContract: string | null) => boolean;
   openRewindModal: () => void;
+  /** "Fork from here": new thread with the conversation up to message `seq` (opened when created). */
+  forkFromMessage: (seq: number) => void;
+  /** "Rewind files to here": loads checkpoints, then asks before restoring the one for `seq`. */
+  rewindToMessage: (seq: number) => void;
   refreshView: (view: ActiveView) => void;
   /** Devices & notifications (Web PWA sessions, pairing, push). */
   remote: RemoteAccessState;
@@ -1686,7 +1698,9 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         baseBranch: "main",
         files: [],
         prUrl: null,
+        draft: EMPTY_REVIEW_DRAFT,
       });
+      sendFrame({ type: "get_review_draft", session_id: sessionId });
       const sent = sendFrame({ type: "worktree_diff_files", session_id: sessionId });
       if (!sent) {
         setDiffReview((prev) => (prev ? { ...prev, loading: false } : prev));
@@ -1712,9 +1726,40 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     [sendFrame]
   );
 
+  const draftSaveTimerRef = useRef<number | null>(null);
+  const pendingDraftRef = useRef<{ sessionId: string; draft: ReviewDraft } | null>(null);
+
+  const flushReviewDraft = useCallback(() => {
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+    const pending = pendingDraftRef.current;
+    pendingDraftRef.current = null;
+    if (pending) {
+      sendFrame({ type: "save_review_draft", session_id: pending.sessionId, draft: pending.draft });
+    }
+  }, [sendFrame]);
+
+  const updateReviewDraft = useCallback(
+    (sessionId: string, draft: ReviewDraft, debounce = false) => {
+      setDiffReview((prev) => (prev && prev.sessionId === sessionId ? { ...prev, draft } : prev));
+      pendingDraftRef.current = { sessionId, draft };
+      if (draftSaveTimerRef.current !== null) window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+      if (debounce) {
+        draftSaveTimerRef.current = window.setTimeout(flushReviewDraft, 600);
+      } else {
+        flushReviewDraft();
+      }
+    },
+    [flushReviewDraft]
+  );
+
   const closeDiffReview = useCallback(() => {
+    flushReviewDraft();
     setDiffReview(null);
-  }, []);
+  }, [flushReviewDraft]);
 
   const refreshEvolution = useCallback((): boolean => {
     return sendFrame({ type: "list_evolution" });
@@ -1753,6 +1798,39 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
             true
           );
         }
+      }
+    },
+    [sendFrame, showToast]
+  );
+
+  const pendingForkParentRef = useRef<string | null>(null);
+  const pendingRewindRef = useRef<{ sid: string; seq: number } | null>(null);
+
+  const forkFromMessage = useCallback(
+    (seq: number) => {
+      const sid = activeSessionRef.current;
+      if (!sid) {
+        showToast("Select a local session first", false);
+        return;
+      }
+      if (sendFrame({ type: "fork_session", session_id: sid, title: "", at_seq: seq })) {
+        pendingForkParentRef.current = sid;
+        showToast(`Forking from message #${seq}…`, true);
+      }
+    },
+    [sendFrame, showToast]
+  );
+
+  const rewindToMessage = useCallback(
+    (seq: number) => {
+      const sid = activeSessionRef.current;
+      if (!sid) {
+        showToast("Select a local session first", false);
+        return;
+      }
+      pendingRewindRef.current = { sid, seq };
+      if (!sendFrame({ type: "list_checkpoints", session_id: sid })) {
+        pendingRewindRef.current = null;
       }
     },
     [sendFrame, showToast]
@@ -3127,6 +3205,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         case "session_updated": {
           const s = msg.session;
+          if (pendingForkParentRef.current && s.parent_id === pendingForkParentRef.current) {
+            pendingForkParentRef.current = null;
+            setSessionsByBot((prev) => applySessionUpdated(prev, s, activeSessionRef.current).sessionsByBot);
+            selectSession(s.bot_id, s.id);
+            showToast(`Opened fork "${s.title}"`, true);
+            break;
+          }
           let fallbackMainId: string | null = null;
           setSessionsByBot((prev) => {
             const change = applySessionUpdated(prev, s, activeSessionRef.current);
@@ -3727,6 +3812,15 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           );
           break;
         }
+        case "review_draft": {
+          const sid = String(msg.session_id || "");
+          // A save still waiting for its debounce wins over older copies coming back.
+          if (pendingDraftRef.current?.sessionId === sid) break;
+          setDiffReview((prev) =>
+            prev && prev.sessionId === sid ? { ...prev, draft: msg.draft ?? EMPTY_REVIEW_DRAFT } : prev
+          );
+          break;
+        }
         case "worktree_pr_opened": {
           const prUrl = String(msg.pr_url || "");
           const sid = String(msg.session_id || "");
@@ -3748,10 +3842,32 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           break;
         }
-        case "checkpoints":
+        case "checkpoints": {
           setCheckpoints(msg.checkpoints || []);
           setCheckpointsLoading(false);
+          const pending = pendingRewindRef.current;
+          if (pending && pending.sid === msg.session_id) {
+            pendingRewindRef.current = null;
+            const cp = checkpointForMessage(msg.checkpoints || [], pending.seq);
+            if (!cp) {
+              showToast(
+                `No checkpoint after #${pending.seq}: no turn started since, so the files are already at this state`,
+                false
+              );
+            } else {
+              confirmAction({
+                title: `Rewind files to message #${pending.seq}?`,
+                description: `Restores the workspace files to checkpoint "${cp.label}". The current state is backed up first; the conversation is kept.`,
+                confirmLabel: "Rewind files",
+                destructive: true,
+                onConfirm: () => {
+                  sendFrame({ type: "rewind_checkpoint", session_id: pending.sid, checkpoint_id: cp.id });
+                },
+              });
+            }
+          }
           break;
+        }
         case "rewind_result":
           setRewindOpen(false);
           showToast(String(msg.message || "Checkpoint restored"), true);
@@ -4439,6 +4555,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       openDiffReview,
       startDiffPr,
       closeDiffReview,
+      updateReviewDraft,
       rewindOpen,
       setRewindOpen,
       lightbox,
@@ -4610,6 +4727,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       sendToChannel,
       setKanbanContract,
       openRewindModal,
+      forkFromMessage,
+      rewindToMessage,
       refreshView,
       updateStatus: selfUpdate.updateStatus,
       updatesOpen: selfUpdate.updatesOpen,
@@ -4663,6 +4782,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       openDiffReview,
       startDiffPr,
       closeDiffReview,
+      updateReviewDraft,
       rewindOpen,
       lightbox,
       confirmDialog,
@@ -4828,6 +4948,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       sendToChannel,
       setKanbanContract,
       openRewindModal,
+      forkFromMessage,
+      rewindToMessage,
       refreshView,
       selfUpdate.updateStatus,
       selfUpdate.updatesOpen,

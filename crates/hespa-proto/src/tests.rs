@@ -1820,3 +1820,56 @@ fn quota_stats_and_rate_limits_stay_compatible_with_older_payloads() {
         ClientFrame::RefreshEngineQuotas
     );
 }
+
+#[test]
+fn checkpoint_for_message_picks_the_first_checkpoint_at_or_after_it() {
+    let cp = |seq: i64| Checkpoint {
+        id: Uuid::new_v4(),
+        session_id: Uuid::nil(),
+        seq,
+        git_head: "abc".to_owned(),
+        stash_ref: None,
+        label: format!("turn {seq}"),
+        created_at: sample_ts(),
+    };
+    let list = vec![cp(12), cp(2), cp(7)];
+    assert_eq!(Checkpoint::for_message(&list, 1).map(|c| c.seq), Some(2));
+    assert_eq!(Checkpoint::for_message(&list, 7).map(|c| c.seq), Some(7));
+    assert_eq!(Checkpoint::for_message(&list, 8).map(|c| c.seq), Some(12));
+    assert!(Checkpoint::for_message(&list, 13).is_none());
+}
+
+#[test]
+fn review_fingerprint_matches_the_web_implementation_and_frames_roundtrip() {
+    // Same vectors as `patchFingerprint` in the Web PWA (`lib/diff.test.ts`).
+    assert_eq!(review_patch_fingerprint(""), "cbf29ce484222325");
+    assert_eq!(review_patch_fingerprint("a"), "af63dc4c8601ec8c");
+
+    let mut draft = ReviewDraft::default();
+    assert!(draft.toggle_seen("a.rs", "f1"));
+    assert!(draft.is_seen("a.rs", "f1"));
+    assert!(!draft.toggle_seen("a.rs", "f1"));
+    assert!(draft.is_empty());
+
+    let frame = ClientFrame::SaveReviewDraft {
+        session_id: Uuid::nil(),
+        draft: ReviewDraft {
+            summary: "s".to_owned(),
+            ..ReviewDraft::default()
+        },
+    };
+    let json = assert_roundtrip(&frame);
+    assert_eq!(json["type"], "save_review_draft");
+
+    // `at_seq` is optional on the wire (older clients omit it).
+    let fork: ClientFrame = serde_json::from_value(json!({
+        "type": "fork_session",
+        "session_id": Uuid::nil(),
+        "title": "x",
+    }))
+    .unwrap();
+    assert!(matches!(
+        fork,
+        ClientFrame::ForkSession { at_seq: None, .. }
+    ));
+}

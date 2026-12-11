@@ -216,6 +216,7 @@ describe("appendEventToTimeline", () => {
     expect(items[0]).toEqual({
       id: "u-1-d1",
       kind: "user",
+      seq: 1,
       text: "hi",
       attachments: [],
       ts: ev(1, { kind: "text_delta", text: "" }).ts,
@@ -477,7 +478,7 @@ describe("buildTimelineFromReplay", () => {
       )
     );
     expect(built.items).toEqual([
-      { id: "a-3", kind: "assistant", text: "Hello" },
+      { id: "a-3", kind: "assistant", seq: 3, text: "Hello" },
       { id: "tm-4", kind: "turn_meta", usage: USAGE },
     ]);
   });
@@ -531,7 +532,7 @@ describe("live streaming buffers", () => {
 
     const after = applyLive(mid, ev(3, { kind: "assistant_text", text: "Hello" }));
     expect(after.liveText).toBe("");
-    expect(after.items).toEqual([{ id: "a-3", kind: "assistant", text: "Hello" }]);
+    expect(after.items).toEqual([{ id: "a-3", kind: "assistant", seq: 3, text: "Hello" }]);
     // Still streaming until the turn ends.
     expect(after.isStreaming).toBe(true);
   });

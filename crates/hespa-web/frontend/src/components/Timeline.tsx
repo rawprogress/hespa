@@ -17,13 +17,17 @@ import {
   Kanban,
   ListChecks,
   Loader2,
+  Pencil,
   Repeat,
+  RotateCcw,
   Sparkles,
   Target,
   X,
   XCircle,
 } from "lucide-react";
-import { DiffBlock } from "@/components/DiffBlock";
+import { ToolDiffs } from "@/components/DiffBlock";
+import { diffStats, toolFileDiffs } from "@/lib/diff";
+import { lastUserSeq } from "@/lib/messageActions";
 import { HespaMark } from "@/components/HespaMark";
 import { PromptStack } from "@/components/PromptCards";
 import { TaskStatusIcon, statusTextClass, useNowTicker } from "@/components/BackgroundTasks";
@@ -39,7 +43,6 @@ import {
   formatTime,
   formatTokens,
   handleMarkdownCopyClick,
-  isEditTool,
   summarizeToolInput,
 } from "@/lib/format";
 import { renderMarkdown } from "@/lib/markdown";
@@ -74,11 +77,11 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
   const [open, setOpen] = useState(false);
   const hasResult = item.result !== null;
   const summary = summarizeToolInput(item.tool_name, item.input);
-  const edit = isEditTool(item.tool_name, item.input);
-  const inputObj =
-    item.input && typeof item.input === "object"
-      ? (item.input as Record<string, unknown>)
-      : null;
+  const diffs = useMemo(
+    () => toolFileDiffs(item.tool_name, item.input, item.result),
+    [item.tool_name, item.input, item.result]
+  );
+  const stats = useMemo(() => (diffs.length ? diffStats(diffs) : null), [diffs]);
 
   return (
     <div
@@ -105,6 +108,12 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
             {summary}
           </span>
         )}
+        {stats && (
+          <span className="shrink-0 font-mono text-[11px] tabular-nums" data-testid="tool-diff-stat">
+            <span className="text-emerald-600 dark:text-emerald-400">+{stats.add}</span>{" "}
+            <span className="text-destructive">-{stats.del}</span>
+          </span>
+        )}
         <ChevronRight
           className={cn(
             "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
@@ -120,24 +129,8 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
 
       {open && (
         <div className="space-y-3 border-t border-border p-3">
-          {edit && inputObj ? (
-            Array.isArray(inputObj.edits) ? (
-              (inputObj.edits as { old_string?: string; new_string?: string }[]).map((e, idx) => (
-                <div key={idx} className="space-y-1">
-                  <div className="font-mono text-[11px] font-medium text-muted-foreground">
-                    Diff #{idx + 1}
-                  </div>
-                  <DiffBlock oldStr={e.old_string} newStr={e.new_string} />
-                </div>
-              ))
-            ) : (
-              <div className="space-y-1">
-                <div className="font-mono text-[11px] font-medium text-muted-foreground">
-                  Diff{inputObj.file_path ? ` · ${String(inputObj.file_path)}` : ""}
-                </div>
-                <DiffBlock oldStr={inputObj.old_string} newStr={inputObj.new_string} />
-              </div>
-            )
+          {diffs.length > 0 ? (
+            <ToolDiffs diffs={diffs} />
           ) : item.input != null ? (
             <div className="space-y-1">
               <div className="font-mono text-[11px] font-medium text-muted-foreground">Input</div>
@@ -692,16 +685,35 @@ const DeliverablesStrip = React.memo(function DeliverablesStrip({
   );
 });
 
-const AssistantMessage = React.memo(function AssistantMessage({
+/** What the per-message actions may do in the current view. */
+interface MessageActionsCtx {
+  /** Fork / rewind need a local session (not a remote host or room). */
+  canBranch: boolean;
+  lastUserSeq: number | null;
+  onEdit: (text: string) => void;
+}
+
+const MessageActionsContext = React.createContext<MessageActionsCtx | null>(null);
+
+const MSG_ACTION =
+  "inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0";
+
+/** Copy · send · fork from here · rewind files to here · edit & resend (last user message). */
+function MessageActionBar({
   text,
-  streaming,
+  seq,
+  role,
+  align = "start",
 }: {
   text: string;
-  streaming?: boolean;
+  seq?: number;
+  role: "user" | "assistant";
+  align?: "start" | "end";
 }) {
   const [copied, setCopied] = useState(false);
-  const { openSendToChannel } = useHespa();
-  const renderedHtml = useMemo(() => renderMarkdown(text), [text]);
+  const { openSendToChannel, forkFromMessage, rewindToMessage } = useHespa();
+  const ctx = React.useContext(MessageActionsContext);
+  const branch = ctx?.canBranch && seq != null;
 
   const handleCopy = async () => {
     const ok = await copyToClipboard(text);
@@ -712,32 +724,86 @@ const AssistantMessage = React.memo(function AssistantMessage({
   };
 
   return (
+    <div
+      data-testid="message-actions"
+      className={cn(
+        "touch-visible flex flex-wrap items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100",
+        align === "end" && "justify-end"
+      )}
+    >
+      <button type="button" onClick={handleCopy} className={MSG_ACTION}>
+        {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+        {copied ? "copied" : "copy"}
+      </button>
+      {role === "assistant" && (
+        <button
+          type="button"
+          onClick={() => openSendToChannel(text)}
+          title="Send to a chat channel"
+          className={MSG_ACTION}
+        >
+          <Send className="h-3 w-3" />
+          send
+        </button>
+      )}
+      {branch && (
+        <>
+          <button
+            type="button"
+            onClick={() => forkFromMessage(seq)}
+            title="New thread with the conversation up to this message"
+            aria-label="Fork from here"
+            className={MSG_ACTION}
+          >
+            <GitBranch className="h-3 w-3" />
+            fork
+          </button>
+          <button
+            type="button"
+            onClick={() => rewindToMessage(seq)}
+            title="Restore the workspace files to this point (asks first; the conversation is kept)"
+            aria-label="Rewind files to here"
+            className={MSG_ACTION}
+          >
+            <RotateCcw className="h-3 w-3" />
+            rewind
+          </button>
+        </>
+      )}
+      {role === "user" && ctx && seq != null && ctx.lastUserSeq === seq && (
+        <button
+          type="button"
+          onClick={() => ctx.onEdit(text)}
+          title="Put this message back into the composer to edit and send it again"
+          aria-label="Edit & resend"
+          className={MSG_ACTION}
+        >
+          <Pencil className="h-3 w-3" />
+          edit
+        </button>
+      )}
+    </div>
+  );
+}
+
+const AssistantMessage = React.memo(function AssistantMessage({
+  text,
+  seq,
+  streaming,
+}: {
+  text: string;
+  seq?: number;
+  streaming?: boolean;
+}) {
+  const renderedHtml = useMemo(() => renderMarkdown(text), [text]);
+
+  return (
     <div className="group flex flex-col gap-1">
       <div
         className={cn("hespa-md", streaming && "hespa-streaming")}
         dangerouslySetInnerHTML={{ __html: renderedHtml }}
       />
-      {!streaming && (
-        <div className="touch-visible flex items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 group-focus-within:opacity-100">
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0"
-          >
-            {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-            {copied ? "copied" : "copy"}
-          </button>
-          <button
-            type="button"
-            onClick={() => openSendToChannel(text)}
-            title="Send to a chat channel"
-            className="inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0"
-          >
-            <Send className="h-3 w-3" />
-            send
-          </button>
-        </div>
-      )}
+      {!streaming && <MessageActionBar text={text} seq={seq} role="assistant" />}
     </div>
   );
 });
@@ -932,21 +998,21 @@ function isRenderedItem(item: TimelineItem): boolean {
 const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineItem }) {
   if (item.kind === "user") {
     return (
-      <div
-        key={item.id}
-        className="self-end max-w-[85%] rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground"
-      >
-        <UserAttachmentRow attachments={item.attachments} />
-        {item.text && (
-          <div className="whitespace-pre-wrap break-words leading-relaxed">
-            {item.text}
-          </div>
-        )}
-        {item.ts && (
-          <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
-            {formatTime(item.ts)}
-          </div>
-        )}
+      <div key={item.id} className="group flex max-w-[85%] flex-col items-end gap-1 self-end">
+        <div className="max-w-full rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground">
+          <UserAttachmentRow attachments={item.attachments} />
+          {item.text && (
+            <div className="whitespace-pre-wrap break-words leading-relaxed">
+              {item.text}
+            </div>
+          )}
+          {item.ts && (
+            <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+              {formatTime(item.ts)}
+            </div>
+          )}
+        </div>
+        {item.text && <MessageActionBar text={item.text} seq={item.seq} role="user" align="end" />}
       </div>
     );
   }
@@ -960,7 +1026,7 @@ const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineIt
     );
   }
   if (item.kind === "assistant") {
-    return <AssistantMessage key={item.id} text={item.text} />;
+    return <AssistantMessage key={item.id} text={item.text} seq={item.seq} />;
   }
   if (item.kind === "tool") {
     return isAgentToolItem(item) ? (
@@ -1059,7 +1125,7 @@ const USER_SCROLL_MS = 600;
 /** Keys that scroll the timeline when it has focus. */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
-export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillComposer: (text: string) => void }) {
+export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: string) => void }) {
   const {
     bots,
     engines,
@@ -1348,7 +1414,18 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
     timelineItems.length === 0 &&
     !isStreaming;
 
+  const newestUserSeq = useMemo(() => lastUserSeq(timelineItems), [timelineItems]);
+  const messageActions = useMemo<MessageActionsCtx>(
+    () => ({
+      canBranch: !activeRoom && !activeRemote && Boolean(activeSession),
+      lastUserSeq: newestUserSeq,
+      onEdit: onPrefillComposer,
+    }),
+    [activeRoom, activeRemote, activeSession, newestUserSeq, onPrefillComposer]
+  );
+
   return (
+    <MessageActionsContext.Provider value={messageActions}>
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollerRef}
@@ -1584,5 +1661,6 @@ export function Timeline({ onPrefillComposer: _onPrefillComposer }: { onPrefillC
       {/* Pending permission prompts, questions and plan reviews */}
       <PromptStack />
     </div>
+    </MessageActionsContext.Provider>
   );
 }

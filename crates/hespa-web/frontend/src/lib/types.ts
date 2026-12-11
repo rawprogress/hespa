@@ -111,9 +111,9 @@ export interface TaskTimelineItem {
 }
 
 export type TimelineItem =
-  | { id: string; kind: "user"; text: string; attachments: Attachment[]; ts?: string }
+  | { id: string; kind: "user"; seq: number; text: string; attachments: Attachment[]; ts?: string }
   | { id: string; kind: "thinking"; text: string; duration_ms?: number | null }
-  | { id: string; kind: "assistant"; text: string }
+  | { id: string; kind: "assistant"; seq: number; text: string }
   | ToolTimelineItem
   | { id: string; kind: "notice"; text: string; err: boolean }
   | TaskTimelineItem

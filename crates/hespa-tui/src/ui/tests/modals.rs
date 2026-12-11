@@ -214,7 +214,8 @@ fn renders_v03_memory_audit_rooms_rewind_diff_create_job_and_library_modals_clea
     assert!(diff_out.contains("Diff"));
     assert!(diff_out.contains("+new_call()"));
     assert!(diff_out.contains("-old_call()"));
-    assert!(diff_out.contains("p open-PR"));
+    assert!(diff_out.contains("p PR"));
+    assert!(diff_out.contains("v seen"));
     assert!(diff_out.contains("r rebase-merge"));
     assert!(diff_out.contains("m merge"));
     assert!(diff_out.contains("d discard"));

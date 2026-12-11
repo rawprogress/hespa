@@ -545,6 +545,20 @@
   flex-shrink: 0;
 }
 
+.diff-line.hunk {
+  color: var(--muted-foreground);
+  background: color-mix(in oklab, var(--muted) 60%, transparent);
+}
+
+/* Syntax tokens in diffs (tool cards, diff review): restrained, readable on the add/del tints. */
+.tok-k { color: oklch(0.72 0.11 285); }
+.tok-s { color: oklch(0.76 0.1 75); }
+.tok-c { color: var(--muted-foreground); font-style: italic; }
+.tok-n { color: oklch(0.74 0.1 225); }
+:root:not(.dark) .tok-k { color: oklch(0.48 0.16 285); }
+:root:not(.dark) .tok-s { color: oklch(0.5 0.12 65); }
+:root:not(.dark) .tok-n { color: oklch(0.48 0.13 235); }
+
 @media (max-width: 860px) {
   .hespa-md .md-table-wrap table {
     min-width: 480px;
