@@ -141,10 +141,10 @@ function WorkspaceShell() {
           <Topbar />
           <ConnectionBanner />
 
-          {/* Toast Stack: persistent reload notice + transient toast. Mobile: top, below the
-              topbar (clear of the composer and keyboard); desktop: bottom-right, above the
-              composer (clear of every view's toolbar). */}
-          <div className="pointer-events-none fixed inset-x-[max(1rem,env(safe-area-inset-left))] top-[calc(3.5rem+env(safe-area-inset-top))] z-[60] flex flex-col items-center gap-2 lg:inset-x-auto lg:right-[max(1.5rem,env(safe-area-inset-right))] lg:top-auto lg:bottom-[calc(8.5rem+env(safe-area-inset-bottom))] lg:w-max lg:max-w-[420px] lg:items-end [&>*]:pointer-events-auto">
+          {/* Toast Stack: persistent reload notice + transient toast, inside the chat column
+              (never over a docked panel). Mobile: top, below the topbar (clear of the composer
+              and keyboard); desktop: bottom-right, above the composer. */}
+          <div className="pointer-events-none absolute inset-x-[max(1rem,env(safe-area-inset-left))] top-[calc(3.5rem+env(safe-area-inset-top))] z-[60] flex flex-col items-center gap-2 lg:inset-x-auto lg:right-[max(1.5rem,env(safe-area-inset-right))] lg:top-auto lg:bottom-[calc(8.5rem+env(safe-area-inset-bottom))] lg:w-max lg:max-w-[420px] lg:items-end [&>*]:pointer-events-auto">
             <UpdateReloadNotice />
             {toast && (
               <div

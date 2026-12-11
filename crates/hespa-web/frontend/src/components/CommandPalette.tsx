@@ -44,11 +44,17 @@ import {
   Undo2,
   Webhook,
   Database,
+  PanelLeft,
+  PanelRight,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { botEngineTag, formatModelOption, modelsForEngine } from "@/lib/format";
 import { botEndpoint, endpointModelOptions } from "@/lib/endpoint";
+import { usePanels } from "@/lib/panels";
+import { isMacPlatform } from "@/lib/shortcuts";
 import { THEME_MODES, isDarkTheme, useBackgroundTasks, useHespa } from "@/lib/store";
+
+const modKey = isMacPlatform() ? "⌘" : "Ctrl+";
 
 export function CommandPalette() {
   const {
@@ -102,6 +108,7 @@ export function CommandPalette() {
   } = useHespa();
 
   const { setTasksDialogOpen } = useBackgroundTasks();
+  const panels = usePanels();
 
   const run = (fn: () => void) => {
     setPaletteOpen(false);
@@ -302,6 +309,24 @@ export function CommandPalette() {
               heading="Actions"
               className="py-1 text-2xs font-medium text-subtle-foreground [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pb-1.5 [&_[cmdk-group-heading]]:pt-2"
             >
+              <Command.Item
+                value="navigation panel sidebar bots threads"
+                onSelect={() => run(() => panels.open("left"))}
+                className="flex min-h-11 items-center gap-2.5 rounded-lg px-2.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer select-none sm:min-h-9"
+              >
+                <PanelLeft className="h-4 w-4 shrink-0 text-subtle-foreground" />
+                <span className="flex-1">Open Navigation Panel</span>
+                <kbd className="hidden text-2xs text-subtle-foreground sm:inline">{modKey}B</kbd>
+              </Command.Item>
+              <Command.Item
+                value="session panel inspector context model tasks"
+                onSelect={() => run(() => panels.open("right"))}
+                className="flex min-h-11 items-center gap-2.5 rounded-lg px-2.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer select-none sm:min-h-9"
+              >
+                <PanelRight className="h-4 w-4 shrink-0 text-subtle-foreground" />
+                <span className="flex-1">Open Session Panel</span>
+                <kbd className="hidden text-2xs text-subtle-foreground sm:inline">{modKey}I</kbd>
+              </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setSearchOpen(true))}
                 className="flex min-h-11 items-center gap-2.5 rounded-lg px-2.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer select-none sm:min-h-9"

@@ -107,6 +107,12 @@ function TaskList({ items }: { items: TaskListItem[] }) {
   );
 }
 
+/** The last two segments of a path ("…/ws/claude-dev"); the full path is in the tooltip. */
+function pathTail(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.length <= 2 ? path : `…/${parts.slice(-2).join("/")}`;
+}
+
 const ACTION = "h-9 justify-start gap-2 px-2 text-sm font-normal md:h-8";
 
 export function SessionInspector() {
@@ -261,7 +267,7 @@ export function SessionInspector() {
                     </span>
                   ) : (
                     <span className="font-mono text-xs" translate="no">
-                      {activeBot.workspace_path}
+                      {pathTail(activeBot.workspace_path)}
                     </span>
                   )}
                 </Row>

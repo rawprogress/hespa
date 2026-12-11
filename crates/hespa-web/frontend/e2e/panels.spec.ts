@@ -33,6 +33,21 @@ test("shortcuts open the panels; Esc closes them and returns focus", async ({ pa
   await expect(session).toBeHidden();
 });
 
+test("the palette opens a panel and focus stays in it", async ({ page }) => {
+  await openChat(page);
+  await page.keyboard.press("Control+k");
+  const palette = page.getByRole("dialog", { name: "Command Palette" });
+  await page.keyboard.type("Session panel");
+  await palette.getByRole("option", { name: /Open Session Panel/ }).click();
+  await expect(palette).toBeHidden();
+  const session = page.getByRole("dialog", { name: "Session" });
+  await expect(session).toBeVisible();
+  // The closing palette restores focus to the page; the panel takes it back.
+  await expect
+    .poll(() => session.evaluate((el) => el.contains(document.activeElement)))
+    .toBe(true);
+});
+
 test("areas open in the right panel, next to the chat", async ({ page }) => {
   await openChat(page);
   await page.keyboard.press("Control+k");

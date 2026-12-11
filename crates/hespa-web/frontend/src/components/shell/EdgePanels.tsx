@@ -394,6 +394,9 @@ export function PanelTrigger({
   );
 }
 
+const ABOVE_PANELS =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -404,11 +407,16 @@ function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean) {
     if (!active || !el) return;
     // An explicit target (e.g. a filter field), else the panel itself, so no control shows
     // a focus ring just because the panel opened.
-    const t = window.setTimeout(() => {
+    // Retried for a few frames: the panel only becomes focusable once its visibility flips.
+    let frame = 0;
+    let tries = 0;
+    const moveIn = () => {
       if (el.contains(document.activeElement)) return;
       const target = el.querySelector<HTMLElement>("[data-autofocus]") ?? el;
       target.focus({ preventScroll: true });
-    }, 0);
+      if (!el.contains(document.activeElement) && ++tries < 20) frame = window.requestAnimationFrame(moveIn);
+    };
+    const t = window.setTimeout(moveIn, 0);
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
       const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
@@ -425,10 +433,21 @@ function useFocusTrap(ref: RefObject<HTMLElement | null>, active: boolean) {
         first.focus();
       }
     };
+    // Focus that lands outside (e.g. a closing dialog restoring it) comes back, unless it
+    // went to a layer above the panel or to a panel trigger.
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement) || el.contains(target)) return;
+      if (target.closest(`${ABOVE_PANELS}, [aria-controls^="edge-panel-"], [data-edge-panel]`)) return;
+      el.focus({ preventScroll: true });
+    };
     el.addEventListener("keydown", onKey);
+    document.addEventListener("focusin", onFocusIn);
     return () => {
       window.clearTimeout(t);
+      window.cancelAnimationFrame(frame);
       el.removeEventListener("keydown", onKey);
+      document.removeEventListener("focusin", onFocusIn);
     };
   }, [active, ref]);
 }
