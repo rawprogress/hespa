@@ -18,9 +18,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **The Web PWA loads faster.** Views and dialogs that are not on screen at start (Jobs, Hooks, Cockpit, Kanban, Playbooks, Memory, the workspace views, New/Edit Bot and the other workspace dialogs, the command palette, onboarding, recipes, devices, channels, identity, Hub, shortcuts, maintenance, diff review, Evolution) load as separate chunks, and React and Radix UI get their own long-lived chunks. JavaScript needed for the first screen drops from 1,090 KB to 734 KB (gzip: 304 KB to 221 KB); the rest is fetched in the background once the page is idle. The daemon serves the chunks from `/chunks/` with `Cache-Control: public, max-age=31536000, immutable`, so after an update the browser only downloads the chunks that changed. The service worker (cache `hespa-pwa-shell-v4`) precaches every chunk, so all views keep working offline, and drops chunks of earlier builds.
 - **Minimum supported Rust is now 1.91** (`rust-version`; the locked dependencies already required it). A new `msrv` CI job checks the workspace on exactly that version, and `rust-toolchain.toml` pins development and CI to the stable channel with `rustfmt` and `clippy`.
 
+### Security
+- ACP file writes (`fs/write_text_file`) refuse symlinked path components that do not resolve and open files with `O_NOFOLLOW`.
+- The Web PWA upload origin check now uses the same strict `Origin`/`Host` parsing as the daemon.
+
+### Fixed
+- Chat bridges no longer panic on `/loop` with an interval token ending in a non-ASCII character (`/loop é check the build`).
+- Knowledge document names ending in a multi-byte character (`😀`) no longer panic the daemon.
+- The demo Mission Control (TUI) lists its rows in a stable order.
+
 ### Internal
 - The Web PWA frontend is linted with ESLint (flat config: `typescript-eslint`, `react-hooks`, `react-refresh`; no formatting rules) in `make check` and CI (`pnpm lint`).
 - `.gitattributes` marks the built Web PWA assets, the generated TypeScript bindings, the generated reference docs and lockfiles as `linguist-generated`, so GitHub collapses them in diffs.
+- Property tests (`proptest`, dev-only) for the `Origin` guards, all engine stream parsers and JSON-RPC framing (fixture mutations, event serde round trips), the ACP fs jail, daemon path containment (`@file`/`@folder`, deliverables, `channel_send` files, knowledge vault, playbooks), `deliver_to` / `[[routes]]` round trips, config validation and the channel bridges (message splitting, Telegram HTML, commands, button payloads, email, Signal, Matrix). `PROPTEST_CASES` raises the case counts for local runs.
+- TUI render snapshots with `insta` for chat (tool cards, diff, permission prompt), Needs You, Mission Control, quota, bot and endpoint forms, the command menu and palette, and the dark and light theme; review with `cargo insta review` (see CONTRIBUTING).
+- Optional `cargo-fuzz` targets in `fuzz/` (excluded from the workspace and CI) for engine output, `config.toml` and chat commands.
 
 ## [0.5.4] - 2026-12-11
 
@@ -31,20 +43,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - **TUI**: `/endpoint` (also `/new endpoint`, the command menu, `Ctrl+E` in New Bot) opens the endpoint form with a masked key field and a searchable model picker (`Ctrl+R` refresh); Edit Bot and `/model` use the same picker for endpoint bots. Demo mode includes an endpoint bot with fake models.
   - **Web PWA**: engine **OpenAI-compatible endpoint** in New Bot and Edit Bot with base URL, masked key (replace or remove) and a searchable model list with capability hints; the composer's model selector lists the endpoint's models.
   - Protocol: `list_endpoint_models` → `endpoint_models`, and `set_bot_api_key`. Endpoint bots do not run in the container sandbox yet.
-
-### Security
-- ACP agents can no longer write outside the session workspace through a dangling symlink: `fs/write_text_file` refuses a path whose last component is an existing (dangling) link and opens the file with `O_NOFOLLOW`. Previously a link inside the workspace pointing to a missing file outside it was written through, creating that file.
-- The Web PWA upload endpoint's `Origin`/`Host` check now rejects authorities with userinfo, a path, query, fragment, whitespace or an unbracketed IPv6 address, like the daemon's WebSocket check; `http://evil.example#.localhost` was read as a loopback origin.
-
-### Fixed
-- Chat bridges no longer panic on `/loop` with an interval token ending in a non-ASCII character (`/loop é check the build`).
-- Knowledge document names ending in a multi-byte character (`😀`) no longer panic the daemon.
-- The demo Mission Control (TUI) lists its rows in a stable order.
-
-### Internal
-- Property tests (`proptest`, dev-only) for the `Origin` guards, all engine stream parsers and JSON-RPC framing (fixture mutations, event serde round trips), the ACP fs jail, daemon path containment (`@file`/`@folder`, deliverables, `channel_send` files, knowledge vault, playbooks), `deliver_to` / `[[routes]]` round trips, config validation and the channel bridges (message splitting, Telegram HTML, commands, button payloads, email, Signal, Matrix). `PROPTEST_CASES` raises the case counts for local runs.
-- TUI render snapshots with `insta` for chat (tool cards, diff, permission prompt), Needs You, Mission Control, quota, bot and endpoint forms, the command menu and palette, and the dark and light theme; review with `cargo insta review` (see CONTRIBUTING).
-- Optional `cargo-fuzz` targets in `fuzz/` (excluded from the workspace and CI) for engine output, `config.toml` and chat commands.
 
 ## [0.5.3] - 2026-12-11
 
