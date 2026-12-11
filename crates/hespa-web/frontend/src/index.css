@@ -365,6 +365,38 @@
 .hespa-sheet-right[data-state="open"] { animation: hespa-slide-in-right 280ms var(--ease-drawer); }
 .hespa-sheet-right[data-state="closed"] { animation: hespa-slide-out-right 200ms var(--ease-out); }
 
+/* Floating edge panels (components/shell/EdgePanels.tsx): transitions, not keyframes, so a
+   peek that closes mid-way reverses smoothly. Closed panels end hidden (visibility), so they
+   leave the tab order and the accessibility tree. */
+.hespa-edge-panel {
+  transition:
+    transform 210ms var(--ease-drawer),
+    opacity 160ms var(--ease-out),
+    visibility 0s linear 0s;
+}
+.hespa-edge-panel[data-state="closed"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    transform 160ms var(--ease-out),
+    opacity 140ms var(--ease-out),
+    visibility 0s linear 160ms;
+}
+.hespa-edge-panel[data-side="left"][data-state="closed"] { transform: translateX(calc(-100% - 16px)); }
+.hespa-edge-panel[data-side="right"][data-state="closed"] { transform: translateX(calc(100% + 16px)); }
+.hespa-edge-panel[data-docked] { transition: none; }
+.hespa-panel-scrim {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms var(--ease-out);
+}
+.hespa-panel-scrim[data-state="open"] {
+  opacity: 1;
+  pointer-events: auto;
+  backdrop-filter: blur(1.5px);
+}
+
 /* Dropdowns, popovers, selects: scale from their trigger. */
 .hespa-menu,
 [data-radix-popper-content-wrapper] > [data-side] {
@@ -417,6 +449,11 @@
   }
   .hespa-press:active:not(:disabled) {
     transform: none;
+  }
+  .hespa-edge-panel,
+  .hespa-edge-panel[data-state="closed"] {
+    transform: none !important;
+    transition-property: opacity, visibility;
   }
   .hespa-skeleton,
   .hespa-live-dot {

@@ -30,6 +30,27 @@ describe("shortcuts", () => {
     expect(matchShortcut(key({ metaKey: true, shiftKey: true, key: "k" }), false)).toBeNull();
   });
 
+  it("toggles the edge panels with ⌘B / ⌘I and the bracket keys", () => {
+    expect(matchShortcut(key({ metaKey: true, key: "b", code: "KeyB" }), true)).toEqual({
+      type: "panel",
+      side: "left",
+    });
+    expect(matchShortcut(key({ ctrlKey: true, key: "[", code: "BracketLeft" }), false)).toEqual({
+      type: "panel",
+      side: "left",
+    });
+    expect(matchShortcut(key({ metaKey: true, key: "i", code: "KeyI" }), true)).toEqual({
+      type: "panel",
+      side: "right",
+    });
+    expect(matchShortcut(key({ metaKey: true, key: "]", code: "BracketRight" }), false)).toEqual({
+      type: "panel",
+      side: "right",
+    });
+    // Without the modifier the letters are plain typing.
+    expect(matchShortcut(key({ key: "b", code: "KeyB" }), false)).toBeNull();
+  });
+
   it("uses Alt fallbacks only outside text fields", () => {
     expect(matchShortcut(key({ altKey: true, key: "¡", code: "Digit1" }), false)).toEqual({
       type: "bot",
