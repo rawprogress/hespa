@@ -41,6 +41,12 @@ pub(super) async fn handle_modal_key(
         return false;
     }
 
+    // The image viewer owns its keys (Esc, q and v close it).
+    if matches!(state.modal, Modal::ImageViewer(_)) {
+        super::modals_image::handle_image_viewer_key(key, state);
+        return false;
+    }
+
     // The full-output pager owns Esc (cancel search first, then close).
     if matches!(state.modal, Modal::OutputPager(_)) {
         super::modals_pager::handle_pager_key(key, state);

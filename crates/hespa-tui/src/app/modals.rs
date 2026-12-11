@@ -117,6 +117,15 @@ pub enum ChatRowTarget {
     EmptyAction(EmptyChatAction),
     Deliverable(String),
     CodeBlock(usize),
+    /// Row `row` of the rows reserved for an image thumbnail, drawn `indent` cells into the
+    /// text column. A click opens the image viewer.
+    ImageThumb {
+        key: String,
+        row: u16,
+        indent: u16,
+    },
+    /// Caption (or, without thumbnails, the only line) of an image: opens the viewer.
+    Image(String),
 }
 
 /// Dismissible side-question overlay rendered for `/btw` without interrupting the active stream.
@@ -788,6 +797,8 @@ pub enum Modal {
     PlanReview(super::prompts::PlanDraft),
     /// Full output of one tool call or thought block: scroll, `/` search, copy.
     OutputPager(Box<super::pager::OutputPager>),
+    /// Full-screen image viewer over the thread's images (←/→, `o`, `s`, Esc).
+    ImageViewer(Box<crate::images::ImageViewerState>),
     /// Onboarding recipe gallery: pick ready-made routines for a bot (`/recipes`, and
     /// right after the first bot is created).
     RecipeGallery {

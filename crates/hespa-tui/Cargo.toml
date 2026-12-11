@@ -13,9 +13,12 @@ hespa-proto = { workspace = true, features = ["ws"] }
 chrono.workspace = true
 crossterm.workspace = true
 futures-util.workspace = true
+image.workspace = true
 pulldown-cmark.workspace = true
 qrcode.workspace = true
 ratatui.workspace = true
+ratatui-image.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true

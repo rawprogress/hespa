@@ -3068,6 +3068,11 @@ whisper_cmd: string | null,
 push_postfach: boolean, };
 
 /**
+ * Graphics protocol the TUI uses for images (`[tui] image_protocol`).
+ */
+export type TuiImageProtocol = "auto" | "kitty" | "iterm2" | "sixel" | "halfblocks" | "off";
+
+/**
  * User preferences for the Ratatui TUI (`[tui]` in `config.toml`).
  */
 export type TuiUserConfig = { 
@@ -3078,7 +3083,19 @@ intro: boolean,
 /**
  * Enable smooth 60 FPS motion, view sweeps, backdrop scrims, and shimmers.
  */
-animations: boolean, };
+animations: boolean, 
+/**
+ * Show images in the chat (attachments, tool screenshots, image deliverables) as small
+ * inline thumbnails. Off: a one-line `🖼 name · size` entry instead; Enter on it, a
+ * click or `v` still opens the full-screen viewer.
+ */
+inline_images: boolean, 
+/**
+ * How the TUI draws image pixels: detect the terminal's graphics protocol (`auto`),
+ * force one (`kitty`, `iterm2`, `sixel`), use Unicode half blocks (`halfblocks`, any
+ * true-color terminal) or never draw pixels (`off`, metadata lines only).
+ */
+image_protocol: TuiImageProtocol, };
 
 export type TurnUsage = { input_tokens: number, output_tokens: number, cache_read_tokens: number, cache_creation_tokens: number, thinking_tokens: number, cost_usd: number, duration_ms: number, 
 /**

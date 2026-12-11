@@ -433,7 +433,7 @@ fn task_checklist_renders_once_per_turn_with_latest_state() {
 }
 
 #[test]
-fn tool_image_renders_open_row_targeting_the_stored_file() {
+fn tool_image_renders_caption_row_targeting_the_viewer() {
     let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/hespa/bots"));
     let sid = state.selected_session_id.unwrap();
     let file = hespa_proto::DeliverableFile {
@@ -479,14 +479,21 @@ fn tool_image_renders_open_row_targeting_the_stored_file() {
     );
     let rendered = render_rows(110, 30, &state).join("\n");
     assert!(
-        rendered.contains("[image: image-1a2b3c4d.png 640x480]  open"),
+        rendered.contains("🖼 image-1a2b3c4d.png · 640×480 · 1.0 KB  click or v to view"),
         "{rendered}"
     );
     let entries = super::super::chat::build_chat_entries(&state);
+    let key = format!("d:{}", file.id);
     assert!(entries.iter().any(|(_, hit)| matches!(
         hit,
-        Some(crate::app::ChatRowTarget::Deliverable(path)) if path == "/tmp/hespa/tool-images/shot.png"
+        Some(crate::app::ChatRowTarget::Image(k)) if *k == key
     )));
+    // Without a graphics-capable renderer no rows are reserved for a thumbnail.
+    assert!(
+        !entries
+            .iter()
+            .any(|(_, hit)| matches!(hit, Some(crate::app::ChatRowTarget::ImageThumb { .. })))
+    );
     assert_clean_macos_ui(&rendered);
 }
 
@@ -497,7 +504,11 @@ fn demo_thread_showcases_checklist_and_tool_image() {
     select_demo_session(&mut state, "ws-auth-audit");
     let rendered = render_rows(130, 80, &state).join("\n");
     assert!(rendered.contains("Tasks · 2/3"), "{rendered}");
-    assert!(rendered.contains("[image: image-1a2b3c4d.png 1280x800]"));
+    assert!(
+        rendered.contains("🖼 image-1a2b3c4d.png · 320×200"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("🖼 auth-flow.png"), "{rendered}");
 }
 
 #[test]
