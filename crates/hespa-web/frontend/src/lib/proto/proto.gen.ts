@@ -423,7 +423,7 @@ export type ClientFrame = { "type": "hello", protocol_version: number, client_na
  * Optional capabilities the client understands (e.g. [`FEATURE_UPDATE_STATUS`]).
  * The daemon only sends frames gated on a feature to clients advertising it.
  */
-features?: Array<string>, } | { "type": "ping" } | { "type": "list_bots" } | { "type": "create_bot", spec: CreateBotSpec, } | { "type": "update_bot", bot_id: string, spec: UpdateBotSpec, } | { "type": "delete_bot", bot_id: string, } | { "type": "list_sessions", bot_id: string, } | { "type": "create_thread", bot_id: string, title: string, worktree?: boolean, 
+features?: Array<string>, } | { "type": "ping" } | { "type": "list_bots" } | { "type": "create_bot", spec: CreateBotSpec, } | { "type": "update_bot", bot_id: string, spec: UpdateBotSpec, } | { "type": "delete_bot", bot_id: string, } | { "type": "list_endpoint_models", base_url?: string | null, api_key?: SecretString | null, api_key_env?: string | null, bot_id?: string | null, refresh?: boolean, } | { "type": "set_bot_api_key", bot_id: string, api_key: SecretString, } | { "type": "list_sessions", bot_id: string, } | { "type": "create_thread", bot_id: string, title: string, worktree?: boolean, 
 /**
  * Client-chosen session id (lets bridges match the `session_updated` broadcast
  * without comparing titles). Not supported together with `worktree`.
@@ -719,6 +719,48 @@ require_authentication: boolean,
  * mail never run with `bypassPermissions` / `acceptEdits`, so the bot asks first).
  */
 trust_tools: boolean, };
+
+/**
+ * One model reported by an endpoint's `GET /models`, with the capability hints the
+ * endpoint provides (`None` = the endpoint does not say).
+ */
+export type EndpointModelInfo = { 
+/**
+ * Model id sent to the endpoint (`model` in chat completion requests).
+ */
+id: string, 
+/**
+ * Display name, when the endpoint provides one that differs from the id.
+ */
+name?: string | null, 
+/**
+ * Context window in tokens.
+ */
+context_length?: number | null, 
+/**
+ * Maximum output tokens per completion.
+ */
+max_output_tokens?: number | null, 
+/**
+ * Supports tool / function calling (required for agent use).
+ */
+supports_tools?: boolean | null, 
+/**
+ * Accepts image input.
+ */
+supports_vision?: boolean | null, 
+/**
+ * Produces reasoning output.
+ */
+supports_reasoning?: boolean | null, 
+/**
+ * The endpoint reports the model as offline / unavailable right now.
+ */
+offline: boolean, 
+/**
+ * Model owner / organization, when reported.
+ */
+owned_by?: string | null, };
 
 export type EngineAvailability = { engine: EngineKind, available: boolean, version: string | null, logged_in: boolean, models: Array<EngineModelInfo>, 
 /**
@@ -2685,12 +2727,22 @@ export type SandboxMode = "off" | "docker" | "podman";
 
 export type SearchHit = { session_id: string, bot_id: string, seq: number, ts: string, snippet: string, };
 
+/**
+ * A secret sent from a client to the daemon (an API key). It serializes as a plain
+ * string on the wire but never shows in `Debug` output, so logging a frame cannot leak it.
+ */
+export type SecretString = string;
+
 export type ServerFrame = { "type": "hello_ack", protocol_version: number, min_protocol_version: number, daemon_version: string, claude_version: string | null, host_name: string, engines: Array<EngineAvailability>, active_goals: Array<SessionGoal>, active_loops: Array<SessionLoop>, kanban_open_count: number, hooks_count: number, 
 /**
  * Problems in `config.toml`, `.hespa.toml` files and stored bot settings
  * (unknown keys, newer `config_version`, unreadable values).
  */
-config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", bots: Array<Bot>, } | { "type": "bot_created", bot: Bot, main_session: Session, } | { "type": "bot_updated", bot: Bot, } | { "type": "bot_deleted", bot_id: string, } | { "type": "sessions", bot_id: string, sessions: Array<Session>, } | { "type": "session_updated", session: Session, } | { "type": "session_deleted", bot_id: string, session_id: string, } | { "type": "replay", session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, 
+config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", bots: Array<Bot>, } | { "type": "bot_created", bot: Bot, main_session: Session, } | { "type": "bot_updated", bot: Bot, } | { "type": "bot_deleted", bot_id: string, } | { "type": "endpoint_models", base_url: string, bot_id?: string | null, models: Array<EndpointModelInfo>, 
+/**
+ * Served from the daemon's short-lived cache.
+ */
+cached: boolean, error?: string | null, } | { "type": "sessions", bot_id: string, sessions: Array<Session>, } | { "type": "session_updated", session: Session, } | { "type": "session_deleted", bot_id: string, session_id: string, } | { "type": "replay", session_id: string, events: Array<SessionEvent>, pending_permissions: Array<PendingPermission>, 
 /**
  * Set when the subscribe asked for a `tail` window.
  */

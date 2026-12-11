@@ -296,7 +296,7 @@ const fn engine_from_cli(engine: CliEngineKind) -> EngineKind {
         CliEngineKind::Codex => EngineKind::Codex,
         CliEngineKind::Gemini => EngineKind::Gemini,
         CliEngineKind::Antigravity => EngineKind::Antigravity,
-        CliEngineKind::Acp => EngineKind::Acp,
+        CliEngineKind::Acp | CliEngineKind::OpenaiCompatible => EngineKind::Acp,
     }
 }
 

@@ -16,6 +16,7 @@ mod modals_cockpit;
 mod modals_config;
 mod modals_core;
 mod modals_devices;
+mod modals_endpoint;
 mod modals_evo;
 mod modals_hub;
 mod modals_identity;

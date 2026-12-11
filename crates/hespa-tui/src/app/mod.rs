@@ -12,6 +12,7 @@ pub mod config_issues;
 mod demo;
 pub(crate) use demo::demo_rewind_preview;
 pub mod devices;
+pub mod endpoint_bots;
 mod events;
 pub mod history;
 pub mod hub;
@@ -87,6 +88,7 @@ pub use composer::{
 pub use devices::{
     DEVICES_POLL_INTERVAL, DevicesAction, relative_ago, remaining_mmss, session_origin_label,
 };
+pub use endpoint_bots::{EndpointBotForm, EndpointModelList, EndpointPicker, demo_endpoint_models};
 pub use hub::{HubModalMode, HubRow, bridge_label, request_glyph};
 pub use modals::{
     BtwOverlay, ChatRowTarget, EmptyChatAction, EvolutionTab, Focus, HooksModalMode, HostBrowseRow,
@@ -356,6 +358,13 @@ pub struct AppState {
     pub bot_sandboxes: HashMap<Uuid, BotSandboxConfig>,
     pub host_auth_envs: HashMap<Uuid, String>,
     pub pending_host_auth: Option<(String, String)>,
+    /// API key to store for a just-created bot (name, key): sent as `set_bot_api_key`
+    /// once `bot_created` arrives.
+    pub pending_bot_api_key: Option<(String, hespa_proto::SecretString)>,
+    /// Model list of the open endpoint modal (`list_endpoint_models` replies).
+    pub endpoint_models: EndpointModelList,
+    /// A model list request waits for the event loop (`take_endpoint_models_request`).
+    pub endpoint_fetch_pending: bool,
     pub pairing_codes: Vec<ChannelPairingCode>,
     /// Cross-channel identity links (`/identity`).
     pub identity_groups: Vec<hespa_proto::IdentityGroup>,
@@ -651,6 +660,9 @@ impl AppState {
             bot_sandboxes: HashMap::new(),
             host_auth_envs: HashMap::new(),
             pending_host_auth: None,
+            pending_bot_api_key: None,
+            endpoint_models: EndpointModelList::default(),
+            endpoint_fetch_pending: false,
             pairing_codes: Vec::new(),
             identity_groups: Vec::new(),
             library_meta: HashMap::new(),

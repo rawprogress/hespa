@@ -191,6 +191,9 @@ impl AppState {
             self.status_banner = Some("No active bot to edit".to_owned());
             return false;
         };
+        if bot.openai_endpoint().is_some() {
+            return self.open_edit_endpoint_bot(&bot);
+        }
         let choices = self.visible_engine_choices(Some(bot.engine));
         let engine_idx = choices.iter().position(|e| *e == bot.engine).unwrap_or(0);
         let model_choices = self.models_for_edit_bot(bot.engine, bot.engine, bot.model.as_deref());
@@ -298,6 +301,9 @@ impl AppState {
             self.status_banner = Some("No active bot".to_owned());
             return false;
         };
+        if bot.openai_endpoint().is_some() {
+            return self.open_endpoint_model_switch(&bot);
+        }
         let choices = self.models_for_engine(bot.engine);
         let selected = match bot.model.as_deref() {
             None => 0,

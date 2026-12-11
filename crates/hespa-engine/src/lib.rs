@@ -18,12 +18,13 @@ pub mod replay;
 pub mod router;
 pub mod sandbox;
 pub mod scenario;
+pub mod secrets;
 pub mod secure_file;
 pub(crate) mod util;
 
 pub use acp::AcpEngineFactory;
 pub use antigravity::AntigravityEngineFactory;
-pub use util::output_with_busy_retry;
+pub use util::{binary_exists_on_path, output_with_busy_retry};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

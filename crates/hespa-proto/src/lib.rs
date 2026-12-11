@@ -15,6 +15,7 @@ pub mod channels;
 pub mod cockpit;
 pub mod config_issues;
 pub mod delivery;
+pub mod endpoint;
 pub mod evolution;
 pub mod goals;
 pub mod hooks;
@@ -55,6 +56,11 @@ pub use delivery::{
     ChannelDelivery, ChannelRoute, ChannelSendReport, DeliveryTarget, FEATURE_CHANNEL_DELIVERY,
     FEATURE_TURN_STARTED, JobsConfig, inbox_route_chats, mention_required, resolve_route,
     route_mirrors, routes_for,
+};
+pub use endpoint::{
+    BotEndpoint, EndpointModelInfo, MANAGED_KEY_ENV_PREFIX, OPENCODE_PRESET, SecretString,
+    compact_tokens, endpoint_acp_config, endpoint_host, filter_endpoint_models, is_endpoint_bot,
+    managed_key_env, normalize_base_url, sort_endpoint_models,
 };
 pub use evolution::{
     CreateEvolutionCampaignSpec, DEFAULT_EVOLUTION_MAX_GENERATIONS, EvolutionArtifactKind,

@@ -13,8 +13,8 @@ use hespa_proto::{
     CreateLibraryItemSpec, EngineKind, EpistemicState, EventPayload, InboxMode,
     JobAction as ProtoJobAction, JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget,
     LibraryItemKind, MemoryEmbeddingStatus, MemoryExportFormat, PermissionMode, QuotaPolicy,
-    ReasoningEffort, RememberFactSpec, SandboxMode, ServerFrame, UpdateBotSpec, UpdateJobSpec,
-    acp_config_from_command_line,
+    ReasoningEffort, RememberFactSpec, SandboxMode, SecretString, ServerFrame, UpdateBotSpec,
+    UpdateJobSpec, acp_config_from_command_line, endpoint_acp_config, normalize_base_url,
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -33,6 +33,7 @@ mod knowledge;
 mod library;
 mod maintenance;
 mod memory;
+mod models;
 mod room;
 mod session;
 
@@ -45,6 +46,7 @@ pub use knowledge::*;
 pub use library::*;
 pub use maintenance::*;
 pub use memory::*;
+pub use models::*;
 pub use room::*;
 pub use session::*;
 
@@ -74,6 +76,14 @@ pub enum CliEngineKind {
     Antigravity,
     /// Any Agent Client Protocol agent (`--acp-preset` or `--acp-command`).
     Acp,
+    /// Any OpenAI-compatible endpoint (Venice, OpenRouter, Ollama, LM Studio, vLLM, ...),
+    /// run through OpenCode: `--base-url`, `--api-key-stdin` / `--api-key-env`, `--model`.
+    #[value(
+        name = "openai-compatible",
+        alias = "endpoint",
+        alias = "openai_compatible"
+    )]
+    OpenaiCompatible,
 }
 
 /// ACP agent options for `hespa bot create` / `hespa bot update` (imply `--engine acp`).
@@ -130,6 +140,7 @@ async fn engine_with_acp(
 ) -> Result<EngineKind> {
     match (engine, acp) {
         (CliEngineKind::Claude | CliEngineKind::Acp, Some(_)) => Ok(EngineKind::Acp),
+        (CliEngineKind::OpenaiCompatible, _) => Ok(EngineKind::Acp),
         (_, Some(_)) => bail!("`--acp-preset` / `--acp-command` require `--engine acp`"),
         (CliEngineKind::Acp, None) => {
             let presets = hespa_engine::AcpEngineFactory::default()
@@ -167,7 +178,7 @@ impl From<CliEngineKind> for EngineKind {
             CliEngineKind::Codex => Self::Codex,
             CliEngineKind::Gemini => Self::Gemini,
             CliEngineKind::Antigravity => Self::Antigravity,
-            CliEngineKind::Acp => Self::Acp,
+            CliEngineKind::Acp | CliEngineKind::OpenaiCompatible => Self::Acp,
         }
     }
 }
@@ -306,6 +317,9 @@ impl From<CliLibraryKind> for LibraryItemKind {
 
 /// `acp` engines show their agent (`acp:gemini`, `acp:opencode acp`), others their kind.
 fn engine_label(bot: &hespa_proto::Bot) -> String {
+    if let Some(ep) = bot.openai_endpoint() {
+        return format!("endpoint:{}", hespa_proto::endpoint_host(ep.base_url));
+    }
     match (&bot.engine, &bot.acp) {
         (EngineKind::Acp, Some(acp)) => match acp.preset_name() {
             Some(preset) if acp.command.trim().is_empty() => format!("acp:{preset}"),

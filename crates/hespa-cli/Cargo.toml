@@ -30,6 +30,7 @@ hespa-voice.workspace = true
 hespa-web.workspace = true
 hespa-daemon.workspace = true
 hespa-tui.workspace = true
+crossterm.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 chrono.workspace = true

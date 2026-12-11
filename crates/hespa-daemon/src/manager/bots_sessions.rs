@@ -111,9 +111,10 @@ impl SessionManager {
         } else if previous.effort != updated.effort
             || previous.acp != updated.acp
             || previous.isolated_profile != updated.isolated_profile
+            || previous.auth_mode != updated.auth_mode
         {
-            // Effort, ACP args/env and the engine profile are launch settings only:
-            // restart idle processes (resumed on next turn).
+            // Effort, ACP args/env, the engine profile and the auth mode (key, endpoint)
+            // are launch settings only: restart idle processes (resumed on next turn).
             self.stop_idle_bot_processes(bot_id).await?;
         } else if previous.model != updated.model || previous.permissions != updated.permissions {
             self.switch_warm_processes_live(&previous, &updated).await?;
@@ -253,6 +254,7 @@ impl SessionManager {
                 let workspace = super::worktrees::session_workspace(s, &bot);
                 crate::worktree::delete_session_checkpoint_refs(&workspace, s.id).await;
             }
+            self.cleanup_bot_secrets(&bot);
         }
         let _ = self.tx.send(DaemonBroadcast::BotDeleted(bot_id));
         Ok(())

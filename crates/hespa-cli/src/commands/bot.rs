@@ -27,11 +27,19 @@ pub enum BotAction {
         #[arg(long, value_enum, default_value_t = CliPermissionMode::Bypass)]
         permissions: CliPermissionMode,
 
-        /// Optional env var holding an API key (defaults to subscription login).
-        #[arg(long)]
+        /// Optional env var holding an API key (defaults to subscription login). Resolved
+        /// by the daemon from its environment, then from `<data_dir>/secrets.env`.
+        #[arg(long, conflicts_with = "api_key_stdin")]
         api_key_env: Option<String>,
 
-        /// Optional custom OpenAI/Anthropic-compatible endpoint base URL (used with `--api-key-env`).
+        /// Read the API key from stdin (prompted without echo on a terminal). The daemon
+        /// stores it in `<data_dir>/secrets.env` (mode 0600); it never appears in argv.
+        #[arg(long)]
+        api_key_stdin: bool,
+
+        /// Custom endpoint base URL. Required for `--engine openai-compatible`
+        /// (e.g. `https://api.venice.ai/api/v1`, `http://localhost:11434/v1`); for Claude
+        /// Code / Codex bots an Anthropic/OpenAI-compatible base URL.
         #[arg(long)]
         base_url: Option<String>,
 
@@ -58,6 +66,23 @@ pub enum BotAction {
 
         #[arg(long)]
         persona: Option<String>,
+
+        /// Endpoint bots (and custom-endpoint Claude/Codex bots): new base URL.
+        #[arg(long)]
+        base_url: Option<String>,
+
+        /// Variable holding the API key (resolved by the daemon: environment, then
+        /// `<data_dir>/secrets.env`). An empty value means no key.
+        #[arg(long, conflicts_with_all = ["api_key_stdin", "clear_api_key"])]
+        api_key_env: Option<String>,
+
+        /// Read a new API key from stdin and store it in `<data_dir>/secrets.env`.
+        #[arg(long, conflicts_with = "clear_api_key")]
+        api_key_stdin: bool,
+
+        /// Remove the stored API key (keyless local endpoints).
+        #[arg(long)]
+        clear_api_key: bool,
 
         /// Antigravity bots: run `agy acp` with a Hespa-owned profile for this bot
         /// (`on`), with your shared Antigravity profile (`off`), or follow
@@ -104,6 +129,109 @@ impl CliProfileSetting {
             Self::Off => Some(false),
             Self::Default => None,
         }
+    }
+}
+
+/// Printed when an endpoint bot is created but `opencode` is not on `PATH`.
+pub(crate) const OPENCODE_MISSING_HINT: &str = "Note: OpenAI-compatible endpoint bots run on OpenCode, which is not on PATH. Install it (https://opencode.ai, e.g. `brew install opencode` or `npm i -g opencode-ai`), then restart the daemon.";
+
+/// Reads an API key from stdin: hidden input on a terminal, else the first line.
+pub(crate) fn read_api_key() -> Result<SecretString> {
+    let key = if io::stdin().is_terminal() {
+        read_hidden_line("API key: ")?
+    } else {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        line
+    };
+    let key = key.trim().to_owned();
+    if key.is_empty() {
+        bail!("no API key on stdin");
+    }
+    Ok(SecretString::new(key))
+}
+
+/// Prompts on stderr and reads one line from the terminal without echoing it.
+fn read_hidden_line(prompt: &str) -> Result<String> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
+    use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+    eprint!("{prompt}");
+    io::stderr().flush()?;
+    enable_raw_mode()?;
+    let mut out = String::new();
+    let result = loop {
+        match read() {
+            Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Enter => break Ok(()),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    break Err(anyhow::anyhow!("cancelled"));
+                }
+                KeyCode::Backspace => {
+                    out.pop();
+                }
+                KeyCode::Char(c) => out.push(c),
+                _ => {}
+            },
+            Ok(Event::Paste(text)) => out.push_str(&text),
+            Ok(_) => {}
+            Err(err) => break Err(err.into()),
+        }
+    };
+    let _ = disable_raw_mode();
+    eprintln!();
+    result.map(|()| out)
+}
+
+/// Sends `set_bot_api_key` and waits for the updated bot.
+pub(crate) async fn store_api_key(
+    ws: &mut WsStream,
+    bot_id: Uuid,
+    api_key: SecretString,
+) -> Result<hespa_proto::Bot> {
+    send_frame(ws, &ClientFrame::SetBotApiKey { bot_id, api_key }).await?;
+    loop {
+        match recv_frame(ws).await? {
+            ServerFrame::BotUpdated { bot } if bot.id == bot_id => return Ok(bot),
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
+        }
+    }
+}
+
+/// The auth mode after `bot update --base-url / --api-key-env` (or a switch to
+/// `--engine openai-compatible`).
+pub(crate) fn updated_auth_mode(
+    current: &AuthMode,
+    to_endpoint: bool,
+    base_url: Option<&str>,
+    api_key_env: Option<&str>,
+) -> Result<AuthMode> {
+    let (cur_url, cur_env) = match current {
+        AuthMode::CustomEndpoint {
+            base_url,
+            api_key_env,
+        } => (Some(base_url.as_str()), api_key_env.as_str()),
+        AuthMode::ApiKey { env_var } => (None, env_var.as_str()),
+        AuthMode::Subscription => (None, ""),
+    };
+    let env = api_key_env.map_or(cur_env, str::trim).to_owned();
+    match base_url.or(cur_url) {
+        Some(url) => {
+            let base_url = if to_endpoint || base_url.is_some() {
+                normalize_base_url(url).map_err(|e| anyhow::anyhow!(e))?
+            } else {
+                url.to_owned()
+            };
+            Ok(AuthMode::CustomEndpoint {
+                base_url,
+                api_key_env: env,
+            })
+        }
+        None if to_endpoint => {
+            bail!("switching to `--engine openai-compatible` requires `--base-url <URL>`")
+        }
+        None if env.is_empty() => Ok(AuthMode::Subscription),
+        None => Ok(AuthMode::ApiKey { env_var: env }),
     }
 }
 
@@ -160,26 +288,63 @@ pub async fn run_bot_command(
             effort,
             permissions,
             api_key_env,
+            api_key_stdin,
             base_url,
             acp,
         } => {
             let acp = acp.to_config()?;
+            let endpoint = matches!(engine, CliEngineKind::OpenaiCompatible);
+            if endpoint && acp.is_some() {
+                bail!("`--acp-*` options do not apply to `--engine openai-compatible`");
+            }
             let engine = engine_with_acp(engine, acp.as_ref()).await?;
             let abs_ws = match workspace {
                 Some(w) if w.is_absolute() => w,
                 Some(w) => std::env::current_dir()?.join(w),
                 None => bots_dir.join(&name),
             };
-            let auth_mode = match (base_url, api_key_env) {
-                (Some(base_url), Some(api_key_env)) => AuthMode::CustomEndpoint {
+            let api_key = if api_key_stdin {
+                Some(read_api_key()?)
+            } else {
+                None
+            };
+            let auth_mode = if endpoint {
+                let Some(raw) = base_url else {
+                    bail!(
+                        "`--engine openai-compatible` requires `--base-url <URL>` (e.g. https://api.venice.ai/api/v1)"
+                    );
+                };
+                let base_url = normalize_base_url(&raw).map_err(|e| anyhow::anyhow!(e))?;
+                AuthMode::CustomEndpoint {
                     base_url,
-                    api_key_env,
-                },
-                (Some(_), None) => {
-                    bail!("`--base-url` requires `--api-key-env <ENV_VAR>`");
+                    api_key_env: api_key_env.unwrap_or_default(),
                 }
-                (None, Some(env_var)) => AuthMode::ApiKey { env_var },
-                (None, None) => AuthMode::Subscription,
+            } else {
+                match (base_url, api_key_env) {
+                    (Some(base_url), Some(api_key_env)) => AuthMode::CustomEndpoint {
+                        base_url,
+                        api_key_env,
+                    },
+                    (Some(base_url), None) if api_key.is_some() => AuthMode::CustomEndpoint {
+                        base_url,
+                        api_key_env: String::new(),
+                    },
+                    (Some(_), None) => {
+                        bail!(
+                            "`--base-url` requires `--api-key-env <ENV_VAR>` or `--api-key-stdin`"
+                        );
+                    }
+                    (None, Some(env_var)) => AuthMode::ApiKey { env_var },
+                    (None, None) if api_key.is_some() => AuthMode::ApiKey {
+                        env_var: String::new(),
+                    },
+                    (None, None) => AuthMode::Subscription,
+                }
+            };
+            let acp = if endpoint {
+                Some(endpoint_acp_config())
+            } else {
+                acp
             };
             send_frame(
                 &mut ws,
@@ -201,6 +366,10 @@ pub async fn run_bot_command(
 
             match recv_frame(&mut ws).await? {
                 ServerFrame::BotCreated { bot, main_session } => {
+                    let bot = match api_key {
+                        Some(key) => store_api_key(&mut ws, bot.id, key).await?,
+                        None => bot,
+                    };
                     if json_output {
                         println!(
                             "{}",
@@ -218,6 +387,23 @@ pub async fn run_bot_command(
                             main_session.id,
                             bot.workspace_path
                         );
+                        if let Some(ep) = bot.openai_endpoint() {
+                            println!(
+                                "Endpoint {} · model {} · API key {}",
+                                ep.base_url,
+                                bot.model.as_deref().unwrap_or("not set"),
+                                ep.key_label()
+                            );
+                            if bot.model.is_none() {
+                                println!(
+                                    "Pick a model: `hespa models list --bot {}` then `hespa bot update {} --model <id>`.",
+                                    bot.name, bot.name
+                                );
+                            }
+                            if !hespa_engine::binary_exists_on_path("opencode") {
+                                eprintln!("{OPENCODE_MISSING_HINT}");
+                            }
+                        }
                     }
                 }
                 ServerFrame::Error { message, .. } => bail!("{message}"),
@@ -231,10 +417,15 @@ pub async fn run_bot_command(
             effort,
             permissions,
             persona,
+            base_url,
+            api_key_env,
+            api_key_stdin,
+            clear_api_key,
             isolated_profile,
             acp,
         } => {
             let acp = acp.to_config()?;
+            let auth_change = base_url.is_some() || api_key_env.is_some();
             if engine.is_none()
                 && model.is_none()
                 && effort.is_none()
@@ -242,10 +433,17 @@ pub async fn run_bot_command(
                 && persona.is_none()
                 && isolated_profile.is_none()
                 && acp.is_none()
+                && !auth_change
+                && !api_key_stdin
+                && !clear_api_key
             {
                 bail!(
-                    "specify at least one field to update (`--engine`, `--model`, `--effort`, `--permissions`, `--persona`, `--isolated-profile`, `--acp-preset`, `--acp-command`)"
+                    "specify at least one field to update (`--engine`, `--model`, `--effort`, `--permissions`, `--persona`, `--base-url`, `--api-key-env`, `--api-key-stdin`, `--clear-api-key`, `--isolated-profile`, `--acp-preset`, `--acp-command`)"
                 );
+            }
+            let to_endpoint = matches!(engine, Some(CliEngineKind::OpenaiCompatible));
+            if to_endpoint && acp.is_some() {
+                bail!("`--acp-*` options do not apply to `--engine openai-compatible`");
             }
             let engine: Option<EngineKind> = match (engine, &acp) {
                 (None | Some(CliEngineKind::Acp), Some(_)) => Some(EngineKind::Acp),
@@ -254,7 +452,29 @@ pub async fn run_bot_command(
                 }
                 (e, None) => e.map(Into::into),
             };
+            let api_key = if api_key_stdin {
+                Some(read_api_key()?)
+            } else if clear_api_key {
+                Some(SecretString::default())
+            } else {
+                None
+            };
             let bot = find_bot_by_name_or_id(&mut ws, &name).await?;
+            let acp = if to_endpoint {
+                Some(endpoint_acp_config())
+            } else {
+                acp
+            };
+            let auth_mode = if auth_change || to_endpoint {
+                Some(updated_auth_mode(
+                    &bot.auth_mode,
+                    to_endpoint,
+                    base_url.as_deref(),
+                    api_key_env.as_deref(),
+                )?)
+            } else {
+                None
+            };
             let parsed_model = model.map(|raw| {
                 let trimmed = raw.trim();
                 if trimmed.is_empty()
@@ -279,7 +499,7 @@ pub async fn run_bot_command(
                         model: parsed_model,
                         effort: parsed_effort,
                         permissions: permissions.map(Into::into),
-                        auth_mode: None,
+                        auth_mode,
                         isolated_profile: isolated_profile.map(CliProfileSetting::to_setting),
                     },
                 },
@@ -287,6 +507,10 @@ pub async fn run_bot_command(
             .await?;
             match recv_frame(&mut ws).await? {
                 ServerFrame::BotUpdated { bot } => {
+                    let bot = match api_key {
+                        Some(key) => store_api_key(&mut ws, bot.id, key).await?,
+                        None => bot,
+                    };
                     if json_output {
                         println!("{}", serde_json::to_string_pretty(&bot)?);
                     } else {

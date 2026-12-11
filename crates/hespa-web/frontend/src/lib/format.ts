@@ -1,6 +1,8 @@
 import { acpAgentLabel } from "./acp";
+import { endpointHost, isEndpointConfig } from "./endpoint";
 import type {
   AcpAgentConfig,
+  AuthMode,
   ContextUsage,
   EngineAvailability,
   EngineKind,
@@ -145,7 +147,14 @@ export function steerOutcomeToast(steered: boolean): string {
 }
 
 /** Engine tag for a bot: `acp:<preset or command>` for ACP bots, else `shortEngine`. */
-export function botEngineTag(bot: { engine: EngineKind; acp?: AcpAgentConfig | null }): string {
+export function botEngineTag(bot: {
+  engine: EngineKind;
+  acp?: AcpAgentConfig | null;
+  auth_mode?: AuthMode | null;
+}): string {
+  if (isEndpointConfig(bot.engine, bot.acp, bot.auth_mode) && bot.auth_mode?.kind === "custom_endpoint") {
+    return `endpoint:${endpointHost(bot.auth_mode.base_url)}`;
+  }
   if (bot.engine === "acp") {
     const agent = acpAgentLabel(bot.acp);
     return agent ? `acp:${agent}` : "acp";

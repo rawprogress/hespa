@@ -35,6 +35,16 @@ import {
   shortEngine,
 } from "@/lib/format";
 import { useHespa, type RewindPreviewState } from "@/lib/store";
+import { EndpointBotFields } from "@/components/EndpointBotFields";
+import {
+  ENDPOINT_ENGINE,
+  OPENCODE_PRESET,
+  botEndpoint,
+  endpointCreateSpec,
+  endpointKeyLabel,
+  normalizeBaseUrl,
+  type EngineChoice,
+} from "@/lib/endpoint";
 import {
   ACP_CUSTOM,
   acpConfigFromDraft,
@@ -287,11 +297,15 @@ export function WorkspaceModals() {
     jumpToSeq,
     sendFrame,
     showToast,
+    createBotWithKey,
+    setBotApiKey,
   } = useHespa();
 
   // New Bot form
   const [botName, setBotName] = useState("");
-  const [botEngine, setBotEngine] = useState<EngineKind>("claude_code");
+  const [botEngine, setBotEngine] = useState<EngineChoice>("claude_code");
+  const [botBaseUrl, setBotBaseUrl] = useState("");
+  const [botKey, setBotKey] = useState("");
   const [botWorkspace, setBotWorkspace] = useState("");
   const [botPerms, setBotPerms] = useState<PermissionMode>("bypassPermissions");
   const [botEffort, setBotEffort] = useState<ReasoningEffort>("default");
@@ -302,7 +316,10 @@ export function WorkspaceModals() {
   const [botAcp, setBotAcp] = useState<AcpDraft>(() => acpDraftFrom(null, presets));
 
   // Edit Bot form
-  const [editEngine, setEditEngine] = useState<EngineKind>("claude_code");
+  const [editEngine, setEditEngine] = useState<EngineChoice>("claude_code");
+  const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [editApiKey, setEditApiKey] = useState("");
+  const [editClearKey, setEditClearKey] = useState(false);
   const [editModel, setEditModel] = useState("");
   const [editModelCustom, setEditModelCustom] = useState(false);
   const [editEffort, setEditEffort] = useState<ReasoningEffort>("default");
@@ -357,7 +374,11 @@ export function WorkspaceModals() {
 
   useEffect(() => {
     if (editingBot) {
-      setEditEngine(editingBot.engine);
+      const endpoint = botEndpoint(editingBot);
+      setEditEngine(endpoint ? ENDPOINT_ENGINE : editingBot.engine);
+      setEditBaseUrl(endpoint?.baseUrl || "");
+      setEditApiKey("");
+      setEditClearKey(false);
       setEditModel(editingBot.model || "");
       setEditModelCustom(false);
       setEditEffort(editingBot.effort || "default");
@@ -385,8 +406,9 @@ export function WorkspaceModals() {
     }
   }, [searchOpen, searchQuery, historyQuery]);
 
-  const handleNewBotEngineChange = (nextEngine: EngineKind) => {
+  const handleNewBotEngineChange = (nextEngine: EngineChoice) => {
     setBotEngine(nextEngine);
+    if (nextEngine === ENDPOINT_ENGINE) return;
     // Seed the agent choice from detected presets unless the user already picked one.
     const untouched =
       botAcp.choice === ACP_CUSTOM
@@ -402,8 +424,9 @@ export function WorkspaceModals() {
     }
   };
 
-  const handleEditEngineChange = (nextEngine: EngineKind) => {
+  const handleEditEngineChange = (nextEngine: EngineChoice) => {
     setEditEngine(nextEngine);
+    if (nextEngine === ENDPOINT_ENGINE) return;
     const trimmed = editModel.trim();
     if (trimmed && !modelsForEngine(engines, nextEngine).some((m) => m.id === trimmed)) {
       setEditModel("");
@@ -414,6 +437,29 @@ export function WorkspaceModals() {
   const handleCreateBot = (e: React.FormEvent) => {
     e.preventDefault();
     if (!botName.trim() || !botWorkspace.trim()) return;
+    if (botEngine === ENDPOINT_ENGINE) {
+      const url = normalizeBaseUrl(botBaseUrl);
+      if ("error" in url) {
+        showToast(url.error, false);
+        return;
+      }
+      const spec = endpointCreateSpec({
+        name: botName.trim(),
+        workspacePath: botWorkspace.trim(),
+        baseUrl: url.url,
+        model: botModel,
+        permissions: botPerms,
+        persona: botPersona.trim(),
+      });
+      if (!createBotWithKey(spec, botKey)) return;
+      setBotName("");
+      setBotWorkspace("");
+      setBotModel("");
+      setBotPersona("");
+      setBotKey("");
+      setCreateBotOpen(false);
+      return;
+    }
     let acp = null;
     if (botEngine === "acp") {
       const built = acpConfigFromDraft(botAcp);
@@ -448,12 +494,32 @@ export function WorkspaceModals() {
   const handleEditBot = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingBot) return;
+    const prevEndpoint = botEndpoint(editingBot);
     const spec: UpdateBotSpec = {
-      engine: editEngine,
+      engine: editEngine === ENDPOINT_ENGINE ? "acp" : editEngine,
       effort: editEffort,
       permissions: editPerms,
       persona: editPersona.trim(),
     };
+    let keyChange: string | null = null;
+    if (editEngine === ENDPOINT_ENGINE) {
+      const url = normalizeBaseUrl(editBaseUrl);
+      if ("error" in url) {
+        showToast(url.error, false);
+        return;
+      }
+      if (!prevEndpoint) spec.acp = { preset: OPENCODE_PRESET };
+      spec.auth_mode = {
+        kind: "custom_endpoint",
+        base_url: url.url,
+        api_key_env: prevEndpoint?.apiKeyEnv || "",
+      };
+      if (editApiKey.trim()) keyChange = editApiKey.trim();
+      else if (editClearKey) keyChange = "";
+    } else if (prevEndpoint) {
+      // Leaving the endpoint: the new engine signs in with its own subscription login.
+      spec.auth_mode = { kind: "subscription" };
+    }
     if (editEngine === "acp") {
       const built = acpConfigFromDraft(editAcp);
       if (built.error) {
@@ -484,6 +550,7 @@ export function WorkspaceModals() {
       editSandboxNetworkNone !== curNetNone;
 
     if (sendFrame({ type: "update_bot", bot_id: editingBot.id, spec })) {
+      if (keyChange !== null) setBotApiKey(editingBot.id, keyChange);
       if (sandboxChanged) {
         setBotSandbox(
           editingBot.id,
@@ -654,17 +721,29 @@ export function WorkspaceModals() {
                 <label className="text-xs font-medium">Engine</label>
                 <NativeSelect
                   value={botEngine}
-                  onChange={(e) => handleNewBotEngineChange(e.target.value as EngineKind)}
+                  onChange={(e) => handleNewBotEngineChange(e.target.value as EngineChoice)}
                 >
                   <option value="claude_code">Claude Code</option>
                   <option value="codex">Codex CLI</option>
                   {geminiAvailable && <option value="gemini">Gemini CLI</option>}
                   <option value="antigravity">Antigravity CLI</option>
                   <option value="acp">ACP agent</option>
+                  <option value={ENDPOINT_ENGINE}>OpenAI-compatible endpoint</option>
                 </NativeSelect>
               </div>
             </div>
-            <EngineStatusNote engine={botEngine} engines={engines} />
+            {botEngine === ENDPOINT_ENGINE ? (
+              <EndpointBotFields
+                baseUrl={botBaseUrl}
+                onBaseUrl={setBotBaseUrl}
+                apiKey={botKey}
+                onApiKey={setBotKey}
+                model={botModel}
+                onModel={setBotModel}
+              />
+            ) : (
+              <EngineStatusNote engine={botEngine} engines={engines} />
+            )}
             {botEngine === "acp" && (
               <AcpAgentEditor presets={presets} draft={botAcp} onChange={setBotAcp} />
             )}
@@ -708,17 +787,19 @@ export function WorkspaceModals() {
                 </NativeSelect>
               </div>
             </div>
-            <div className="space-y-1">
-              <label className="text-xs font-medium">Model (optional)</label>
-              <ModelSelector
-                engine={botEngine}
-                engines={engines}
-                value={botModel}
-                onChange={setBotModel}
-                customMode={botModelCustom}
-                onCustomModeChange={setBotModelCustom}
-              />
-            </div>
+            {botEngine !== ENDPOINT_ENGINE && (
+              <div className="space-y-1">
+                <label className="text-xs font-medium">Model (optional)</label>
+                <ModelSelector
+                  engine={botEngine}
+                  engines={engines}
+                  value={botModel}
+                  onChange={setBotModel}
+                  customMode={botModelCustom}
+                  onCustomModeChange={setBotModelCustom}
+                />
+              </div>
+            )}
             <div className="space-y-1">
               <label className="text-xs font-medium">Persona (optional)</label>
               <Textarea
@@ -756,7 +837,7 @@ export function WorkspaceModals() {
                   <label className="text-xs font-medium">Engine</label>
                   <NativeSelect
                     value={editEngine}
-                    onChange={(e) => handleEditEngineChange(e.target.value as EngineKind)}
+                    onChange={(e) => handleEditEngineChange(e.target.value as EngineChoice)}
                   >
                     <option value="claude_code">Claude Code</option>
                     <option value="codex">Codex CLI</option>
@@ -765,21 +846,43 @@ export function WorkspaceModals() {
                     )}
                     <option value="antigravity">Antigravity CLI</option>
                     <option value="acp">ACP agent</option>
+                    <option value={ENDPOINT_ENGINE}>OpenAI-compatible endpoint</option>
                   </NativeSelect>
                 </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Model</label>
-                  <ModelSelector
-                    engine={editEngine}
-                    engines={engines}
-                    value={editModel}
-                    onChange={setEditModel}
-                    customMode={editModelCustom}
-                    onCustomModeChange={setEditModelCustom}
-                  />
-                </div>
+                {editEngine !== ENDPOINT_ENGINE && (
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Model</label>
+                    <ModelSelector
+                      engine={editEngine}
+                      engines={engines}
+                      value={editModel}
+                      onChange={setEditModel}
+                      customMode={editModelCustom}
+                      onCustomModeChange={setEditModelCustom}
+                    />
+                  </div>
+                )}
               </div>
-              <EngineStatusNote engine={editEngine} engines={engines} />
+              {editEngine === ENDPOINT_ENGINE ? (
+                <EndpointBotFields
+                  baseUrl={editBaseUrl}
+                  onBaseUrl={setEditBaseUrl}
+                  apiKey={editApiKey}
+                  onApiKey={setEditApiKey}
+                  model={editModel}
+                  onModel={setEditModel}
+                  botId={botEndpoint(editingBot) ? editingBot.id : null}
+                  keyLabel={
+                    botEndpoint(editingBot)
+                      ? endpointKeyLabel(botEndpoint(editingBot)?.apiKeyEnv || "")
+                      : null
+                  }
+                  clearKey={editClearKey}
+                  onClearKey={setEditClearKey}
+                />
+              ) : (
+                <EngineStatusNote engine={editEngine} engines={engines} />
+              )}
               {editEngine === "acp" && (
                 <AcpAgentEditor presets={presets} draft={editAcp} onChange={setEditAcp} />
               )}

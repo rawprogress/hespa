@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { EMPTY_ENDPOINT_MODELS, type EndpointModelsState } from "./endpoint";
 import {
   copyToClipboard,
   formatModelOption,
@@ -30,6 +31,7 @@ import type {
   Checkpoint,
   ClientFrame,
   ConfirmActionState,
+  CreateBotSpec,
   ReviewDraft,
   ContextRefSuggestion,
   EngineAvailability,
@@ -628,6 +630,19 @@ export interface HespaStore extends SelfUpdateState {
     },
     label: string
   ) => void;
+  /** Model list of an OpenAI-compatible endpoint (reply to `requestEndpointModels`). */
+  endpointModels: EndpointModelsState;
+  /** Asks the daemon for an endpoint's models (`list_endpoint_models`). */
+  requestEndpointModels: (opts: {
+    baseUrl?: string | null;
+    apiKey?: string | null;
+    botId?: string | null;
+    refresh?: boolean;
+  }) => void;
+  /** Creates a bot and, once it exists, stores `apiKey` for it (`set_bot_api_key`). */
+  createBotWithKey: (spec: CreateBotSpec, apiKey: string | null) => boolean;
+  /** Stores (or with `""` removes) a bot's API key in the daemon's `secrets.env`. */
+  setBotApiKey: (botId: string, apiKey: string) => boolean;
   setBotSandbox: (
     botId: string,
     mode: SandboxMode,
@@ -821,6 +836,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const onboardingCheckedRef = useRef(false);
   const [createBotOpen, setCreateBotOpen] = useState(false);
   const [editingBot, setEditingBot] = useState<Bot | null>(null);
+  const [endpointModels, setEndpointModels] = useState<EndpointModelsState>(EMPTY_ENDPOINT_MODELS);
+  const endpointModelsUrlRef = useRef("");
+  /** Key to store once the bot named here is created (`createBotWithKey`). */
+  const pendingBotKeyRef = useRef<{ name: string; key: string } | null>(null);
   const [createThreadModal, setCreateThreadModal] = useState<{
     open: boolean;
     mode: "thread" | "fork";
@@ -1937,6 +1956,56 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [sendFrame, showToast]
+  );
+
+  const requestEndpointModels = useCallback(
+    (opts: {
+      baseUrl?: string | null;
+      apiKey?: string | null;
+      botId?: string | null;
+      refresh?: boolean;
+    }) => {
+      const baseUrl = (opts.baseUrl || "").trim();
+      endpointModelsUrlRef.current = baseUrl;
+      setEndpointModels((prev) => ({
+        ...EMPTY_ENDPOINT_MODELS,
+        baseUrl,
+        models: prev.baseUrl === baseUrl ? prev.models : [],
+        loading: true,
+      }));
+      const key = (opts.apiKey || "").trim();
+      const sent = sendFrame(
+        {
+          type: "list_endpoint_models",
+          base_url: baseUrl || null,
+          api_key: key || null,
+          bot_id: opts.botId || null,
+          refresh: Boolean(opts.refresh),
+        },
+        { silent: true }
+      );
+      if (!sent) {
+        setEndpointModels((prev) => ({ ...prev, loading: false, error: "Not connected to the daemon" }));
+      }
+    },
+    [sendFrame]
+  );
+
+  const setBotApiKey = useCallback(
+    (botId: string, apiKey: string): boolean =>
+      sendFrame({ type: "set_bot_api_key", bot_id: botId, api_key: apiKey.trim() }),
+    [sendFrame]
+  );
+
+  const createBotWithKey = useCallback(
+    (spec: CreateBotSpec, apiKey: string | null): boolean => {
+      const key = (apiKey || "").trim();
+      pendingBotKeyRef.current = key ? { name: spec.name, key } : null;
+      const ok = sendFrame({ type: "create_bot", spec });
+      if (!ok) pendingBotKeyRef.current = null;
+      return ok;
+    },
+    [sendFrame]
   );
 
   const setBotSandbox = useCallback(
@@ -3224,10 +3293,31 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           }
           break;
         }
+        case "endpoint_models": {
+          // Only the list for the endpoint currently shown (an empty ref accepts any).
+          const wanted = endpointModelsUrlRef.current;
+          if (wanted && msg.base_url !== wanted && !msg.base_url.startsWith(wanted.replace(/\/+$/, ""))) {
+            break;
+          }
+          endpointModelsUrlRef.current = msg.base_url;
+          setEndpointModels({
+            baseUrl: msg.base_url,
+            models: msg.models || [],
+            loading: false,
+            cached: Boolean(msg.cached),
+            error: msg.error || null,
+          });
+          break;
+        }
         case "bot_created": {
           const bot = msg.bot;
           const mainSess = msg.main_session;
           setBots((prev) => insertIfAbsent(prev, bot));
+          const pendingKey = pendingBotKeyRef.current;
+          if (pendingKey && pendingKey.name === bot.name) {
+            pendingBotKeyRef.current = null;
+            sendFrame({ type: "set_bot_api_key", bot_id: bot.id, api_key: pendingKey.key });
+          }
           if (mainSess) {
             setSessionsByBot((prev) => applyBotMainSession(prev, bot.id, mainSess));
             if (!activeSessionRef.current && !activeRoomRef.current && !activeRemoteRef.current) {
@@ -4813,6 +4903,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       respondPermission,
       answerQuestion,
       updateActiveBot,
+      endpointModels,
+      requestEndpointModels,
+      createBotWithKey,
+      setBotApiKey,
       setBotSandbox,
       setHostAuth,
       addHostWithAuth,
@@ -5040,6 +5134,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       respondPermission,
       answerQuestion,
       updateActiveBot,
+      endpointModels,
+      requestEndpointModels,
+      createBotWithKey,
+      setBotApiKey,
       setBotSandbox,
       setHostAuth,
       addHostWithAuth,

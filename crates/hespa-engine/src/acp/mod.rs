@@ -383,8 +383,10 @@ fn auth_env(
     auth_mode: &AuthMode,
     preset: Option<&AcpPreset>,
 ) -> Result<Vec<(String, String)>, EngineError> {
-    let read =
-        |var: &str| std::env::var(var).map_err(|_| EngineError::MissingEnvVar(var.to_owned()));
+    let read = |var: &str| {
+        crate::secrets::resolve_env_secret(var)
+            .ok_or_else(|| EngineError::MissingEnvVar(var.to_owned()))
+    };
     match auth_mode {
         AuthMode::Subscription => Ok(Vec::new()),
         AuthMode::ApiKey { env_var } => {
@@ -395,8 +397,14 @@ fn auth_env(
             base_url,
             api_key_env,
         } => {
-            let target = preset.and_then(|p| p.api_key_var).unwrap_or(api_key_env);
-            let mut out = vec![(target.to_owned(), read(api_key_env)?)];
+            let target = preset
+                .and_then(|p| p.endpoint_key_var.or(p.api_key_var))
+                .unwrap_or(api_key_env);
+            let mut out = Vec::with_capacity(2);
+            // An empty `api_key_env` means the endpoint needs no key (local servers).
+            if !api_key_env.trim().is_empty() {
+                out.push((target.to_owned(), read(api_key_env)?));
+            }
             if let Some(var) = preset.and_then(|p| p.base_url_var) {
                 out.push((var.to_owned(), base_url.clone()));
             }
@@ -1186,26 +1194,45 @@ async fn apply_permission_mode(shared: &Arc<Shared>, mode: PermissionMode) {
     }
 }
 
+/// The agent's id for `model`: an exact match, else the single id whose last
+/// `provider/` segment equals it (OpenCode lists `hespa/<model>` for endpoint bots, while
+/// the bot stores the endpoint's own model id).
+fn resolve_model_id(ids: &[&str], model: &str) -> Option<String> {
+    if ids.contains(&model) {
+        return Some(model.to_owned());
+    }
+    let mut suffixed = ids.iter().filter(|id| {
+        id.strip_suffix(model)
+            .is_some_and(|head| head.ends_with('/'))
+    });
+    let first = suffixed.next()?;
+    suffixed.next().is_none().then(|| (*first).to_owned())
+}
+
 async fn apply_model(shared: &Arc<Shared>, model: &str) -> Result<(), EngineError> {
     enum Route {
         SetModel,
         ConfigOption(String),
     }
-    let (sid, route) = shared.with_state(|st| {
+    let (sid, route, resolved) = shared.with_state(|st| {
         let sid = st.session_id.clone();
-        if st.setup.models.iter().any(|m| m.id == model) {
-            return (sid, Some(Route::SetModel));
+        let model_ids: Vec<&str> = st.setup.models.iter().map(|m| m.id.as_str()).collect();
+        if let Some(id) = resolve_model_id(&model_ids, model) {
+            return (sid, Some(Route::SetModel), id);
         }
-        if let Some(opt) = st.setup.config_option("model")
-            && opt.values.iter().any(|v| v.id == model)
-        {
-            return (sid, Some(Route::ConfigOption(opt.id.clone())));
+        if let Some(opt) = st.setup.config_option("model") {
+            let values: Vec<&str> = opt.values.iter().map(|v| v.id.as_str()).collect();
+            if let Some(id) = resolve_model_id(&values, model) {
+                return (sid, Some(Route::ConfigOption(opt.id.clone())), id);
+            }
         }
         if !st.setup.models.is_empty() {
-            return (sid, Some(Route::SetModel));
+            return (sid, Some(Route::SetModel), model.to_owned());
         }
-        (sid, None)
+        (sid, None, model.to_owned())
     });
+    let requested = model;
+    let model = resolved.as_str();
     let Some(sid) = sid else {
         return Err(EngineError::StdinClosed);
     };
@@ -1235,7 +1262,7 @@ async fn apply_model(shared: &Arc<Shared>, model: &str) -> Result<(), EngineErro
         }
         None => return Err(EngineError::Unsupported("set_model")),
     }
-    shared.with_state(|st| st.setup.current_model = Some(model.to_owned()));
+    shared.with_state(|st| st.setup.current_model = Some(requested.to_owned()));
     Ok(())
 }
 

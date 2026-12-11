@@ -49,6 +49,8 @@ impl SessionManager {
         let session = self.store.get_session(session_id)?;
         let bot = self.store.get_bot(session.bot_id)?;
         let resume = self.store.is_engine_started(session_id)?;
+        // Endpoint bots: (re)write the bot's OpenCode profile before anything else is set up.
+        let endpoint_env = self.endpoint_launch_env(&bot).await?;
 
         // Identifies this engine process: its MCP token, config file, and task snapshots
         // belong to it alone, so cleanup of an older process never touches a newer one.
@@ -140,7 +142,11 @@ impl SessionManager {
             state_dir: Some(self.store.runtime_dir()),
             extra_mcp_servers: self.bot_library_mcp_servers(bot.id),
             acp: bot.acp.clone(),
-            extra_env: self.session_worktree_env(session_id),
+            extra_env: {
+                let mut env = self.session_worktree_env(session_id);
+                env.extend(endpoint_env);
+                env
+            },
             antigravity_profile_dir: profile_dir.filter(|_| isolated),
         };
 

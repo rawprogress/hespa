@@ -66,6 +66,13 @@ pub(super) async fn handle_modal_key(
         super::modals_maintenance::handle_maintenance_key(key, state, client_tx).await;
         return false;
     }
+    if matches!(
+        state.modal,
+        Modal::EndpointBot(_) | Modal::EndpointModels { .. }
+    ) {
+        super::modals_endpoint::handle_endpoint_key(key, state, client_tx).await;
+        return false;
+    }
 
     // Sub-views step back cleanly on Esc before closing the modal.
     if key.code == KeyCode::Esc {
@@ -307,6 +314,17 @@ pub(super) async fn handle_modal_key(
                     }
                 }
             }
+        }
+        Modal::CreateBot {
+            name,
+            workspace,
+            workspace_custom,
+            ..
+        } if key.code == KeyCode::Char('e') && key.modifiers.contains(KeyModifiers::CONTROL) => {
+            // Switch to the OpenAI-compatible endpoint form, keeping name and workspace.
+            let name = name.clone();
+            let workspace = workspace_custom.then(|| workspace.clone());
+            state.open_create_endpoint_bot(&name, workspace);
         }
         Modal::CreateBot { .. } => {
             let bots_dir_fallback = state.default_bots_dir.clone();

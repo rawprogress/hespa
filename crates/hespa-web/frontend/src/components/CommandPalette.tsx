@@ -47,6 +47,7 @@ import {
 } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { botEngineTag, formatModelOption, modelsForEngine } from "@/lib/format";
+import { botEndpoint, endpointModelOptions } from "@/lib/endpoint";
 import { THEME_MODES, isDarkTheme, useBackgroundTasks, useHespa } from "@/lib/store";
 
 export function CommandPalette() {
@@ -97,6 +98,7 @@ export function CommandPalette() {
     openKanbanShipDialog,
     setRecipesOpen,
     setLibraryCatalogRequested,
+    endpointModels,
   } = useHespa();
 
   const { setTasksDialogOpen } = useBackgroundTasks();
@@ -107,7 +109,12 @@ export function CommandPalette() {
   };
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
-  const activeBotModels = activeBot ? modelsForEngine(engines, activeBot.engine) : [];
+  const activeEndpoint = botEndpoint(activeBot);
+  const activeBotModels = !activeBot
+    ? []
+    : activeEndpoint
+      ? endpointModelOptions(endpointModels, activeEndpoint.baseUrl)
+      : modelsForEngine(engines, activeBot.engine);
 
   return (
     <Dialog open={paletteOpen} onOpenChange={setPaletteOpen}>

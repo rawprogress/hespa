@@ -17,6 +17,8 @@ mod modals_cockpit;
 mod modals_config;
 mod modals_core;
 mod modals_devices;
+mod modals_endpoint;
+pub(crate) use modals_endpoint::pending_key_frame;
 mod modals_evo;
 mod modals_hub;
 mod modals_identity;
@@ -290,6 +292,9 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         }
         Modal::ModelPicker { custom, .. } => {
             custom.push_str(&single_line);
+        }
+        Modal::EndpointBot(_) | Modal::EndpointModels { .. } => {
+            modals_endpoint::paste_into_endpoint(state, &single_line);
         }
         Modal::Kanban { mode, .. } => match mode {
             KanbanModalMode::Create {

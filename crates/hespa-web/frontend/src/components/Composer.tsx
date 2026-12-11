@@ -29,6 +29,7 @@ import {
 } from "@/lib/format";
 import { HESPA_SLASH_COMMANDS, useHespa, type BuiltinSlashCommand } from "@/lib/store";
 import { useCoarsePointer } from "@/lib/utils";
+import { botEndpoint, endpointModelOptions } from "@/lib/endpoint";
 import {
   type HistoryCursor,
   historyNext,
@@ -85,6 +86,8 @@ export function Composer({
     interruptActive,
     updateActiveBot,
     showToast,
+    endpointModels,
+    requestEndpointModels,
   } = useHespa();
 
   const [text, setText] = useState("");
@@ -128,10 +131,25 @@ export function Composer({
 
   const activeRoom = activeRoomId ? rooms.find((r) => r.id === activeRoomId) || null : null;
   const activeBot = !activeRoom && !activeRemote ? bots.find((b) => b.id === activeBotId) || null : null;
+  const activeEndpoint = botEndpoint(activeBot);
+  const activeEndpointUrl = activeEndpoint?.baseUrl || "";
   const activeBotModels = useMemo(
-    () => (activeBot ? modelsForEngine(engines, activeBot.engine) : []),
-    [engines, activeBot]
+    () =>
+      !activeBot
+        ? []
+        : activeEndpointUrl
+          ? endpointModelOptions(endpointModels, activeEndpointUrl)
+          : modelsForEngine(engines, activeBot.engine),
+    [engines, activeBot, activeEndpointUrl, endpointModels]
   );
+  // Endpoint bots switch between the endpoint's own models (fetched with the bot's key).
+  const activeBotIdForModels = activeBot?.id || null;
+  useEffect(() => {
+    if (activeBotIdForModels && activeEndpointUrl && endpointModels.baseUrl !== activeEndpointUrl) {
+      requestEndpointModels({ baseUrl: activeEndpointUrl, botId: activeBotIdForModels });
+    }
+    // Refetch only when the active endpoint changes; the list itself is cached by the daemon.
+  }, [activeBotIdForModels, activeEndpointUrl]);
   const activeSession =
     activeBot && activeSessionId
       ? (sessionsByBot[activeBot.id] || []).find((s) => s.id === activeSessionId) || null

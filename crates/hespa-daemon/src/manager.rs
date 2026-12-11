@@ -39,6 +39,7 @@ use crate::remote::RemoteAccess;
 
 mod bots_sessions;
 mod channel_send;
+mod endpoint_bots;
 pub(crate) use channel_send::ChannelSendWaiter;
 mod engine_events;
 mod goals_loops;
@@ -549,6 +550,8 @@ pub struct SessionManager {
     pub(crate) memory_runtime: Arc<crate::memory_ops::MemoryRuntime>,
     /// Retention, daily maintenance and log rotation (`crate::maintenance`).
     pub(crate) maintenance: Arc<crate::maintenance::MaintenanceRuntime>,
+    /// Model lists of OpenAI-compatible endpoints (`crate::endpoint`).
+    pub(crate) endpoints: Arc<crate::endpoint::EndpointRuntime>,
     /// `@bot@host` routing, peer tokens and bridge claims (`crate::hub`).
     hub: crate::hub::HubState,
 }
