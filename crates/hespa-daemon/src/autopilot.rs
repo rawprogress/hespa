@@ -505,15 +505,9 @@ pub(crate) struct PreviewProcess {
 
 impl PreviewProcess {
     fn stop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            // The preview runs in its own process group: stop the whole dev-server tree.
-            let _ = std::process::Command::new("kill")
-                .args(["-TERM", &format!("-{pid}")])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
+        // The preview runs in its own process group: stop the whole dev-server tree
+        // (SIGTERM, SIGKILL after a grace period).
+        crate::proc_group::stop_group(self.child.id());
         let _ = self.child.start_kill();
     }
 }
@@ -1353,6 +1347,8 @@ impl SessionManager {
         command.process_group(0);
         match command.spawn() {
             Ok(child) => {
+                // Daemon shutdown stops the preview's group too.
+                crate::proc_group::register_group(child.id());
                 lock(&self.autopilot.previews).insert(
                     key,
                     PreviewProcess {

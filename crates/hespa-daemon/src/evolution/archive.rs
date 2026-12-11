@@ -676,23 +676,25 @@ impl SessionManager {
         let started = Instant::now();
         let eval_exec = match self.shell_exec_for_bot(campaign.bot_id).await {
             Ok(exec) => match exec.command(&worktree_path, &campaign.eval_cmd, &[]) {
-                Ok(mut cmd) => {
-                    timeout(
-                        EVAL_CMD_TIMEOUT,
-                        hespa_engine::output_with_busy_retry(&mut cmd),
+                Ok(cmd) => {
+                    crate::proc_group::run(
+                        cmd,
+                        crate::proc_group::RunOptions::new(EVAL_CMD_TIMEOUT),
                     )
                     .await
                 }
-                Err(err) => Ok(Err(std::io::Error::other(err))),
+                Err(err) => Err(crate::proc_group::RunError::Spawn(std::io::Error::other(
+                    err,
+                ))),
             },
-            Err(err) => Ok(Err(std::io::Error::other(format!(
-                "bot sandbox configuration unavailable ({err})"
-            )))),
+            Err(err) => Err(crate::proc_group::RunError::Spawn(std::io::Error::other(
+                format!("bot sandbox configuration unavailable ({err})"),
+            ))),
         };
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         let (exit_ok, eval_output) = match eval_exec {
-            Ok(Ok(out)) => {
+            Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
@@ -706,11 +708,11 @@ impl SessionManager {
                     truncate_chars(&combined, MAX_EVAL_OUTPUT_CHARS),
                 )
             }
-            Ok(Err(err)) => (false, format!("Failed executing eval_cmd: {err}")),
-            Err(_) => (
+            Err(crate::proc_group::RunError::TimedOut { .. }) => (
                 false,
                 format!("eval_cmd timed out after {}s", EVAL_CMD_TIMEOUT.as_secs()),
             ),
+            Err(err) => (false, format!("Failed executing eval_cmd: {err}")),
         };
 
         let (eval_passed, score) = parse_eval_metrics(exit_ok, &eval_output);

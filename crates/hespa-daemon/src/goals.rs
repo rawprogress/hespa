@@ -2,7 +2,8 @@
 //!
 //! When a session has an `Active` [`SessionGoal`], every turn completion runs
 //! each configured turn-stage shell quality gate (`sh -c <cmd>` inside the session cwd
-//! or worktree, per-gate timeout, default 60s; inside the bot's container when it is
+//! or worktree, per-gate timeout, default 60s, in its own process group so a timeout
+//! stops the whole tree, output capped; inside the bot's container when it is
 //! sandboxed, see [`crate::shell_exec`]). Final-stage gates (`.hespa.toml` `[[gates]]`
 //! with `stage = "final"`) only run when the agent declares completion. Failed gates
 //! auto-enqueue a diagnostic continuation turn (up to `max_turns`) that carries the
@@ -13,9 +14,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hespa_proto::{GateStage, QualityGate, SessionGoal};
-use tokio::time::timeout;
 
 use crate::hooks::sha256_hex;
+use crate::proc_group;
 use crate::shell_exec::ShellExec;
 
 /// Characters of gate output kept per failed gate: the tail, where test runners,
@@ -84,7 +85,7 @@ pub async fn run_quality_gates(
             continue;
         }
         let gate_timeout = Duration::from_secs(gate.effective_timeout_secs());
-        let mut cmd = match exec.command(workspace, cmd_str, env) {
+        let cmd = match exec.command(workspace, cmd_str, env) {
             Ok(cmd) => cmd,
             Err(err) => {
                 failed_sections.push(format!("Gate `{cmd_str}` FAILED to launch: {err}"));
@@ -92,28 +93,14 @@ pub async fn run_quality_gates(
             }
         };
 
-        match timeout(gate_timeout, hespa_engine::output_with_busy_retry(&mut cmd)).await {
-            Ok(Ok(out)) if out.status.success() => {
+        // Own process group: a timeout stops `cargo`/`rustc` too, not only `sh`.
+        match proc_group::run(cmd, proc_group::RunOptions::new(gate_timeout)).await {
+            Ok(out) if out.status.success() => {
                 passed += 1;
             }
-            Ok(Ok(out)) => {
-                let code = out
-                    .status
-                    .code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "signal".to_owned());
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-                let mut combined = String::new();
-                if !stdout.is_empty() {
-                    combined.push_str(&stdout);
-                }
-                if !stderr.is_empty() {
-                    if !combined.is_empty() {
-                        combined.push('\n');
-                    }
-                    combined.push_str(&stderr);
-                }
+            Ok(out) => {
+                let code = proc_group::exit_code_text(&out.status);
+                let combined = proc_group::combined_text(&out.stdout, &out.stderr);
                 let detail = if combined.is_empty() {
                     format!("exit code {code}")
                 } else {
@@ -124,14 +111,22 @@ pub async fn run_quality_gates(
                 };
                 failed_sections.push(format!("Gate `{cmd_str}` FAILED ({detail})"));
             }
-            Ok(Err(err)) => {
-                failed_sections.push(format!("Gate `{cmd_str}` FAILED to launch: {err}"));
-            }
-            Err(_) => {
-                failed_sections.push(format!(
+            Err(proc_group::RunError::TimedOut { stdout, stderr }) => {
+                let combined = proc_group::combined_text(&stdout, &stderr);
+                let mut section = format!(
                     "Gate `{cmd_str}` TIMED OUT after {}s (raise `timeout_secs` in `.hespa.toml` `[[gates]]` if it needs longer)",
                     gate_timeout.as_secs()
-                ));
+                );
+                if !combined.is_empty() {
+                    section.push_str(&format!(
+                        ":\n{}",
+                        tail_chars(&combined, MAX_GATE_OUTPUT_CHARS)
+                    ));
+                }
+                failed_sections.push(section);
+            }
+            Err(err) => {
+                failed_sections.push(format!("Gate `{cmd_str}` FAILED to launch: {err}"));
             }
         }
     }
@@ -373,6 +368,41 @@ mod tests {
         )
         .await;
         assert!(out.all_passed, "{:?}", out.failure_detail);
+    }
+
+    /// A timed-out gate stops its whole process tree, not only the `sh` leader.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gate_timeout_kills_grandchildren() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("grandchild.pid");
+        let gate = QualityGate {
+            cmd: format!(
+                "sh -c 'sleep 1000' & echo $! > '{}'; echo compiling; wait",
+                pid_file.display()
+            ),
+            timeout_secs: Some(1),
+            stage: GateStage::Turn,
+        };
+        let out = run_quality_gates(&ShellExec::host(), tmp.path(), &[gate], &[]).await;
+        let detail = out.failure_detail.unwrap();
+        assert!(detail.contains("TIMED OUT after 1s"), "{detail}");
+        assert!(detail.contains("compiling"), "{detail}");
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let pid = rustix::process::Pid::from_raw(pid).unwrap();
+        let mut gone = false;
+        for _ in 0..100 {
+            if rustix::process::test_kill_process(pid).is_err() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(gone, "gate grandchild survived the timeout");
     }
 
     #[test]
