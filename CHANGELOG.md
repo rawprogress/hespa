@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-11
+
+### Upgrade notes
+- No database migration in this release (schema stays at v30).
+- Persona files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) get a managed `<!-- hespa:persona -->` region the next time a bot's persona is saved. Evolution blocks, the User Core block and your own text are kept. A file whose persona text was edited by hand is left alone and reported; use *Overwrite* (Web), `/persona overwrite` (TUI) or `hespa bot update <bot> --force-persona` to replace only the persona text.
+- Onboarding and New Bot no longer create a bot on an engine that is not installed; they show the install command instead (a missing sign-in only warns, Edit Bot only warns).
+
 ### Added
 - **Clearer onboarding and bot creation.** Every permission mode is explained in one plain sentence where it is picked (what the bot may do without asking), with readable labels (*Autonomous (bypass)*, *Edit files*, *Plan only*, *Ask first*, …). Autonomous (`bypassPermissions`) stays the default and is marked "default". The selected engine shows whether it is ready, needs a sign-in (warning, with `claude auth login` / `codex login`) or is not installed: onboarding and New Bot no longer create a bot on an engine that is not installed and show the install command instead (Edit Bot only warns). The OpenAI-compatible endpoint is offered in onboarding too (OpenCode must be on `PATH`).
   - **CLI**: `hespa onboard` lists the engines with their state, lets you pick the first bot's engine (or an endpoint: base URL, hidden API key, model from the endpoint's list) and the permission mode, and creates no bot when no engine is installed (before, it fell back to a Claude Code bot that could not run). New `hespa onboard --permissions <mode>`; `--yes` keeps `bypass`.
