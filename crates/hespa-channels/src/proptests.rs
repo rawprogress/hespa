@@ -15,12 +15,11 @@ use uuid::Uuid;
 
 use crate::common::{
     contains_mention, parse_duration_token, parse_effort_arg, parse_export_format_arg,
-    parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg,
-    parse_permission_mode_arg, sanitize_filename, split_message, truncate_chars,
+    parse_goal_arg, parse_kanban_arg, parse_loop_arg, parse_model_arg, parse_permission_mode_arg,
+    sanitize_filename, split_message, truncate_chars,
 };
 use crate::interactive::{
-    PromptAction, compose_message, decode_prompt_action, encode_prompt_action, fit_head,
-    fit_label,
+    PromptAction, compose_message, decode_prompt_action, encode_prompt_action, fit_head, fit_label,
 };
 use crate::tg_format::{escape_html, markdown_to_telegram_html};
 
@@ -60,17 +59,27 @@ fn check_telegram_html(html: &str) -> Result<(), String> {
     while let Some(pos) = rest.find(['<', '&', '>']) {
         let tail = &rest[pos..];
         if tail.starts_with('>') {
-            return Err(format!("raw `>` at …{}", tail.chars().take(20).collect::<String>()));
+            return Err(format!(
+                "raw `>` at …{}",
+                tail.chars().take(20).collect::<String>()
+            ));
         }
-        if tail.starts_with('&') {
-            let ok = ["&amp;", "&lt;", "&gt;", "&quot;"].iter().any(|e| tail.starts_with(e));
+        if let Some(after) = tail.strip_prefix('&') {
+            let ok = ["&amp;", "&lt;", "&gt;", "&quot;"]
+                .iter()
+                .any(|e| tail.starts_with(e));
             if !ok {
-                return Err(format!("bare `&` at …{}", tail.chars().take(20).collect::<String>()));
+                return Err(format!(
+                    "bare `&` at …{}",
+                    tail.chars().take(20).collect::<String>()
+                ));
             }
-            rest = &tail[1..];
+            rest = after;
             continue;
         }
-        let end = tail.find('>').ok_or_else(|| "unterminated tag".to_owned())?;
+        let end = tail
+            .find('>')
+            .ok_or_else(|| "unterminated tag".to_owned())?;
         let inner = &tail[1..end];
         if let Some(name) = inner.strip_prefix('/') {
             match stack.pop() {
@@ -96,7 +105,11 @@ fn check_telegram_html(html: &str) -> Result<(), String> {
         }
         rest = &tail[end + 1..];
     }
-    if stack.is_empty() { Ok(()) } else { Err(format!("unclosed {stack:?}")) }
+    if stack.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("unclosed {stack:?}"))
+    }
 }
 
 proptest! {
