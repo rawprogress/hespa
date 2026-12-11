@@ -1074,6 +1074,9 @@ pub(crate) struct CoreState<T: ChatTransport> {
     sent_refs: VecDeque<String>,
     active_thread: HashMap<(String, Uuid), Uuid>,
     sent_text_in_turn: HashSet<Uuid>,
+    /// Engine error already posted in the session's current turn: the turn's
+    /// `TurnComplete` usually repeats it as `result_text`, which is then not posted again.
+    error_sent_in_turn: HashMap<Uuid, String>,
     turn_buffer: HashMap<Uuid, String>,
     router: ChatRouter,
     threads: ThreadStore,
@@ -1139,6 +1142,7 @@ impl<T: ChatTransport> CoreState<T> {
             sent_refs: VecDeque::new(),
             active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
+            error_sent_in_turn: HashMap::new(),
             turn_buffer: HashMap::new(),
             router,
             threads,
@@ -1792,10 +1796,12 @@ impl<T: ChatTransport> CoreState<T> {
         result_text: Option<String>,
     ) {
         let already_sent = self.sent_text_in_turn.remove(&session_id);
+        let error_sent = self.error_sent_in_turn.remove(&session_id);
         self.flush_turn(session_id, target).await;
         if let Some(text) = result_text
             && !text.trim().is_empty()
             && !already_sent
+            && error_sent.as_deref().map(str::trim) != Some(text.trim())
         {
             let text = if is_error {
                 format!("{} {text}", self.style().bold("Error:"))
@@ -1871,6 +1877,7 @@ impl<T: ChatTransport> CoreState<T> {
                 }
                 EventPayload::TurnStarted { .. } | EventPayload::TurnComplete { .. } => {
                     self.sent_text_in_turn.remove(&session_id);
+                    self.error_sent_in_turn.remove(&session_id);
                     self.turn_buffer.remove(&session_id);
                 }
                 _ => {}
@@ -1880,6 +1887,7 @@ impl<T: ChatTransport> CoreState<T> {
         match event.payload {
             EventPayload::TurnStarted { .. } => {
                 self.sent_text_in_turn.remove(&session_id);
+                self.error_sent_in_turn.remove(&session_id);
             }
             EventPayload::PermissionRequest {
                 request_id,
@@ -1907,6 +1915,7 @@ impl<T: ChatTransport> CoreState<T> {
                 if !message.trim().is_empty() {
                     let text = format!("{} {message}", self.style().bold("Engine error:"));
                     self.reply(&target, text).await;
+                    self.error_sent_in_turn.insert(session_id, message);
                 }
             }
             EventPayload::SubagentActivity { .. } | EventPayload::TaskProgress { .. } => {}

@@ -33,11 +33,22 @@ impl SessionManager {
                             phantom_turn_complete = true;
                         }
                     }
+                    // A late event of a tool the process already reported belongs to a
+                    // turn that is over (see `known_tool_ids`).
+                    let late_tool_event = match event_tool_id(&payload) {
+                        Some(id) if !id.is_empty() => {
+                            if proc.known_tool_ids.len() >= KNOWN_TOOL_IDS_MAX {
+                                proc.known_tool_ids.clear();
+                            }
+                            !proc.known_tool_ids.insert(id.to_owned())
+                        }
+                        _ => false,
+                    };
                     // The engine began a turn on its own (e.g. Claude Code reacting to a
                     // finished background task): track it like a dispatched turn so the
                     // session shows `Running`, queued inbox items wait for it, and the idle
                     // reaper leaves the process alone until its `TurnComplete`.
-                    let starts = !proc.running && opens_engine_turn(&payload);
+                    let starts = !proc.running && !late_tool_event && opens_engine_turn(&payload);
                     if starts {
                         proc.running = true;
                         proc.turn_output_seen = true;
