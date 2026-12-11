@@ -1106,3 +1106,239 @@ async fn exhausted_restart_resumes_show_as_restart_loop_items() {
     assert!(items_for(&needs, r.sid).is_empty());
     assert_eq!(r.store.restart_resumes(r.sid).unwrap(), 3);
 }
+
+/// Found by the feature audit: a card whose agent ended its turn without
+/// `kanban_complete` / `kanban_request_review` / `kanban_block` stayed *Running* forever.
+#[tokio::test]
+async fn idle_turn_end_blocks_a_running_card_without_a_goal() {
+    let r = rig().await;
+    let task_id = running_task(&r);
+    r.mgr
+        .dispatch_internal_turn(r.sid, "work the card".to_owned())
+        .await
+        .unwrap();
+    wait_for_sends(&r.factory, 1).await;
+    r.factory.reply(0, "I looked at it.").await;
+    let store = Arc::clone(&r.store);
+    wait_until("the card is blocked", || {
+        let blocked = store
+            .get_kanban_task(task_id)
+            .is_ok_and(|t| t.status == KanbanStatus::Blocked);
+        async move { blocked }
+    })
+    .await;
+    let task = r.store.get_kanban_task(task_id).unwrap();
+    assert_eq!(
+        task.last_error.as_deref(),
+        Some(crate::kanban::KANBAN_IDLE_TURN_REASON)
+    );
+    let snapshot = r.mgr.local_needs_you().await.unwrap();
+    assert!(
+        snapshot
+            .items
+            .iter()
+            .any(|i| i.id == format!("kanban:{task_id}") && i.kind == NeedsYouKind::KanbanBlocked)
+    );
+}
+
+/// A card with an active goal is moved by the goal, not by the idle check.
+#[tokio::test]
+async fn idle_turn_end_leaves_goal_cards_to_the_goal() {
+    let r = rig().await;
+    let task_id = running_task(&r);
+    attach_goal(&r, Vec::new(), Vec::new());
+    r.mgr
+        .dispatch_internal_turn(r.sid, "work the card".to_owned())
+        .await
+        .unwrap();
+    wait_for_sends(&r.factory, 1).await;
+    r.factory.reply(0, "Still going.").await;
+    wait_for_sends(&r.factory, 2).await;
+    assert_eq!(
+        r.store.get_kanban_task(task_id).unwrap().status,
+        KanbanStatus::Running
+    );
+}
+
+/// Found by the feature audit: moving a running card back to To do (or deleting it) left
+/// its turn and goal running, and the re-dispatch ran a second copy next to it.
+#[tokio::test]
+async fn moving_a_running_card_out_stops_its_turn_and_goal() {
+    let r = rig().await;
+    let task_id = running_task(&r);
+    attach_goal(&r, Vec::new(), Vec::new());
+    r.mgr
+        .dispatch_internal_turn(r.sid, "work the card".to_owned())
+        .await
+        .unwrap();
+    wait_for_sends(&r.factory, 1).await;
+    r.mgr
+        .operator_update_kanban_task(
+            task_id,
+            &crate::db::UpdateKanbanPatch {
+                status: Some(KanbanStatus::Todo),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(r.store.get_session_goal(r.sid).unwrap().is_none());
+    assert_eq!(r.factory.interrupts().await, 1);
+
+    // Delete of a running card stops it too.
+    let other = running_task(&r);
+    attach_goal(&r, Vec::new(), Vec::new());
+    r.mgr.operator_delete_kanban_task(other).await.unwrap();
+    assert!(r.store.get_session_goal(r.sid).unwrap().is_none());
+    assert!(r.store.get_kanban_task(other).is_err());
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// Found by the feature audit: every retry of a worktree task created a new worktree and
+/// session, so the retry started from scratch and old worktrees piled up.
+#[tokio::test]
+async fn retrying_a_worktree_task_continues_in_its_worktree() {
+    let r = rig().await;
+    let ws = r.tmp.path().join("ws");
+    git(&ws, &["init", "-q", "-b", "main"]);
+    std::fs::write(ws.join("README.md"), "hi\n").unwrap();
+    git(&ws, &["add", "."]);
+    git(
+        &ws,
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "init",
+        ],
+    );
+    let task = r
+        .mgr
+        .create_kanban_task(&crate::db::CreateKanbanSpec {
+            board: Some("retry".to_owned()),
+            title: "Retry me".to_owned(),
+            body: String::new(),
+            assignee_bot_id: Some(r.bot_id),
+            reviewer_bot_id: None,
+            workspace_mode: KanbanWorkspaceMode::Worktree,
+            parent_ids: Vec::new(),
+            goal_mode: false,
+            quality_gate_cmd: None,
+            quality_gate_from_agent: false,
+        })
+        .unwrap();
+    crate::kanban::dispatch_ready_tasks(&r.mgr, Some("retry"))
+        .await
+        .unwrap();
+    let first = r.store.get_kanban_task(task.id).unwrap();
+    let (sid, wt) = (
+        first.session_id.unwrap(),
+        first.worktree_path.clone().unwrap(),
+    );
+    wait_for_sends(&r.factory, 1).await;
+    std::fs::write(Path::new(&wt).join("progress.txt"), "half done\n").unwrap();
+
+    // The turn fails: the card goes back to Ready for another attempt.
+    r.factory
+        .emit(
+            0,
+            EventPayload::TurnComplete {
+                usage: TurnUsage::default(),
+                is_error: true,
+                result_text: Some("engine crashed".to_owned()),
+            },
+        )
+        .await;
+    // The card goes back to Ready and is dispatched again (by the daemon's dispatch
+    // loop or the explicit call below).
+    let store = Arc::clone(&r.store);
+    let id = task.id;
+    wait_until("the card is ready again", || {
+        let retried = store.get_kanban_task(id).is_ok_and(|t| t.retries == 1);
+        async move { retried }
+    })
+    .await;
+    crate::kanban::dispatch_ready_tasks(&r.mgr, Some("retry"))
+        .await
+        .unwrap();
+    let second = r.store.get_kanban_task(task.id).unwrap();
+    assert_eq!(second.status, KanbanStatus::Running);
+    assert_eq!(second.session_id, Some(sid));
+    assert_eq!(second.worktree_path.as_deref(), Some(wt.as_str()));
+    assert!(Path::new(&wt).join("progress.txt").exists());
+    let sends = wait_for_sends(&r.factory, 2).await;
+    assert!(sends[1].text.contains("earlier changes are still there"));
+    let worktrees = std::fs::read_dir(ws.join(".hespa-worktrees"))
+        .unwrap()
+        .count();
+    assert_eq!(worktrees, 1);
+}
+
+/// Found by the feature audit: the `tool_post` hook payload had only the tool call id, so a
+/// hook could not tell which tool finished.
+#[tokio::test]
+async fn tool_post_hooks_receive_the_tool_name() {
+    let r = rig().await;
+    let out = r.tmp.path().join("tool_post.json");
+    r.store
+        .upsert_hook(&hespa_proto::HookConfig {
+            id: "post".to_owned(),
+            name: "post".to_owned(),
+            enabled: true,
+            events: vec![hespa_proto::HookEvent::ToolPost],
+            action: hespa_proto::HookAction::Shell {
+                command: format!("cat > '{}'", out.display()),
+                timeout_secs: 5,
+                fail_open: true,
+            },
+        })
+        .unwrap();
+    r.mgr
+        .dispatch_internal_turn(r.sid, "run the tests".to_owned())
+        .await
+        .unwrap();
+    wait_for_sends(&r.factory, 1).await;
+    r.factory
+        .emit(
+            0,
+            EventPayload::ToolCall {
+                tool_use_id: "toolu_7".to_owned(),
+                tool_name: "Bash".to_owned(),
+                input: serde_json::json!({ "command": "cargo test" }),
+            },
+        )
+        .await;
+    r.factory
+        .emit(
+            0,
+            EventPayload::ToolResult {
+                tool_use_id: "toolu_7".to_owned(),
+                content: "ok".to_owned(),
+                is_error: false,
+            },
+        )
+        .await;
+    r.factory.reply(0, "done").await;
+    let file = out.clone();
+    wait_until("the tool_post hook ran", || {
+        let done = std::fs::read_to_string(&file).is_ok_and(|s| s.contains("toolu_7"));
+        async move { done }
+    })
+    .await;
+    let payload: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(payload["event"], "tool_post");
+    assert_eq!(payload["data"]["tool_name"], "Bash");
+    assert_eq!(payload["data"]["is_error"], false);
+}

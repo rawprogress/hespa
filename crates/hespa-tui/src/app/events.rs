@@ -717,6 +717,18 @@ impl AppState {
                 self.bot_library.insert(bot_id, item_ids);
             }
             ServerFrame::Hosts { hosts } => {
+                // The daemon reports each host's configured token variable, so the auth
+                // field shows it after a restart (and saving the dialog keeps it).
+                for host in &hosts {
+                    match &host.auth_token_env {
+                        Some(env) => {
+                            self.host_auth_envs.insert(host.id, env.clone());
+                        }
+                        None => {
+                            self.host_auth_envs.remove(&host.id);
+                        }
+                    }
+                }
                 self.hosts = hosts;
             }
             ServerFrame::RemoteBots { hosts } => {

@@ -708,6 +708,17 @@ impl SessionManager {
                 } else {
                     String::new()
                 };
+                // Context rules only go into persona files Hespa manages, never into a
+                // project's own CLAUDE.md / AGENTS.md (no Hespa blocks).
+                if crate::db::is_unmanaged_persona_text(
+                    &existing,
+                    &self.store.shared_user_md_path(),
+                ) {
+                    return Err(ManagerError::Evolution(format!(
+                        "`{}` in the bot's workspace is the project's own file (it has no Hespa persona region), so Hespa does not write context rules into it; add the rule by hand or give the bot its own workspace",
+                        persona_path.display()
+                    )));
+                }
                 let updated = append_ace_delta_to_text(
                     &existing,
                     candidate.id,
@@ -926,6 +937,9 @@ impl SessionManager {
         };
         let target_path = ws.join(new_name);
         let target = fs::read_to_string(&target_path).unwrap_or_default();
+        if crate::db::is_unmanaged_persona_text(&target, &self.store.shared_user_md_path()) {
+            return Ok(0);
+        }
         let before = ace_delta_blocks(&target).len();
         let Some(merged) = merge_ace_deltas(&target, &source) else {
             return Ok(0);

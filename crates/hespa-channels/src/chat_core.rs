@@ -1063,12 +1063,19 @@ pub(crate) struct CoreState<T: ChatTransport> {
     subscribed: HashSet<Uuid>,
     last_seq: HashMap<Uuid, i64>,
     origin: HashMap<Uuid, ChatTarget>,
+    /// Latest target of every chat that wrote to a session, so a turn's replies reach the
+    /// chat that started it even after another chat wrote.
+    chat_targets: HashMap<Uuid, HashMap<String, ChatTarget>>,
     /// Where each session's current turn came from: replies go only there.
     reply_origins: ReplyOrigins,
     /// Session → `(chat, message_ref)` the next reply quotes ([`TransportCaps::quote_replies`]).
     pending_quote: HashMap<Uuid, (String, String)>,
     /// Chat → `message_ref` of its newest authorized inbound message.
     last_inbound_ref: HashMap<String, String>,
+    /// Shared chat → sender of its newest message that addressed the bridge. In a
+    /// mention-gated chat only this person may answer an open prompt without addressing
+    /// the bridge again.
+    last_addresser: HashMap<String, String>,
     /// Platform ids of recent messages the bridge sent (mention gating: replies to them
     /// address the bridge). Bounded by [`MAX_SENT_REFS`].
     sent_refs: VecDeque<String>,
@@ -1136,9 +1143,11 @@ impl<T: ChatTransport> CoreState<T> {
             subscribed: HashSet::new(),
             last_seq: HashMap::new(),
             origin: HashMap::new(),
+            chat_targets: HashMap::new(),
             reply_origins: ReplyOrigins::new(cfg.kind),
             pending_quote: HashMap::new(),
             last_inbound_ref: HashMap::new(),
+            last_addresser: HashMap::new(),
             sent_refs: VecDeque::new(),
             active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
@@ -1734,12 +1743,23 @@ impl<T: ChatTransport> CoreState<T> {
     /// Reply target of a session: where its last message came from, else its stored
     /// conversation.
     fn target_for_session(&self, session_id: Uuid) -> Option<ChatTarget> {
-        self.origin.get(&session_id).cloned().or_else(|| {
-            self.threads.by_session(session_id).map(|t| ChatTarget {
-                chat: t.chat.clone(),
-                reply_to: t.reply_ref.clone(),
+        // The chat whose message started the current turn, even when another chat wrote to
+        // the session since.
+        let turn_target = self.reply_origins.turn_chat(session_id).map(|chat| {
+            self.chat_targets
+                .get(&session_id)
+                .and_then(|targets| targets.get(chat))
+                .cloned()
+                .unwrap_or_else(|| ChatTarget::chat(chat.to_owned()))
+        });
+        turn_target
+            .or_else(|| self.origin.get(&session_id).cloned())
+            .or_else(|| {
+                self.threads.by_session(session_id).map(|t| ChatTarget {
+                    chat: t.chat.clone(),
+                    reply_to: t.reply_ref.clone(),
+                })
             })
-        })
     }
 
     // ---------------------------------------------------------------- events
@@ -2359,8 +2379,20 @@ impl<T: ChatTransport> CoreState<T> {
         }
         let is_command = msg.text.trim_start().starts_with('/');
         let gated = self.mention_gated(&msg, sender.as_deref());
+        if !gated
+            && !msg.is_dm
+            && let Some(sender) = sender.as_ref()
+        {
+            self.last_addresser.insert(chat.clone(), sender.clone());
+        }
         if gated && !is_command {
-            let pending_answer = msg.media.is_empty()
+            // Only the person who last addressed the bridge in this chat may answer an open
+            // prompt without addressing it again; other members mention or reply to it.
+            let from_addresser = sender
+                .as_ref()
+                .is_some_and(|s| self.last_addresser.get(&chat) == Some(s));
+            let pending_answer = from_addresser
+                && msg.media.is_empty()
                 && msg.audio.is_none()
                 && msg.attachments.is_empty()
                 && self.caps.remote_control
@@ -2695,6 +2727,10 @@ impl<T: ChatTransport> CoreState<T> {
         }
         self.note_request_target(&d.target);
         self.origin.insert(session.id, d.target.clone());
+        self.chat_targets
+            .entry(session.id)
+            .or_default()
+            .insert(d.target.chat.clone(), d.target.clone());
         match d.quote {
             Some(message_ref) => {
                 self.pending_quote

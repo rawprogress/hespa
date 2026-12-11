@@ -307,6 +307,84 @@ async fn needs_you_aggregates_every_kind_sorted_and_answers_items_in_place() {
     assert!(find(&snap, &format!("kanban:{}", gate.id)).is_some());
 }
 
+/// Found by the feature audit: one failed goal made the whole Needs-You queue fail
+/// ("Invalid column index: 12"), and review cards whose reviewer bot stopped without a
+/// verdict never showed up.
+#[tokio::test]
+async fn needs_you_lists_failed_goals_and_reviews_left_without_a_verdict() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&tmp.path().join("data")).unwrap());
+    let mgr = SessionManager::new(
+        Arc::clone(&store),
+        Arc::new(ReplayEngineFactory::builtin_fixture()),
+        None,
+        "test-host".to_owned(),
+    );
+    let (bot, main) = store.create_bot(&bot_spec("coder", tmp.path())).unwrap();
+    let now = Utc::now();
+    store
+        .upsert_session_goal(&SessionGoal {
+            id: Uuid::new_v4(),
+            session_id: main.id,
+            objective: "Ship the release".to_owned(),
+            contract: hespa_proto::GoalContract::default(),
+            subgoals: Vec::new(),
+            quality_gates: vec!["cargo test".to_owned()],
+            staged_gates: Vec::new(),
+            max_turns: 3,
+            turns_used: 3,
+            status: GoalStatus::Failed,
+            last_gate_summary: Some("max turns".to_owned()),
+            created_at: now,
+            updated_at: now,
+        })
+        .unwrap();
+    let mut spec = kanban_spec("reviewed", bot.id);
+    spec.reviewer_bot_id = Some(bot.id);
+    let quiet = store.create_kanban_task(&spec).unwrap();
+    store
+        .set_kanban_runtime_state(quiet.id, KanbanStatus::Review, None, None, &[], 0, None)
+        .unwrap();
+    let noted = store
+        .create_kanban_task(&kanban_spec("reviewer gave up", bot.id))
+        .unwrap();
+    store
+        .set_kanban_runtime_state(
+            noted.id,
+            KanbanStatus::Review,
+            None,
+            None,
+            &[],
+            0,
+            Some(crate::kanban::KANBAN_NO_VERDICT_REASON),
+        )
+        .unwrap();
+    store
+        .update_kanban_task(
+            noted.id,
+            &crate::db::UpdateKanbanPatch {
+                reviewer_bot_id: Some(Some(bot.id)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let snap = mgr.local_needs_you().await.unwrap();
+    assert!(
+        find(&snap, &format!("goal:{}", main.id)).is_some(),
+        "{snap:?}"
+    );
+    // A reviewer bot still working: not the operator's business yet.
+    assert!(find(&snap, &format!("kanban:{}", quiet.id)).is_none());
+    let item = find(&snap, &format!("kanban:{}", noted.id)).unwrap();
+    assert_eq!(item.kind, NeedsYouKind::KanbanReview);
+    assert!(
+        item.detail.contains("without recording a verdict"),
+        "{item:?}"
+    );
+    assert!(item.supports(NeedsYouActionKind::Approve));
+}
+
 #[tokio::test]
 async fn needs_you_reports_unreachable_mesh_hosts_without_failing() {
     let tmp = tempfile::tempdir().unwrap();

@@ -103,7 +103,8 @@ pub enum JobAction {
     },
     /// Update an existing scheduled job / routine in place.
     Update {
-        job_id: Uuid,
+        /// Routine id, unique id prefix or name.
+        job_id: String,
 
         #[arg(long)]
         name: Option<String>,
@@ -190,26 +191,31 @@ pub enum JobAction {
     },
     /// Trigger a scheduled job / routine immediately and print its execution outcome.
     Run {
-        job_id: Uuid,
+        /// Routine id, unique id prefix or name.
+        job_id: String,
     },
     /// List durable run history for a specific routine or across all routines.
     Runs {
-        job_id: Option<Uuid>,
+        /// Routine id, unique id prefix or name.
+        job_id: Option<String>,
 
         #[arg(long, default_value_t = 20)]
         limit: u32,
     },
     Delete {
-        id: Uuid,
+        /// Routine id, unique id prefix or name.
+        id: String,
     },
     Toggle {
-        id: Uuid,
+        /// Routine id, unique id prefix or name.
+        id: String,
         #[arg(long, action = clap::ArgAction::Set)]
         enabled: bool,
     },
     /// Read or update a job's private 64 KiB persistent scratchpad.
     Scratch {
-        job_id: Uuid,
+        /// Routine id, unique id prefix or name.
+        job_id: String,
 
         /// Replace scratchpad contents with this text (omit to read).
         #[arg(long)]
@@ -344,6 +350,38 @@ pub(super) async fn first_bot(ws: &mut WsStream) -> Result<hespa_proto::Bot> {
             ServerFrame::Error { message, .. } => bail!("{message}"),
             _ => {}
         }
+    }
+}
+
+/// A routine id, a unique id prefix (as `job list` and `ps` show it) or a routine name.
+async fn resolve_job_id(ws: &mut crate::client::WsStream, reference: &str) -> Result<Uuid> {
+    let reference = reference.trim();
+    if let Ok(id) = Uuid::parse_str(reference) {
+        return Ok(id);
+    }
+    send_frame(ws, &ClientFrame::ListJobs { bot_id: None }).await?;
+    let jobs = loop {
+        match recv_frame(ws).await? {
+            ServerFrame::Jobs { jobs } => break jobs,
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
+        }
+    };
+    let named: Vec<Uuid> = jobs
+        .iter()
+        .filter(|j| j.name == reference)
+        .map(|j| j.id)
+        .collect();
+    match named.as_slice() {
+        [one] => Ok(*one),
+        [] => {
+            let ids: Vec<Uuid> = jobs.iter().map(|j| j.id).collect();
+            crate::commands_v04::resolve_id_prefix(reference, &ids, "routine")
+        }
+        _ => bail!(
+            "{} routines are named `{reference}`; use the id",
+            named.len()
+        ),
     }
 }
 
@@ -522,6 +560,7 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             utc,
             local_tz,
         } => {
+            let job_id = resolve_job_id(&mut ws, &job_id).await?;
             let deliver_to = if clear_to {
                 Some(Vec::new())
             } else if deliver_to.is_empty() {
@@ -668,6 +707,7 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             }
         }
         JobAction::Run { job_id } => {
+            let job_id = resolve_job_id(&mut ws, &job_id).await?;
             send_frame(&mut ws, &ClientFrame::RunJobNow { job_id }).await?;
             loop {
                 match recv_frame(&mut ws).await? {
@@ -687,6 +727,10 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             }
         }
         JobAction::Runs { job_id, limit } => {
+            let job_id = match job_id {
+                Some(reference) => Some(resolve_job_id(&mut ws, &reference).await?),
+                None => None,
+            };
             send_frame(&mut ws, &ClientFrame::ListJobRuns { job_id, limit }).await?;
             loop {
                 match recv_frame(&mut ws).await? {
@@ -712,6 +756,7 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             }
         }
         JobAction::Delete { id } => {
+            let id = resolve_job_id(&mut ws, &id).await?;
             send_frame(&mut ws, &ClientFrame::DeleteJob { job_id: id }).await?;
             loop {
                 match recv_frame(&mut ws).await? {
@@ -725,6 +770,7 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             }
         }
         JobAction::Toggle { id, enabled } => {
+            let id = resolve_job_id(&mut ws, &id).await?;
             send_frame(
                 &mut ws,
                 &ClientFrame::ToggleJob {
@@ -749,6 +795,7 @@ pub async fn run_job_command(url: &str, action: JobAction, json_output: bool) ->
             }
         }
         JobAction::Scratch { job_id, set } => {
+            let job_id = resolve_job_id(&mut ws, &job_id).await?;
             if let Some(scratch) = set {
                 send_frame(&mut ws, &ClientFrame::UpdateJobScratch { job_id, scratch }).await?;
             } else {

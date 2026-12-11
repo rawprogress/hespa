@@ -843,6 +843,37 @@ async fn mcp_memory_tools_contradiction_recall_history_and_untrusted_webhook_blo
         .list_audit(Some(bot.id), Some("memory_invalidate"), 10)
         .unwrap();
     assert_eq!(invalidations.len(), 1);
+
+    // 4b. History has the same scope as recall: another bot's private facts stay hidden
+    // (found by the feature audit), global ones are visible.
+    for (owner, predicate, object) in [
+        (Some(Uuid::new_v4()), "private_plan", "other bot secret"),
+        (None, "license", "Apache-2.0"),
+    ] {
+        mgr.remember_memory(&RememberFactSpec {
+            bot_id: owner,
+            subject: "hespa".to_owned(),
+            predicate: predicate.to_owned(),
+            object: object.to_owned(),
+            valid_from: None,
+            source_session_id: None,
+            source_seq: None,
+            epistemic: EpistemicState::Confirmed,
+            base_salience: None,
+        })
+        .unwrap();
+    }
+    let (err4b, out4b) = call_mcp(
+        app.clone(),
+        token.clone(),
+        41,
+        "memory_history",
+        json!({ "subject": "hespa" }),
+    )
+    .await;
+    assert!(!err4b, "unexpected error: {out4b}");
+    assert!(!out4b.contains("other bot secret"), "{out4b}");
+    assert!(out4b.contains("Apache-2.0"), "{out4b}");
 }
 
 #[tokio::test]

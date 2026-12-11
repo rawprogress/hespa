@@ -166,6 +166,18 @@ impl ReplyOrigins {
                 .is_none_or(|origin| origin.is_chat(self.channel, chat))
     }
 
+    /// The chat of this bridge that started `session_id`'s current turn (`None` when the
+    /// turn came from elsewhere or is unknown). Replies go there even when another chat
+    /// wrote to the session since.
+    pub(crate) fn turn_chat(&self, session_id: Uuid) -> Option<&str> {
+        match self.turns.get(&session_id)? {
+            MessageOrigin::Channel { channel, chat } if *channel == self.channel => {
+                Some(chat.trim())
+            }
+            _ => None,
+        }
+    }
+
     /// The origin of `session_id`'s current turn (tests).
     #[cfg(test)]
     pub(crate) fn origin(&self, session_id: Uuid) -> Option<&MessageOrigin> {
@@ -226,6 +238,11 @@ impl ChatContinuity {
     /// Whether events of `session_id` should go to `chat` (see [`ReplyOrigins`]).
     pub(crate) fn should_deliver(&self, session_id: Uuid, chat: &str, mirror: bool) -> bool {
         self.origins.should_deliver(session_id, chat, mirror)
+    }
+
+    /// The chat of this bridge that started `session_id`'s current turn.
+    pub(crate) fn turn_chat(&self, session_id: Uuid) -> Option<&str> {
+        self.origins.turn_chat(session_id)
     }
 
     /// `/handoff` moved `session_id` to `chat`.

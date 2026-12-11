@@ -806,9 +806,13 @@ pub(super) async fn execute_tool(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let facts = manager
+            // Same scope as `memory_recall`: global facts and the calling bot's own.
+            let facts: Vec<_> = manager
                 .memory_history(subject, predicate)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|fact| fact.bot_id.is_none_or(|owner| owner == ctx.bot_id))
+                .collect();
             if facts.is_empty() {
                 return Ok(format!("No memory history found for subject `{subject}`."));
             }

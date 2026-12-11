@@ -1616,6 +1616,7 @@ async fn late_tool_events_after_an_interrupted_turn_do_not_open_a_turn() {
             turn_output_seen: false,
             turn_saw_task_finish: false,
             known_tool_ids: Default::default(),
+            open_tool_names: Default::default(),
             active_inbox_id: None,
             steered_inbox_ids: Vec::new(),
             tool_hooks: None,
@@ -1684,6 +1685,7 @@ async fn queued_message_waits_for_self_started_turn() {
             turn_output_seen: false,
             turn_saw_task_finish: false,
             known_tool_ids: Default::default(),
+            open_tool_names: Default::default(),
             active_inbox_id: None,
             steered_inbox_ids: Vec::new(),
             tool_hooks: None,
@@ -2375,4 +2377,27 @@ async fn isolated_antigravity_profile_is_opt_in_restarts_and_notices_once() {
     let mut claude = bot.clone();
     claude.engine = EngineKind::ClaudeCode;
     assert!(!mgr.bot_uses_isolated_profile(&claude));
+}
+
+/// Found by the feature audit: partial `auto-*` folders of failed scheduled backups counted
+/// toward `keep_last`, so repeated failures rotated out the good snapshots.
+#[test]
+fn scheduled_backups_keep_complete_snapshots_and_ignore_partial_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(&tmp.path().join("data")).unwrap();
+    let root = tmp.path().join("backups");
+    for name in ["auto-20200101-000000", "auto-20200102-000000"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("hespa.db"), b"old").unwrap();
+    }
+    // Leftover of a failed run: no hespa.db.
+    std::fs::create_dir_all(root.join("auto-20200103-000000")).unwrap();
+
+    let (snap, files, pruned) = run_auto_backup(&store, &root, 2).unwrap();
+    assert!(snap.join("hespa.db").is_file());
+    assert_eq!(files[0], "hespa.db");
+    assert_eq!(pruned, 1);
+    assert!(!root.join("auto-20200101-000000").exists());
+    assert!(root.join("auto-20200102-000000").join("hespa.db").is_file());
+    assert!(root.join("auto-20200103-000000").exists());
 }

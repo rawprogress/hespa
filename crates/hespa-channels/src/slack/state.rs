@@ -23,6 +23,7 @@ impl SlackBridgeState {
             subscribed_sessions: HashSet::new(),
             session_last_seq: HashMap::new(),
             session_origin_target: HashMap::new(),
+            session_chat_targets: HashMap::new(),
             channel_active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
             error_sent_in_turn: HashMap::new(),

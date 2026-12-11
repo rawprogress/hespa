@@ -63,7 +63,8 @@ impl Store {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
             "SELECT id, session_id, objective, contract_json, subgoals_json, quality_gates_json,
-                    max_turns, turns_used, status, last_gate_summary, created_at, updated_at
+                    max_turns, turns_used, status, last_gate_summary, created_at, updated_at,
+                    staged_gates_json
              FROM session_goals
              WHERE status = ?1 AND updated_at >= ?2
              ORDER BY updated_at DESC

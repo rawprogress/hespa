@@ -175,6 +175,53 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Operator move of a card (Web/TUI/CLI): a card taken out of `Running` stops its
+    /// session, so the turn and goal do not keep working (and a re-dispatch does not run a
+    /// second copy of the task next to it).
+    pub async fn operator_update_kanban_task(
+        self: &Arc<Self>,
+        task_id: Uuid,
+        patch: &UpdateKanbanPatch,
+    ) -> Result<KanbanTask, ManagerError> {
+        let prev = self.store.get_kanban_task(task_id)?;
+        let updated = self.update_kanban_task(task_id, patch)?;
+        if prev.status == KanbanStatus::Running && updated.status != KanbanStatus::Running {
+            self.stop_kanban_session(&prev).await;
+        }
+        Ok(updated)
+    }
+
+    /// Operator delete of a card: a running card's session is stopped first.
+    pub async fn operator_delete_kanban_task(
+        self: &Arc<Self>,
+        task_id: Uuid,
+    ) -> Result<(), ManagerError> {
+        let prev = self.store.get_kanban_task(task_id)?;
+        self.delete_kanban_task(task_id)?;
+        if prev.status == KanbanStatus::Running {
+            self.stop_kanban_session(&prev).await;
+        }
+        Ok(())
+    }
+
+    /// Clears the goal of the task's session (no further goal turns) and interrupts a
+    /// running turn. The session and its worktree stay, so a later dispatch continues there.
+    pub(crate) async fn stop_kanban_session(self: &Arc<Self>, task: &KanbanTask) {
+        let Some(session_id) = task.session_id else {
+            return;
+        };
+        if matches!(self.store.get_session_goal(session_id), Ok(Some(_))) {
+            let _ = self
+                .goal_action(session_id, hespa_proto::GoalActionKind::Clear)
+                .await;
+        }
+        if self.is_session_running(session_id).await
+            && let Err(err) = self.interrupt(session_id).await
+        {
+            warn!(task_id = %task.id, %session_id, error = %err, "failed stopping the session of a moved Kanban task");
+        }
+    }
+
     pub fn promote_ready_kanban(
         &self,
         board: Option<&str>,
@@ -539,6 +586,86 @@ impl SessionManager {
             ),
         );
         Ok((session, board_name))
+    }
+
+    /// A turn of a task's session ended normally while the card is still `Running` and
+    /// nothing else will move it (no goal, no queued message, not in the ship pipeline): the
+    /// agent stopped without `kanban_complete`, `kanban_request_review` or `kanban_block`.
+    /// Without this the card stayed *Running* forever with an idle session and never showed
+    /// up in Needs You.
+    pub(super) fn on_kanban_turn_ended_idle(&self, session_id: Uuid) {
+        let Ok(Some(task)) = self.store.get_kanban_task_by_session(session_id) else {
+            return;
+        };
+        if task.status != KanbanStatus::Running
+            || task.ship.is_shipped()
+            || task.ship.resolving
+            || task.ship.resume_status.is_some()
+        {
+            return;
+        }
+        if matches!(self.store.get_session_goal(session_id), Ok(Some(_)))
+            || self.store.has_pending_inbox(session_id).unwrap_or(true)
+        {
+            return;
+        }
+        let _ = self.store.add_kanban_comment(
+            task.id,
+            "daemon",
+            &format!("Blocked: {}", crate::kanban::KANBAN_IDLE_TURN_REASON),
+        );
+        let _ = self.set_kanban_runtime_state(
+            task.id,
+            KanbanStatus::Blocked,
+            task.session_id,
+            task.worktree_path.as_deref(),
+            &task.artifacts,
+            task.retries,
+            Some(crate::kanban::KANBAN_IDLE_TURN_REASON),
+        );
+    }
+
+    /// A reviewer turn ended while its task is still in `Review` without a verdict: the
+    /// card gets a note (`last_error`) so it shows up in Needs You for the operator instead
+    /// of waiting silently for a verdict that never comes.
+    pub(super) fn on_review_turn_ended(&self, session_id: Uuid, bot_id: Uuid) {
+        let Ok(session) = self.store.get_session(session_id) else {
+            return;
+        };
+        let Some(title) = session
+            .title
+            .strip_prefix(crate::kanban::REVIEW_THREAD_PREFIX)
+        else {
+            return;
+        };
+        let Ok(tasks) = self
+            .store
+            .list_kanban_tasks_with_status(&[KanbanStatus::Review], 500)
+        else {
+            return;
+        };
+        let Some(task) = tasks.into_iter().find(|t| {
+            t.reviewer_bot_id == Some(bot_id)
+                && t.title == title
+                && t.worktree_path == session.worktree_path
+                && t.last_error.is_none()
+        }) else {
+            return;
+        };
+        let _ = self.store.add_kanban_comment(
+            task.id,
+            "daemon",
+            crate::kanban::KANBAN_NO_VERDICT_REASON,
+        );
+        let _ = self.set_kanban_runtime_state(
+            task.id,
+            KanbanStatus::Review,
+            task.session_id,
+            task.worktree_path.as_deref(),
+            &task.artifacts,
+            task.retries,
+            Some(crate::kanban::KANBAN_NO_VERDICT_REASON),
+        );
     }
 
     /// Blocks the running Kanban task bound to `session_id` without consuming retries

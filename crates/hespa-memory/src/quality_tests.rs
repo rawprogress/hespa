@@ -468,3 +468,27 @@ fn a_few_thousand_synthetic_facts_keep_precise_recall() {
     assert_eq!(recall(&mem, "gamma").len(), 10);
     assert!(recall(&mem, "nonexistentword").is_empty());
 }
+
+/// Found by the feature audit: "Keep" in the memory review (confirm) logged no access, so a
+/// stale fact came back in every review.
+#[test]
+fn confirming_a_stale_fact_takes_it_out_of_the_review() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mem = MemoryStore::open(tmp.path()).unwrap();
+    let fact = mem.remember(&spec("api", "port", "8080")).unwrap().fact;
+    let long_ago = (Utc::now() - Duration::days(100)).to_rfc3339();
+    for sql in [
+        "UPDATE memory_facts SET observed_at = ?1 WHERE id = ?2",
+        "UPDATE memory_access_log SET accessed_at = ?1 WHERE fact_id = ?2",
+    ] {
+        mem.lock_conn()
+            .execute(sql, rusqlite::params![long_ago, fact.id.to_string()])
+            .unwrap();
+    }
+    let before = mem.review(None, Utc::now(), 60, 25).unwrap();
+    assert_eq!(before.count(MemoryReviewReason::Stale), 1);
+
+    mem.confirm(fact.id).unwrap();
+    let after = mem.review(None, Utc::now(), 60, 25).unwrap();
+    assert_eq!(after.count(MemoryReviewReason::Stale), 0, "{after:#?}");
+}

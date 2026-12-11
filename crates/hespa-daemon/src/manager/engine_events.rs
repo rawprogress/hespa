@@ -148,6 +148,21 @@ impl SessionManager {
             self.record_audit(Some(bot_id), Some(session_id), "tool_call", &detail);
         }
 
+        // Remember tool names until the result arrives (for the `tool_post` hook payload).
+        if let EventPayload::ToolCall {
+            tool_use_id,
+            tool_name,
+            ..
+        } = step
+            && let Some(proc) = self.warm.lock().await.get_mut(&session_id)
+        {
+            if proc.open_tool_names.len() >= KNOWN_TOOL_IDS_MAX {
+                proc.open_tool_names.clear();
+            }
+            proc.open_tool_names
+                .insert(tool_use_id.clone(), tool_name.clone());
+        }
+
         // Fire ToolPost hooks asynchronously on tool completion & count tool retries for Layer-A GEPA telemetry.
         if let &EventPayload::ToolResult {
             ref tool_use_id,
@@ -155,6 +170,12 @@ impl SessionManager {
             ..
         } = step
         {
+            let tool_name = self
+                .warm
+                .lock()
+                .await
+                .get_mut(&session_id)
+                .and_then(|proc| proc.open_tool_names.remove(tool_use_id));
             if is_error {
                 let mut eguard = self.active_turn_errors.lock().await;
                 *eguard.entry(session_id).or_insert(0) += 1;
@@ -165,6 +186,7 @@ impl SessionManager {
                 Some(session_id),
                 serde_json::json!({
                     "tool_use_id": tool_use_id,
+                    "tool_name": tool_name,
                     "is_error": is_error,
                 }),
             );

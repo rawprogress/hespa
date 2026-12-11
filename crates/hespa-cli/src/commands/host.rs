@@ -44,8 +44,13 @@ pub async fn run_host_command(url: &str, action: HostAction) -> Result<()> {
                         println!("No remote Tailscale hosts registered.");
                     } else {
                         for h in hosts {
+                            let auth = h
+                                .auth_token_env
+                                .as_deref()
+                                .map(|env| format!(" auth=${env}"))
+                                .unwrap_or_default();
                             println!(
-                                "{} {:<16} {} {}",
+                                "{} {:<16} {} {}{auth}",
                                 h.id,
                                 h.name,
                                 h.ws_url,

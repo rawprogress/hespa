@@ -25,6 +25,7 @@ struct ManualState {
     launches: Vec<LaunchConfig>,
     procs: Vec<Option<mpsc::Sender<EventPayload>>>,
     sends: Vec<Sent>,
+    interrupts: usize,
     fail_spawns: usize,
     hold_spawn: Option<oneshot::Receiver<()>>,
 }
@@ -76,6 +77,10 @@ impl ManualFactory {
         self.state.lock().await.launches.clone()
     }
 
+    pub(super) async fn interrupts(&self) -> usize {
+        self.state.lock().await.interrupts
+    }
+
     /// Blocks the next spawn (after its MCP config was written) until the sender fires.
     async fn hold_next_spawn(&self) -> oneshot::Sender<()> {
         let (tx, rx) = oneshot::channel();
@@ -118,6 +123,7 @@ impl EngineHandle for ManualHandle {
     }
 
     async fn interrupt(&self) -> Result<(), EngineError> {
+        self.state.lock().await.interrupts += 1;
         Ok(())
     }
 

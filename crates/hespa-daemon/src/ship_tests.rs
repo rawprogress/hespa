@@ -803,6 +803,19 @@ async fn goal_achieved_without_reviewer_ships_when_ship_is_pr() {
     let fx = Fixture::new("ship = \"pr\"\n").await;
     let task = fx.dispatched_task(false).await;
     let sid = task.session_id.unwrap();
+    // The fixture's first turn ended without a goal, which blocks the card; this test is
+    // about a goal that the running task completes, so put it back to running.
+    assert_eq!(fx.task(task.id).status, KanbanStatus::Blocked);
+    fx.mgr
+        .store
+        .update_kanban_task(
+            task.id,
+            &UpdateKanbanPatch {
+                status: Some(KanbanStatus::Running),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     fx.mgr
         .attach_goal_record(
             sid,

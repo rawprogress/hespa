@@ -750,11 +750,13 @@ impl SessionManager {
                         "daemon",
                         "Reviewer approved an untrusted task; it stays in review until the operator approves it.",
                     );
-                    let refreshed = self.store.get_kanban_task(task.id)?;
-                    let _ = self.tx.send(DaemonBroadcast::KanbanTaskUpdated(Box::new(
-                        refreshed.clone(),
-                    )));
-                    return Ok(refreshed);
+                    // The note makes the card show up in Needs You (review cards with a
+                    // reviewer bot are otherwise left to the reviewer).
+                    return self.set_status(
+                        &task,
+                        KanbanStatus::Review,
+                        Some(crate::kanban::KANBAN_UNTRUSTED_APPROVED_REASON),
+                    );
                 }
                 self.approve_kanban_task(task.id, actor == VerdictActor::Operator)
                     .await
@@ -1410,7 +1412,7 @@ impl SessionManager {
         if branch == base {
             return Err(format!("refusing to ship the base branch `{base}` itself"));
         }
-        crate::worktree::commit_dirty_worktree(&worktree, &branch).await?;
+        crate::worktree::commit_dirty_worktree(&worktree, &branch, &task.title).await?;
         // A rebased branch may replace an earlier push of itself (lease-protected).
         let head = self.push_branch_with_lease(task, &worktree).await?;
         let owner_repo = self.resolve_owner_repo(&target).await;
@@ -1604,7 +1606,7 @@ impl SessionManager {
             && let Some(branch) = git_line(wt, &["rev-parse", "--abbrev-ref", "HEAD"]).await
             && branch != "HEAD"
         {
-            crate::worktree::commit_dirty_worktree(wt, &branch).await?;
+            crate::worktree::commit_dirty_worktree(wt, &branch, &task.title).await?;
             let local = git_line(wt, &["rev-parse", "HEAD"]).await;
             if local.is_some() && local != view.head_sha {
                 let remote_known = match view.head_sha.as_deref() {

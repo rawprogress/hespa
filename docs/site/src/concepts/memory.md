@@ -21,8 +21,9 @@ when Hespa learned it (`observed_at`). Replacing a fact closes the old one inste
 deleting it, so `history` shows how something changed.
 
 Recall uses an ACT-R activation model: facts that are used often and recently rank
-higher, and related entities are pulled in one hop away. Recall is explicit; nothing is
-injected into a prompt automatically.
+higher, and related entities are pulled in one hop away. Recall is explicit, with one
+exception: when a bot's engine process starts, its Hespa note carries a short
+`[Active Memory]` snapshot of the bot's most active facts (at most 12, about 1.5 KB).
 
 Recall is indexed and language-aware: every word is stored Unicode-folded together with
 its English and German stems, so "Deployments" finds "deploy", "Häuser" finds "Haus" and
@@ -43,8 +44,9 @@ Memory view. Saved facts show a short confirmation toast.
 Facts a bot saved during a conversation remember where they came from (the thread and
 message). The Web Memory view shows a "from <thread> · #<seq>" link on every such fact
 that opens the thread at that message; in the TUI the selected fact shows its source and
-`o` jumps there; `hespa memory list` prints it as `source <session>#<seq>`. Facts you added
-by hand have no source.
+`o` jumps there; `hespa memory list` prints it as `source <session>#<seq>`. Facts you add
+by hand in the TUI or Web remember the thread that was open (without a message); facts
+added with `hespa memory remember` have no source.
 
 ### Export, review and deleting for good
 
@@ -95,8 +97,10 @@ ones (`likes`, `knows`, `uses`, `member_of`, …, or an explicit `cardinality: "
 accumulate. Facts can be global or scoped to one bot.
 
 **Trust:** memory writes are blocked during [untrusted turns](permissions.md#untrusted-input).
-Trusted writes apply directly by default (`auto_confirm_memory = true`); set it to `false`
-to review them in the Inbox first.
+Trusted writes are stored as confirmed by default (`auto_confirm_memory = true`). With it
+set to `false`, facts a bot saves are stored as *inferred* (they rank lower and show up in
+the memory review until you confirm them), and `USER.md` additions wait in the Inbox for
+your approval.
 
 ## User profile
 

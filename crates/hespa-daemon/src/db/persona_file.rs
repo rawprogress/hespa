@@ -108,6 +108,15 @@ fn first_marker_from(text: &str, from: usize, user_md_path: &Path) -> Option<usi
     .map(|pos| from + pos)
 }
 
+/// Whether `text` is a persona file Hespa does not manage: non-empty, without the persona
+/// region and without any other Hespa block (typically a project's own `CLAUDE.md` /
+/// `AGENTS.md`). Hespa never writes into such a file.
+pub(crate) fn is_unmanaged_persona_text(text: &str, user_md_path: &Path) -> bool {
+    !text.trim().is_empty()
+        && persona_span(text).is_none()
+        && !has_hespa_structure(text, user_md_path)
+}
+
 /// Whether `text` carries any structure Hespa writes into persona files.
 fn has_hespa_structure(text: &str, user_md_path: &Path) -> bool {
     user_core_block_span(text).is_some()

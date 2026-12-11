@@ -29,7 +29,7 @@ pub enum KanbanAction {
         board: Option<String>,
     },
     /// Show task details and comments.
-    Show { task_id: Uuid },
+    Show { task_id: TaskRef },
     /// Create a new Kanban task.
     Create {
         title: String,
@@ -70,7 +70,7 @@ pub enum KanbanAction {
     },
     /// Move a task to a new workflow column.
     Move {
-        task_id: Uuid,
+        task_id: TaskRef,
 
         #[arg(value_enum)]
         status: CliKanbanStatus,
@@ -79,10 +79,10 @@ pub enum KanbanAction {
         comment: Option<String>,
     },
     /// Append a comment to a Kanban task.
-    Comment { task_id: Uuid, text: String },
+    Comment { task_id: TaskRef, text: String },
     /// Reply to a Kanban task with a human decision and immediately resume the bot (unless `--no-resume`).
     Reply {
-        task_id: Uuid,
+        task_id: TaskRef,
         message: String,
         /// Record the reply comment without unblocking or waking the bot.
         #[arg(long)]
@@ -94,23 +94,23 @@ pub enum KanbanAction {
         board: Option<String>,
     },
     /// Delete a Kanban task.
-    Delete { task_id: Uuid },
+    Delete { task_id: TaskRef },
     /// Set or clear a GitHub CI completion contract (`owner/repo` or `clear`) for a Kanban task.
     Contract {
-        task_id: Uuid,
+        task_id: TaskRef,
         /// Target GitHub `owner/repo` whose CI checks must pass before `done`, or `clear`.
         contract: String,
     },
     /// Approve a task in review (moves it to `done` or into the ship pipeline).
     Approve {
-        task_id: Uuid,
+        task_id: TaskRef,
         /// Optional review summary recorded on the task.
         #[arg(long)]
         summary: Option<String>,
     },
     /// Request changes on a task in review; findings go back to the coder's session.
     Changes {
-        task_id: Uuid,
+        task_id: TaskRef,
         /// A finding the coder must fix (repeat for several findings).
         #[arg(long = "finding", required = true)]
         findings: Vec<String>,
@@ -119,11 +119,11 @@ pub enum KanbanAction {
         summary: Option<String>,
     },
     /// Push the task's worktree branch and open its pull request now.
-    Ship { task_id: Uuid },
+    Ship { task_id: TaskRef },
     /// Poll the task's pull request checks right away.
-    Recheck { task_id: Uuid },
+    Recheck { task_id: TaskRef },
     /// Add a shipped task to the merge queue (merges once CI is green).
-    Merge { task_id: Uuid },
+    Merge { task_id: TaskRef },
 }
 
 /// `hespa epic` subcommands; without one, `hespa epic --bot <architect> "<spec>"` plans an epic.
@@ -991,6 +991,79 @@ fn task_action_line(verb: &str, task: &KanbanTask) -> String {
     line
 }
 
+/// A Kanban task reference on the command line: a task UUID or a unique id prefix (as
+/// shown by `hespa ps` and Needs You).
+#[derive(Debug, Clone)]
+pub struct TaskRef(String);
+
+impl std::str::FromStr for TaskRef {
+    type Err = std::convert::Infallible;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self(s.trim().to_owned()))
+    }
+}
+
+impl PartialEq<Uuid> for TaskRef {
+    fn eq(&self, other: &Uuid) -> bool {
+        Uuid::parse_str(&self.0).is_ok_and(|id| id == *other)
+    }
+}
+
+impl TaskRef {
+    async fn resolve(&self, ws: &mut crate::client::WsStream) -> Result<Uuid> {
+        if let Ok(id) = Uuid::parse_str(&self.0) {
+            return Ok(id);
+        }
+        send_frame(ws, &ClientFrame::ListKanban { board: None }).await?;
+        let tasks = recv_matching(ws, |frame| match frame {
+            ServerFrame::KanbanBoard { tasks, .. } => Some(tasks),
+            _ => None,
+        })
+        .await?;
+        let ids: Vec<Uuid> = tasks.iter().map(|t| t.id).collect();
+        resolve_id_prefix(&self.0, &ids, "Kanban task")
+    }
+}
+
+/// The one id among `ids` that starts with `prefix` (case-insensitive, dashes optional).
+pub(crate) fn resolve_id_prefix(prefix: &str, ids: &[Uuid], what: &str) -> Result<Uuid> {
+    let needle = prefix.trim().to_ascii_lowercase().replace('-', "");
+    if needle.is_empty() || !needle.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("`{prefix}` is not a {what} id or id prefix");
+    }
+    let matches: Vec<Uuid> = ids
+        .iter()
+        .copied()
+        .filter(|id| id.simple().to_string().starts_with(&needle))
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok(*one),
+        [] => bail!("no {what} matches `{prefix}`"),
+        _ => bail!(
+            "`{prefix}` matches {} {what}s; use more characters",
+            matches.len()
+        ),
+    }
+}
+
+/// Waits for the reply `pick` accepts; skips the updates the daemon pushes to every
+/// connection in between (they can arrive first while agents work).
+async fn recv_matching<T>(
+    ws: &mut crate::client::WsStream,
+    mut pick: impl FnMut(ServerFrame) -> Option<T>,
+) -> Result<T> {
+    loop {
+        match recv_frame(ws).await? {
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            frame => {
+                if let Some(value) = pick(frame) {
+                    return Ok(value);
+                }
+            }
+        }
+    }
+}
+
 /// Sends a task-scoped ship-pipeline frame and waits for the matching `KanbanTaskDetail`.
 async fn send_task_action(
     ws: &mut crate::client::WsStream,
@@ -1022,101 +1095,101 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
     match action {
         KanbanAction::List { board } => {
             send_frame(&mut ws, &ClientFrame::ListKanban { board }).await?;
-            match recv_frame(&mut ws).await? {
-                ServerFrame::KanbanBoard { board, tasks } => {
-                    if json_output {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&json!({
-                                "board": board,
-                                "tasks": tasks,
-                            }))?
-                        );
-                    } else {
-                        let parked = parked_task_sessions(&mut ws, &tasks).await;
-                        print_kanban_tasks(&board, &tasks, &parked);
-                    }
-                }
-                ServerFrame::Error { message, .. } => bail!("{message}"),
-                other => bail!("unexpected reply: {other:?}"),
+            let (board, tasks) = recv_matching(&mut ws, |frame| match frame {
+                ServerFrame::KanbanBoard { board, tasks } => Some((board, tasks)),
+                _ => None,
+            })
+            .await?;
+            if json_output {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "board": board,
+                        "tasks": tasks,
+                    }))?
+                );
+            } else {
+                let parked = parked_task_sessions(&mut ws, &tasks).await;
+                print_kanban_tasks(&board, &tasks, &parked);
             }
         }
         KanbanAction::Show { task_id } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             send_frame(&mut ws, &ClientFrame::GetKanbanTask { task_id }).await?;
-            match recv_frame(&mut ws).await? {
-                ServerFrame::KanbanTaskDetail { task, comments } => {
-                    if json_output {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&json!({
-                                "task": task,
-                                "comments": comments,
-                            }))?
-                        );
-                        return Ok(());
-                    }
-                    println!("Task     : {} ({})", task.title, task.id);
-                    println!("Board    : {}", task.board);
-                    println!("Status   : {}", task.status.as_str());
-                    println!(
-                        "Assignee : {}",
-                        task.assignee_bot_id
-                            .map_or_else(|| "unassigned".to_owned(), |id| id.to_string())
-                    );
-                    if let Some(rev) = task.reviewer_bot_id {
-                        println!("Reviewer : {rev}");
-                    }
-                    if let Some(pr) = &task.pr_url {
-                        println!("PR       : {pr}");
-                    }
-                    for line in ship_detail_lines(&task.ship) {
-                        println!("{line}");
-                    }
-                    println!("Workspace: {}", format_workspace_mode(&task.workspace_mode));
-                    if let Some(wt) = &task.worktree_path {
-                        println!("Worktree : {wt}");
-                    }
-                    if let Some(sid) = task.session_id {
-                        println!("Session  : {sid}");
-                    }
-                    println!(
-                        "Goal     : {} (gate={})",
-                        task.goal_mode,
-                        task.quality_gate_cmd.as_deref().unwrap_or("-")
-                    );
-                    println!("Retries  : {}/{}", task.retries, task.max_retries);
-                    if let Some(park) = parked_task_sessions(&mut ws, std::slice::from_ref(&task))
-                        .await
-                        .values()
-                        .next()
-                    {
-                        println!("Autopilot: {} ({})", park.status_line(), park.reason);
-                    }
-                    if !task.parent_ids.is_empty() {
-                        let parents: Vec<String> =
-                            task.parent_ids.iter().map(Uuid::to_string).collect();
-                        println!("Parents  : {}", parents.join(", "));
-                    }
-                    if let Some(err) = &task.last_error {
-                        println!("Last err : {err}");
-                    }
-                    if !task.body.trim().is_empty() {
-                        println!("\n{}", task.body);
-                    }
-                    if !comments.is_empty() {
-                        println!("\nComments ({}):", comments.len());
-                        for c in comments {
-                            println!(
-                                "  [{}] {}: {}",
-                                c.created_at.format("%Y-%m-%d %H:%M"),
-                                c.author,
-                                c.body
-                            );
-                        }
-                    }
+            let (task, comments) = recv_matching(&mut ws, |frame| match frame {
+                ServerFrame::KanbanTaskDetail { task, comments } if task.id == task_id => {
+                    Some((task, comments))
                 }
-                ServerFrame::Error { message, .. } => bail!("{message}"),
-                other => bail!("unexpected reply: {other:?}"),
+                _ => None,
+            })
+            .await?;
+            if json_output {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "task": task,
+                        "comments": comments,
+                    }))?
+                );
+                return Ok(());
+            }
+            println!("Task     : {} ({})", task.title, task.id);
+            println!("Board    : {}", task.board);
+            println!("Status   : {}", task.status.as_str());
+            println!(
+                "Assignee : {}",
+                task.assignee_bot_id
+                    .map_or_else(|| "unassigned".to_owned(), |id| id.to_string())
+            );
+            if let Some(rev) = task.reviewer_bot_id {
+                println!("Reviewer : {rev}");
+            }
+            if let Some(pr) = &task.pr_url {
+                println!("PR       : {pr}");
+            }
+            for line in ship_detail_lines(&task.ship) {
+                println!("{line}");
+            }
+            println!("Workspace: {}", format_workspace_mode(&task.workspace_mode));
+            if let Some(wt) = &task.worktree_path {
+                println!("Worktree : {wt}");
+            }
+            if let Some(sid) = task.session_id {
+                println!("Session  : {sid}");
+            }
+            println!(
+                "Goal     : {} (gate={})",
+                task.goal_mode,
+                task.quality_gate_cmd.as_deref().unwrap_or("-")
+            );
+            println!("Retries  : {}/{}", task.retries, task.max_retries);
+            if let Some(park) = parked_task_sessions(&mut ws, std::slice::from_ref(&task))
+                .await
+                .values()
+                .next()
+            {
+                println!("Autopilot: {} ({})", park.status_line(), park.reason);
+            }
+            if !task.parent_ids.is_empty() {
+                let parents: Vec<String> = task.parent_ids.iter().map(Uuid::to_string).collect();
+                println!("Parents  : {}", parents.join(", "));
+            }
+            if let Some(err) = &task.last_error {
+                println!("Last err : {err}");
+            }
+            if !task.body.trim().is_empty() {
+                println!("\n{}", task.body);
+            }
+            if !comments.is_empty() {
+                println!("\nComments ({}):", comments.len());
+                for c in comments {
+                    println!(
+                        "  [{}] {}: {}",
+                        c.created_at.format("%Y-%m-%d %H:%M"),
+                        c.author,
+                        c.body
+                    );
+                }
             }
         }
         KanbanAction::Create {
@@ -1173,6 +1246,7 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
             status,
             comment,
         } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             send_frame(
                 &mut ws,
                 &ClientFrame::UpdateKanbanTask {
@@ -1186,20 +1260,20 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
-                ServerFrame::KanbanTaskUpdated { task } => {
-                    println!(
-                        "Moved task `{}` ({}) -> {}.",
-                        task.title,
-                        task.id,
-                        task.status.as_str()
-                    );
-                }
-                ServerFrame::Error { message, .. } => bail!("{message}"),
-                other => bail!("unexpected reply: {other:?}"),
-            }
+            let task = recv_matching(&mut ws, |frame| match frame {
+                ServerFrame::KanbanTaskUpdated { task } if task.id == task_id => Some(task),
+                _ => None,
+            })
+            .await?;
+            println!(
+                "Moved task `{}` ({}) -> {}.",
+                task.title,
+                task.id,
+                task.status.as_str()
+            );
         }
         KanbanAction::Comment { task_id, text } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             let author = std::env::var("USER").unwrap_or_else(|_| "operator".to_owned());
             send_frame(
                 &mut ws,
@@ -1230,6 +1304,7 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
             message,
             no_resume,
         } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             let resume = !no_resume;
             send_frame(
                 &mut ws,
@@ -1304,16 +1379,19 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
             }
         }
         KanbanAction::Delete { task_id } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             send_frame(&mut ws, &ClientFrame::DeleteKanbanTask { task_id }).await?;
-            match recv_frame(&mut ws).await? {
-                ServerFrame::KanbanTaskDeleted { task_id } => {
-                    println!("Deleted Kanban task {task_id}.");
+            let task_id = recv_matching(&mut ws, |frame| match frame {
+                ServerFrame::KanbanTaskDeleted { task_id: deleted } if deleted == task_id => {
+                    Some(deleted)
                 }
-                ServerFrame::Error { message, .. } => bail!("{message}"),
-                other => bail!("unexpected reply: {other:?}"),
-            }
+                _ => None,
+            })
+            .await?;
+            println!("Deleted Kanban task {task_id}.");
         }
         KanbanAction::Contract { task_id, contract } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             let trimmed = contract.trim();
             let completion_contract = if trimmed.eq_ignore_ascii_case("clear")
                 || trimmed.eq_ignore_ascii_case("none")
@@ -1348,6 +1426,7 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
             }
         }
         KanbanAction::Approve { task_id, summary } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             let frame = ClientFrame::KanbanReviewVerdict {
                 task_id,
                 verdict: KanbanReviewVerdict::Approve,
@@ -1362,6 +1441,7 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
             findings,
             summary,
         } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             let frame = ClientFrame::KanbanReviewVerdict {
                 task_id,
                 verdict: KanbanReviewVerdict::Changes,
@@ -1372,16 +1452,19 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
             print_task_action("Requested changes on", &task, &comments, json_output)?;
         }
         KanbanAction::Ship { task_id } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             let frame = ClientFrame::ShipKanbanTask { task_id };
             let (task, comments) = send_task_action(&mut ws, &frame, task_id).await?;
             print_task_action("Shipped", &task, &comments, json_output)?;
         }
         KanbanAction::Recheck { task_id } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             let frame = ClientFrame::RecheckKanbanCi { task_id };
             let (task, comments) = send_task_action(&mut ws, &frame, task_id).await?;
             print_task_action("Rechecked CI for", &task, &comments, json_output)?;
         }
         KanbanAction::Merge { task_id } => {
+            let task_id = task_id.resolve(&mut ws).await?;
             let frame = ClientFrame::MergeKanbanTask { task_id };
             let (task, comments) = send_task_action(&mut ws, &frame, task_id).await?;
             print_task_action("Queued merge for", &task, &comments, json_output)?;

@@ -189,6 +189,7 @@ impl SessionManager {
                     turn_output_seen: false,
                     turn_saw_task_finish: false,
                     known_tool_ids: Default::default(),
+                    open_tool_names: Default::default(),
                     active_inbox_id: None,
                     steered_inbox_ids: Vec::new(),
                     tool_hooks: tool_hooks_registration,

@@ -975,7 +975,7 @@ pub(super) async fn dispatch_frame(
                 Err(msg)
             } else {
                 manager
-                    .update_kanban_task(
+                    .operator_update_kanban_task(
                         task_id,
                         &crate::db::UpdateKanbanPatch {
                             status,
@@ -986,6 +986,7 @@ pub(super) async fn dispatch_frame(
                             comment,
                         },
                     )
+                    .await
                     .map(|_| None)
                     .map_err(|e| e.to_string())
             }
@@ -1082,7 +1083,8 @@ pub(super) async fn dispatch_frame(
             }
         }
         ClientFrame::DeleteKanbanTask { task_id } => manager
-            .delete_kanban_task(task_id)
+            .operator_delete_kanban_task(task_id)
+            .await
             .map(|()| None)
             .map_err(|e| e.to_string()),
         ClientFrame::DispatchKanban { board } => {

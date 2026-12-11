@@ -424,15 +424,21 @@ impl SessionManager {
                         NeedsYouActionKind::Ack,
                     ],
                 ),
-                KanbanStatus::Review if task.reviewer_bot_id.is_none() => (
-                    NeedsYouKind::KanbanReview,
-                    format!("Review: {}", task.title),
-                    vec![
-                        NeedsYouActionKind::Approve,
-                        NeedsYouActionKind::Reply,
-                        NeedsYouActionKind::Ack,
-                    ],
-                ),
+                // No reviewer bot, or the reviewer finished and left a note (no verdict,
+                // or an untrusted task that needs the operator's approval).
+                KanbanStatus::Review
+                    if task.reviewer_bot_id.is_none() || task.last_error.is_some() =>
+                {
+                    (
+                        NeedsYouKind::KanbanReview,
+                        format!("Review: {}", task.title),
+                        vec![
+                            NeedsYouActionKind::Approve,
+                            NeedsYouActionKind::Reply,
+                            NeedsYouActionKind::Ack,
+                        ],
+                    )
+                }
                 // A reviewer bot handles the card; no human needed yet.
                 KanbanStatus::Review => continue,
                 _ if task.last_error.as_deref().is_some_and(is_gate_failure) => (

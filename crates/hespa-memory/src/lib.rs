@@ -642,6 +642,12 @@ impl MemoryStore {
         if affected == 0 {
             return Err(MemoryError::NotFound(fact_id));
         }
+        // Confirming (memory review "Keep") is a use of the fact: without an access row the
+        // fact stayed "stale" and came back in every review.
+        conn.execute(
+            "INSERT INTO memory_access_log (fact_id, accessed_at) VALUES (?1, ?2)",
+            params![fact_id.to_string(), Utc::now().to_rfc3339()],
+        )?;
         get_fact_inner(&conn, fact_id)
     }
 

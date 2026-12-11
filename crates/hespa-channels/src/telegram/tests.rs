@@ -3550,3 +3550,51 @@ async fn group_messages_reach_the_bot_only_when_they_address_it() {
         .await;
     assert_eq!(sent(&mut ws_out_rx), ["lunch at noon?"]);
 }
+
+/// A second chat writing to the session (it becomes the session's latest chat) must not
+/// take the replies of a turn the first chat started.
+#[tokio::test]
+async fn telegram_turn_replies_go_to_the_chat_that_started_the_turn() {
+    use crate::chat_core::testkit::{assistant_text, turn_started};
+    use hespa_proto::MessageOrigin;
+    let (ws_out_tx, _ws_out_rx) = mpsc::channel(16);
+    let (tg_out_tx, mut tg_out_rx) = mpsc::channel(16);
+    let (internal_tx, _internal_rx) = mpsc::channel(16);
+    let cfg = TelegramConfig {
+        bot_token_env: "TELEGRAM_TOKEN".to_owned(),
+        allowed_chat_ids: vec![42, 77],
+        allowed_user_ids: Vec::new(),
+        default_bot: "coder".to_owned(),
+        whisper_cmd: None,
+        push_postfach: false,
+    };
+    let api = TelegramApi::new("tok".to_owned()).expect("api");
+    let mut state = BridgeState::new(
+        cfg,
+        PathBuf::from("/tmp/hespa-tg-test"),
+        api,
+        ws_out_tx,
+        tg_out_tx,
+        internal_tx,
+    );
+    let sid = Uuid::new_v4();
+    state
+        .handle_session_event(turn_started(
+            sid,
+            1,
+            Some(MessageOrigin::channel(ChannelKind::Telegram, "42")),
+        ))
+        .await;
+    // Chat 77 wrote to the same session meanwhile.
+    state.session_origin_chat.insert(sid, 77);
+    state
+        .handle_session_event(assistant_text(sid, 2, "Two failures."))
+        .await;
+    let mut chats = Vec::new();
+    while let Ok(out) = tg_out_rx.try_recv() {
+        if let TgOutbound::SendMessage { chat_id, .. } = out {
+            chats.push(chat_id);
+        }
+    }
+    assert_eq!(chats, vec![42]);
+}

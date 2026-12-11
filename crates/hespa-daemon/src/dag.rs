@@ -754,7 +754,7 @@ impl SessionManager {
             .await
             .filter(|b| b != "HEAD")
         {
-            crate::worktree::commit_dirty_worktree(worktree, &branch).await?;
+            crate::worktree::commit_dirty_worktree(worktree, &branch, &task.title).await?;
         }
         let base_ref = fetched_base_ref(worktree, base).await;
 

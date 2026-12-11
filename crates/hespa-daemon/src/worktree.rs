@@ -381,7 +381,7 @@ pub async fn merge_worktree(repo_dir: &Path, worktree_dir: &Path) -> Result<Stri
 
     // If the worktree has uncommitted or untracked changes, commit them on the thread branch first
     // (skipping symlinked `.env*` and sensitive credential files).
-    commit_dirty_worktree(worktree_dir, &branch).await?;
+    commit_dirty_worktree(worktree_dir, &branch, "").await?;
 
     let merge = run_git(
         repo_dir,
@@ -523,7 +523,7 @@ pub async fn rebase_and_merge_worktree(
         return Err("worktree is in detached HEAD state".to_owned());
     }
 
-    commit_dirty_worktree(worktree_dir, &branch).await?;
+    commit_dirty_worktree(worktree_dir, &branch, "").await?;
 
     if !base_branch.is_empty() && base_branch != "HEAD" && base_branch != branch {
         let rebase = run_git(
@@ -578,7 +578,7 @@ pub async fn create_worktree_pr(
         return Err("worktree is in detached HEAD state; cannot push PR".to_owned());
     }
 
-    commit_dirty_worktree(worktree_dir, &branch).await?;
+    commit_dirty_worktree(worktree_dir, &branch, title.unwrap_or_default()).await?;
 
     let push = run_git(worktree_dir, &["push", "-u", "origin", &branch]).await?;
     if !push.status.success() {
@@ -643,7 +643,41 @@ pub async fn create_worktree_pr(
     Ok((pr_url, stdout))
 }
 
-pub(crate) async fn commit_dirty_worktree(worktree_dir: &Path, branch: &str) -> Result<(), String> {
+/// Commit message for the leftovers of a Kanban task's worktree: the task title as the
+/// subject (first line, at most 72 characters).
+fn worktree_commit_message(subject: &str, branch: &str) -> String {
+    let first = subject.lines().map(str::trim).find(|l| !l.is_empty());
+    match first {
+        Some(line) => {
+            let short: String = line.chars().take(72).collect();
+            format!("{short}\n\nCommitted by Hespa from the worktree of `{branch}`.")
+        }
+        None => format!("hespa: commit worktree changes on {branch}"),
+    }
+}
+
+/// `git -c user.*` overrides used for Hespa's own commits, only when the repository has no
+/// identity configured (commits otherwise carry the user's configured author, like every
+/// other commit in their repository).
+async fn fallback_identity_args(worktree_dir: &Path) -> Vec<&'static str> {
+    let has_email = run_git(worktree_dir, &["config", "user.email"])
+        .await
+        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+    let has_name = run_git(worktree_dir, &["config", "user.name"])
+        .await
+        .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty());
+    if has_email && has_name {
+        Vec::new()
+    } else {
+        vec!["-c", "user.name=Hespa", "-c", "user.email=hespa@local"]
+    }
+}
+
+pub(crate) async fn commit_dirty_worktree(
+    worktree_dir: &Path,
+    branch: &str,
+    subject: &str,
+) -> Result<(), String> {
     let status_out = run_git(worktree_dir, &["status", "--porcelain"]).await?;
     let is_dirty = status_out.status.success()
         && !String::from_utf8_lossy(&status_out.stdout)
@@ -688,19 +722,10 @@ pub(crate) async fn commit_dirty_worktree(worktree_dir: &Path, branch: &str) -> 
             return Ok(());
         }
 
-        let commit = run_git(
-            worktree_dir,
-            &[
-                "-c",
-                "user.name=Hespa",
-                "-c",
-                "user.email=hespa@local",
-                "commit",
-                "-m",
-                &format!("hespa: commit worktree changes on {branch}"),
-            ],
-        )
-        .await?;
+        let message = worktree_commit_message(subject, branch);
+        let mut args = fallback_identity_args(worktree_dir).await;
+        args.extend(["commit", "-m", message.as_str()]);
+        let commit = run_git(worktree_dir, &args).await?;
         if !commit.status.success() {
             let detail = git_error_detail(&commit);
             return Err(format!("git commit failed in worktree: {detail}"));
@@ -1320,6 +1345,20 @@ fn truncate_bytes(text: &str, max_bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn worktree_commit_message_uses_the_task_title() {
+        let msg = worktree_commit_message("  Fix the login race\nmore text", "hespa/fix");
+        assert!(msg.starts_with("Fix the login race\n\n"));
+        assert!(msg.contains("`hespa/fix`"));
+        let long = "x".repeat(100);
+        let msg = worktree_commit_message(&long, "b");
+        assert_eq!(msg.lines().next().map(|l| l.chars().count()), Some(72));
+        assert_eq!(
+            worktree_commit_message("  ", "hespa/b"),
+            "hespa: commit worktree changes on hespa/b"
+        );
+    }
+
     use super::*;
 
     async fn init_temp_git_repo(dir: &Path) {
@@ -1705,7 +1744,15 @@ new file mode 100644
 
         // Make a change and COMMIT it on the worktree branch (plus leave symlinked `.env` in place).
         std::fs::write(wt.join("README.md"), "# Hespa Repo\nCommitted change!\n").unwrap();
-        commit_dirty_worktree(&wt, "test").await.unwrap();
+        commit_dirty_worktree(&wt, "test", "Add the cache layer")
+            .await
+            .unwrap();
+        // The task title is the commit subject.
+        let subject = run_git(&wt, &["log", "-1", "--format=%s"]).await.unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&subject.stdout).trim(),
+            "Add the cache layer"
+        );
 
         // Verify symlinked `.env` was NOT committed into the branch!
         let tracked = run_git(&wt, &["ls-files", ".env"]).await.unwrap();
