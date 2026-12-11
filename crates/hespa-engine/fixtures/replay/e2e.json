@@ -93,6 +93,24 @@
       ]
     },
     {
+      "match": ["write the notes"],
+      "steps": [
+        { "type": "tool", "name": "Write", "input": { "file_path": "notes/todo.md", "content": "# Todo\n- ship diffs\n" }, "result": "File created successfully at: notes/todo.md" },
+        {
+          "type": "tool",
+          "name": "file_change",
+          "input": {
+            "changes": [
+              { "path": "src/lib.rs", "kind": "update", "diff": "@@ -1,2 +1,2 @@\n fn a() {}\n-fn b() {}\n+fn c() {}\n" },
+              { "path": "docs/new.md", "kind": "add", "diff": "hello\n" }
+            ]
+          },
+          "result": "applied"
+        },
+        { "type": "text", "text": "Wrote the notes and patched the library." }
+      ]
+    },
+    {
       "match": ["fail please"],
       "steps": [ { "type": "fail", "message": "Scripted failure for tests." } ]
     },

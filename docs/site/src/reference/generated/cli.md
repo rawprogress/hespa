@@ -532,7 +532,7 @@ Usage: hespa session <COMMAND>
 Commands:
   list       List sessions (Main + sub-threads) for a bot
   create     Open a new sub-thread session (optionally in an isolated Git worktree)
-  fork       Fork an existing session into a new thread
+  fork       Fork an existing session into a new thread (the whole conversation, or with `--at` from one message of it)
   rename     Rename a session/thread
   pin        Pin or unpin a thread at the top of its bot's sidebar
   archive    Archive or unarchive a non-main thread
@@ -586,18 +586,21 @@ Options:
 #### `hespa session fork`
 
 ```text
-Fork an existing session into a new thread
+Fork an existing session into a new thread (the whole conversation, or with `--at` from one message of it)
 
-Usage: hespa session fork <SESSION> <TITLE>
+Usage: hespa session fork [OPTIONS] <SESSION> [TITLE]
 
 Arguments:
   <SESSION>
           Session UUID, unique id prefix, title or bot name
 
-  <TITLE>
-
+  [TITLE]
+          Title of the new thread (default "Fork of <title>")
 
 Options:
+      --at <SEQ>
+          Fork from this message (its `#seq`, as shown by `hespa history`): the new thread holds the conversation up to it and its fresh engine conversation receives it as context with the first message
+
   -h, --help
           Print help
 ```
@@ -863,6 +866,9 @@ Options:
 
       --to <TO>
           Checkpoint to restore: 1-based index from `--list` (1 = newest), checkpoint UUID or unique id prefix
+
+      --message <SEQ>
+          Rewind to a message instead (its `#seq`, as shown by `hespa history`): restores the files to the checkpoint taken right after it (for your own message: just before its turn ran). The conversation itself is kept
 
   -y, --yes
           Do not ask for confirmation (required when stdin is not a terminal)

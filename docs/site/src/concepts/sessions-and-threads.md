@@ -10,6 +10,7 @@ hespa session list coder
 hespa session create coder "Refactor auth"              # plain sub-thread
 hespa session create coder "Refactor auth" --worktree   # in its own Git worktree
 hespa session fork 1a2b3c "Explore alternative"         # copy of a thread's engine state
+hespa session fork 1a2b3c --at 42                       # new thread from message #42
 hespa session interrupt "coder/Refactor auth"
 ```
 
@@ -34,6 +35,30 @@ A message sent while the engine is working is either **steered** into the runnin
 (Claude Code, Codex app-server) or **queued** for the next turn. Clients show which one
 happened. `hespa send --steer` asks for steering explicitly.
 
+## Per-message actions
+
+Every message of a thread has its own actions:
+
+- **Fork from here** opens a new thread with the conversation up to that message. The
+  messages are copied into the new thread, and its engine starts a fresh conversation
+  that receives this earlier conversation (oldest first, long threads shortened) together
+  with your first message. Forking at the newest message keeps the engine's own fork
+  (Claude Code `--fork-session`) as before.
+- **Rewind files to here** restores the workspace files to the checkpoint taken right
+  before the next turn after that message (see
+  [checkpoints](worktrees.md#checkpoints-and-rewind)). It asks first; the conversation
+  itself is kept.
+- **Edit & resend** (only the newest message you wrote) puts the text back into the
+  composer, so you can change it and send it again. The earlier message and its reply
+  stay in the thread.
+- **Copy**, and on replies **send** to a chat channel.
+
+Web PWA: hover a message (always visible on touch screens). TUI: `m` in the chat pane, or
+`/msg [#seq]`, the command menu ("Message Actions…"), `/fork #seq [title]`,
+`/rewind #seq` and `/resend`. CLI: `hespa session fork <session> --at <seq>` and
+`hespa rewind <session> --message <seq>`. The message numbers (`#seq`) are the ones in
+`hespa history` and in message links.
+
 ## Context and compaction
 
 The context-window fill of each session is shown in the TUI header, the Web top bar,
@@ -49,7 +74,7 @@ Claude Code.
 | `/bg <prompt>` | Run a prompt in the background without blocking the thread |
 | `/handoff telegram\|discord` / `hespa handoff` | Continue the conversation in a chat channel |
 | `/save md\|json\|html` / `hespa export` | Export the transcript with secrets redacted |
-| `/rewind` / `hespa rewind` | Restore files to an earlier turn checkpoint |
+| `/rewind` / `hespa rewind` | Restore files to an earlier turn checkpoint (`/rewind #seq`, `--message <seq>`: to a message) |
 | `/output`, `[` / `]` | Open a tool call's full output in a pager (TUI) |
 | `hespa follow <session>` | Tail a session live in the terminal |
 | `hespa history <session> [--before\|--after\|--around SEQ]` | Print one page of history |

@@ -5,7 +5,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test } from "./fixtures";
-import { onboardBot, openMainThread, openView, sendPrompt } from "./helpers";
+import { composer, onboardBot, openMainThread, openView, sendPrompt } from "./helpers";
 
 const BOT = "e2e-bot";
 
@@ -36,6 +36,50 @@ test("onboarding → approve an Edit permission → diff and reply", async ({ pa
   // The replay engine really wrote the file into the bot's workspace.
   const greet = await readFile(path.join(hespa.workspace, "src", "greet.rs"), "utf8");
   expect(greet).toContain('"Hello, Hespa"');
+});
+
+test("Write and Codex file changes render as diffs; message actions fork, rewind and edit", async ({
+  page,
+  hespa,
+}) => {
+  await onboardBot(page, hespa, BOT);
+
+  await sendPrompt(page, BOT, "Please write the notes");
+  const main = page.getByRole("main");
+  await expect(main.getByText("Wrote the notes and patched the library.")).toBeVisible();
+
+  // Write: the whole new file as added lines, labelled from the tool result.
+  const write = main.getByRole("button", { name: /^Write notes\/todo\.md/ });
+  await expect(write.getByTestId("tool-diff-stat")).toHaveText("+2 -0");
+  await write.click();
+  await expect(main.getByText("notes/todo.md · new file")).toBeVisible();
+  await expect(main.locator('[data-diff="add"]').filter({ hasText: "- ship diffs" })).toBeVisible();
+
+  // Codex file_change: one diff per file.
+  await main.getByRole("button", { name: /^file_change/ }).click();
+  await expect(main.getByText("docs/new.md · new file")).toBeVisible();
+  await expect(main.locator('[data-diff="del"]').filter({ hasText: "fn b() {}" })).toBeVisible();
+  await expect(main.locator('[data-diff="add"]').filter({ hasText: "fn c() {}" })).toBeVisible();
+
+  // Edit & resend puts the newest own message back into the composer.
+  const userMsg = main.getByText("Please write the notes", { exact: true });
+  await userMsg.hover();
+  await main.getByRole("button", { name: "Edit & resend" }).click();
+  await expect(composer(page, BOT)).toHaveValue("Please write the notes");
+  await composer(page, BOT).fill("");
+
+  // Rewind files to here: this workspace is no Git repository, so there is no checkpoint.
+  await userMsg.hover();
+  await main.getByRole("button", { name: "Rewind files to here" }).first().click();
+  await expect(page.getByText(/No checkpoint after #\d+/)).toBeVisible();
+
+  // Fork from here opens a new thread holding the conversation up to that message.
+  await userMsg.hover();
+  await main.getByRole("button", { name: "Fork from here" }).first().click();
+  await expect(page.getByText(/Opened fork "Fork of .* at #\d+"/)).toBeVisible();
+  await expect(main.getByText(/Forked from `.*` at message #\d+/)).toBeVisible();
+  await expect(main.getByText("Please write the notes", { exact: true })).toBeVisible();
+  await expect(main.getByText("Wrote the notes and patched the library.")).toBeHidden();
 });
 
 test("kanban: create a task card from the UI", async ({ page, hespa }) => {
