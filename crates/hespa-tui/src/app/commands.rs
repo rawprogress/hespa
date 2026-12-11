@@ -457,13 +457,6 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
     },
     PaletteCommand {
         category: MenuCategory::Workspace,
-        action: CommandAction::NewEndpointBot,
-        label: "New Endpoint Bot (OpenAI-compatible)",
-        shortcut: "/endpoint",
-        keywords: "create bot openai compatible endpoint api key base url venice openrouter ollama lm studio vllm llama.cpp opencode models",
-    },
-    PaletteCommand {
-        category: MenuCategory::Workspace,
         action: CommandAction::EditBot,
         label: "Edit Bot",
         shortcut: "/edit",
@@ -547,6 +540,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         keywords: "find fts5 transcript messages",
     },
     // Network (Left Column)
+    PaletteCommand {
+        category: MenuCategory::Network,
+        action: CommandAction::NewEndpointBot,
+        label: "New Endpoint Bot (OpenAI-compatible)",
+        shortcut: "/endpoint",
+        keywords: "create bot openai compatible endpoint api key base url venice openrouter ollama lm studio vllm llama.cpp opencode models",
+    },
     PaletteCommand {
         category: MenuCategory::Network,
         action: CommandAction::OpenHosts,

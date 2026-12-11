@@ -45,7 +45,6 @@ fn renders_structured_main_menu_with_categories_and_filter() {
     assert!(menu_out.contains("NETWORK"));
     assert!(menu_out.contains("SYSTEM"));
     assert!(menu_out.contains("Parallel Worktree Thread"));
-    assert!(menu_out.contains("New Endpoint Bot"));
     assert_clean_macos_ui(&menu_out);
 
     // Entries below the fold (the popup is at most 28 rows) are one filter away.
@@ -54,6 +53,11 @@ fn renders_structured_main_menu_with_categories_and_filter() {
         selected: 0,
     };
     assert!(render_to_string(110, 32, &state).contains("Remote Tailscale Hosts"));
+    state.modal = Modal::CommandPalette {
+        query: "venice".to_owned(),
+        selected: 0,
+    };
+    assert!(render_to_string(110, 32, &state).contains("New Endpoint Bot"));
 
     state.modal = Modal::CommandPalette {
         query: "quota".to_owned(),
