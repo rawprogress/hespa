@@ -1818,3 +1818,86 @@ async fn group_messages_must_address_the_bot_unless_a_route_opts_out() {
     h.inbound(chatter(GROUP, "lunch at noon?")).await;
     assert_eq!(sent_messages(&h.frames()).len(), 1);
 }
+
+#[tokio::test]
+async fn group_prompts_take_unaddressed_answers_only_from_the_person_talking_to_the_bot() {
+    let mut h = harness();
+    h.connect().await;
+    h.say(GROUP, "run the tests").await;
+    h.frames();
+    h.state
+        .handle_session_event(bash_event(h.main.id, 1, "req-1", false))
+        .await;
+    h.texts();
+    let responded = |frames: &[ClientFrame]| {
+        frames
+            .iter()
+            .any(|f| matches!(f, ClientFrame::RespondPermission { .. }))
+    };
+
+    // Another member's unaddressed message is ordinary group chatter.
+    h.inbound(InboundMessage {
+        sender: Some("@bob:example.org".to_owned()),
+        ..chatter(GROUP, "allow")
+    })
+    .await;
+    assert!(!responded(&h.frames()));
+
+    // The person who asked can answer without mentioning the bot.
+    h.inbound(chatter(GROUP, "allow")).await;
+    assert!(h.frames().iter().any(|f| matches!(
+        f,
+        ClientFrame::RespondPermission { request_id, behavior: PermissionBehavior::AllowOnce, .. }
+            if request_id == "req-1"
+    )));
+}
+
+/// A second chat writing to the same session while a turn of the first chat runs (or is
+/// queued) took over the reply target: the first chat's answer went nowhere.
+#[tokio::test]
+async fn a_turn_answers_its_own_chat_when_another_chat_writes_meanwhile() {
+    use super::testkit::{permission_request, turn_started, user_message};
+    use hespa_proto::MessageOrigin;
+    let dm = || Some(MessageOrigin::channel(ChannelKind::Matrix, DM));
+    let group = || Some(MessageOrigin::channel(ChannelKind::Matrix, GROUP));
+    let mut h = harness();
+    h.connect().await;
+    h.say(DM, "run the tests").await;
+    let sid = h.main.id;
+    h.state
+        .handle_session_event(user_message(sid, 1, dm()))
+        .await;
+    h.state
+        .handle_session_event(turn_started(sid, 2, dm()))
+        .await;
+    // The group writes to the same session while the DM's turn runs.
+    h.say(GROUP, "also update the docs").await;
+    let sent = sent_messages(&h.frames());
+    assert!(sent.iter().all(|(s, _, _)| *s == sid), "{sent:?}");
+    h.state
+        .handle_session_event(user_message(sid, 3, group()))
+        .await;
+    h.state
+        .handle_session_event(assistant_text(sid, 4, "Two failures."))
+        .await;
+    h.state
+        .handle_session_event(permission_request(sid, 5, "req-dm"))
+        .await;
+    h.state
+        .handle_session_event(turn_complete(sid, 6, Some("Two failures.")))
+        .await;
+    let texts = h.texts();
+    assert!(!texts.is_empty());
+    assert!(texts.iter().all(|t| t.0 == DM), "{texts:?}");
+
+    // The group's queued message gets its own turn, answered in the group.
+    h.state
+        .handle_session_event(turn_started(sid, 7, group()))
+        .await;
+    h.state
+        .handle_session_event(assistant_text(sid, 8, "Docs updated."))
+        .await;
+    let texts = h.texts();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_eq!(texts[0].0, GROUP);
+}

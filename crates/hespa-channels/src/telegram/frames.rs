@@ -544,7 +544,14 @@ impl BridgeState {
         }
 
         self.continuity.observe(event.session_id, &event.payload);
-        let Some(&chat_id) = self.session_origin_chat.get(&event.session_id) else {
+        // The chat whose message started the current turn, even when another chat wrote
+        // to the session since; else the chat that wrote last.
+        let Some(chat_id) = self
+            .continuity
+            .turn_chat(event.session_id)
+            .and_then(|chat| chat.parse::<i64>().ok())
+            .or_else(|| self.session_origin_chat.get(&event.session_id).copied())
+        else {
             return;
         };
         // The session's current turn came from a local client, a linked identity or

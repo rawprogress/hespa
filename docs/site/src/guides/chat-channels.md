@@ -196,7 +196,10 @@ In group chats, channels and shared rooms a bot only reacts to messages that add
 - a reply to one of the bot's messages (Slack: any message in a thread the bot was
   mentioned in or started),
 - an `@bot` prefix naming one of your Hespa bots (`@coder run the tests`),
-- a command (`/stop`, `/needs`, …) or an answer to an open question or permission prompt.
+- a command (`/stop`, `/needs`, …),
+- a plain answer (`allow`, `deny`, an option) to an open question or permission prompt
+  from the person who last addressed the bot in that chat; anyone else answers by
+  replying to the prompt, mentioning the bot or using its buttons.
 
 Everything else in the chat is ignored, so the bot does not answer every message between
 people. Direct messages are never gated, and `allowed_user_ids` still applies on top. A

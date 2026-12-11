@@ -540,6 +540,9 @@ struct SlackBridgeState {
     subscribed_sessions: HashSet<Uuid>,
     session_last_seq: HashMap<Uuid, i64>,
     session_origin_target: HashMap<Uuid, SlackTarget>,
+    /// Latest target of every channel that wrote to a session, so a turn's replies reach
+    /// the channel (and thread) that started it even after another channel wrote.
+    session_chat_targets: HashMap<Uuid, HashMap<String, SlackTarget>>,
     channel_active_thread: HashMap<(String, Uuid), Uuid>,
     sent_text_in_turn: HashSet<Uuid>,
     /// Engine error already posted in the session's current turn (its `TurnComplete`

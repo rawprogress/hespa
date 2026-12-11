@@ -557,7 +557,20 @@ impl SlackBridgeState {
         }
 
         self.continuity.observe(event.session_id, &event.payload);
-        let Some(target) = self.session_origin_target.get(&event.session_id).cloned() else {
+        // The channel (and thread) whose message started the current turn, even when
+        // another channel wrote to the session since; else the one that wrote last.
+        let turn_target = self
+            .continuity
+            .turn_chat(event.session_id)
+            .and_then(|chat| {
+                self.session_chat_targets
+                    .get(&event.session_id)
+                    .and_then(|targets| targets.get(chat))
+                    .cloned()
+            });
+        let Some(target) =
+            turn_target.or_else(|| self.session_origin_target.get(&event.session_id).cloned())
+        else {
             return;
         };
         // The session's current turn came from a local client, a linked identity or

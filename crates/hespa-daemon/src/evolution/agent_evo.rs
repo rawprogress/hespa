@@ -708,9 +708,8 @@ impl SessionManager {
                 } else {
                     String::new()
                 };
-                // A project's own CLAUDE.md / AGENTS.md (no Hespa blocks) is never written:
-                // an appended rule would turn it into a "Hespa file" whose text a later
-                // persona overwrite replaces.
+                // Context rules only go into persona files Hespa manages, never into a
+                // project's own CLAUDE.md / AGENTS.md (no Hespa blocks).
                 if crate::db::is_unmanaged_persona_text(
                     &existing,
                     &self.store.shared_user_md_path(),

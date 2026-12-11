@@ -194,6 +194,10 @@ impl SlackBridgeState {
         self.note_request_target(target);
         self.session_origin_target
             .insert(session.id, target.clone());
+        self.session_chat_targets
+            .entry(session.id)
+            .or_default()
+            .insert(target.channel_id.clone(), target.clone());
         if self.subscribed_sessions.insert(session.id) {
             let after_seq = self.session_last_seq.get(&session.id).copied().unwrap_or(0);
             self.send_ws(ClientFrame::Subscribe {

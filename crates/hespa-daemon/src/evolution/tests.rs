@@ -751,8 +751,7 @@ async fn gepa_pareto_classification_and_auto_rollback_on_regression() {
     );
 }
 
-/// Found by the feature audit: a promoted context rule was appended to a project's own
-/// `CLAUDE.md` (no Hespa blocks), after which a persona *Overwrite* replaced the user's text.
+/// Context rules are only written into persona files Hespa manages.
 #[tokio::test]
 async fn context_deltas_never_write_into_a_projects_own_persona_file() {
     let tmp = tempfile::tempdir().unwrap();
