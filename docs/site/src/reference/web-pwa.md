@@ -25,7 +25,21 @@ by hovering, moving the pointer away closes it. The pin button docks a panel bes
 chat instead: docked panels can be resized by dragging their inner edge (or with the arrow
 keys on the edge), and pin state and widths are remembered per device. On phones the
 panels are full-height sheets, opened from the top bar or by swiping in from the screen
-edge.
+edge, and dismissed by swiping them back.
+
+On the Kanban board you can drag a card onto another column with the mouse to change its
+status (on touch screens, and from the keyboard, use the status field in the card's
+details).
+
+## Motion
+
+The interface animates state changes so you can follow what moved: panels slide in, list
+highlights glide to the item under the pointer or the current thread, new messages and
+rows rise in, streamed text fades in as it arrives, finished tool calls draw their check,
+answered permission prompts fold away, counters roll and running bots get a slowly
+turning ring. All of it uses transforms and opacity and stays short. If your system asks
+for reduced motion (`prefers-reduced-motion`), movement is replaced by brief fades and
+the ambient effects stop.
 
 ## Links
 

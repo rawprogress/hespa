@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot as BotIcon,
@@ -49,6 +49,7 @@ import type {
   SessionPark,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useBoardDrag } from "@/lib/boardDrag";
 import {
   BoardSettingsDialog,
   EpicReportDialog,
@@ -197,10 +198,37 @@ export function KanbanView() {
     });
   }, [kanbanTasks, kanbanBoardName]);
 
-  const visibleTasks = useMemo(
-    () => (kanbanBoardName ? kanbanTasks.filter((t) => t.board === kanbanBoardName) : kanbanTasks),
-    [kanbanTasks, kanbanBoardName]
-  );
+  // A card dropped on another column shows there right away; the override lapses once the
+  // daemon reports any status for it (or after a few seconds without an answer).
+  const [dropped, setDropped] = useState<Record<string, { from: KanbanStatus; to: KanbanStatus }>>({});
+  const visibleTasks = useMemo(() => {
+    const base = kanbanBoardName ? kanbanTasks.filter((t) => t.board === kanbanBoardName) : kanbanTasks;
+    if (Object.keys(dropped).length === 0) return base;
+    return base.map((t) => {
+      const d = dropped[t.id];
+      return d && t.status === d.from ? { ...t, status: d.to } : t;
+    });
+  }, [kanbanTasks, kanbanBoardName, dropped]);
+  const boardRef = useRef<HTMLDivElement | null>(null);
+  const drag = useBoardDrag(boardRef, (id, column) => {
+    const task = kanbanTasks.find((t) => t.id === id);
+    if (!task) return;
+    const to = column as KanbanStatus;
+    setDropped((d) => ({ ...d, [id]: { from: task.status, to } }));
+    sendFrame({ type: "update_kanban_task", task_id: id, status: to });
+    window.setTimeout(() => {
+      setDropped((d) => {
+        if (!(id in d)) return d;
+        const next = { ...d };
+        delete next[id];
+        return next;
+      });
+    }, 4000);
+  });
+  const { settle } = drag;
+  useLayoutEffect(() => {
+    settle();
+  }, [dropped, settle]);
 
   const taskMap = useMemo(() => {
     const m = new Map<string, KanbanTask>();
@@ -501,7 +529,7 @@ export function KanbanView() {
 
       {/* Multi-Column Board */}
       <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-4 sm:p-5">
-        <div className="flex h-full min-w-max gap-3.5">
+        <div ref={boardRef} className="flex h-full min-w-max gap-3.5">
           {columns.map((col) => {
             const colTasks = visibleTasks.filter((t) => t.status === col.id);
             const planned = col.id === "planned";
@@ -509,8 +537,10 @@ export function KanbanView() {
               <div
                 key={col.id}
                 data-testid={`kanban-column-${col.id}`}
+                data-board-drop={col.id}
                 className={cn(
-                  "flex h-full w-[288px] shrink-0 flex-col rounded-xl bg-muted/50 dark:bg-muted/40",
+                  "flex h-full w-[288px] shrink-0 flex-col rounded-xl bg-muted/50 ring-0 ring-signal/40 transition-[box-shadow,background-color] duration-150 dark:bg-muted/40",
+                  drag.dropTarget === col.id && drag.draggingId && "bg-signal/5 ring-2",
                   planned && "border border-dashed border-border bg-transparent dark:bg-transparent"
                 )}
               >
@@ -533,9 +563,14 @@ export function KanbanView() {
                     colTasks.map((task) => (
                       <div
                         key={task.id}
-                        onClick={() => openTaskDetail(task)}
+                        data-flip-key={task.id}
+                        onPointerDown={(e) => drag.onCardPointerDown(e, task.id, task.status)}
+                        onClick={() => {
+                          if (!drag.consumeClick()) openTaskDetail(task);
+                        }}
                         className={cn(
-                          "group cursor-pointer space-y-2 rounded-lg border border-border bg-card p-3 shadow-xs transition-[border-color,box-shadow] duration-150 hover:border-border-strong hover:shadow-sm",
+                          "group cursor-pointer space-y-2 rounded-lg border border-border bg-card p-3 shadow-xs transition-[border-color,box-shadow,opacity] duration-150 hover:border-border-strong hover:shadow-sm",
+                          drag.draggingId === task.id && "opacity-35",
                           planned && "border-dashed bg-card/60 shadow-none"
                         )}
                       >

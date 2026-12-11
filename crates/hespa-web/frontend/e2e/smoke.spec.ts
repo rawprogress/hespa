@@ -105,6 +105,24 @@ test("kanban: create a task card from the UI", async ({ page, hespa }) => {
   // The card survives a reload (it lives in the daemon, not the page).
   await page.reload();
   await expect(page.getByTestId("kanban-column-todo").getByText("Write the e2e smoke suite")).toBeVisible();
+
+  // With a mouse, a card can be dragged onto another column (touch uses the details dialog).
+  if (test.info().project.name === "desktop") {
+    const card = page.getByTestId("kanban-column-todo").getByText("Write the e2e smoke suite");
+    const ready = page.getByTestId("kanban-column-ready");
+    const from = await card.boundingBox();
+    const to = await ready.boundingBox();
+    if (!from || !to) throw new Error("kanban card or column not laid out");
+    await page.mouse.move(from.x + 10, from.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 30, from.y + 15, { steps: 3 });
+    await page.mouse.move(to.x + to.width / 2, to.y + 120, { steps: 8 });
+    await page.mouse.up();
+    await expect(ready.getByText("Write the e2e smoke suite")).toBeVisible();
+    await expect(page.getByRole("dialog", { name: /Write the e2e smoke suite/ })).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId("kanban-column-ready").getByText("Write the e2e smoke suite")).toBeVisible();
+  }
 });
 
 test("needs you: answer a question from the queue", async ({ page, hespa }) => {
