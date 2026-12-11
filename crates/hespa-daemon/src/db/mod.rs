@@ -43,6 +43,7 @@ pub use autopilot::ParkedJobRunRow;
 pub use bots::{BotUpdate, persona_filename};
 pub(crate) use jobs::normalize_schedule_spec;
 pub use kanban::{CreateKanbanSpec, UpdateKanbanPatch};
+pub(crate) use persona_file::is_unmanaged_persona_text;
 pub use persona_file::{PERSONA_END, PERSONA_START};
 pub use retention::{DbPageStats, SessionPrune};
 pub(crate) use user_core::all_persona_filenames;

@@ -798,6 +798,22 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+/// Copies `hespa.db` and `memory.db` into `snap_dir`; the names of the copied files.
+fn snapshot_databases(store: &Store, snap_dir: &Path) -> Result<Vec<String>, String> {
+    let mut backed_up = Vec::new();
+    store
+        .backup_to(&snap_dir.join("hespa.db"))
+        .map_err(|e| format!("failed backing up hespa.db: {e}"))?;
+    backed_up.push("hespa.db".to_owned());
+    let memory_src = store.data_dir().join("memory.db");
+    if memory_src.is_file() {
+        crate::backup::vacuum_sqlite_file(&memory_src, &snap_dir.join("memory.db"))
+            .map_err(|e| format!("failed backing up memory.db: {e}"))?;
+        backed_up.push("memory.db".to_owned());
+    }
+    Ok(backed_up)
+}
+
 /// Performs a consistent SQLite `VACUUM INTO` snapshot of `hespa.db` (and `memory.db`
 /// if present) into `<root_dir>/auto-<YYYYMMDD-HHMMSS>/`, pruning oldest `auto-*`
 /// backup directories beyond `keep_last`. Uses 0 LLM tokens.
@@ -825,20 +841,15 @@ fn run_auto_backup(
     std::fs::create_dir_all(&snap_dir)
         .map_err(|e| format!("failed creating snapshot dir `{}`: {e}", snap_dir.display()))?;
 
-    let mut backed_up = Vec::new();
-    let hespa_dest = snap_dir.join("hespa.db");
-    store
-        .backup_to(&hespa_dest)
-        .map_err(|e| format!("failed backing up hespa.db: {e}"))?;
-    backed_up.push("hespa.db".to_owned());
-
-    let memory_src = store.data_dir().join("memory.db");
-    if memory_src.is_file() {
-        let memory_dest = snap_dir.join("memory.db");
-        crate::backup::vacuum_sqlite_file(&memory_src, &memory_dest)
-            .map_err(|e| format!("failed backing up memory.db: {e}"))?;
-        backed_up.push("memory.db".to_owned());
-    }
+    let backed_up = match snapshot_databases(store, &snap_dir) {
+        Ok(files) => files,
+        Err(err) => {
+            // A partial snapshot must not count toward `keep_last` (repeated failures
+            // would otherwise rotate out every good snapshot).
+            let _ = std::fs::remove_dir_all(&snap_dir);
+            return Err(err);
+        }
+    };
 
     // Prune oldest `auto-*` directories beyond `keep_last`.
     let keep = keep_last.max(1);
@@ -846,7 +857,10 @@ fn run_auto_backup(
     if let Ok(entries) = std::fs::read_dir(root_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
+            // Only complete snapshots count (and are pruned); a leftover partial folder of
+            // an older release never displaces a good snapshot.
             if path.is_dir()
+                && path.join("hespa.db").is_file()
                 && let Some(name) = entry.file_name().to_str()
                 && name.starts_with("auto-")
             {

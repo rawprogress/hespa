@@ -751,6 +751,39 @@ async fn gepa_pareto_classification_and_auto_rollback_on_regression() {
     );
 }
 
+/// Found by the feature audit: a promoted context rule was appended to a project's own
+/// `CLAUDE.md` (no Hespa blocks), after which a persona *Overwrite* replaced the user's text.
+#[tokio::test]
+async fn context_deltas_never_write_into_a_projects_own_persona_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let factory = Arc::new(ScriptedEngineFactory::new("ok"));
+    let mgr = SessionManager::new(Arc::clone(&store), factory, None, "test-host".to_owned());
+    let ws = tmp.path().join("repo-bot");
+    let (bot_id, _main) = make_bot(&mgr, &ws, "repo-bot", EngineKind::ClaudeCode);
+    let own = "# Project\n\nRun `make check` before pushing.\n";
+    std::fs::write(ws.join("CLAUDE.md"), own).unwrap();
+
+    let cand = mgr
+        .propose_evolution_candidate(&crate::evolution::agent_evo::ProposeEvolutionSpec {
+            bot_id,
+            source_session_id: None,
+            artifact_kind: EvolutionArtifactKind::ContextDelta,
+            title: "Use pnpm",
+            content: "- Always run pnpm.",
+            hypothesis: "h",
+            evidence_summary: "e",
+        })
+        .unwrap();
+    let err = mgr.promote_evolution_candidate(cand.id).unwrap_err();
+    assert!(err.to_string().contains("project's own file"), "{err}");
+    assert_eq!(std::fs::read_to_string(ws.join("CLAUDE.md")).unwrap(), own);
+    assert_ne!(
+        store.get_evolution_candidate(cand.id).unwrap().status,
+        EvolutionCandidateStatus::Active
+    );
+}
+
 #[tokio::test]
 async fn context_deltas_follow_engine_switches_and_roll_back_from_every_persona_file() {
     let tmp = tempfile::tempdir().unwrap();
