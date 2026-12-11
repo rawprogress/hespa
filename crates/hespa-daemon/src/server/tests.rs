@@ -1927,3 +1927,21 @@ async fn ws_requests_are_answered_with_their_id_amid_broadcasts() {
     }
     server_task.abort();
 }
+
+/// Revocations missed because the channel lagged still close the connection when its
+/// session is gone; a live session keeps waiting.
+#[tokio::test]
+async fn missed_revocations_are_rechecked() {
+    use std::time::Duration;
+    for active in [false, true] {
+        let (tx, mut rx) = tokio::sync::broadcast::channel::<String>(2);
+        for i in 0..5 {
+            let _ = tx.send(format!("other-{i}"));
+        }
+        let wait = socket::wait_for_revocation(Some(&mut rx), Some("mine"), |_| active);
+        let resolved = tokio::time::timeout(Duration::from_millis(200), wait)
+            .await
+            .is_ok();
+        assert_eq!(resolved, !active);
+    }
+}

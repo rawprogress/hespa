@@ -1453,6 +1453,7 @@ fn evolution_layer_a_and_b_types_and_frames_roundtrip() {
         status: EvolutionCandidateStatus::Candidate,
         pareto_status: ParetoStatus::Frontier,
         library_item_id: None,
+        promoted_fact_id: None,
         uses: 4,
         clean_turns: 4,
         error_turns: 0,

@@ -1041,6 +1041,7 @@ fn evolution_server_frames_and_slash_command_update_state_and_toasts() {
         status: hespa_proto::EvolutionCandidateStatus::Active,
         pareto_status: hespa_proto::ParetoStatus::Frontier,
         library_item_id: None,
+        promoted_fact_id: None,
         uses: 5,
         clean_turns: 5,
         error_turns: 0,

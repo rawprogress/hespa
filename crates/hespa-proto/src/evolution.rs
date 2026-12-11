@@ -208,8 +208,14 @@ pub struct EvolutionCandidate {
     pub source_session_id: Option<Uuid>,
     pub status: EvolutionCandidateStatus,
     pub pareto_status: ParetoStatus,
+    /// The library item a `skill` promotion created (a rollback detaches it).
     #[serde(default)]
     pub library_item_id: Option<Uuid>,
+    /// The memory fact a `memory_fact` promotion created (`None` when the fact already
+    /// existed); a rollback invalidates only that fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub promoted_fact_id: Option<Uuid>,
     pub uses: u32,
     pub clean_turns: u32,
     pub error_turns: u32,

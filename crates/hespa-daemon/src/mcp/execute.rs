@@ -1709,9 +1709,17 @@ pub(super) async fn execute_tool(
                 })
                 .map_err(|e| e.to_string())?;
             let candidate = if manager.auto_confirm_evolution() {
-                manager
-                    .promote_evolution_candidate(saved.id)
-                    .map_err(|e| e.to_string())?
+                match manager.promote_evolution_candidate(saved.id) {
+                    Ok(promoted) => {
+                        manager.notify_evolution_proposal(&promoted);
+                        promoted
+                    }
+                    Err(err) => {
+                        // Not promoted: it waits for review like any proposal.
+                        manager.notify_evolution_proposal(&saved);
+                        return Err(err.to_string());
+                    }
+                }
             } else {
                 saved
             };

@@ -493,6 +493,7 @@ impl SessionManager {
                 status: EvolutionCandidateStatus::Candidate,
                 pareto_status: ParetoStatus::Unmeasured,
                 library_item_id: None,
+                promoted_fact_id: None,
                 uses: 0,
                 clean_turns: 0,
                 error_turns: 0,
@@ -617,6 +618,7 @@ impl SessionManager {
             status: EvolutionCandidateStatus::Candidate,
             pareto_status: ParetoStatus::Unmeasured,
             library_item_id: None,
+            promoted_fact_id: None,
             uses: 0,
             clean_turns: 0,
             error_turns: 0,
@@ -629,18 +631,10 @@ impl SessionManager {
         self.broadcast(DaemonBroadcast::EvolutionCandidateUpdated(saved.clone()));
         self.broadcast_evolution_summary();
 
-        let _ = self.add_postfach(
-            spec.bot_id,
-            spec.source_session_id,
-            &format!("Evolution Proposal: {}", saved.title),
-            &format!(
-                "Bot `{}` proposed [{}] `{}`.\nHypothesis: {}\nReview and promote in Evolution.",
-                bot.name,
-                saved.artifact_kind.as_str(),
-                saved.title,
-                saved.hypothesis
-            ),
-        );
+        // With auto-confirm the caller promotes right away and notifies with the outcome.
+        if !self.auto_confirm_evolution() {
+            self.notify_evolution_proposal(&saved);
+        }
         self.record_audit(
             Some(spec.bot_id),
             spec.source_session_id,
@@ -653,6 +647,38 @@ impl SessionManager {
             ),
         );
         Ok(saved)
+    }
+
+    /// Inbox item for a proposed candidate: "review and promote" while it awaits review,
+    /// "promoted, roll back if wrong" once it is active.
+    pub(crate) fn notify_evolution_proposal(&self, candidate: &EvolutionCandidate) {
+        let bot_name = self
+            .store
+            .get_bot(candidate.bot_id)
+            .map(|b| b.name)
+            .unwrap_or_else(|_| short_id(candidate.bot_id));
+        let (title, next) = if candidate.status == EvolutionCandidateStatus::Active {
+            (
+                format!("Evolution: promoted {}", candidate.title),
+                "Promoted automatically (auto-confirm is on); roll it back in Evolution if it is wrong.",
+            )
+        } else {
+            (
+                format!("Evolution Proposal: {}", candidate.title),
+                "Review and promote in Evolution.",
+            )
+        };
+        let _ = self.add_postfach(
+            candidate.bot_id,
+            candidate.source_session_id,
+            &title,
+            &format!(
+                "Bot `{bot_name}` proposed [{}] `{}`.\nHypothesis: {}\n{next}",
+                candidate.artifact_kind.as_str(),
+                candidate.title,
+                candidate.hypothesis
+            ),
+        );
     }
 
     /// Promotes a Layer-A `EvolutionCandidate` to `Active`:
@@ -730,7 +756,7 @@ impl SessionManager {
             EvolutionArtifactKind::MemoryFact => {
                 let (subject, predicate, object) =
                     parse_memory_triple(&candidate.content, &bot.name, &candidate.title);
-                let _ = self.remember_memory(&RememberFactSpec {
+                let outcome = self.remember_memory(&RememberFactSpec {
                     bot_id: Some(candidate.bot_id),
                     subject,
                     predicate,
@@ -741,6 +767,12 @@ impl SessionManager {
                     epistemic: EpistemicState::Confirmed,
                     base_salience: Some(0.8),
                 })?;
+                // The fact this promotion created (a rollback invalidates only that one);
+                // `None` when the fact already existed.
+                self.store.set_evolution_candidate_promoted_fact(
+                    candidate_id,
+                    (!outcome.deduplicated).then_some(outcome.fact.id),
+                )?;
             }
         }
 
@@ -827,6 +859,7 @@ impl SessionManager {
             EvolutionArtifactKind::ContextDelta => {
                 // Every persona file: an engine switch may have left copies in another one.
                 let ws = Path::new(&bot.workspace_path);
+                let mut removed = false;
                 for name in all_persona_filenames() {
                     let persona_path = ws.join(name);
                     if persona_path.exists()
@@ -836,28 +869,57 @@ impl SessionManager {
                             remove_ace_delta_from_text(&existing, candidate.id);
                         if changed {
                             fs::write(&persona_path, stripped)?;
+                            removed = true;
                         }
                     }
                 }
+                // The block's markers were edited away (or the file replaced): the rule may
+                // still be in the persona, so say so instead of reporting a clean rollback.
+                if !removed && candidate.status == EvolutionCandidateStatus::Active {
+                    let _ = self.add_postfach(
+                        candidate.bot_id,
+                        candidate.source_session_id,
+                        &format!("Evolution: remove `{}` by hand", candidate.title),
+                        &format!(
+                            "Rolled back [context_delta] `{}` on bot `{}`, but its block was not found in the persona files of `{}` (its `<!-- hespa:evo:… -->` markers were removed or edited). If the rule is still there, delete it by hand.",
+                            candidate.title,
+                            bot.name,
+                            ws.display()
+                        ),
+                    );
+                }
             }
-            EvolutionArtifactKind::MemoryFact => {
-                // Best-effort non-destructive invalidation of matching active memory fact.
-                let (subject, predicate, object) =
-                    parse_memory_triple(&candidate.content, &bot.name, &candidate.title);
-                if let Ok(facts) = self.list_memory(Some(candidate.bot_id), false, 200) {
-                    for fact in facts.0 {
-                        if fact.subject == subject
-                            && fact.predicate == predicate
-                            && fact.object == object
-                        {
-                            let _ = self.invalidate_memory(
-                                fact.id,
-                                Some("Evolution candidate rolled back"),
-                            );
+            EvolutionArtifactKind::MemoryFact => match candidate.promoted_fact_id {
+                // The fact the promotion created; facts that existed before stay.
+                Some(fact_id) => {
+                    let _ =
+                        self.invalidate_memory(fact_id, Some("Evolution candidate rolled back"));
+                }
+                // Not promoted, the fact already existed, or promoted by an older version:
+                // only a fact of this bot from the candidate's own session can be the
+                // promoted one.
+                None if candidate.status == EvolutionCandidateStatus::Active => {
+                    let (subject, predicate, object) =
+                        parse_memory_triple(&candidate.content, &bot.name, &candidate.title);
+                    if let Ok(facts) = self.list_memory(Some(candidate.bot_id), false, 200) {
+                        for fact in facts.0 {
+                            if fact.bot_id == Some(candidate.bot_id)
+                                && candidate.source_session_id.is_some()
+                                && fact.source_session_id == candidate.source_session_id
+                                && fact.subject == subject
+                                && fact.predicate == predicate
+                                && fact.object == object
+                            {
+                                let _ = self.invalidate_memory(
+                                    fact.id,
+                                    Some("Evolution candidate rolled back"),
+                                );
+                            }
                         }
                     }
                 }
-            }
+                None => {}
+            },
         }
 
         let updated = self.store.update_evolution_candidate_state(

@@ -93,6 +93,7 @@ pub(super) async fn handle_evolution_modal_key(
                     status: EvolutionCandidateStatus::Candidate,
                     pareto_status: ParetoStatus::Unmeasured,
                     library_item_id: None,
+                    promoted_fact_id: None,
                     uses: 0,
                     clean_turns: 0,
                     error_turns: 0,
