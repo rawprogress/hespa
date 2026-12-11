@@ -1,0 +1,40 @@
+---
+source: crates/hespa-tui/src/ui/snapshot_tests.rs
+expression: "text(W, H, &state)"
+---
+  2/2   🖼 image-1a2b3c4d.png · 320×200 · 1.1 KB   off
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                            Image previews are off in this terminal ([tui] image_protocol).
+                                    Press o to open the image in the system viewer.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ←/→ previous/next · o open in system viewer · s copy path · Esc close

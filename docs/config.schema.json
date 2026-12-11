@@ -1276,12 +1276,57 @@
       ],
       "type": "object"
     },
+    "TuiImageProtocol": {
+      "description": "Graphics protocol the TUI uses for images (`[tui] image_protocol`).",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Ask the terminal: Kitty graphics, iTerm2 inline images or Sixel when supported,\notherwise half blocks on true-color terminals and metadata lines elsewhere.",
+          "type": "string"
+        },
+        {
+          "const": "kitty",
+          "description": "Kitty graphics protocol (kitty, Ghostty).",
+          "type": "string"
+        },
+        {
+          "const": "iterm2",
+          "description": "iTerm2 inline images (iTerm2, WezTerm, VS Code).",
+          "type": "string"
+        },
+        {
+          "const": "sixel",
+          "description": "Sixel graphics (foot, xterm with Sixel, Windows Terminal, recent Konsole).",
+          "type": "string"
+        },
+        {
+          "const": "halfblocks",
+          "description": "Unicode half blocks with 24-bit colors; works in any true-color terminal, over SSH and\nin tmux.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Never draw image pixels; images show as metadata lines.",
+          "type": "string"
+        }
+      ]
+    },
     "TuiUserConfig": {
       "description": "User preferences for the Ratatui TUI (`[tui]` in `config.toml`).",
       "properties": {
         "animations": {
           "default": true,
           "description": "Enable smooth 60 FPS motion, view sweeps, backdrop scrims, and shimmers.",
+          "type": "boolean"
+        },
+        "image_protocol": {
+          "$ref": "#/$defs/TuiImageProtocol",
+          "default": "auto",
+          "description": "How the TUI draws image pixels: detect the terminal's graphics protocol (`auto`),\nforce one (`kitty`, `iterm2`, `sixel`), use Unicode half blocks (`halfblocks`, any\ntrue-color terminal) or never draw pixels (`off`, metadata lines only)."
+        },
+        "inline_images": {
+          "default": true,
+          "description": "Show images in the chat (attachments, tool screenshots, image deliverables) as small\ninline thumbnails. Off: a one-line `🖼 name · size` entry instead; Enter on it, a\nclick or `v` still opens the full-screen viewer.",
           "type": "boolean"
         },
         "intro": {
@@ -1693,6 +1738,8 @@
       "$ref": "#/$defs/TuiUserConfig",
       "default": {
         "animations": true,
+        "image_protocol": "auto",
+        "inline_images": true,
         "intro": true
       }
     },

@@ -676,12 +676,3 @@ export function applyTaskList(
   return [...prev, { id: `tl-${ev.seq}`, kind: "task_list", items }];
 }
 
-/** Newest tool-result image in the timeline (tool cards, agent cards, image rows). */
-export function latestToolImage(items: TimelineItem[]): ToolImageRef | null {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const it = items[i];
-    const images = it.kind === "tool" ? it.images : it.kind === "tool_images" ? it.images : null;
-    if (images?.length) return images[images.length - 1];
-  }
-  return null;
-}

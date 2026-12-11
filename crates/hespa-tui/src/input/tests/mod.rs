@@ -22,6 +22,7 @@ mod bots;
 mod composer;
 mod endpoint;
 mod frames;
+mod images;
 mod kanban;
 mod memory;
 mod message_actions;

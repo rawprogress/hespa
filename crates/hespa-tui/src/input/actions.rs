@@ -676,28 +676,6 @@ async fn handle_playbook_slash_arg(
 }
 
 /// Opens a chat deliverable path using macOS `open` or Linux `xdg-open` without blocking the UI.
-/// Stored path of the newest tool-result image (main thread or subagent) in the thread.
-pub(super) fn latest_tool_image_path(state: &AppState) -> Option<String> {
-    let sid = state.selected_session_id?;
-    state
-        .events_by_session
-        .get(&sid)?
-        .iter()
-        .rev()
-        .find_map(|ev| {
-            let payload = match &ev.payload {
-                hespa_proto::EventPayload::SubagentActivity { event, .. } => event.as_ref(),
-                other => other,
-            };
-            match payload {
-                hespa_proto::EventPayload::ToolImage {
-                    file: Some(file), ..
-                } => Some(file.path.clone()),
-                _ => None,
-            }
-        })
-}
-
 pub(super) fn open_deliverable_path(path: &str, state: &mut AppState) {
     let opener = if cfg!(target_os = "macos") {
         "open"
@@ -2254,10 +2232,11 @@ pub(super) async fn execute_slash_command(
         SlashCommand::ToolOutput => {
             state.open_tool_output(None);
         }
-        SlashCommand::OpenImage => match latest_tool_image_path(state) {
-            Some(path) => open_deliverable_path(&path, state),
-            None => state.status_banner = Some("No tool images in this thread".to_owned()),
-        },
+        SlashCommand::OpenImage => {
+            if super::modals_image::open_image_viewer(state, None) {
+                state.trigger_modal_scrim();
+            }
+        }
         SlashCommand::Copy => copy_last_reply(state),
         SlashCommand::CopyCode => copy_last_code_block(state),
         SlashCommand::Theme(arg) => {

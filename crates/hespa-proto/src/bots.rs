@@ -195,6 +195,26 @@ pub enum Attachment {
     },
 }
 
+/// Largest image the daemon serves inline and clients decode for previews (50 MiB, the
+/// upload limit).
+pub const MAX_INLINE_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// MIME type of a PNG, JPEG, GIF or WebP file judged by its leading bytes (the raster
+/// formats chats preview inline), or `None` for anything else.
+pub fn sniff_raster_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
 pub(super) fn path_basename(path: &str) -> &str {
     let trimmed = path.trim_end_matches(['/', '\\']);
     match trimmed.rsplit(['/', '\\']).next() {

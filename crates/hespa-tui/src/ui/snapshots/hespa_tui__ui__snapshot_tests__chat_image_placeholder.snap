@@ -1,0 +1,40 @@
+---
+source: crates/hespa-tui/src/ui/snapshot_tests.rs
+expression: screen
+---
+  ◆ HESPA       ● macbook-p… │  ◆ architect  /  ws-auth-audit   claude   docker · net:off
+   + Bot   + Worktree        │──────────────────────────────────────────────────────────────────────────────────────────
+─────────────────────────────│
+  AGENTS  5                  │    ✓ Run the e2e suite                                                                  │
+▎ ◆ architect       claude 1 │    ▸ Drafting hardening notes                                                           │
+   │ Main ◆                  │                                                                                         │
+   └ ⎇ sqlite-fts5-bench ✓ 1 │    │ ▸ ✓ Agent · Explore · Audit WebSocket auth checks  4 steps · 4.1s · 11.2k tokens   │
+   └ ws-auth-audit ⏸ ⏵2      │    │   └ ◆ All 4 handlers call `require_auth` before upgrading; `/hooks/github` verifi… │
+  ⠋ ops              codex 2 │    │ ▸ ✓ Bash · cargo test -p hespa-daemon --test e2e                                   │
+  ● research             agy │    ⏵ Background task started · Run daemon e2e suite                                     ┃
+  ● coder                acp │    │ ▸ ✓ Bash · pnpm lint:docs                                                          ┃
+  ● local                acp │    ⏵ Background task started · Lint documentation                                       ┃
+                             │    │ ▸ ⠋ Agent · general-purpose · Draft auth hardening notes  running Grep ·           ┃
+                             │    │ background · 2 steps · 5.8k tokens                                                 ┃
+                             │    │   └ ⠋ Grep · Origin                                                                ┃
+                             │    │ ▸ ✓ Monitor · tail -f target/e2e.log                                               ┃
+                             │    ⏵ Background task started · Watch e2e log for failures                               ┃
+                             │                                                                                         ┃
+                             │  ◆ architect   claude   HH:MM  ·  thought 0.8s                                          ┃
+                             │                                                                                         ┃
+                             │    No auth gaps: every WebSocket route is guarded. The e2e suite, a log monitor, and a  ┃
+                             │    notes subagent keep running in the background —  /tasks  shows their progress.       ┃
+                             │                                                                                         ┃
+                             │    ┄ 14.2s · $0.0310 · 42in/318out · 31.2k cached                                       ┃
+                             │                                                                                         ┃
+                             │    ✕ Background task failed · Background command "Lint documentation" faile… · 1.2s     ┃
+                             │    ✓ Background task finished · Background command "Run daemon e2e suite" com… · 14.0s  ┃
+─────────────────────────────│    │ ▸ ✓ mcp__browser__screenshot · mcp__browser__screenshot                            ┃
+  WORKSPACE                  │  🖼 image-1a2b3c4d.png · 320×200 · 1.1 KB  click or v to view                            ┃
+  Needs you 13  Running 9    │   WAITING  Waiting for rate limit reset at HH:MM  five_hour usage limit reached
+▎ Chat          Kanban 8     │   GOAL  Audit WebSocket auth middleware  █▋░░░░░░ 4/20 · 2 gates (1 final)   /goal pause|
+  Playbooks     Memory       │  claude-opus-5-5  ·  effort: high  ·  manual  ·  queue  ·  ⏵ 1 subagent · 1 background
+  Rooms         Jobs         │ ────────────────────────────────────────────────────────────────────────────────────────
+  Inbox 3       Hooks        │ ▎ ▏Type a message, / for commands, or @ for context…
+  Audit         Hosts        │
+  Evolution 1                │ / commands   Ctrl+K menu   Ctrl+P inbox   Tab focus

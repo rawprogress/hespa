@@ -11,8 +11,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 
 use super::chat_tasks::{
-    TaskIndex, TaskListPlacement, has_running_agent, push_agent_card, push_orphan_step,
-    push_task_finished_line, push_task_list, push_task_started_line, push_tool_image_line,
+    TaskIndex, TaskListPlacement, has_running_agent, push_agent_card, push_image_entries,
+    push_orphan_step, push_task_finished_line, push_task_list, push_task_started_line,
 };
 use super::widgets::fill_surface;
 use super::{SPINNER_FRAMES, attachment_label, summarize_tool_input};
@@ -187,17 +187,31 @@ fn build_history_entries(state: &AppState, wrap_width: Option<usize>) -> History
                         .style(Style::default().bg(card_bg)),
                         None,
                     ));
-                    if !attachments.is_empty() {
-                        let mut pill_spans = vec![Span::styled("  ┃  ", rail_style)];
-                        for att in attachments {
-                            let icon = if att.is_image() { "🖼" } else { "📎" };
-                            let label = attachment_label(att);
-                            pill_spans.push(Span::styled(
-                                format!(" {icon} {label} "),
-                                Style::default().fg(t.accent_secondary).bg(t.surface_active),
-                            ));
-                            pill_spans.push(Span::styled(" ", Style::default().bg(card_bg)));
+                    // Images show as thumbnails (or caption lines); other files as pills.
+                    let mut pill_spans = vec![Span::styled("  ┃  ", rail_style)];
+                    for (index, att) in attachments.iter().enumerate() {
+                        if let Some(image) =
+                            crate::images::ImageRef::from_attachment(sid, ev.seq, index, att)
+                        {
+                            push_image_entries(
+                                &mut entries,
+                                t,
+                                Some(&state.images),
+                                "  ┃  ",
+                                rail_style,
+                                Style::default().bg(card_bg),
+                                &image,
+                            );
+                            continue;
                         }
+                        let label = attachment_label(att);
+                        pill_spans.push(Span::styled(
+                            format!(" 📎 {label} "),
+                            Style::default().fg(t.accent_secondary).bg(t.surface_active),
+                        ));
+                        pill_spans.push(Span::styled(" ", Style::default().bg(card_bg)));
+                    }
+                    if pill_spans.len() > 1 {
                         entries.push((
                             Line::from(pill_spans).style(Style::default().bg(card_bg)),
                             None,
@@ -702,7 +716,21 @@ fn build_history_entries(state: &AppState, wrap_width: Option<usize>) -> History
                     entries.push((Line::from(""), None));
                 }
                 EventPayload::Deliverables { files } => {
-                    for file in files {
+                    for image in crate::images::ImageRef::from_deliverables(files) {
+                        push_image_entries(
+                            &mut entries,
+                            t,
+                            Some(&state.images),
+                            "  ",
+                            Style::default(),
+                            Style::default(),
+                            &image,
+                        );
+                    }
+                    for file in files
+                        .iter()
+                        .filter(|f| f.kind != hespa_proto::DeliverableKind::Image)
+                    {
                         let size_str = format_file_size(file.size_bytes);
                         let kind_badge = match file.kind {
                             hespa_proto::DeliverableKind::Image => "IMG",
@@ -745,7 +773,17 @@ fn build_history_entries(state: &AppState, wrap_width: Option<usize>) -> History
                     ..
                 } => {
                     if let Some(file) = file {
-                        push_tool_image_line(&mut entries, t, "  ", file, *width, *height);
+                        let image =
+                            crate::images::ImageRef::from_deliverable(file, *width, *height);
+                        push_image_entries(
+                            &mut entries,
+                            t,
+                            Some(&state.images),
+                            "  ",
+                            Style::default().fg(t.border),
+                            Style::default(),
+                            &image,
+                        );
                     }
                 }
                 EventPayload::TextDelta { .. }
@@ -993,6 +1031,8 @@ fn build_chat_cache_key(state: &AppState, wrap_width: usize) -> ChatCacheKey {
         engine_tag,
         bots_empty: state.bots.is_empty(),
         copied_code_block: state.active_copied_code_block(),
+        thumbnails: state.images.thumbnails_enabled(),
+        images_rev: state.images.rev(),
     }
 }
 
@@ -1367,6 +1407,12 @@ pub(super) fn draw_chat(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 state.motion.clock_ms,
             );
         }
+    }
+
+    // Thumbnails last: nothing may paint over their cells after them (see `images::paint`).
+    {
+        let hits = state.last_chat_hit_rows.borrow();
+        crate::images::paint_chat_images(frame, text_area, &hits, state);
     }
 
     if max_scroll > 0 {

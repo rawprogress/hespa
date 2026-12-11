@@ -334,6 +334,8 @@ User preferences for the Ratatui TUI (`[tui]` in `config.toml`).
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `animations` | boolean | `true` | Enable smooth 60 FPS motion, view sweeps, backdrop scrims, and shimmers. |
+| `image_protocol` | `"auto"`, `"kitty"`, `"iterm2"`, `"sixel"`, `"halfblocks"`, `"off"` | `"auto"` | How the TUI draws image pixels: detect the terminal's graphics protocol (`auto`), force one (`kitty`, `iterm2`, `sixel`), use Unicode half blocks (`halfblocks`, any true-color terminal) or never draw pixels (`off`, metadata lines only). `"auto"`: Ask the terminal: Kitty graphics, iTerm2 inline images or Sixel when supported, otherwise half blocks on true-color terminals and metadata lines elsewhere. `"kitty"`: Kitty graphics protocol (kitty, Ghostty). `"iterm2"`: iTerm2 inline images (iTerm2, WezTerm, VS Code). `"sixel"`: Sixel graphics (foot, xterm with Sixel, Windows Terminal, recent Konsole). `"halfblocks"`: Unicode half blocks with 24-bit colors; works in any true-color terminal, over SSH and in tmux. `"off"`: Never draw image pixels; images show as metadata lines. |
+| `inline_images` | boolean | `true` | Show images in the chat (attachments, tool screenshots, image deliverables) as small inline thumbnails. Off: a one-line `🖼 name · size` entry instead; Enter on it, a click or `v` still opens the full-screen viewer. |
 | `intro` | boolean | `true` | Play the 4-phase `HESPA` startup intro animation on launch. |
 
 ### `[update]`

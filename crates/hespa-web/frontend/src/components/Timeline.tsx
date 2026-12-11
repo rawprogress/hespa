@@ -72,6 +72,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { pickJumpTarget } from "@/lib/router";
 import { jumpHistoryLoad } from "@/lib/history";
+import { attachmentUrl, baseName, deliverableUrl } from "@/lib/timelineImages";
 
 const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem }) {
   const [open, setOpen] = useState(false);
@@ -482,7 +483,7 @@ const ToolImageStrip = React.memo(function ToolImageStrip({ images }: { images: 
   return (
     <div className="flex flex-wrap gap-2">
       {images.map(({ file, width, height }) => {
-        const url = `/deliverables/${encodeURIComponent(file.id)}`;
+        const url = deliverableUrl(file.id);
         const dims = width && height ? `${width}×${height}` : formatBytes(file.size_bytes);
         return (
           <button
@@ -561,7 +562,7 @@ const DeliverablesStrip = React.memo(function DeliverablesStrip({
   return (
     <div className="flex flex-wrap gap-2.5">
       {files.map((f) => {
-        const url = `/deliverables/${encodeURIComponent(f.id)}`;
+        const url = deliverableUrl(f.id);
         const sizeStr = formatBytes(f.size_bytes);
         if (f.kind === "image") {
           return (
@@ -883,13 +884,35 @@ const BtwPanel = React.memo(function BtwPanel({
   );
 });
 
-function UserAttachmentRow({ attachments }: { attachments: Attachment[] }) {
+function UserAttachmentRow({ attachments, seq }: { attachments: Attachment[]; seq: number }) {
+  const { activeSessionId, setLightbox } = useHespa();
   if (!attachments.length) return null;
   return (
     <div className="mb-1.5 flex flex-wrap gap-1.5">
       {attachments.map((att, idx) => {
-        const name =
-          att.kind === "file" ? att.filename : att.path.split("/").pop() || "image";
+        const name = att.kind === "file" ? att.filename : baseName(att.path);
+        const imageUrl = att.kind === "image" ? attachmentUrl(activeSessionId, seq, idx) : null;
+        if (imageUrl) {
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => setLightbox({ src: imageUrl, filename: name })}
+              className="group overflow-hidden rounded-md border border-border bg-muted/40 text-left cursor-pointer hover:border-ring/50"
+              aria-label={`Open image ${name}`}
+            >
+              <img
+                src={imageUrl}
+                alt={name}
+                loading="lazy"
+                className="h-24 max-w-[16rem] object-contain"
+              />
+              <span className="block max-w-[16rem] truncate px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground group-hover:text-foreground">
+                {name}
+              </span>
+            </button>
+          );
+        }
         const badge = att.kind === "image" ? "IMG" : fileKindBadge(name, att.media_type);
         const sizeStr =
           att.kind === "file" && att.size_bytes ? ` · ${formatBytes(att.size_bytes)}` : "";
@@ -1000,7 +1023,7 @@ const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineIt
     return (
       <div key={item.id} className="group flex max-w-[85%] flex-col items-end gap-1 self-end">
         <div className="max-w-full rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground">
-          <UserAttachmentRow attachments={item.attachments} />
+          <UserAttachmentRow attachments={item.attachments} seq={item.seq} />
           {item.text && (
             <div className="whitespace-pre-wrap break-words leading-relaxed">
               {item.text}

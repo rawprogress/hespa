@@ -74,7 +74,7 @@ All screenshots come from the built-in demo, which needs no account or engine.
 
 **Reach it from anywhere**
 
-- **Terminal, browser and phone.** Install the Web app on your phone and get push notifications.
+- **Terminal, browser and phone.** Install the Web app on your phone and get push notifications. Screenshots and other images show inline in the terminal too (iTerm2, kitty, Ghostty, WezTerm, Sixel terminals, or half blocks elsewhere).
 - **Chat apps.** Talk to your bots from Telegram, Discord, Slack, Matrix, Signal or email.
 
 **Simple to run**

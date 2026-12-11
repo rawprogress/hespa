@@ -2,17 +2,17 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hespa_proto::{
-    AcpPresetInfo, AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig, ChannelKind,
-    ChannelPairingCode, Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD, DeliverableFile,
-    DeliverableKind, DeliveryTarget, EngineAvailability, EngineKind, EngineModelInfo, EngineQuota,
-    EpistemicState, EventPayload, EvolutionArtifactKind, EvolutionCampaign,
-    EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus, EvolutionVariant,
-    EvolutionVariantStatus, FrictionEpisode, FrictionKind, GateStage, GoalContract, GoalStatus,
-    HookAction, HookConfig, HookEvent, HostNode, Job, JobAction, JobDelivery, JobKind, JobRun,
-    JobRunOutcome, JobTarget, KanbanBoardSettings, KanbanCiBatch, KanbanCiRun, KanbanCiState,
-    KanbanComment, KanbanMergeState, KanbanPlan, KanbanPlanStatus, KanbanPrFeedback,
-    KanbanPrFeedbackKind, KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask,
-    KanbanWorkspaceMode, KnowledgeDoc, KnowledgeSource, LibraryItem, LibraryItemKind,
+    AcpPresetInfo, Attachment, AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig,
+    ChannelKind, ChannelPairingCode, Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD,
+    DeliverableFile, DeliverableKind, DeliveryTarget, EngineAvailability, EngineKind,
+    EngineModelInfo, EngineQuota, EpistemicState, EventPayload, EvolutionArtifactKind,
+    EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus,
+    EvolutionVariant, EvolutionVariantStatus, FrictionEpisode, FrictionKind, GateStage,
+    GoalContract, GoalStatus, HookAction, HookConfig, HookEvent, HostNode, Job, JobAction,
+    JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget, KanbanBoardSettings, KanbanCiBatch,
+    KanbanCiRun, KanbanCiState, KanbanComment, KanbanMergeState, KanbanPlan, KanbanPlanStatus,
+    KanbanPrFeedback, KanbanPrFeedbackKind, KanbanShipMode, KanbanShipState, KanbanStatus,
+    KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, KnowledgeSource, LibraryItem, LibraryItemKind,
     LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission,
     PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaSource,
     QuotaStats, QuotaStatus, QuotaWindow, RateLimitStatus, ReasoningEffort, RemoteHostState, Room,
@@ -2127,8 +2127,12 @@ impl AppState {
             EventPayload::UserMessage {
                 steered: false,
                 delivery_id: Uuid::new_v4(),
-                text: "Audit the WebSocket handlers for missing auth checks and run the e2e suite in the background.".to_owned(),
-                attachments: Vec::new(),
+                text: "Audit the WebSocket handlers for missing auth checks and run the e2e suite in the background. The sketch shows the flow I expect.".to_owned(),
+                // Embedded demo image (see `images::demo_asset`); nothing is read from disk.
+                attachments: vec![Attachment::Image {
+                    path: "/tmp/hespa-demo/auth-flow.png".to_owned(),
+                    media_type: "image/png".to_owned(),
+                }],
                 origin: None,
             },
         );
@@ -2468,21 +2472,23 @@ impl AppState {
             ),
         );
         push(24, tool_result("toolu_demo_screenshot", ""));
+        let screenshot_bytes =
+            crate::images::demo_asset("image-1a2b3c4d.png").map_or(0, |bytes| bytes.len() as u64);
         push(
             24,
             EventPayload::ToolImage {
                 tool_use_id: "toolu_demo_screenshot".to_owned(),
                 media_type: "image/png".to_owned(),
-                width: Some(1280),
-                height: Some(800),
-                size_bytes: 184_320,
+                width: Some(320),
+                height: Some(200),
+                size_bytes: screenshot_bytes,
                 file: Some(DeliverableFile {
                     id: "demo-image".to_owned(),
                     path: "/tmp/hespa-demo/image-1a2b3c4d.png".to_owned(),
                     filename: "image-1a2b3c4d.png".to_owned(),
                     kind: DeliverableKind::Image,
                     mime_type: "image/png".to_owned(),
-                    size_bytes: 184_320,
+                    size_bytes: screenshot_bytes,
                 }),
                 data_base64: None,
             },

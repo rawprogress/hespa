@@ -399,6 +399,58 @@ pub struct TuiUserConfig {
     /// Enable smooth 60 FPS motion, view sweeps, backdrop scrims, and shimmers.
     #[serde(default = "default_true_tui")]
     pub animations: bool,
+    /// Show images in the chat (attachments, tool screenshots, image deliverables) as small
+    /// inline thumbnails. Off: a one-line `🖼 name · size` entry instead; Enter on it, a
+    /// click or `v` still opens the full-screen viewer.
+    #[serde(default = "default_true_tui")]
+    pub inline_images: bool,
+    /// How the TUI draws image pixels: detect the terminal's graphics protocol (`auto`),
+    /// force one (`kitty`, `iterm2`, `sixel`), use Unicode half blocks (`halfblocks`, any
+    /// true-color terminal) or never draw pixels (`off`, metadata lines only).
+    #[serde(default)]
+    pub image_protocol: TuiImageProtocol,
+}
+
+/// Graphics protocol the TUI uses for images (`[tui] image_protocol`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TuiImageProtocol {
+    /// Ask the terminal: Kitty graphics, iTerm2 inline images or Sixel when supported,
+    /// otherwise half blocks on true-color terminals and metadata lines elsewhere.
+    #[default]
+    Auto,
+    /// Kitty graphics protocol (kitty, Ghostty).
+    Kitty,
+    /// iTerm2 inline images (iTerm2, WezTerm, VS Code).
+    Iterm2,
+    /// Sixel graphics (foot, xterm with Sixel, Windows Terminal, recent Konsole).
+    Sixel,
+    /// Unicode half blocks with 24-bit colors; works in any true-color terminal, over SSH and
+    /// in tmux.
+    Halfblocks,
+    /// Never draw image pixels; images show as metadata lines.
+    Off,
+}
+
+impl TuiImageProtocol {
+    /// Config spelling (`auto`, `kitty`, …).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Kitty => "kitty",
+            Self::Iterm2 => "iterm2",
+            Self::Sixel => "sixel",
+            Self::Halfblocks => "halfblocks",
+            Self::Off => "off",
+        }
+    }
 }
 
 pub(super) const fn default_true_tui() -> bool {
@@ -410,6 +462,8 @@ impl Default for TuiUserConfig {
         Self {
             intro: true,
             animations: true,
+            inline_images: true,
+            image_protocol: TuiImageProtocol::Auto,
         }
     }
 }

@@ -114,6 +114,10 @@ pub fn build_router(manager: Arc<SessionManager>) -> Router {
         .route("/hooks/github", post(crate::github::github_webhook_handler))
         .route("/hooks/{job_id}", post(webhook_handler))
         .route("/deliverables/{id}", get(deliverable_handler))
+        .route(
+            "/attachments/{session_id}/{seq}/{index}",
+            get(attachment_image_handler),
+        )
         .route("/v1/models", get(crate::openai_api::list_models_handler))
         .route(
             "/v1/chat/completions",

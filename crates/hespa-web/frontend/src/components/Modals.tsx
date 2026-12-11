@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import {
   Box,
   Copy,
-  Download,
   KeyRound,
   Loader2,
   Repeat,
@@ -32,6 +31,7 @@ import {
 } from "@/lib/format";
 import { useHespa, type RewindPreviewState } from "@/lib/store";
 import { EndpointBotFields } from "@/components/EndpointBotFields";
+import { ImageLightbox } from "@/components/ImageLightbox";
 import {
   EngineReadinessNote,
   PermissionModeField,
@@ -276,8 +276,6 @@ export function WorkspaceModals() {
     cancelRewindPreview,
     confirmRewind,
     undoRewind,
-    lightbox,
-    setLightbox,
     confirmDialog,
     confirmAction,
     closeConfirmDialog,
@@ -1583,33 +1581,8 @@ export function WorkspaceModals() {
         </DialogContent>
       </Dialog>
 
-      {/* Deliverable Image Lightbox */}
-      <Dialog open={Boolean(lightbox)} onOpenChange={(o) => !o && setLightbox(null)}>
-        <DialogContent className="max-w-4xl">
-          <DialogHeader>
-            <DialogTitle className="font-mono text-sm">{lightbox?.filename || "Preview"}</DialogTitle>
-          </DialogHeader>
-          {lightbox && (
-            <div className="flex max-h-[70vh] items-center justify-center overflow-auto rounded-lg bg-muted/30 p-2">
-              <img
-                src={lightbox.src}
-                alt={lightbox.filename}
-                className="max-h-[65vh] max-w-full rounded-md object-contain"
-              />
-            </div>
-          )}
-          <DialogFooter>
-            {lightbox && (
-              <Button variant="default" size="sm" asChild>
-                <a href={lightbox.src} download={lightbox.filename}>
-                  <Download className="h-3.5 w-3.5" />
-                  Download
-                </a>
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* Thread image lightbox (←/→ steps through the thread's images) */}
+      <ImageLightbox />
 
       {/* Reusable Destructive / Action Confirmation Dialog */}
       <Dialog open={Boolean(confirmDialog)} onOpenChange={(o) => !o && closeConfirmDialog()}>

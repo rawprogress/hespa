@@ -1,0 +1,40 @@
+---
+source: crates/hespa-tui/src/ui/snapshot_tests.rs
+expression: "text(W, H, &state)"
+---
+  ◆ HESPA       ● macbook-p… │  ◆ architect  /  ws-auth-audit   claude   docker · net:off
+   + Bot   + Worktree        │──────────────────────────────────────────────────────────────────────────────────────────
+─────────────────────────────│                                                               ↓ 22 lines · End to jump
+  AGENTS  5                  │  ┃  YOU   HH:MM                                                                         ┃
+▎ ◆ architect       claude 1 │  ┃  ▄▄▄▄▄▄▄▄▄▄▄▄▄                                                                       ┃
+   │ Main ◆                  │  ┃  ▀▀▀▀▀▀▀▀▀▀▀▀▀                                                                       ┃
+   └ ⎇ sqlite-fts5-bench ✓ 1 │  ┃  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄                                                          ┃
+   └ ws-auth-audit ⏸ ⏵2      │  ┃   ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄                                                           ┃
+  ⠋ ops              codex 2 │  ┃  ▀▀▀▀▀▀▄▀▀▀▀▀▀▀▄▄▀▀▀▀▀▀▀▄▄▀                                                          ┃
+  ● research             agy │  ┃  ▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀                                                          ┃
+  ● coder                acp │  ┃           ▀▀▀▀▀▀▀▀                                                                   ┃
+  ● local                acp │  ┃  🖼 auth-flow.png · 260×140  click or v to view                                       ┃
+                             │  ┃  Audit the WebSocket handlers for missing auth checks and run the e2e suite in the   ┃
+                             │  ┃  background. The sketch shows the flow I expect.                                     ┃
+                             │  ┃                                                                                      ┃
+                             │                                                                                         ┃
+                             │  ☰ Tasks · 2/3                                                                          ┃
+                             │    ✓ Audit WebSocket auth checks                                                        │
+                             │    ✓ Run the e2e suite                                                                  │
+                             │    ▸ Drafting hardening notes                                                           │
+                             │                                                                                         │
+                             │    │ ▸ ✓ Agent · Explore · Audit WebSocket auth checks  4 steps · 4.1s · 11.2k tokens   │
+                             │    │   └ ◆ All 4 handlers call `require_auth` before upgrading; `/hooks/github` verifi… │
+                             │    │ ▸ ✓ Bash · cargo test -p hespa-daemon --test e2e                                   │
+                             │    ⏵ Background task started · Run daemon e2e suite                                     │
+                             │    │ ▸ ✓ Bash · pnpm lint:docs                                                          │
+                             │    ⏵ Background task started · Lint documentation                                       │
+─────────────────────────────│    │ ▸ ⠋ Agent · general-purpose · Draft auth hardening notes  running Grep ·           │
+  WORKSPACE                  │    │ background · 2 steps · 5.8k tokens                                                 │
+  Needs you 13  Running 9    │   WAITING  Waiting for rate limit reset at HH:MM  five_hour usage limit reached
+▎ Chat          Kanban 8     │   GOAL  Audit WebSocket auth middleware  █▋░░░░░░ 4/20 · 2 gates (1 final)   /goal pause|
+  Playbooks     Memory       │  claude-opus-5-5  ·  effort: high  ·  manual  ·  queue  ·  ⏵ 1 subagent · 1 background
+  Rooms         Jobs         │ ────────────────────────────────────────────────────────────────────────────────────────
+  Inbox 3       Hooks        │ ▎ ▏Type a message, / for commands, or @ for context…
+  Audit         Hosts        │
+  Evolution 1                │ / commands   Ctrl+K menu   Ctrl+P inbox   Tab focus
