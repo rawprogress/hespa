@@ -1596,6 +1596,77 @@ async fn self_started_engine_turn_switches_session_running_then_idle() {
     );
 }
 
+/// Codex reports the command of an interrupted turn when it finally exits, an ACP agent
+/// re-sends a cancelled call: those late tool events must not leave the session stuck in a
+/// "self-started" turn that never completes (queued messages would never run).
+#[tokio::test]
+async fn late_tool_events_after_an_interrupted_turn_do_not_open_a_turn() {
+    let (_tmp, store, mgr, _bcast, main) = replay_manager("").await;
+    let bot_id = main.bot_id;
+    mgr.warm.lock().await.insert(
+        main.id,
+        WarmProcess {
+            handle: Arc::new(RecordingHandle {
+                tx: Mutex::new(None),
+                stops: Arc::new(AtomicUsize::new(0)),
+            }),
+            last_activity: Instant::now(),
+            running: true,
+            background_tasks: 0,
+            turn_output_seen: false,
+            turn_saw_task_finish: false,
+            known_tool_ids: Default::default(),
+            active_inbox_id: None,
+            steered_inbox_ids: Vec::new(),
+            tool_hooks: None,
+            restart_when_idle: false,
+            mcp_config_path: None,
+            permissions: PermissionMode::BypassPermissions,
+        },
+    );
+    let call = |id: &str| EventPayload::ToolCall {
+        tool_use_id: id.to_owned(),
+        tool_name: "command_execution".to_owned(),
+        input: serde_json::json!({ "command": "sleep 97" }),
+    };
+    // The interrupted turn: a command starts, the turn ends.
+    mgr.handle_engine_event(main.id, bot_id, call("cmd_1"))
+        .await;
+    mgr.handle_engine_event(
+        main.id,
+        bot_id,
+        EventPayload::TurnComplete {
+            usage: TurnUsage::default(),
+            is_error: true,
+            result_text: Some("Interrupted".to_owned()),
+        },
+    )
+    .await;
+    assert!(!mgr.is_session_running(main.id).await);
+
+    // Late reports of that command never open a turn.
+    for payload in [
+        EventPayload::ToolResult {
+            tool_use_id: "cmd_1".to_owned(),
+            content: String::new(),
+            is_error: false,
+        },
+        call("cmd_1"),
+    ] {
+        mgr.handle_engine_event(main.id, bot_id, payload).await;
+        assert!(!mgr.is_session_running(main.id).await);
+        assert_ne!(
+            store.get_session(main.id).unwrap().status,
+            SessionStatus::Running
+        );
+    }
+
+    // A new tool call still counts as a turn the engine started on its own.
+    mgr.handle_engine_event(main.id, bot_id, call("cmd_2"))
+        .await;
+    assert!(mgr.is_session_running(main.id).await);
+}
+
 #[tokio::test]
 async fn queued_message_waits_for_self_started_turn() {
     let (_tmp, store, mgr, _bcast, main) = replay_manager("").await;
@@ -1612,6 +1683,7 @@ async fn queued_message_waits_for_self_started_turn() {
             background_tasks: 0,
             turn_output_seen: false,
             turn_saw_task_finish: false,
+            known_tool_ids: Default::default(),
             active_inbox_id: None,
             steered_inbox_ids: Vec::new(),
             tool_hooks: None,
