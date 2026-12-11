@@ -69,10 +69,14 @@ engine no bot is created.
 
 ## From the TUI and the Web PWA
 
-- **TUI:** `/onboard`, or the Main Menu (`Ctrl+K`).
-- **Web PWA:** the setup dialog opens automatically while no bot exists; later use the
-  command palette (`⌘K` / `Ctrl+K`) and choose *Setup & Onboarding Wizard*, or type
-  `/onboard`.
+- **TUI:** the wizard opens while no bot exists; run it again any time with `/onboard`
+  (or `/setup`), or *Run Onboarding Again* in the Main Menu (`Ctrl+K`).
+- **Web PWA:** the setup dialog opens automatically while no bot exists; later choose
+  *Run Onboarding Again* in the top bar's menu or the command palette (`⌘K` / `Ctrl+K`),
+  or type `/onboard`.
+
+When bots already exist, the wizard suggests a free name (`main-2`, …) for the new bot,
+so running it again never touches the bots you have.
 
 ## Skipping it
 

@@ -462,10 +462,11 @@ export function CommandPalette() {
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setOnboardingOpen(true))}
+                keywords={["onboarding", "setup", "wizard", "first run", "/onboard"]}
                 className="flex min-h-11 items-center gap-2.5 rounded-lg px-2.5 text-sm text-foreground cursor-pointer select-none sm:min-h-9"
               >
                 <Sparkles className="h-4 w-4 shrink-0 text-subtle-foreground" />
-                Setup &amp; Onboarding Wizard
+                Run Onboarding Again
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => openThreadModal("thread", false))}

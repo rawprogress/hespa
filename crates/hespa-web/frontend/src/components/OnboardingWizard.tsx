@@ -43,6 +43,7 @@ import {
   OPENCODE_INSTALL_COMMAND,
   availabilityReadiness,
   endpointReadiness,
+  freeBotName,
   installCommand,
   readinessMessage,
   signInCommand,
@@ -112,6 +113,7 @@ export function OnboardingWizard() {
     setStep(0);
     setCreatedName(null);
     setPicked([]);
+    setName(freeBotName("main", bots.map((b) => b.name)));
     refreshCatalog();
     // Prefer an engine that is ready, then one that only needs a sign-in.
     const preferred =

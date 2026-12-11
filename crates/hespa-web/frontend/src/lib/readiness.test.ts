@@ -4,6 +4,7 @@ import {
   PERMISSION_MODES,
   endpointReadiness,
   engineReadiness,
+  freeBotName,
   fixCommand,
   readinessMessage,
 } from "./readiness";
@@ -60,5 +61,12 @@ describe("permission modes", () => {
     );
     for (const m of PERMISSION_MODES) expect(m.description.endsWith(".")).toBe(true);
     expect(DEFAULT_PERMISSION_MODE).toBe("bypassPermissions");
+  });
+});
+
+describe("freeBotName", () => {
+  it("keeps the base name until a bot has it", () => {
+    expect(freeBotName("main", [])).toBe("main");
+    expect(freeBotName("main", ["Main", "main-2"])).toBe("main-3");
   });
 });

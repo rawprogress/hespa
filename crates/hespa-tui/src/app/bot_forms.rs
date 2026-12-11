@@ -173,6 +173,18 @@ impl AppState {
     }
 }
 
+/// `base`, or `base-2`, `base-3`, … when a bot already has that name (case-insensitive).
+pub(crate) fn free_bot_name<'a>(base: &str, taken: impl Iterator<Item = &'a str>) -> String {
+    let taken: std::collections::HashSet<String> = taken.map(str::to_lowercase).collect();
+    if !taken.contains(&base.to_lowercase()) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|i| format!("{base}-{i}"))
+        .find(|name| !taken.contains(&name.to_lowercase()))
+        .unwrap_or_else(|| base.to_owned())
+}
+
 impl AppState {
     /// Opens the 2-step Guided Onboarding flow (Step 1: Engines, Step 2: First Bot).
     pub fn open_onboarding(&mut self) {
@@ -187,10 +199,12 @@ impl AppState {
                 })
             })
             .unwrap_or(0);
-        let workspace = self.default_workspace_for("main");
+        // Run again with bots present: `main-2`, … so the first bot is not hit.
+        let name = free_bot_name("main", self.bots.iter().map(|b| b.name.as_str()));
+        let workspace = self.default_workspace_for(&name);
         self.modal = Modal::Onboarding {
             step: 0,
-            name: "main".to_owned(),
+            name,
             workspace,
             workspace_custom: false,
             engine_idx: default_engine_idx,
