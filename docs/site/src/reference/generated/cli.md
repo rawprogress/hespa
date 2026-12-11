@@ -42,6 +42,7 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa audit`](#hespa-audit) | View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes) |
 | [`hespa maintenance`](#hespa-maintenance) | Data retention and database maintenance: show the last run or run it now |
 | [`hespa quota`](#hespa-quota) | View the usage limits of every engine (windows, reset times), cache-hit ratio and per-bot cost stats |
+| [`hespa models`](#hespa-models) | List the models of an OpenAI-compatible endpoint (for `--engine openai-compatible` bots) |
 | [`hespa library`](#hespa-library) | Manage the central Skill and MCP server library |
 | [`hespa host`](#hespa-host) | Manage remote Hespa daemon hosts over Tailscale |
 | [`hespa login`](#hespa-login) | Run the official `claude auth login` flow (Hespa never reads or stores credentials) |
@@ -109,6 +110,7 @@ Commands:
   audit        View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes)
   maintenance  Data retention and database maintenance: show the last run or run it now
   quota        View the usage limits of every engine (windows, reset times), cache-hit ratio and per-bot cost stats
+  models       List the models of an OpenAI-compatible endpoint (for `--engine openai-compatible` bots)
   library      Manage the central Skill and MCP server library
   host         Manage remote Hespa daemon hosts over Tailscale
   login        Run the official `claude auth login` flow (Hespa never reads or stores credentials)
@@ -377,7 +379,8 @@ Options:
           - codex
           - gemini
           - antigravity
-          - acp:         Any Agent Client Protocol agent (`--acp-preset` or `--acp-command`)
+          - acp:               Any Agent Client Protocol agent (`--acp-preset` or `--acp-command`)
+          - openai-compatible: Any OpenAI-compatible endpoint (Venice, OpenRouter, Ollama, LM Studio, vLLM, ...), run through OpenCode: `--base-url`, `--api-key-stdin` / `--api-key-env`, `--model`
 
           [default: claude]
 
@@ -407,10 +410,13 @@ Options:
           [default: bypass]
 
       --api-key-env <API_KEY_ENV>
-          Optional env var holding an API key (defaults to subscription login)
+          Optional env var holding an API key (defaults to subscription login). Resolved by the daemon from its environment, then from `<data_dir>/secrets.env`
+
+      --api-key-stdin
+          Read the API key from stdin (prompted without echo on a terminal). The daemon stores it in `<data_dir>/secrets.env` (mode 0600); it never appears in argv
 
       --base-url <BASE_URL>
-          Optional custom OpenAI/Anthropic-compatible endpoint base URL (used with `--api-key-env`)
+          Custom endpoint base URL. Required for `--engine openai-compatible` (e.g. `https://api.venice.ai/api/v1`, `http://localhost:11434/v1`); for Claude Code / Codex bots an Anthropic/OpenAI-compatible base URL
 
       --acp-preset <ACP_PRESET>
           Built-in ACP agent preset: `gemini`, `agy`, `opencode`, or `goose` (found on PATH)
@@ -443,7 +449,8 @@ Options:
           - codex
           - gemini
           - antigravity
-          - acp:         Any Agent Client Protocol agent (`--acp-preset` or `--acp-command`)
+          - acp:               Any Agent Client Protocol agent (`--acp-preset` or `--acp-command`)
+          - openai-compatible: Any OpenAI-compatible endpoint (Venice, OpenRouter, Ollama, LM Studio, vLLM, ...), run through OpenCode: `--base-url`, `--api-key-stdin` / `--api-key-env`, `--model`
 
       --model <MODEL>
           Model name, or `default`/`none` to clear the override
@@ -462,6 +469,18 @@ Options:
 
       --persona <PERSONA>
 
+
+      --base-url <BASE_URL>
+          Endpoint bots (and custom-endpoint Claude/Codex bots): new base URL
+
+      --api-key-env <API_KEY_ENV>
+          Variable holding the API key (resolved by the daemon: environment, then `<data_dir>/secrets.env`). An empty value means no key
+
+      --api-key-stdin
+          Read a new API key from stdin and store it in `<data_dir>/secrets.env`
+
+      --clear-api-key
+          Remove the stored API key (keyless local endpoints)
 
       --isolated-profile <ISOLATED_PROFILE>
           Antigravity bots: run `agy acp` with a Hespa-owned profile for this bot (`on`), with your shared Antigravity profile (`off`), or follow `[engine.antigravity] isolated_profile` (`default`)
@@ -3605,6 +3624,52 @@ Options:
           Print help
 ```
 
+### `hespa models`
+
+```text
+List the models of an OpenAI-compatible endpoint (for `--engine openai-compatible` bots)
+
+Usage: hespa models <COMMAND>
+
+Commands:
+  list  List every model of an OpenAI-compatible endpoint (`GET {base_url}/models`), sorted, with the capability hints the endpoint reports (context, tool calling, vision)
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `hespa models list`
+
+```text
+List every model of an OpenAI-compatible endpoint (`GET {base_url}/models`), sorted, with the capability hints the endpoint reports (context, tool calling, vision)
+
+Usage: hespa models list [OPTIONS]
+
+Options:
+      --base-url <BASE_URL>
+          Endpoint base URL, e.g. `https://api.venice.ai/api/v1` or `http://localhost:11434/v1`
+
+      --api-key-env <API_KEY_ENV>
+          Variable holding the API key (read here, else by the daemon from its environment or `<data_dir>/secrets.env`)
+
+      --api-key-stdin
+          Read the API key from stdin (hidden prompt on a terminal)
+
+      --bot <BOT>
+          Use the endpoint and stored key of this endpoint bot (name or id)
+
+      --search <SEARCH>
+          Only models whose id, name or owner contain all of these words
+
+      --refresh
+          Fetch a fresh list instead of the daemon's short-lived cache
+
+  -h, --help
+          Print help
+```
+
 ### `hespa library`
 
 ```text
@@ -3932,7 +3997,8 @@ Options:
           - codex
           - gemini
           - antigravity
-          - acp:         Any Agent Client Protocol agent (`--acp-preset` or `--acp-command`)
+          - acp:               Any Agent Client Protocol agent (`--acp-preset` or `--acp-command`)
+          - openai-compatible: Any OpenAI-compatible endpoint (Venice, OpenRouter, Ollama, LM Studio, vLLM, ...), run through OpenCode: `--base-url`, `--api-key-stdin` / `--api-key-env`, `--model`
 
       --bot <BOT>
           Name for the imported bot when the source has a single agent

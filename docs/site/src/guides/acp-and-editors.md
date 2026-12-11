@@ -30,7 +30,9 @@ The [Agent Client Protocol](https://agentclientprotocol.com) (ACP) connects edit
    hespa bot update pair --acp-preset goose     # switch the agent later
    ```
 
-   In the TUI and the Web PWA, choose the ACP engine in the bot editor; detected presets are listed there. With `--api-key-env`, the key is passed in the agent's own variable (`GEMINI_API_KEY` for `gemini` and `agy`).
+   In the TUI and the Web PWA, choose the ACP engine in the bot editor; detected presets are listed there.
+
+   To run OpenCode against any OpenAI-compatible model server (Venice, OpenRouter, Ollama, LM Studio…) with a model picked from the endpoint's list, use an [endpoint bot](openai-compatible-endpoints.md) instead. With `--api-key-env`, the key is passed in the agent's own variable (`GEMINI_API_KEY` for `gemini` and `agy`).
 
 ### What you get
 

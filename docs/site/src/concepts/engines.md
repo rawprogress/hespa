@@ -12,6 +12,7 @@ skills, its instruction files or its compaction.
 | Gemini CLI | `gemini` | ACP (`gemini --acp`) when supported, otherwise headless `stream-json` |
 | Antigravity CLI | `agy` | ACP (`agy acp`) when supported, otherwise headless `stream-json` |
 | Any ACP agent | e.g. `opencode`, `goose` | [Agent Client Protocol](https://agentclientprotocol.com) over stdio |
+| OpenAI-compatible endpoint | `opencode` | OpenCode over ACP with a generated per-bot provider config ([guide](../guides/openai-compatible-endpoints.md)) |
 
 Binaries are found on `PATH`; override them with `claude_bin`, `codex_bin`, `gemini_bin`,
 `agy_bin` in `config.toml`, the matching `--*-bin` flags or `HESPA_*_BIN` variables.
@@ -87,6 +88,10 @@ reads credential files or keychains. Each bot has an explicit auth mode:
 | API key | `--api-key-env VAR` | only the named key is passed |
 | Custom endpoint | `--api-key-env VAR --base-url URL` | only the named key and URL are passed |
 
+`--api-key-env` names a variable in the daemon's environment or in `<data_dir>/secrets.env`.
+`--api-key-stdin` stores a key there instead (mode `0600`, under a per-bot name), so it never
+appears on the command line.
+
 Hespa never bundles, forks or patches an engine binary, never reads `~/.claude`
 credentials or OS keychains, and never proxies or spoofs client identities. Provider
 policies on using consumer subscriptions with third-party tools change over time: review
@@ -159,3 +164,7 @@ process per session, maps its updates (text, thoughts, tool calls with diffs, pl
 modes, usage) onto Hespa events, and routes its permission requests through the normal
 prompts. File access requested by the agent is limited to the workspace. See
 [ACP agents and editor integration](../guides/acp-and-editors.md).
+
+`--engine openai-compatible` creates an ACP bot on the OpenCode preset whose model comes
+from an OpenAI-compatible endpoint (Venice, OpenRouter, Ollama, LM Studio, vLLM…). See
+[OpenAI-compatible endpoints](../guides/openai-compatible-endpoints.md).
