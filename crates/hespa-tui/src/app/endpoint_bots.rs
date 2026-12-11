@@ -44,6 +44,8 @@ pub struct EndpointBotForm {
     pub field: usize,
     /// The model list is open over the form.
     pub picker: Option<EndpointPicker>,
+    /// Opened from onboarding: creating the bot continues with the recipe gallery.
+    pub onboarding: bool,
 }
 
 impl EndpointBotForm {

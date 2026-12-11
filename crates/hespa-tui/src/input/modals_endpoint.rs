@@ -309,8 +309,19 @@ async fn submit_form(state: &mut AppState, client_tx: Option<&mpsc::Sender<Clien
         }
         return;
     }
+    let readiness = hespa_proto::endpoint_readiness(&state.engines);
+    if readiness.blocks_creation() {
+        // Never create a bot that cannot run: endpoint bots need OpenCode on PATH.
+        state.status_banner = hespa_proto::readiness_message(
+            "OpenCode (needed for endpoint bots)",
+            readiness,
+            Some(hespa_proto::OPENCODE_INSTALL_COMMAND),
+        );
+        return;
+    }
     match state.build_endpoint_create(&form) {
         Ok((spec, key)) => {
+            let bot_name = spec.name.clone();
             if let Some(tx) = client_tx.filter(|_| !state.demo_mode) {
                 state.pending_bot_api_key = key.map(|k| (spec.name.clone(), k));
                 let _ = tx.send(ClientFrame::CreateBot { spec }).await;
@@ -318,6 +329,10 @@ async fn submit_form(state: &mut AppState, client_tx: Option<&mpsc::Sender<Clien
                 create_demo_bot_from_spec(state, spec);
             }
             state.modal = Modal::None;
+            if form.onboarding {
+                // Onboarding step 3: optional ready-made routines for the new bot.
+                super::modals_catalog::open_recipes(state, Some(bot_name), client_tx).await;
+            }
         }
         Err(err) => state.status_banner = Some(err),
     }

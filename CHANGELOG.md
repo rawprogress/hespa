@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- **Clearer onboarding and bot creation.** Every permission mode is explained in one plain sentence where it is picked (what the bot may do without asking), with readable labels (*Autonomous (bypass)*, *Edit files*, *Plan only*, *Ask first*, …). Autonomous (`bypassPermissions`) stays the default and is marked "default". The selected engine shows whether it is ready, needs a sign-in (warning, with `claude auth login` / `codex login`) or is not installed: onboarding and New Bot no longer create a bot on an engine that is not installed and show the install command instead (Edit Bot only warns). The OpenAI-compatible endpoint is offered in onboarding too (OpenCode must be on `PATH`).
+  - **CLI**: `hespa onboard` lists the engines with their state, lets you pick the first bot's engine (or an endpoint: base URL, hidden API key, model from the endpoint's list) and the permission mode, and creates no bot when no engine is installed (before, it fell back to a Claude Code bot that could not run). New `hespa onboard --permissions <mode>`; `--yes` keeps `bypass`.
+  - **TUI**: onboarding step 1 lists the endpoint, step 2 offers *OpenAI-compatible endpoint* (continues in the endpoint form, then the recipe step) and shows readiness and the mode sentence; New Bot, Edit Bot and the endpoint form show the same lines. Demo mode included.
+  - **Web PWA**: onboarding wizard and New Bot / Edit Bot show the readiness note with a copyable fix command and the mode sentence; the wizard's engine list includes all detected engines and the endpoint.
+
 ### Changed
 - **The Web PWA loads faster.** Views and dialogs that are not on screen at start (Jobs, Hooks, Cockpit, Kanban, Playbooks, Memory, the workspace views, New/Edit Bot and the other workspace dialogs, the command palette, onboarding, recipes, devices, channels, identity, Hub, shortcuts, maintenance, diff review, Evolution) load as separate chunks, and React and Radix UI get their own long-lived chunks. JavaScript needed for the first screen drops from 1,090 KB to 734 KB (gzip: 304 KB to 221 KB); the rest is fetched in the background once the page is idle. The daemon serves the chunks from `/chunks/` with `Cache-Control: public, max-age=31536000, immutable`, so after an update the browser only downloads the chunks that changed. The service worker (cache `hespa-pwa-shell-v4`) precaches every chunk, so all views keep working offline, and drops chunks of earlier builds.
 

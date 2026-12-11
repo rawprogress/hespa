@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use uuid::Uuid;
 
+use super::readiness::{permission_choice_label, permission_explainer};
 use super::{centered_rect, modal_block, modal_field, modal_hint, modal_selector, truncate};
 use crate::app::endpoint_bots::{
     FIELD_KEY, FIELD_MODEL, FIELD_NAME, FIELD_RIGHTS, FIELD_URL, FIELD_WORKSPACE,
@@ -180,9 +181,6 @@ pub(super) fn draw_endpoint_bot(
         return;
     }
 
-    let popup = centered_rect(76, if form.is_edit() { 19 } else { 23 }, area);
-    state.last_floating_modal_rect.set(popup);
-    frame.render_widget(Clear, popup);
     let mut lines = vec![Line::from("")];
     if form.is_edit() {
         lines.push(Line::from(Span::styled(
@@ -262,21 +260,31 @@ pub(super) fn draw_endpoint_bot(
         None => lines.push(Line::from("")),
     }
     lines.push(Line::from(""));
-    let perm_label = PERMISSION_CHOICES
+    let perm = PERMISSION_CHOICES
         .get(form.perm_idx)
-        .map_or("bypassPermissions", |p| p.as_cli_arg());
+        .copied()
+        .unwrap_or(hespa_proto::DEFAULT_PERMISSION_MODE);
     lines.push(modal_selector(
-        "Rights",
-        perm_label,
+        "Permissions",
+        &permission_choice_label(perm),
         form.field == FIELD_RIGHTS,
         t,
     ));
+    lines.extend(permission_explainer(perm, 72, t));
     lines.push(Line::from(""));
-    if !hespa_engine_available(state) {
+    if hespa_proto::endpoint_readiness(&state.engines).blocks_creation() {
         lines.push(Line::from(Span::styled(
-            "  OpenCode is not on PATH: install it (opencode.ai) to run endpoint bots.",
-            Style::default().fg(t.warning),
+            "  OpenCode is not on PATH: endpoint bots run on it and cannot start without it.",
+            Style::default().fg(t.danger),
         )));
+        lines.push(Line::from(vec![
+            Span::styled("    install: ", Style::default().fg(t.text_muted)),
+            Span::styled(
+                hespa_proto::OPENCODE_INSTALL_COMMAND,
+                Style::default().fg(t.text),
+            ),
+            Span::styled("  (or see opencode.ai)", Style::default().fg(t.text_muted)),
+        ]));
     }
     lines.push(modal_hint(
         if form.is_edit() {
@@ -286,16 +294,10 @@ pub(super) fn draw_endpoint_bot(
         },
         t,
     ));
+    let popup = centered_rect(76, lines.len() as u16 + 2, area);
+    state.last_floating_modal_rect.set(popup);
+    frame.render_widget(Clear, popup);
     frame.render_widget(Paragraph::new(lines).block(modal_block(title, t)), popup);
-}
-
-/// Whether the daemon reported the OpenCode preset as installed (unknown counts as yes).
-fn hespa_engine_available(state: &AppState) -> bool {
-    let presets = state.acp_presets();
-    presets.is_empty()
-        || presets
-            .iter()
-            .any(|p| p.name == hespa_proto::OPENCODE_PRESET && p.available)
 }
 
 pub(super) fn draw_endpoint_switch(

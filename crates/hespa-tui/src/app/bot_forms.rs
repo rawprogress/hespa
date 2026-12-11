@@ -60,13 +60,46 @@ impl AppState {
             .collect()
     }
 
-    /// Engines offered by onboarding: the guided first-bot flow has no ACP agent picker,
-    /// so `ACP agent` bots are created from the New Bot modal instead.
-    pub fn onboarding_engine_choices(&self) -> Vec<EngineKind> {
+    /// Engines offered by onboarding: the CLI engines (the guided first-bot flow has no ACP
+    /// agent picker, so `ACP agent` bots are created from the New Bot modal instead) and an
+    /// OpenAI-compatible endpoint, which continues in the endpoint form.
+    pub fn onboarding_engine_choices(&self) -> Vec<OnboardingEngine> {
         self.visible_engine_choices(None)
             .into_iter()
             .filter(|k| *k != EngineKind::Acp)
+            .map(OnboardingEngine::Cli)
+            .chain(std::iter::once(OnboardingEngine::Endpoint))
             .collect()
+    }
+
+    /// Whether a bot on `engine` can run, from the daemon's engine detection (`Unknown`
+    /// until the daemon reported its engines). For `ACP agent` the selected agent
+    /// (`acp_agent`, a preset name or a custom command line) decides.
+    pub fn engine_readiness(&self, engine: EngineKind, acp_agent: &str) -> EngineReadiness {
+        if engine == EngineKind::Acp {
+            return hespa_proto::acp_preset_readiness(&self.engines, acp_agent);
+        }
+        hespa_proto::engine_readiness(&self.engines, engine)
+    }
+
+    /// Readiness of an onboarding engine choice and the command that fixes it.
+    pub fn onboarding_readiness(
+        &self,
+        choice: OnboardingEngine,
+    ) -> (EngineReadiness, Option<&'static str>) {
+        match choice {
+            OnboardingEngine::Cli(engine) => {
+                let readiness = self.engine_readiness(engine, "");
+                (readiness, engine.fix_command(readiness))
+            }
+            OnboardingEngine::Endpoint => {
+                let readiness = hespa_proto::endpoint_readiness(&self.engines);
+                let fix = readiness
+                    .blocks_creation()
+                    .then_some(hespa_proto::OPENCODE_INSTALL_COMMAND);
+                (readiness, fix)
+            }
+        }
     }
 
     /// Returns selectable `(label, model_id)` choices for `engine`, always starting with
@@ -144,11 +177,15 @@ impl AppState {
     /// Opens the 2-step Guided Onboarding flow (Step 1: Engines, Step 2: First Bot).
     pub fn open_onboarding(&mut self) {
         let choices = self.onboarding_engine_choices();
-        let default_engine_idx = self
-            .engines
+        // Prefer an engine that is ready, then one that only needs a sign-in.
+        let default_engine_idx = [EngineReadiness::Ready, EngineReadiness::NeedsSignIn]
             .iter()
-            .find(|e| e.available)
-            .and_then(|avail| choices.iter().position(|k| *k == avail.engine))
+            .find_map(|want| {
+                choices.iter().position(|c| {
+                    matches!(c, OnboardingEngine::Cli(_))
+                        && self.onboarding_readiness(*c).0 == *want
+                })
+            })
             .unwrap_or(0);
         let workspace = self.default_workspace_for("main");
         self.modal = Modal::Onboarding {
@@ -385,10 +422,12 @@ impl AppState {
                     return None;
                 }
                 let choices = self.onboarding_engine_choices();
-                let engine = choices
-                    .get(*engine_idx)
-                    .copied()
-                    .unwrap_or(EngineKind::ClaudeCode);
+                let engine = match choices.get(*engine_idx).copied() {
+                    Some(OnboardingEngine::Cli(engine)) => engine,
+                    // The endpoint continues in the endpoint form.
+                    Some(OnboardingEngine::Endpoint) => return None,
+                    None => EngineKind::ClaudeCode,
+                };
                 let permissions = ONBOARDING_PERMISSION_CHOICES
                     .get(*perm_idx)
                     .copied()

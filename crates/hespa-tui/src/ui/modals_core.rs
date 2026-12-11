@@ -1,7 +1,10 @@
 //! Core modal overlays: Onboarding, Create/Edit Bot, Model/Effort/Mode pickers,
 //! Create Thread, Fork Session, Search, Delete Bot, Command Palette, and Help.
 
-use hespa_proto::{EngineKind, PermissionMode, ReasoningEffort, SandboxMode};
+use hespa_proto::{
+    DEFAULT_PERMISSION_MODE, EngineKind, EngineReadiness, PermissionMode, ReasoningEffort,
+    SandboxMode,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -15,13 +18,14 @@ use super::modals_tasks::draw_tasks_modal;
 use super::modals_update::{draw_updates_modal, draw_whats_new_modal};
 use super::modals_v03::draw_v03_modal;
 use super::modals_v04::draw_v04_modal;
+use super::readiness::{permission_choice_label, permission_explainer, readiness_lines};
 use super::{
     centered_rect, help_row, modal_block, modal_field, modal_hint, modal_selector, truncate,
 };
 use crate::app::{
     AppState, MODE_PICKER_CHOICES, MenuCategory, Modal, ONBOARDING_PERMISSION_CHOICES,
-    PERMISSION_CHOICES, PROFILE_CHOICES, SANDBOX_MODE_CHOICES, effort_hint, fuzzy_filter_commands,
-    permission_hint, profile_choice_label,
+    OnboardingEngine, PERMISSION_CHOICES, PROFILE_CHOICES, SANDBOX_MODE_CHOICES, effort_hint,
+    fuzzy_filter_commands, permission_hint, profile_choice_label,
 };
 use crate::fx::apply_backdrop_scrim;
 
@@ -90,9 +94,6 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             ..
         } => {
             if *step == 0 {
-                let popup = centered_rect(72, 19, area);
-                state.last_floating_modal_rect.set(popup);
-                frame.render_widget(Clear, popup);
                 let block = modal_block(" Onboarding ", t);
                 let engines = state.effective_engines();
                 let ready_count = engines.iter().filter(|e| e.available).count();
@@ -115,45 +116,70 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                     ]),
                     Line::from(""),
                 ];
-                for eng in &engines {
-                    let (badge, badge_color) = if eng.available {
-                        ("● ready  ", t.success)
+                let mut rows: Vec<(String, EngineReadiness, String)> = engines
+                    .iter()
+                    .map(|eng| {
+                        let readiness = if state.engines.is_empty() {
+                            // Before the daemon reported its engines (fallback list).
+                            if eng.available {
+                                EngineReadiness::Ready
+                            } else {
+                                EngineReadiness::NotInstalled
+                            }
+                        } else {
+                            eng.readiness()
+                        };
+                        let detail = match readiness {
+                            EngineReadiness::Ready => {
+                                match (eng.version.as_deref(), eng.models.len()) {
+                                    (Some(v), n) if n > 0 => {
+                                        let noun = if n == 1 { "model" } else { "models" };
+                                        format!("{v} ({n} {noun})")
+                                    }
+                                    (Some(v), _) => v.to_owned(),
+                                    (None, n) if n > 0 => {
+                                        let noun = if n == 1 { "model" } else { "models" };
+                                        format!("({n} {noun})")
+                                    }
+                                    (None, _) => String::new(),
+                                }
+                            }
+                            _ => eng
+                                .engine
+                                .fix_command(readiness)
+                                .unwrap_or_default()
+                                .to_owned(),
+                        };
+                        (eng.engine.display_name().to_owned(), readiness, detail)
+                    })
+                    .collect();
+                let endpoint = hespa_proto::endpoint_readiness(&state.engines);
+                rows.push((
+                    "OpenAI-compatible".to_owned(),
+                    endpoint,
+                    if endpoint.blocks_creation() {
+                        hespa_proto::OPENCODE_INSTALL_COMMAND.to_owned()
                     } else {
-                        ("○ missing", t.text_muted)
-                    };
-                    let detail = if eng.available {
-                        match (eng.version.as_deref(), eng.models.len()) {
-                            (Some(v), n) if n > 0 => {
-                                let noun = if n == 1 { "model" } else { "models" };
-                                format!("  {v} ({n} {noun})")
-                            }
-                            (Some(v), _) => format!("  {v}"),
-                            (None, n) if n > 0 => {
-                                let noun = if n == 1 { "model" } else { "models" };
-                                format!("  ({n} {noun})")
-                            }
-                            (None, _) => String::new(),
-                        }
-                    } else {
-                        match eng.engine {
-                            EngineKind::ClaudeCode => {
-                                "  curl -fsSL https://claude.ai/install.sh | bash".to_owned()
-                            }
-                            EngineKind::Codex => "  npm install -g @openai/codex".to_owned(),
-                            EngineKind::Antigravity => "  install `agy` on PATH".to_owned(),
-                            EngineKind::Gemini => "  npm install -g @google/gemini-cli".to_owned(),
-                            EngineKind::Acp => {
-                                "  install any ACP agent (gemini, agy, opencode, goose)".to_owned()
-                            }
-                        }
+                        "endpoint via OpenCode (Venice, Ollama, …)".to_owned()
+                    },
+                ));
+                for (name, readiness, detail) in rows {
+                    let (badge, badge_color) = match readiness {
+                        EngineReadiness::Ready => ("● ready    ", t.success),
+                        EngineReadiness::NeedsSignIn => ("◐ sign in  ", t.warning),
+                        EngineReadiness::NotInstalled => ("○ missing  ", t.text_muted),
+                        EngineReadiness::Unknown => ("· unchecked", t.text_muted),
                     };
                     lines.push(Line::from(vec![
                         Span::styled(
-                            format!("  {:<16}", eng.engine.display_name()),
+                            format!("  {:<18}", truncate(&name, 18)),
                             Style::default().fg(t.text),
                         ),
                         Span::styled(badge, Style::default().fg(badge_color)),
-                        Span::styled(truncate(&detail, 44), Style::default().fg(t.text_muted)),
+                        Span::styled(
+                            format!("  {}", truncate(&detail, 44)),
+                            Style::default().fg(t.text_muted),
+                        ),
                     ]));
                 }
                 lines.push(Line::from(""));
@@ -174,22 +200,24 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 )));
                 lines.push(Line::from(""));
                 lines.push(modal_hint("Enter continue   t cycle theme   Esc skip", t));
-                frame.render_widget(Paragraph::new(lines).block(block), popup);
-            } else {
-                let popup = centered_rect(66, 16, area);
+                let popup = centered_rect(80, lines.len() as u16 + 2, area);
                 state.last_floating_modal_rect.set(popup);
                 frame.render_widget(Clear, popup);
+                frame.render_widget(Paragraph::new(lines).block(block), popup);
+            } else {
                 let block = modal_block(" Onboarding ", t);
+                let width = 70_usize;
 
                 let engine_choices = state.onboarding_engine_choices();
-                let engine_label = engine_choices
+                let choice = engine_choices
                     .get(*engine_idx)
                     .copied()
-                    .unwrap_or(EngineKind::ClaudeCode)
-                    .display_name();
-                let perm_label = ONBOARDING_PERMISSION_CHOICES
+                    .unwrap_or(OnboardingEngine::Cli(EngineKind::ClaudeCode));
+                let (readiness, fix) = state.onboarding_readiness(choice);
+                let perm = ONBOARDING_PERMISSION_CHOICES
                     .get(*perm_idx)
-                    .map_or("bypassPermissions", |p| p.as_cli_arg());
+                    .copied()
+                    .unwrap_or(DEFAULT_PERMISSION_MODE);
                 let valid = !name.trim().is_empty() && !workspace.trim().is_empty();
 
                 let mut lines = vec![
@@ -203,22 +231,42 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                     Line::from(""),
                     modal_field("Workspace", workspace, *field == 1, t),
                     Line::from(""),
-                    modal_selector("Engine", engine_label, *field == 2, t),
-                    Line::from(""),
-                    modal_selector("Rights", perm_label, *field == 3, t),
-                    Line::from(""),
+                    modal_selector("Engine", choice.label(), *field == 2, t),
                 ];
-                if valid {
-                    lines.push(modal_hint(
-                        "Tab next   ←/→ select   Enter create   Esc cancel",
-                        t,
-                    ));
-                } else {
+                lines.extend(readiness_lines(readiness, fix, width, t));
+                lines.push(Line::from(""));
+                lines.push(modal_selector(
+                    "Permissions",
+                    &permission_choice_label(perm),
+                    *field == 3,
+                    t,
+                ));
+                lines.extend(permission_explainer(perm, width, t));
+                lines.push(Line::from(""));
+                if readiness.blocks_creation() {
+                    lines.push(Line::from(Span::styled(
+                        "  Install the engine first, or pick another one with ←/→.",
+                        Style::default().fg(t.danger),
+                    )));
+                } else if !valid {
                     lines.push(Line::from(Span::styled(
                         "  Name and workspace are required.",
                         Style::default().fg(t.warning),
                     )));
+                } else if choice == OnboardingEngine::Endpoint {
+                    lines.push(modal_hint(
+                        "Tab next   ←/→ select   Enter endpoint details   Esc cancel",
+                        t,
+                    ));
+                } else {
+                    lines.push(modal_hint(
+                        "Tab next   ←/→ select   Enter create   Esc cancel",
+                        t,
+                    ));
                 }
+                let popup = centered_rect(width as u16 + 4, lines.len() as u16 + 2, area);
+                state.last_floating_modal_rect.set(popup);
+                frame.render_widget(Clear, popup);
                 frame.render_widget(Paragraph::new(lines).block(block), popup);
             }
         }
@@ -235,9 +283,7 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         } => {
             let engine_choices = state.visible_engine_choices(None);
             let is_acp = engine_choices.get(*engine_idx) == Some(&EngineKind::Acp);
-            let popup = centered_rect(66, if is_acp { 20 } else { 17 }, area);
-            state.last_floating_modal_rect.set(popup);
-            frame.render_widget(Clear, popup);
+            let width = 66_usize;
             let block = modal_block(" New Bot ", t);
 
             let engine = engine_choices
@@ -245,6 +291,7 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 .copied()
                 .unwrap_or(EngineKind::ClaudeCode);
             let engine_label = engine.display_name();
+            let readiness = state.engine_readiness(engine, acp_agent);
             let model_choices = state.models_for_engine(engine);
             let model_label = truncate(
                 model_choices
@@ -252,9 +299,10 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                     .map_or("default", |(lbl, _)| lbl.as_str()),
                 38,
             );
-            let perm_label = PERMISSION_CHOICES
+            let perm = PERMISSION_CHOICES
                 .get(*perm_idx)
-                .map_or("bypassPermissions", |p| p.as_cli_arg());
+                .copied()
+                .unwrap_or(DEFAULT_PERMISSION_MODE);
 
             let mut lines = vec![
                 Line::from(""),
@@ -263,14 +311,28 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 modal_field("Workspace", workspace, *field == 1, t),
                 Line::from(""),
                 modal_selector("Engine", engine_label, *field == 2, t),
+            ];
+            lines.extend(readiness_lines(
+                readiness,
+                engine.fix_command(readiness),
+                width,
+                t,
+            ));
+            lines.extend([
                 Line::from(""),
                 modal_field("Persona", persona, *field == 3, t),
                 Line::from(""),
                 modal_selector("Model", &model_label, *field == 4, t),
                 Line::from(""),
-                modal_selector("Rights", perm_label, *field == 5, t),
-                Line::from(""),
-            ];
+                modal_selector(
+                    "Permissions",
+                    &permission_choice_label(perm),
+                    *field == 5,
+                    t,
+                ),
+            ]);
+            lines.extend(permission_explainer(perm, width, t));
+            lines.push(Line::from(""));
             if is_acp {
                 push_acp_agent_lines(&mut lines, state, acp_agent, *field == 6, t);
             }
@@ -278,6 +340,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 "Tab next   ←/→ select   Enter create   Ctrl+E endpoint bot   Esc cancel",
                 t,
             ));
+            let popup = centered_rect(width as u16 + 4, lines.len() as u16 + 2, area);
+            state.last_floating_modal_rect.set(popup);
+            frame.render_widget(Clear, popup);
             frame.render_widget(Paragraph::new(lines).block(block), popup);
         }
         Modal::EndpointBot(form) => {
@@ -305,9 +370,6 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
             let edit_choices = state.visible_engine_choices(Some(*original_engine));
             let is_acp = edit_choices.get(*engine_idx) == Some(&EngineKind::Acp);
             let is_agy = edit_choices.get(*engine_idx) == Some(&EngineKind::Antigravity);
-            let popup = centered_rect(66, if is_acp || is_agy { 24 } else { 21 }, area);
-            state.last_floating_modal_rect.set(popup);
-            frame.render_widget(Clear, popup);
             let block = modal_block(" Edit Bot ", t);
 
             let engine_choices = state.visible_engine_choices(Some(*original_engine));
@@ -329,9 +391,11 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 .copied()
                 .unwrap_or(ReasoningEffort::Default)
                 .as_str();
-            let perm_label = PERMISSION_CHOICES
+            let perm = PERMISSION_CHOICES
                 .get(*perm_idx)
-                .map_or("bypassPermissions", |p| p.as_cli_arg());
+                .copied()
+                .unwrap_or(DEFAULT_PERMISSION_MODE);
+            let readiness = state.engine_readiness(engine, acp_agent);
             let sandbox_label = SANDBOX_MODE_CHOICES
                 .get(*sandbox_idx)
                 .copied()
@@ -351,6 +415,14 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 )),
                 Line::from(""),
                 modal_selector("Engine", engine_label, *field == 0, t),
+            ];
+            lines.extend(readiness_lines(
+                readiness,
+                engine.fix_command(readiness),
+                66,
+                t,
+            ));
+            lines.extend([
                 Line::from(""),
                 modal_field("Persona", persona, *field == 1, t),
                 Line::from(""),
@@ -358,13 +430,21 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 Line::from(""),
                 modal_selector("Effort", effort_label, *field == 3, t),
                 Line::from(""),
-                modal_selector("Rights", perm_label, *field == 4, t),
+                modal_selector(
+                    "Permissions",
+                    &permission_choice_label(perm),
+                    *field == 4,
+                    t,
+                ),
+            ]);
+            lines.extend(permission_explainer(perm, 66, t));
+            lines.extend([
                 Line::from(""),
                 modal_selector("Sandbox", sandbox_label, *field == 5, t),
                 Line::from(""),
                 modal_selector("Network", network_label, *field == 6, t),
                 Line::from(""),
-            ];
+            ]);
             if is_acp {
                 push_acp_agent_lines(&mut lines, state, acp_agent, *field == 7, t);
             }
@@ -386,6 +466,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 "Tab next   ←/→ select   Enter save   Esc cancel",
                 t,
             ));
+            let popup = centered_rect(70, lines.len() as u16 + 2, area);
+            state.last_floating_modal_rect.set(popup);
+            frame.render_widget(Clear, popup);
             frame.render_widget(Paragraph::new(lines).block(block), popup);
         }
         Modal::ModelPicker { selected, custom } => {

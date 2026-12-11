@@ -206,6 +206,8 @@ pub struct OnboardOptions {
     pub no_launch: bool,
     /// Routine recipes to create on the first bot (`--recipe`, repeatable).
     pub recipes: Vec<String>,
+    /// Permission mode of the starter bot(s) (`--permissions`); asked when unset.
+    pub permissions: Option<PermissionMode>,
 }
 
 /// Result returned by `run_onboard_wizard` so callers can seamlessly launch TUI.
@@ -292,36 +294,36 @@ pub const fn engine_install_guide(engine: EngineKind) -> EngineInstallGuide {
     match engine {
         EngineKind::ClaudeCode => EngineInstallGuide {
             display_name: "Claude Code",
-            install_display: "curl -fsSL https://claude.ai/install.sh | bash",
-            login_display: Some("claude auth login"),
+            install_display: EngineKind::ClaudeCode.install_command(),
+            login_display: EngineKind::ClaudeCode.sign_in_command(),
             requires_npm: false,
             auto_installable: true,
         },
         EngineKind::Codex => EngineInstallGuide {
             display_name: "Codex CLI",
-            install_display: "npm install -g @openai/codex",
-            login_display: Some("codex login"),
+            install_display: EngineKind::Codex.install_command(),
+            login_display: EngineKind::Codex.sign_in_command(),
             requires_npm: true,
             auto_installable: true,
         },
         EngineKind::Antigravity => EngineInstallGuide {
             display_name: "Antigravity CLI",
-            install_display: "Install `agy` via Google Antigravity installer and ensure `agy` is on PATH",
-            login_display: None,
+            install_display: EngineKind::Antigravity.install_command(),
+            login_display: EngineKind::Antigravity.sign_in_command(),
             requires_npm: false,
             auto_installable: false,
         },
         EngineKind::Gemini => EngineInstallGuide {
             display_name: "Gemini CLI",
-            install_display: "npm install -g @google/gemini-cli",
-            login_display: None,
+            install_display: EngineKind::Gemini.install_command(),
+            login_display: EngineKind::Gemini.sign_in_command(),
             requires_npm: true,
             auto_installable: true,
         },
         EngineKind::Acp => EngineInstallGuide {
             display_name: "ACP agent",
-            install_display: "Install any Agent Client Protocol agent (gemini, agy, opencode, goose) on PATH",
-            login_display: None,
+            install_display: EngineKind::Acp.install_command(),
+            login_display: EngineKind::Acp.sign_in_command(),
             requires_npm: false,
             auto_installable: false,
         },
@@ -399,7 +401,7 @@ fn detect_package_manager() -> Option<PackageManager> {
     }
 }
 
-fn prompt_line(prompt: &str, default: &str, auto_accept: bool) -> Result<String> {
+pub(crate) fn prompt_line(prompt: &str, default: &str, auto_accept: bool) -> Result<String> {
     if auto_accept || !io::stdin().is_terminal() {
         return Ok(default.to_owned());
     }
@@ -415,7 +417,7 @@ fn prompt_line(prompt: &str, default: &str, auto_accept: bool) -> Result<String>
     }
 }
 
-fn prompt_yes_no(prompt: &str, default_yes: bool, auto_accept: bool) -> Result<bool> {
+pub(crate) fn prompt_yes_no(prompt: &str, default_yes: bool, auto_accept: bool) -> Result<bool> {
     if auto_accept || !io::stdin().is_terminal() {
         return Ok(default_yes);
     }
@@ -522,6 +524,22 @@ fn has_codex_auth() -> bool {
         .unwrap_or(false)
 }
 
+/// Step 1 line for OpenAI-compatible endpoint bots (they run on OpenCode).
+fn print_endpoint_status(engines: &[hespa_proto::EngineAvailability]) {
+    match hespa_proto::endpoint_readiness(engines) {
+        hespa_proto::EngineReadiness::NotInstalled => println!(
+            "  ✗ {:<16} needs OpenCode — install: {}",
+            "Endpoint bots",
+            hespa_proto::OPENCODE_INSTALL_COMMAND
+        ),
+        hespa_proto::EngineReadiness::Unknown => {}
+        _ => println!(
+            "  ✓ {:<16} ready (OpenAI-compatible: Venice, OpenRouter, Ollama, LM Studio… via OpenCode)",
+            "Endpoint bots"
+        ),
+    }
+}
+
 /// Runs the interactive `hespa onboard` / `hespa setup` first-run wizard.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_onboard_wizard(
@@ -575,7 +593,13 @@ pub async fn run_onboard_wizard(
                     };
                     format!(" · {} {noun}", e.models.len())
                 };
-                println!("  ✓ {:<16} ready ({ver}{models_part})", guide.display_name);
+                match e.engine.fix_command(e.readiness()) {
+                    Some(login) => println!(
+                        "  ◐ {:<16} installed ({ver}{models_part}), no sign-in detected — sign in: {login}",
+                        guide.display_name
+                    ),
+                    None => println!("  ✓ {:<16} ready ({ver}{models_part})", guide.display_name),
+                }
             } else {
                 println!(
                     "  ✗ {:<16} missing  — install: {}",
@@ -586,6 +610,7 @@ pub async fn run_onboard_wizard(
     };
 
     print_engines(&engines);
+    print_endpoint_status(&engines);
 
     let ready_count = engines
         .iter()
@@ -641,6 +666,7 @@ pub async fn run_onboard_wizard(
     }
 
     // Auth readiness checks for installed CLIs.
+    let mut signed_in_now = false;
     if interactive {
         if engines
             .iter()
@@ -655,6 +681,7 @@ pub async fn run_onboard_wizard(
             )?
         {
             let _ = run_engine_login(EngineKind::ClaudeCode, claude_bin);
+            signed_in_now = true;
         }
         if engines
             .iter()
@@ -667,12 +694,16 @@ pub async fn run_onboard_wizard(
             )?
         {
             let _ = run_engine_login(EngineKind::Codex, &cfg.codex_bin);
+            signed_in_now = true;
         }
+    }
+    if signed_in_now {
+        engines = factory.detect_all_engines().await;
     }
 
     let ready_engines: Vec<EngineKind> = engines
         .iter()
-        .filter(|e| e.available && e.engine != EngineKind::Gemini)
+        .filter(|e| e.available && !matches!(e.engine, EngineKind::Gemini | EngineKind::Acp))
         .map(|e| e.engine)
         .collect();
 
@@ -863,37 +894,62 @@ pub async fn run_onboard_wizard(
         } else if ready_engines.len() > 1
             && prompt_yes_no(
                 &format!(
-                    "  Detected {} ready engines. Auto-create a starter bot for each detected CLI?",
+                    "  Detected {} installed engines. Auto-create a starter bot for each?",
                     ready_engines.len()
                 ),
                 true,
                 opts.yes,
             )?
         {
+            let permissions =
+                crate::onboard_bot::choose_permission_mode(opts.permissions, interactive)?;
             for (idx, engine) in ready_engines.iter().copied().enumerate() {
+                if let Some(msg) = hespa_proto::readiness_message(
+                    engine.display_name(),
+                    hespa_proto::engine_readiness(&engines, engine),
+                    engine.fix_command(hespa_proto::engine_readiness(&engines, engine)),
+                ) {
+                    println!("  ⚠ {msg}");
+                }
                 let bot_name = starter_bot_name(engine, idx == 0).to_owned();
                 let ws_path = bots_dir.join(&bot_name);
                 fs::create_dir_all(&ws_path)?;
                 if let Some(label) =
-                    create_starter_bot(&mut ws, &bot_name, engine, &ws_path).await?
+                    create_starter_bot(&mut ws, &bot_name, engine, &ws_path, permissions).await?
                 {
                     created_bots.push(label);
                 }
             }
         } else if prompt_yes_no("  Create your first starter bot now?", true, opts.yes)? {
-            let default_engine = ready_engines
-                .first()
-                .copied()
-                .unwrap_or(EngineKind::ClaudeCode);
-            let bot_name = prompt_line("  Bot name", "main", opts.yes)?;
-            let default_ws = bots_dir.join(&bot_name).display().to_string();
-            let ws_input = prompt_line("  Bot workspace directory", &default_ws, opts.yes)?;
-            let ws_path = PathBuf::from(&ws_input);
-            fs::create_dir_all(&ws_path)?;
-            if let Some(label) =
-                create_starter_bot(&mut ws, &bot_name, default_engine, &ws_path).await?
-            {
-                created_bots.push(label);
+            use crate::onboard_bot::StarterEngine;
+            match crate::onboard_bot::choose_starter_engine(&engines, interactive)? {
+                None if interactive => println!("  Skipped the starter bot."),
+                None => crate::onboard_bot::print_no_engine_hint(),
+                Some(engine) => {
+                    let bot_name = prompt_line("  Bot name", "main", opts.yes)?;
+                    let default_ws = bots_dir.join(&bot_name).display().to_string();
+                    let ws_input = prompt_line("  Bot workspace directory", &default_ws, opts.yes)?;
+                    let ws_path = PathBuf::from(&ws_input);
+                    fs::create_dir_all(&ws_path)?;
+                    let permissions =
+                        crate::onboard_bot::choose_permission_mode(opts.permissions, interactive)?;
+                    let label = match engine {
+                        StarterEngine::Cli(engine) => {
+                            create_starter_bot(&mut ws, &bot_name, engine, &ws_path, permissions)
+                                .await?
+                        }
+                        StarterEngine::Endpoint => {
+                            crate::onboard_bot::create_endpoint_starter_bot(
+                                &mut ws,
+                                &bot_name,
+                                &ws_path,
+                                permissions,
+                            )
+                            .await?
+                        }
+                    };
+                    created_bots.extend(label);
+                }
             }
         }
 
@@ -1061,6 +1117,7 @@ async fn create_starter_bot(
     bot_name: &str,
     engine: EngineKind,
     ws_path: &Path,
+    permissions: PermissionMode,
 ) -> Result<Option<String>> {
     send_frame(
         ws,
@@ -1074,7 +1131,7 @@ async fn create_starter_bot(
                 auth_mode: AuthMode::Subscription,
                 workspace_path: ws_path.display().to_string(),
                 persona: String::new(),
-                permissions: PermissionMode::BypassPermissions,
+                permissions,
             },
         },
     )

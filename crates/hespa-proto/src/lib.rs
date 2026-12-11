@@ -26,6 +26,7 @@ pub mod maintenance;
 pub mod memory;
 pub mod playbooks;
 pub mod prompts;
+pub mod readiness;
 pub mod remote;
 pub mod session_ops;
 pub mod update;
@@ -97,6 +98,10 @@ pub use playbooks::{
     DEFAULT_PLAYBOOK_FRAME_WIDTH, DEFAULT_PLAYBOOK_MAX_FRAMES, PlaybookCapabilities,
     PlaybookConfig, PlaybookGuideSummary, PlaybookIngestProgress, PlaybookLlmConfig,
     PlaybookObservationSummary, PlaybookSearchHit, PlaybookSourceKind, PlaybookSummary,
+};
+pub use readiness::{
+    DEFAULT_PERMISSION_MODE, EngineReadiness, OPENCODE_INSTALL_COMMAND, acp_preset_readiness,
+    endpoint_readiness, engine_readiness, readiness_message,
 };
 pub use remote::{
     DEMO_HOST_NAME, EscalationConfig, NotifyKind, NotifyPriority, PairingInfo, QuietHoursMode,

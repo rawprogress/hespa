@@ -57,8 +57,16 @@ export async function onboardBot(page: Page, hespa: HespaDaemon, bot: string): P
   await expect(wizard.getByRole("heading", { name: "Create Your First Bot" })).toBeVisible();
   await wizard.getByLabel("Bot Name").fill(bot);
   await wizard.getByLabel("Workspace Directory").fill(hespa.workspace);
-  await wizard.getByLabel("Engine CLI").selectOption("claude_code");
-  await wizard.getByLabel("Permission Mode").selectOption("manual");
+  await wizard.getByLabel("Engine", { exact: true }).selectOption("claude_code");
+  await expect(wizard.getByTestId("engine-readiness")).toHaveAttribute("data-readiness", "ready");
+  // The default is autonomous, explained in plain words; the tests pick manual approvals.
+  const perms = wizard.getByLabel(/^Permissions/);
+  await expect(perms).toHaveValue("bypassPermissions");
+  await expect(wizard.getByTestId("permission-description")).toContainText("without asking you");
+  await perms.selectOption("manual");
+  await expect(wizard.getByTestId("permission-description")).toContainText(
+    "Asks you before every shell command"
+  );
   await wizard.getByRole("button", { name: /Create Bot/ }).click();
 
   await expect(wizard.getByRole("heading", { name: "Ready-made Routines" })).toBeVisible();
