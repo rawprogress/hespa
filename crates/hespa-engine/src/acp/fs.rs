@@ -78,9 +78,8 @@ pub fn resolve_write_path(workspace: &Path, path: &Path) -> Result<PathBuf, RpcE
                 let mut full = resolved;
                 for name in tail.iter().rev() {
                     full.push(name);
-                    // An entry that exists but did not canonicalize is a dangling (or
-                    // unreadable) symlink; writing through it would create its target,
-                    // which may lie outside the workspace.
+                    // An entry that exists but did not canonicalize (a symlink whose
+                    // target is missing or unreadable) is never written through.
                     if std::fs::symlink_metadata(&full).is_ok() {
                         return Err(outside(path));
                     }

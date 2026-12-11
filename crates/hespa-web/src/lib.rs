@@ -1978,10 +1978,9 @@ mod origin_proptests {
         port.map_or_else(|| host.to_owned(), |p| format!("{host}:{p}"))
     }
 
-    /// Found by `userinfo_and_fragments_never_smuggle_a_loopback_origin`: the lax parser
-    /// read `evil.com#.localhost` as a `*.localhost` host.
+    /// Regression input from `authorities_with_extra_parts_never_pass_as_loopback`.
     #[test]
-    fn fragment_suffix_is_not_a_loopback_origin() {
+    fn authority_with_fragment_is_not_loopback() {
         let map = headers(Some("http://evil.com#.localhost"), None).unwrap();
         assert!(validate_upload_origin(&map).is_err());
         let map = headers(None, Some("evil.com#.localhost")).unwrap();
@@ -2034,7 +2033,7 @@ mod origin_proptests {
         }
 
         #[test]
-        fn userinfo_and_fragments_never_smuggle_a_loopback_origin(
+        fn authorities_with_extra_parts_never_pass_as_loopback(
             evil in "[a-z]{1,10}\\.(com|net|org)",
             trick in prop_oneof![
                 Just("{evil}@localhost"), Just("localhost@{evil}"), Just("{evil}#.localhost"),

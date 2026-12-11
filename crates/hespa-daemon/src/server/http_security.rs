@@ -348,7 +348,7 @@ mod proptests {
         }
 
         #[test]
-        fn userinfo_and_paths_never_smuggle_a_loopback_origin(
+        fn authorities_with_extra_parts_never_pass_as_loopback(
             evil in "[a-z]{1,10}\\.(com|net|org)",
             trick in prop_oneof![
                 Just("{evil}@localhost"), Just("localhost@{evil}"), Just("{evil}#.localhost"),

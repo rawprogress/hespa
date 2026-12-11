@@ -149,8 +149,7 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// Found by `writes_never_touch_anything_outside`: a write through a dangling symlink
-/// created its target outside the workspace.
+/// Regression input from `writes_never_touch_anything_outside`.
 #[test]
 fn write_through_dangling_symlink_is_refused() {
     let jail = jail();
