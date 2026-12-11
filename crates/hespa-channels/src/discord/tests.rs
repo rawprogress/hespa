@@ -668,7 +668,10 @@ async fn new_chat_commands_update_bot_recall_memory_and_enforce_allowlist() {
     let mut updated = bot.clone();
     updated.model = Some("sonnet".to_owned());
     state
-        .handle_server_frame(ServerFrame::BotUpdated { bot: updated })
+        .handle_server_frame(ServerFrame::BotUpdated {
+            bot: updated,
+            persona_sync: None,
+        })
         .await;
     let confirm = discord_out_rx
         .try_recv()

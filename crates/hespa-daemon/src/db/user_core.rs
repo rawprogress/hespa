@@ -152,14 +152,14 @@ fn ensure_git_excluded(exclude: &Path) -> std::io::Result<()> {
 }
 
 /// Byte range of the managed block (markers included) in `text`.
-fn block_span(text: &str) -> Option<(usize, usize)> {
+pub(crate) fn block_span(text: &str) -> Option<(usize, usize)> {
     let start = text.find(USER_CORE_START)?;
     let rel_end = text[start..].find(USER_CORE_END)?;
     Some((start, start + rel_end + USER_CORE_END.len()))
 }
 
 /// Byte range of the legacy `@<user_md_path>` import line (without its newline).
-fn legacy_line_span(text: &str, user_md_path: &Path) -> Option<(usize, usize)> {
+pub(crate) fn legacy_line_span(text: &str, user_md_path: &Path) -> Option<(usize, usize)> {
     let legacy = format!("@{}", user_md_path.display());
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
@@ -181,13 +181,6 @@ pub(crate) fn replace_user_core(text: &str, user_md_path: &Path, block: &str) ->
     out.push_str(block);
     out.push_str(&text[end..]);
     Some(out)
-}
-
-/// Collapses the managed block (or the legacy import line) to bare markers so a
-/// default-seeded persona file compares equal regardless of the current `USER.md`.
-pub(crate) fn normalize_user_core(text: &str, user_md_path: &Path) -> String {
-    let collapsed = format!("{USER_CORE_START}\n{USER_CORE_END}");
-    replace_user_core(text, user_md_path, &collapsed).unwrap_or_else(|| text.to_owned())
 }
 
 impl Store {
@@ -337,16 +330,6 @@ mod tests {
         assert_eq!(
             render_user_core_block("  \n"),
             format!("{USER_CORE_START}\n{USER_CORE_END}")
-        );
-    }
-
-    #[test]
-    fn normalize_treats_legacy_line_and_any_block_content_alike() {
-        let legacy = "# b\n\n@/data dir/shared/USER.md\n";
-        let fresh = format!("# b\n\n{}\n", render_user_core_block("anything"));
-        assert_eq!(
-            normalize_user_core(legacy, &user_md()),
-            normalize_user_core(&fresh, &user_md())
         );
     }
 }

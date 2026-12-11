@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::BotUpdate;
 
 impl SessionManager {
     pub fn get_bot(&self, bot_id: Uuid) -> Result<Bot, ManagerError> {
@@ -75,8 +76,15 @@ impl SessionManager {
             effective_spec.model = Some(None);
         }
 
-        let updated = self.store.update_bot(bot_id, &effective_spec)?;
-        let _ = self.tx.send(DaemonBroadcast::BotUpdated(updated.clone()));
+        let BotUpdate {
+            bot: updated,
+            persona_sync,
+        } = self.store.update_bot_reporting(bot_id, &effective_spec)?;
+        // A persona file change keeps warm processes (and their prompt cache): engines
+        // read the file when a conversation starts, which clients point out.
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::BotUpdated(updated.clone(), persona_sync));
 
         // Another ACP agent cannot resume the previous agent's sessions.
         let acp_agent_changed = updated.engine == EngineKind::Acp

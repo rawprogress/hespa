@@ -311,6 +311,7 @@ fn update_bot_respects_hand_edited_claude_md() {
                 permissions: Some(PermissionMode::AcceptEdits),
                 auth_mode: None,
                 isolated_profile: None,
+                force_persona: false,
             },
         )
         .unwrap();
@@ -2562,7 +2563,7 @@ fn seeded_persona_files_snapshot_for_every_engine() {
         "# User Core\n\n- Prefers short answers\n",
     )
     .unwrap();
-    let expected = "# {name}\n\nHelpful reviewer.\n\n<!-- hespa:user-core -->\n# User Core\n\n- Prefers short answers\n<!-- /hespa:user-core -->\n";
+    let expected = "# {name}\n\n<!-- hespa:persona -->\nHelpful reviewer.\n<!-- /hespa:persona -->\n\n<!-- hespa:user-core -->\n# User Core\n\n- Prefers short answers\n<!-- /hespa:user-core -->\n";
     for (engine, file) in [
         (EngineKind::ClaudeCode, "CLAUDE.md"),
         (EngineKind::Codex, "AGENTS.md"),
@@ -2636,7 +2637,7 @@ fn git_workspaces_keep_the_user_profile_out_of_committable_files() {
         assert_eq!(
             persona,
             format!(
-                "# {name}\n\nHelpful reviewer.\n\n<!-- hespa:user-core -->\n{reference}\n<!-- /hespa:user-core -->\n"
+                "# {name}\n\n<!-- hespa:persona -->\nHelpful reviewer.\n<!-- /hespa:persona -->\n\n<!-- hespa:user-core -->\n{reference}\n<!-- /hespa:user-core -->\n"
             ),
             "{engine:?}"
         );
@@ -2858,7 +2859,9 @@ fn default_persona_with_legacy_import_still_follows_persona_edits() {
         )
         .unwrap();
     let updated = fs::read_to_string(ws.join("AGENTS.md")).unwrap();
-    assert!(updated.starts_with("# old\n\nStrict reviewer.\n\n<!-- hespa:user-core -->\n"));
+    assert!(updated.starts_with(
+        "# old\n\n<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->\n\n<!-- hespa:user-core -->\n"
+    ));
     assert!(!updated.contains('@'));
 }
 
@@ -2987,4 +2990,245 @@ fn review_drafts_roundtrip_and_empty_drafts_are_deleted() {
             .unwrap()
     };
     assert_eq!(rows, 0);
+}
+
+fn persona_update(persona: &str) -> UpdateBotSpec {
+    UpdateBotSpec {
+        persona: Some(persona.to_owned()),
+        ..Default::default()
+    }
+}
+
+fn status_of(
+    report: &hespa_proto::PersonaSyncReport,
+    file: &str,
+) -> Option<hespa_proto::PersonaFileStatus> {
+    report
+        .files
+        .iter()
+        .find(|f| f.file == file)
+        .map(|f| f.status)
+}
+
+/// Regression: once Hespa appended an evolved context delta, persona edits silently
+/// stopped reaching the persona file.
+#[test]
+fn persona_edit_reaches_files_with_evo_deltas_and_keeps_managed_blocks_byte_identical() {
+    use hespa_proto::PersonaFileStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    fs::write(store.shared_user_md_path(), "- likes tea\n").unwrap();
+    let ws = tmp.path().join("evo");
+    let bot = seed_bot(&store, &ws, "evo", EngineKind::ClaudeCode);
+    let evo = "<!-- hespa:evo:aaaa1111 -->\n### Rule\nRun tests.\n<!-- /hespa:evo:aaaa1111 -->\n\n<!-- hespa:evo:bbbb2222 -->\n### Rule 2\nSmall diffs.\n<!-- /hespa:evo:bbbb2222 -->\n";
+    let seeded = fs::read_to_string(ws.join("CLAUDE.md")).unwrap();
+    fs::write(ws.join("CLAUDE.md"), format!("{seeded}\n{evo}")).unwrap();
+    let tail_before = fs::read_to_string(ws.join("CLAUDE.md"))
+        .unwrap()
+        .split_once(super::PERSONA_END)
+        .unwrap()
+        .1
+        .to_owned();
+
+    let out = store
+        .update_bot_reporting(bot.id, &persona_update("Strict reviewer."))
+        .unwrap();
+    let report = out.persona_sync.unwrap();
+    assert_eq!(
+        status_of(&report, "CLAUDE.md"),
+        Some(PersonaFileStatus::Updated)
+    );
+    assert!(report.changed());
+    let after = fs::read_to_string(ws.join("CLAUDE.md")).unwrap();
+    assert!(after.contains("<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->"));
+    assert!(!after.contains("Helpful reviewer."));
+    assert_eq!(after.split_once(super::PERSONA_END).unwrap().1, tail_before);
+    assert!(after.contains("<!-- hespa:user-core -->\n- likes tea\n<!-- /hespa:user-core -->"));
+
+    // A second edit keeps applying.
+    store.update_bot(bot.id, &persona_update("Third.")).unwrap();
+    let third = fs::read_to_string(ws.join("CLAUDE.md")).unwrap();
+    assert!(third.contains("\nThird.\n"));
+    assert_eq!(third.split_once(super::PERSONA_END).unwrap().1, tail_before);
+
+    // Saving other settings with the same persona touches no file and reports nothing.
+    let same = store
+        .update_bot_reporting(
+            bot.id,
+            &UpdateBotSpec {
+                persona: Some("Third.".to_owned()),
+                effort: Some(ReasoningEffort::High),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(same.persona_sync.is_none());
+}
+
+/// Files written before the persona markers existed: a legacy default (also with evo
+/// deltas, the owner-reported case) migrates; a hand-edited one is reported and left
+/// alone unless forced; every existing engine file is handled, not only the active one.
+#[test]
+fn persona_edit_migrates_legacy_files_reports_hand_edits_and_covers_every_engine_file() {
+    use hespa_proto::PersonaFileStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    // Empty profile: the User Core block stays bare, so whole files compare exactly.
+    fs::write(store.shared_user_md_path(), "").unwrap();
+    let ws = tmp.path().join("multi");
+    let bot = seed_bot(&store, &ws, "multi", EngineKind::ClaudeCode);
+    let user_core = "<!-- hespa:user-core -->\n<!-- /hespa:user-core -->";
+    let evo = "<!-- hespa:evo:cccc3333 -->\n### Rule\nx\n<!-- /hespa:evo:cccc3333 -->";
+    // Legacy default with evo deltas (active engine).
+    fs::write(
+        ws.join("CLAUDE.md"),
+        format!("# multi\n\nHelpful reviewer.\n\n{user_core}\n\n{evo}\n"),
+    )
+    .unwrap();
+    // Legacy default of a previous engine.
+    fs::write(
+        ws.join("AGENTS.md"),
+        format!("# multi\n\nHelpful   reviewer.\n\n{user_core}\n"),
+    )
+    .unwrap();
+    // Hand-edited legacy file.
+    let gemini = format!("# multi\n\nMy own Gemini rules.\n\n{user_core}\n\n{evo}\n");
+    fs::write(ws.join("GEMINI.md"), &gemini).unwrap();
+
+    let report = store
+        .update_bot_reporting(bot.id, &persona_update("Strict reviewer."))
+        .unwrap()
+        .persona_sync
+        .unwrap();
+    assert_eq!(
+        report.files.first().map(|f| f.file.as_str()),
+        Some("CLAUDE.md")
+    );
+    assert_eq!(
+        status_of(&report, "CLAUDE.md"),
+        Some(PersonaFileStatus::Updated)
+    );
+    assert_eq!(
+        status_of(&report, "AGENTS.md"),
+        Some(PersonaFileStatus::Updated)
+    );
+    assert_eq!(
+        status_of(&report, "GEMINI.md"),
+        Some(PersonaFileStatus::HandEdited)
+    );
+    assert!(report.has_hand_edited());
+    let messages = report.skipped_messages();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("GEMINI.md was edited by hand"));
+    assert!(messages[0].contains(&ws.join("GEMINI.md").display().to_string()));
+
+    assert_eq!(
+        fs::read_to_string(ws.join("CLAUDE.md")).unwrap(),
+        format!(
+            "# multi\n\n<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->\n\n{user_core}\n\n{evo}\n"
+        )
+    );
+    assert!(
+        fs::read_to_string(ws.join("AGENTS.md"))
+            .unwrap()
+            .contains("<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->")
+    );
+    assert_eq!(fs::read_to_string(ws.join("GEMINI.md")).unwrap(), gemini);
+
+    // The reset: force overwrites only the persona text of the hand-edited file.
+    let forced = store
+        .update_bot_reporting(
+            bot.id,
+            &UpdateBotSpec {
+                force_persona: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .persona_sync
+        .unwrap();
+    assert_eq!(
+        status_of(&forced, "GEMINI.md"),
+        Some(PersonaFileStatus::Updated)
+    );
+    assert_eq!(
+        status_of(&forced, "CLAUDE.md"),
+        Some(PersonaFileStatus::Unchanged)
+    );
+    assert_eq!(
+        fs::read_to_string(ws.join("GEMINI.md")).unwrap(),
+        format!(
+            "# multi\n\n<!-- hespa:persona -->\nStrict reviewer.\n<!-- /hespa:persona -->\n\n{user_core}\n\n{evo}\n"
+        )
+    );
+
+    // A file without any Hespa structure is never written, even when forced.
+    let mine = "# Project rules\n\nUse tabs.\n";
+    fs::write(ws.join("AGENTS.md"), mine).unwrap();
+    let unmanaged = store
+        .update_bot_reporting(
+            bot.id,
+            &UpdateBotSpec {
+                persona: Some("Fourth.".to_owned()),
+                force_persona: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .persona_sync
+        .unwrap();
+    assert_eq!(
+        status_of(&unmanaged, "AGENTS.md"),
+        Some(PersonaFileStatus::Unmanaged)
+    );
+    assert_eq!(fs::read_to_string(ws.join("AGENTS.md")).unwrap(), mine);
+
+    // A deleted active-engine file is recreated on the next persona edit.
+    fs::remove_file(ws.join("CLAUDE.md")).unwrap();
+    let recreated = store
+        .update_bot_reporting(bot.id, &persona_update("Fifth."))
+        .unwrap()
+        .persona_sync
+        .unwrap();
+    assert_eq!(
+        status_of(&recreated, "CLAUDE.md"),
+        Some(PersonaFileStatus::Created)
+    );
+    assert!(
+        fs::read_to_string(ws.join("CLAUDE.md"))
+            .unwrap()
+            .contains("\nFifth.\n")
+    );
+}
+
+/// An engine switch alone checks only the new engine's file (seeded when missing).
+#[test]
+fn engine_switch_seeds_only_the_new_engine_file() {
+    use hespa_proto::PersonaFileStatus;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let ws = tmp.path().join("switch");
+    let bot = seed_bot(&store, &ws, "switch", EngineKind::ClaudeCode);
+    fs::write(ws.join("GEMINI.md"), "# notes\n").unwrap();
+    let report = store
+        .update_bot_reporting(
+            bot.id,
+            &UpdateBotSpec {
+                engine: Some(EngineKind::Codex),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .persona_sync
+        .unwrap();
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(
+        status_of(&report, "AGENTS.md"),
+        Some(PersonaFileStatus::Created)
+    );
+    assert!(
+        fs::read_to_string(ws.join("AGENTS.md"))
+            .unwrap()
+            .contains("<!-- hespa:persona -->\nHelpful reviewer.\n<!-- /hespa:persona -->")
+    );
 }

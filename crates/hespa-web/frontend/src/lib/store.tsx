@@ -157,6 +157,7 @@ import { isEditableTarget, matchShortcut } from "./shortcuts";
 import { identityKey, parseIdentities, parseIdentity } from "./identity";
 import { CockpitProvider, FEATURE_NEEDS_YOU, useCockpitController } from "./cockpit";
 import { channelSendSummary, normalizeChannelStatuses, parseSendCommand } from "./channels";
+import { personaSyncToast } from "./persona";
 import {
   FEATURE_PAGED_HISTORY,
   HISTORY_TAIL,
@@ -3338,6 +3339,24 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           const bot = msg.bot;
           setBots((prev) => replaceById(prev, bot));
           setEditingBot((cur) => (cur && cur.id === bot.id ? bot : cur));
+          if (msg.persona_sync) {
+            const t = personaSyncToast(bot.name, msg.persona_sync);
+            showToast(
+              t.text,
+              t.ok,
+              t.offerOverwrite
+                ? {
+                    label: "Overwrite",
+                    onAction: () =>
+                      sendFrame({
+                        type: "update_bot",
+                        bot_id: bot.id,
+                        spec: { force_persona: true },
+                      }),
+                  }
+                : undefined
+            );
+          }
           break;
         }
         case "bot_deleted": {

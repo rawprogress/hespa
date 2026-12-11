@@ -225,7 +225,7 @@ async fn ws_broadcasts_bot_memory_and_room_updates_to_peer_clients() {
     ws_a.send(WsMsg::Text(upd.into())).await.unwrap();
     assert!(matches!(
         read_frame(&mut ws_b).await,
-        ServerFrame::BotUpdated { bot: b } if b.id == bot.id && b.effort == ReasoningEffort::High
+        ServerFrame::BotUpdated { bot: b, .. } if b.id == bot.id && b.effort == ReasoningEffort::High
     ));
 
     // 2. Client A remembers memory fact -> Client B receives MemoryUpdated broadcast.

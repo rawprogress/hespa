@@ -1555,6 +1555,38 @@ pub(super) async fn apply_bot_model(
     state.status_banner = Some(format!("Model → {label}"));
 }
 
+/// `/persona overwrite`: writes the active bot's persona into its persona files even
+/// where the persona text was edited by hand (evolved context and the User Core block
+/// are kept).
+async fn overwrite_persona_files(
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(bot_id) = state.active_bot().map(|b| b.id) else {
+        state.status_banner = Some("No active bot".to_owned());
+        return;
+    };
+    if state.demo_mode {
+        state.status_banner = Some(format!(
+            "Persona files rewritten · {}",
+            hespa_proto::PERSONA_NEXT_CONVERSATION_NOTE
+        ));
+        return;
+    }
+    if let Some(tx) = client_tx {
+        let _ = tx
+            .send(ClientFrame::UpdateBot {
+                bot_id,
+                spec: UpdateBotSpec {
+                    force_persona: true,
+                    ..Default::default()
+                },
+            })
+            .await;
+        state.status_banner = Some("Rewriting persona files…".to_owned());
+    }
+}
+
 pub(super) async fn apply_bot_effort(
     effort: ReasoningEffort,
     state: &mut AppState,
@@ -1963,6 +1995,16 @@ pub(super) async fn execute_slash_command(
         SlashCommand::EditBot => {
             state.open_edit_bot_modal();
         }
+        SlashCommand::Persona(arg) => match arg.trim().to_ascii_lowercase().as_str() {
+            "" => {
+                state.open_edit_bot_modal();
+            }
+            "overwrite" | "reset" | "force" => overwrite_persona_files(state, client_tx).await,
+            _ => {
+                state.status_banner =
+                    Some("Usage: /persona (edit) · /persona overwrite".to_owned());
+            }
+        },
         SlashCommand::NewThread(title) => {
             if title.is_empty() {
                 open_create_thread_modal(state, false);

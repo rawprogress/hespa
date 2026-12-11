@@ -121,7 +121,7 @@ impl CockpitState {
             | DaemonBroadcast::GoalUpdated(..)
             | DaemonBroadcast::JobRunUpdated(_)
             | DaemonBroadcast::JobDeleted(_)
-            | DaemonBroadcast::BotUpdated(_)
+            | DaemonBroadcast::BotUpdated(..)
             | DaemonBroadcast::BotDeleted(_) => true,
             _ => false,
         }

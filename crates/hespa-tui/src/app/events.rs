@@ -227,14 +227,17 @@ impl AppState {
                     self.status_banner = Some(format!("Bot `{name}` ready"));
                 }
             }
-            ServerFrame::BotUpdated { bot } => {
+            ServerFrame::BotUpdated { bot, persona_sync } => {
                 let name = bot.name.clone();
                 if let Some(existing) = self.bots.iter_mut().find(|b| b.id == bot.id) {
                     *existing = bot;
                 } else {
                     self.bots.push(bot);
                 }
-                self.status_banner = Some(format!("Updated `{name}`"));
+                self.status_banner = Some(match persona_sync {
+                    Some(report) => persona_sync_banner(&name, &report),
+                    None => format!("Updated `{name}`"),
+                });
             }
             ServerFrame::BotDeleted { bot_id } => {
                 let prev_active_bot_id = self.active_bot().map(|b| b.id);
@@ -1403,5 +1406,35 @@ pub(crate) fn steer_outcome_toast(steered: bool) -> &'static str {
         "Steered active turn"
     } else {
         "Queued for next turn"
+    }
+}
+
+/// Status banner after a bot update that touched its persona files: the files the new
+/// persona could not be written to come first (with the `/persona overwrite` fix for
+/// hand-edited ones), else when it applies.
+pub(crate) fn persona_sync_banner(
+    bot_name: &str,
+    report: &hespa_proto::PersonaSyncReport,
+) -> String {
+    let skipped = report.skipped_messages();
+    if let Some(first) = skipped.first() {
+        let more = match skipped.len() {
+            1 => String::new(),
+            n => format!(" (+{} more)", n - 1),
+        };
+        let fix = if report.has_hand_edited() {
+            " · /persona overwrite"
+        } else {
+            ""
+        };
+        return format!("{first}{more}{fix}");
+    }
+    if report.changed() {
+        format!(
+            "Updated `{bot_name}` · {}",
+            hespa_proto::PERSONA_NEXT_CONVERSATION_NOTE
+        )
+    } else {
+        format!("Updated `{bot_name}`")
     }
 }

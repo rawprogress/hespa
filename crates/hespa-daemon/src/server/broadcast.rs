@@ -85,9 +85,9 @@ pub(super) fn spawn_broadcast_forwarder(
                         break;
                     }
                 }
-                Ok(DaemonBroadcast::BotUpdated(bot)) => {
+                Ok(DaemonBroadcast::BotUpdated(bot, persona_sync)) => {
                     if out_bcast
-                        .send(ServerFrame::BotUpdated { bot })
+                        .send(ServerFrame::BotUpdated { bot, persona_sync })
                         .await
                         .is_err()
                     {

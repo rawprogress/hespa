@@ -32,7 +32,9 @@ LaunchConfig {
 ### persona
 # snap-claude_code
 
+<!-- hespa:persona -->
 Reviewer
+<!-- /hespa:persona -->
 
 <!-- hespa:user-core -->
 - Prefers short answers
@@ -71,7 +73,9 @@ LaunchConfig {
 ### persona
 # snap-codex
 
+<!-- hespa:persona -->
 Reviewer
+<!-- /hespa:persona -->
 
 <!-- hespa:user-core -->
 - Prefers short answers
@@ -110,7 +114,9 @@ LaunchConfig {
 ### persona
 # snap-gemini
 
+<!-- hespa:persona -->
 Reviewer
+<!-- /hespa:persona -->
 
 <!-- hespa:user-core -->
 - Prefers short answers
@@ -149,7 +155,9 @@ LaunchConfig {
 ### persona
 # snap-antigravity
 
+<!-- hespa:persona -->
 Reviewer
+<!-- /hespa:persona -->
 
 <!-- hespa:user-core -->
 - Prefers short answers

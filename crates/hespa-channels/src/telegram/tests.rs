@@ -461,6 +461,7 @@ async fn new_mobile_commands_emit_update_bot_recall_memory_and_enforce_allowlist
     state
         .handle_server_frame(ServerFrame::BotUpdated {
             bot: updated_bot.clone(),
+            persona_sync: None,
         })
         .await;
     assert!(matches!(

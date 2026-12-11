@@ -468,7 +468,10 @@ Options:
           - auto:         Claude Code classifier-based auto mode (other engines ask like `manual`)
 
       --persona <PERSONA>
+          New persona. It is written into every persona file of the bot workspace (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) and applies from the next conversation
 
+      --force-persona
+          Also overwrite the persona text in persona files that were edited by hand (evolved context and the User Core block are kept). Without `--persona`, the current persona is written
 
       --base-url <BASE_URL>
           Endpoint bots (and custom-endpoint Claude/Codex bots): new base URL

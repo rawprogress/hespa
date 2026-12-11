@@ -1,4 +1,5 @@
 use super::*;
+use hespa_proto::{PERSONA_NEXT_CONVERSATION_NOTE, PersonaSyncReport};
 
 #[derive(Debug, Subcommand)]
 pub enum BotAction {
@@ -64,8 +65,16 @@ pub enum BotAction {
         #[arg(long, value_enum)]
         permissions: Option<CliPermissionMode>,
 
+        /// New persona. It is written into every persona file of the bot workspace
+        /// (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) and applies from the next conversation.
         #[arg(long)]
         persona: Option<String>,
+
+        /// Also overwrite the persona text in persona files that were edited by hand
+        /// (evolved context and the User Core block are kept). Without `--persona`, the
+        /// current persona is written.
+        #[arg(long)]
+        force_persona: bool,
 
         /// Endpoint bots (and custom-endpoint Claude/Codex bots): new base URL.
         #[arg(long)]
@@ -182,6 +191,20 @@ pub(crate) fn read_hidden_line(prompt: &str) -> Result<String> {
     result.map(|()| out)
 }
 
+/// Prints how a persona edit reached the bot's persona files (stderr, so `--json` output
+/// stays parseable).
+pub(crate) fn print_persona_sync(report: &PersonaSyncReport, bot_name: &str) {
+    for message in report.skipped_messages() {
+        eprintln!("Warning: {message}");
+    }
+    if report.has_hand_edited() {
+        eprintln!("  To overwrite it: hespa bot update {bot_name} --force-persona");
+    }
+    if report.changed() {
+        eprintln!("Note: {PERSONA_NEXT_CONVERSATION_NOTE}");
+    }
+}
+
 /// Sends `set_bot_api_key` and waits for the updated bot.
 pub(crate) async fn store_api_key(
     ws: &mut WsStream,
@@ -191,7 +214,7 @@ pub(crate) async fn store_api_key(
     send_frame(ws, &ClientFrame::SetBotApiKey { bot_id, api_key }).await?;
     loop {
         match recv_frame(ws).await? {
-            ServerFrame::BotUpdated { bot } if bot.id == bot_id => return Ok(bot),
+            ServerFrame::BotUpdated { bot, .. } if bot.id == bot_id => return Ok(bot),
             ServerFrame::Error { message, .. } => bail!("{message}"),
             _ => {}
         }
@@ -417,6 +440,7 @@ pub async fn run_bot_command(
             effort,
             permissions,
             persona,
+            force_persona,
             base_url,
             api_key_env,
             api_key_stdin,
@@ -431,6 +455,7 @@ pub async fn run_bot_command(
                 && effort.is_none()
                 && permissions.is_none()
                 && persona.is_none()
+                && !force_persona
                 && isolated_profile.is_none()
                 && acp.is_none()
                 && !auth_change
@@ -438,7 +463,7 @@ pub async fn run_bot_command(
                 && !clear_api_key
             {
                 bail!(
-                    "specify at least one field to update (`--engine`, `--model`, `--effort`, `--permissions`, `--persona`, `--base-url`, `--api-key-env`, `--api-key-stdin`, `--clear-api-key`, `--isolated-profile`, `--acp-preset`, `--acp-command`)"
+                    "specify at least one field to update (`--engine`, `--model`, `--effort`, `--permissions`, `--persona`, `--force-persona`, `--base-url`, `--api-key-env`, `--api-key-stdin`, `--clear-api-key`, `--isolated-profile`, `--acp-preset`, `--acp-command`)"
                 );
             }
             let to_endpoint = matches!(engine, Some(CliEngineKind::OpenaiCompatible));
@@ -501,12 +526,16 @@ pub async fn run_bot_command(
                         permissions: permissions.map(Into::into),
                         auth_mode,
                         isolated_profile: isolated_profile.map(CliProfileSetting::to_setting),
+                        force_persona,
                     },
                 },
             )
             .await?;
             match recv_frame(&mut ws).await? {
-                ServerFrame::BotUpdated { bot } => {
+                ServerFrame::BotUpdated { bot, persona_sync } => {
+                    if let Some(report) = &persona_sync {
+                        print_persona_sync(report, &bot.name);
+                    }
                     let bot = match api_key {
                         Some(key) => store_api_key(&mut ws, bot.id, key).await?,
                         None => bot,
