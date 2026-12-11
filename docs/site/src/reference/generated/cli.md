@@ -1763,7 +1763,8 @@ Commands:
   list    List shared/KNOWLEDGE docs and, when `[knowledge] vault_path` is set, vault notes
   search  Search shared docs and the read-only vault
   show    Print one document (`name` or `vault:Folder/Note.md`)
-  save    Save a shared/KNOWLEDGE doc from a file (vault notes are never written)
+  save    Save a shared/KNOWLEDGE doc from a file (vault notes are never written). An existing doc is only replaced with `--overwrite`
+  delete  Delete a shared/KNOWLEDGE doc (vault notes are never deleted)
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -1818,15 +1819,34 @@ Options:
 #### `hespa knowledge save`
 
 ```text
-Save a shared/KNOWLEDGE doc from a file (vault notes are never written)
+Save a shared/KNOWLEDGE doc from a file (vault notes are never written). An existing doc is only replaced with `--overwrite`
 
-Usage: hespa knowledge save <NAME> <FILE>
+Usage: hespa knowledge save [OPTIONS] <NAME> <FILE>
 
 Arguments:
   <NAME>
 
 
   <FILE>
+
+
+Options:
+      --overwrite
+          Replace a doc that already has this name
+
+  -h, --help
+          Print help
+```
+
+#### `hespa knowledge delete`
+
+```text
+Delete a shared/KNOWLEDGE doc (vault notes are never deleted)
+
+Usage: hespa knowledge delete <NAME>
+
+Arguments:
+  <NAME>
 
 
 Options:
@@ -1844,7 +1864,7 @@ Usage: hespa memory <COMMAND>
 Commands:
   list
   recall
-  remember    Record a bi-temporal fact: either 3 args (`<subject> <predicate> <object>`) or a single note (`"<free text>"` or `"<subject> | <predicate> | <object>"`)
+  remember    Record a bi-temporal fact: either 3 args (`<subject> <predicate> <object>`) or a single note (`"<free text>"` or `"<subject> | <predicate> | <object>"`). The fact is shared across all bots unless `--bot` names the bot it belongs to (like `/remember` in a bot's conversation and the scope picker in the TUI and Web)
   confirm
   invalidate
   history
@@ -1895,7 +1915,7 @@ Options:
 #### `hespa memory remember`
 
 ```text
-Record a bi-temporal fact: either 3 args (`<subject> <predicate> <object>`) or a single note (`"<free text>"` or `"<subject> | <predicate> | <object>"`)
+Record a bi-temporal fact: either 3 args (`<subject> <predicate> <object>`) or a single note (`"<free text>"` or `"<subject> | <predicate> | <object>"`). The fact is shared across all bots unless `--bot` names the bot it belongs to (like `/remember` in a bot's conversation and the scope picker in the TUI and Web)
 
 Usage: hespa memory remember [OPTIONS] <SUBJECT> [PREDICATE] [OBJECT]
 
@@ -1912,6 +1932,9 @@ Arguments:
 Options:
       --inferred
 
+
+      --bot <BOT>
+          Bot name or id the fact belongs to (default: shared across all bots)
 
   -h, --help
           Print help
@@ -4244,6 +4267,7 @@ Usage: hespa hub [COMMAND]
 Commands:
   status  Peers, `@bot@host` requests, unread remote Inbox items, bridge claims and peer tokens (default)
   send    Send a message to a bot on a peer: `hespa hub send coder@mini "run the benchmarks"`
+  cancel  Give up on an open request (id or id prefix from `hespa hub`). The peer may still finish a turn it already started; its reply is no longer fetched
   token   Peer tokens: restricted credentials for other Hespa daemons
   help    Print this message or the help of the given subcommand(s)
 
@@ -4290,6 +4314,22 @@ Options:
 
           [default: 900]
 
+  -h, --help
+          Print help
+```
+
+#### `hespa hub cancel`
+
+```text
+Give up on an open request (id or id prefix from `hespa hub`). The peer may still finish a turn it already started; its reply is no longer fetched
+
+Usage: hespa hub cancel <ID>
+
+Arguments:
+  <ID>
+          Request id (the first characters are enough)
+
+Options:
   -h, --help
           Print help
 ```
