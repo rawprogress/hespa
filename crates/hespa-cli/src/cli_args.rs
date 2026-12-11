@@ -449,6 +449,15 @@ pub(super) enum Commands {
         limit: u32,
     },
 
+    /// Data retention and database maintenance: show the last run or run it now.
+    ///
+    /// The daemon runs maintenance once a day (`[retention]` in config.toml). Pinned and
+    /// open threads are never pruned; files in bot workspaces are never deleted.
+    Maintenance {
+        #[command(subcommand)]
+        action: Option<MaintenanceAction>,
+    },
+
     /// View the usage limits of every engine (windows, reset times), cache-hit ratio and
     /// per-bot cost stats.
     Quota {
@@ -644,6 +653,22 @@ pub(super) enum Commands {
         /// Write `hespa.1` and all subcommand pages into this directory (created when missing).
         #[arg(long, value_name = "DIR")]
         out_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum MaintenanceAction {
+    /// Show the retention settings, the last run and the database size (default).
+    Status,
+    /// Run maintenance now.
+    Run {
+        /// Only count what would be deleted.
+        #[arg(long)]
+        dry_run: bool,
+        /// Also rewrite the whole database file (`VACUUM`) and switch it to incremental
+        /// auto-vacuum. Other database access waits while it runs.
+        #[arg(long, conflicts_with = "dry_run")]
+        vacuum: bool,
     },
 }
 

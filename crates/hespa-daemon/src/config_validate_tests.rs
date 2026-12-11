@@ -38,6 +38,25 @@ fn unknown_keys_are_located_and_get_a_suggestion() {
 }
 
 #[test]
+fn retention_and_log_section_keys_are_known() {
+    let raw = "[retention]\nenabled = false\narchived_history_days = 30\nread_inbox_days = 0\nfinished_queue_days = 7\naudit_days = 365\nmedia_days = 60\nvacuum = true\naudit_dayz = 1\n\n[log]\nformat = \"json\"\nmax_size_mb = 20\nkeep = 3\n";
+    let checked = check_config_toml("config.toml", raw).unwrap();
+    assert!(!checked.value.retention.enabled);
+    assert_eq!(checked.value.retention.archived_history_days, 30);
+    assert_eq!(checked.value.retention.read_inbox_days, 0);
+    assert_eq!(checked.value.log.format, hespa_proto::LogFormat::Json);
+    assert_eq!(checked.value.log.keep, 3);
+    assert_eq!(
+        unknown(&checked.issues),
+        vec![(
+            "retention.audit_dayz",
+            Some(9),
+            Some("retention.audit_days")
+        )]
+    );
+}
+
+#[test]
 fn memory_section_keys_are_known() {
     let raw = "[memory]\nstale_after_days = 30\nstale_after_dayz = 1\n\n[memory.embeddings]\nenabled = true\nbase_url = \"http://127.0.0.1:11434/v1\"\nmodel = \"nomic-embed-text\"\napi_key_env = \"EMBED_KEY\"\ntimeout_secs = 5\nbatch_size = 8\nbatch_sise = 4\n";
     let checked = check_config_toml("config.toml", raw).unwrap();

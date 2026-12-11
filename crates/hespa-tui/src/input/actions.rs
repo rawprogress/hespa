@@ -1129,6 +1129,9 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenConfigIssues => {
             super::modals_config::open_config_issues(state, client_tx).await;
         }
+        CommandAction::OpenMaintenance => {
+            super::modals_maintenance::open_maintenance(state, client_tx).await;
+        }
         CommandAction::OpenQuota => open_quota(state, client_tx).await,
         CommandAction::OpenTasks => state.open_tasks_modal(),
         CommandAction::OpenToolOutput => {
@@ -1911,6 +1914,9 @@ pub(super) async fn execute_slash_command(
         SlashCommand::Hooks => open_hooks(state, client_tx).await,
         SlashCommand::ConfigIssues => {
             super::modals_config::open_config_issues(state, client_tx).await;
+        }
+        SlashCommand::Maintenance => {
+            super::modals_maintenance::open_maintenance(state, client_tx).await;
         }
         SlashCommand::Bots => {
             state.open_bot_switcher();

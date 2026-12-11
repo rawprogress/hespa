@@ -326,6 +326,8 @@ async fn run_daemon_with(
         _ => None,
     };
     manager.set_memory_config(cfg.memory.clone(), embeddings_key);
+    manager.set_retention_config(cfg.retention.clone());
+    manager.set_log_config(cfg.log.clone());
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);
     manager.set_knowledge_vault(cfg.knowledge.vault_path.as_deref());
     manager.set_knowledge_vault_untrusted_access(cfg.knowledge.vault_untrusted_access);
@@ -1113,6 +1115,8 @@ pub async fn run_doctor(
             "daemon_running": daemon_running,
             "daemon_bind": cfg.daemon_bind,
             "update": update_status,
+            "retention": cfg.retention,
+            "log": cfg.log,
         });
         println!("{}", serde_json::to_string_pretty(&report)?);
         if available_engines == 0 {
@@ -1142,6 +1146,14 @@ pub async fn run_doctor(
     }
     println!("Data directory : {}", data_dir.display());
     println!("Web PWA        : http://{connect_addr}/");
+    println!(
+        "Maintenance    : {} (`hespa maintenance` shows the last run and database size)",
+        if cfg.retention.enabled {
+            "daily retention run"
+        } else {
+            "off ([retention] enabled = false)"
+        }
+    );
 
     println!("\nEngines:");
     for e in &visible_engines {

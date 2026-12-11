@@ -92,12 +92,19 @@ async fn main() -> Result<()> {
 
     let is_tui = matches!(cli.command, None | Some(Commands::Tui { .. }));
     if !is_tui {
-        tracing_subscriber::fmt()
+        let logger = tracing_subscriber::fmt()
             .with_env_filter(
                 EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
             )
-            .with_writer(std::io::stderr)
-            .init();
+            .with_writer(std::io::stderr);
+        // `[log] format = "json"` / `HESPA_LOG_FORMAT=json` applies to the daemon log.
+        let json_log = matches!(cli.command, Some(Commands::Daemon { .. }))
+            && config::daemon_log_format() == hespa_proto::LogFormat::Json;
+        if json_log {
+            logger.json().init();
+        } else {
+            logger.init();
+        }
     }
 
     let readonly = is_readonly_command(&cli);
@@ -511,6 +518,15 @@ async fn main() -> Result<()> {
         }) => commands_v04::run_handoff_command(&ws_url, &session, target, chat_id).await,
         Some(Commands::Audit { kind, limit }) => {
             commands::run_audit_command(&ws_url, kind, limit, json_output).await
+        }
+        Some(Commands::Maintenance { action }) => {
+            let (run, dry_run, vacuum) = match action {
+                None | Some(cli_args::MaintenanceAction::Status) => (false, false, false),
+                Some(cli_args::MaintenanceAction::Run { dry_run, vacuum }) => {
+                    (true, dry_run, vacuum)
+                }
+            };
+            commands::run_maintenance_command(&ws_url, run, dry_run, vacuum, json_output).await
         }
         Some(Commands::Quota { refresh }) => {
             commands::run_quota_command(&ws_url, refresh, json_output).await

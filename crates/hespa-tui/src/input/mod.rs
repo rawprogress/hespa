@@ -9,6 +9,8 @@ mod config_issues_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod delivery_tests;
+#[cfg(test)]
+mod maintenance_tests;
 mod modals_catalog;
 mod modals_channels;
 mod modals_cockpit;
@@ -18,6 +20,7 @@ mod modals_devices;
 mod modals_evo;
 mod modals_hub;
 mod modals_identity;
+mod modals_maintenance;
 mod modals_pager;
 mod modals_playbooks;
 mod modals_prompts;
@@ -417,7 +420,8 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         } => draft.text.push_str(&single_line),
         Modal::NeedsYou { input: None, .. }
         | Modal::Mission { .. }
-        | Modal::ConfigIssues { .. } => {}
+        | Modal::ConfigIssues { .. }
+        | Modal::Maintenance { .. } => {}
         Modal::Question(_)
         | Modal::Evolution { .. }
         | Modal::Onboarding { .. }

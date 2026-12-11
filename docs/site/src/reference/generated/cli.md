@@ -40,6 +40,7 @@ Every `hespa --help` page in one place. The global options listed under `hespa` 
 | [`hespa btw`](#hespa-btw) | Ask an ephemeral read-only side question against a session without interrupting it |
 | [`hespa handoff`](#hespa-handoff) | Hand off a session summary directly to Telegram, Discord or Slack |
 | [`hespa audit`](#hespa-audit) | View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes) |
+| [`hespa maintenance`](#hespa-maintenance) | Data retention and database maintenance: show the last run or run it now |
 | [`hespa quota`](#hespa-quota) | View the usage limits of every engine (windows, reset times), cache-hit ratio and per-bot cost stats |
 | [`hespa library`](#hespa-library) | Manage the central Skill and MCP server library |
 | [`hespa host`](#hespa-host) | Manage remote Hespa daemon hosts over Tailscale |
@@ -106,6 +107,7 @@ Commands:
   btw          Ask an ephemeral read-only side question against a session without interrupting it
   handoff      Hand off a session summary directly to Telegram, Discord or Slack
   audit        View the live audit trail (tool calls, permissions, webhooks, pre-checks, memory writes)
+  maintenance  Data retention and database maintenance: show the last run or run it now
   quota        View the usage limits of every engine (windows, reset times), cache-hit ratio and per-bot cost stats
   library      Manage the central Skill and MCP server library
   host         Manage remote Hespa daemon hosts over Tailscale
@@ -3531,6 +3533,55 @@ Options:
 
       --limit <LIMIT>
           [default: 40]
+
+  -h, --help
+          Print help
+```
+
+### `hespa maintenance`
+
+```text
+Data retention and database maintenance: show the last run or run it now.
+
+The daemon runs maintenance once a day (`[retention]` in config.toml). Pinned and open threads are never pruned; files in bot workspaces are never deleted.
+
+Usage: hespa maintenance [COMMAND]
+
+Commands:
+  status  Show the retention settings, the last run and the database size (default)
+  run     Run maintenance now
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+#### `hespa maintenance status`
+
+```text
+Show the retention settings, the last run and the database size (default)
+
+Usage: hespa maintenance status
+
+Options:
+  -h, --help
+          Print help
+```
+
+#### `hespa maintenance run`
+
+```text
+Run maintenance now
+
+Usage: hespa maintenance run [OPTIONS]
+
+Options:
+      --dry-run
+          Only count what would be deleted
+
+      --vacuum
+          Also rewrite the whole database file (`VACUUM`) and switch it to incremental auto-vacuum. Other database access waits while it runs
 
   -h, --help
           Print help

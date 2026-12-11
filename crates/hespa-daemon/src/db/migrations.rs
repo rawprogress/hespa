@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 29;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 30;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -903,6 +903,20 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
             );\n",
         );
         apply_step(conn, 29, &sql)?;
+    }
+
+    if user_version < 30 {
+        // Retention and maintenance: per-bot daily usage totals (the Quota view no longer
+        // scans every `turn_complete` event, and totals survive pruned history), the
+        // maintenance run log, and indexes for the retention queries.
+        let cols = table_columns(conn, "sessions")?;
+        let mut sql = String::new();
+        if !cols.contains("history_pruned_at") {
+            sql.push_str("ALTER TABLE sessions ADD COLUMN history_pruned_at TEXT;\n");
+        }
+        sql.push_str(super::retention::RETENTION_SCHEMA);
+        sql.push_str(super::retention::USAGE_BACKFILL);
+        apply_step(conn, 30, &sql)?;
     }
 
     Ok(())

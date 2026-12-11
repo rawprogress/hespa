@@ -1873,3 +1873,47 @@ fn review_fingerprint_matches_the_web_implementation_and_frames_roundtrip() {
         ClientFrame::ForkSession { at_seq: None, .. }
     ));
 }
+
+#[test]
+fn roundtrip_maintenance_frames() {
+    assert_client_frame(&ClientFrame::GetMaintenanceStatus, "get_maintenance_status");
+    assert_client_frame(
+        &ClientFrame::RunMaintenance {
+            dry_run: true,
+            vacuum: false,
+        },
+        "run_maintenance",
+    );
+    // Older clients may omit both flags.
+    let parsed: ClientFrame = serde_json::from_str(r#"{"type":"run_maintenance"}"#).unwrap();
+    assert_eq!(
+        parsed,
+        ClientFrame::RunMaintenance {
+            dry_run: false,
+            vacuum: false,
+        }
+    );
+    let report = MaintenanceReport {
+        events_deleted: 42,
+        db_bytes_freed: 4096,
+        ..MaintenanceReport::default()
+    };
+    assert_server_frame(
+        &ServerFrame::MaintenanceStatus {
+            status: MaintenanceStatus {
+                last_run: Some(report.clone()),
+                report: Some(report),
+                db_size_bytes: 1 << 20,
+                ..MaintenanceStatus::default()
+            },
+        },
+        "maintenance_status",
+    );
+    // `[retention]` and `[log]` are optional sections with defaults.
+    let cfg: HespaConfig =
+        toml::from_str("[retention]\naudit_days = 0\n\n[log]\nformat = \"json\"\n").unwrap();
+    assert_eq!(cfg.retention.audit_days, 0);
+    assert_eq!(cfg.retention.archived_history_days, 0);
+    assert_eq!(cfg.log.format, LogFormat::Json);
+    assert_eq!(cfg.log.keep, 5);
+}

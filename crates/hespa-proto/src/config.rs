@@ -538,6 +538,12 @@ pub struct HespaConfig {
     /// Cognitive memory maintenance and optional embeddings (`[memory]`).
     #[serde(default, skip_serializing_if = "MemoryConfig::is_default")]
     pub memory: MemoryConfig,
+    /// Data retention and the daily database maintenance (`[retention]`).
+    #[serde(default, skip_serializing_if = "RetentionConfig::is_default")]
+    pub retention: RetentionConfig,
+    /// Daemon log format and rotation (`[log]`).
+    #[serde(default, skip_serializing_if = "LogConfig::is_default")]
+    pub log: LogConfig,
 }
 
 /// `[knowledge]` in `config.toml`.
@@ -1014,6 +1020,8 @@ impl Default for HespaConfig {
             voice: VoiceConfig::default(),
             knowledge: KnowledgeConfig::default(),
             memory: MemoryConfig::default(),
+            retention: RetentionConfig::default(),
+            log: LogConfig::default(),
         }
     }
 }

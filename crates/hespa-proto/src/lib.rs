@@ -21,6 +21,7 @@ pub mod hooks;
 pub mod hub;
 pub mod identity;
 pub mod kanban;
+pub mod maintenance;
 pub mod memory;
 pub mod playbooks;
 pub mod prompts;
@@ -76,6 +77,10 @@ pub use kanban::{
     KanbanGateIntegrityMode, KanbanMergeState, KanbanPlan, KanbanPlanStatus, KanbanPrFeedback,
     KanbanPrFeedbackKind, KanbanReviewVerdict, KanbanShipMode, KanbanShipState, KanbanStatus,
     KanbanTask, KanbanWorkspaceMode,
+};
+pub use maintenance::{
+    LogConfig, LogFormat, MaintenanceReport, MaintenanceStatus, MaintenanceTrigger,
+    RetentionConfig, format_bytes,
 };
 pub use memory::{
     MemoryCompaction, MemoryConfig, MemoryEmbeddingStatus, MemoryEmbeddingsConfig, MemoryExport,

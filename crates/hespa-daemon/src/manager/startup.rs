@@ -165,6 +165,7 @@ impl SessionManager {
             autopilot: crate::autopilot::AutopilotState::default(),
             ship_runtime: Arc::new(crate::ship::ShipRuntime::default()),
             memory_runtime: Arc::new(crate::memory_ops::MemoryRuntime::default()),
+            maintenance: Arc::new(crate::maintenance::MaintenanceRuntime::default()),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned
@@ -246,6 +247,8 @@ impl SessionManager {
         crate::ship::spawn_ship_worker(Arc::downgrade(&mgr));
         // Daily access-log compaction and (opt-in) embedding backfill.
         crate::memory_ops::spawn_memory_worker(Arc::downgrade(&mgr));
+        // Daily retention / database maintenance and daemon.log rotation.
+        crate::maintenance::spawn_maintenance_worker(Arc::downgrade(&mgr));
         // Hub: restore peer submissions and poll open `@bot@host` requests (3s).
         mgr.hub_boot();
         hub_ops::spawn_hub_poller(Arc::downgrade(&mgr));

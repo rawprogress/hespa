@@ -148,6 +148,7 @@ export { sortSessions } from "./sessionState";
 import { type RemoteAccessState, fetchAuthStatus, useRemoteAccess } from "./remote";
 import { FEATURE_HUB, type HubState, hubAddress, useHub } from "./hub";
 import { type SelfUpdateState, useSelfUpdate } from "./update";
+import { type MaintenanceState, useMaintenance } from "./maintenance";
 import { type Route, buildPath, parseRoute, sameTarget } from "./router";
 import { isEditableTarget, matchShortcut } from "./shortcuts";
 import { identityKey, parseIdentities, parseIdentity } from "./identity";
@@ -216,6 +217,7 @@ export const HESPA_SLASH_COMMANDS: BuiltinSlashCommand[] = [
   { name: "/playbooks", hint: "", desc: "Open multi-media AI Playbooks" },
   { name: "/hooks", hint: "", desc: "Open event hooks & outbound webhooks" },
   { name: "/config-issues", hint: "", desc: "Config problems (unknown keys, newer version)" },
+  { name: "/maintenance", hint: "", desc: "Data retention & database maintenance" },
   { name: "/memory", hint: "[review | export md|json]", desc: "Open long-term memory (remembered facts)" },
   {
     name: "/remember",
@@ -661,6 +663,8 @@ export interface HespaStore extends SelfUpdateState {
   remote: RemoteAccessState;
   /** Hub: `@bot@host` requests, peers, bridge claims, peer tokens. */
   hub: HubState;
+  /** Data retention and database maintenance (`/maintenance`). */
+  maintenance: MaintenanceState;
 }
 
 export type JumpTarget = { sessionId: string; seq: number; nonce: number };
@@ -1128,6 +1132,8 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
   const hostNames = useMemo(() => hosts.map((h) => h.name), [hosts]);
   const hub = useHub(sendFrame, showToast, hostNames);
   const { handleHubFrame } = hub;
+  const maintenance = useMaintenance(sendFrame, showToast);
+  const { handleMaintenanceFrame } = maintenance;
   const hubRef = useRef<HubState>(hub);
   hubRef.current = hub;
 
@@ -2378,6 +2384,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         }
         if (cmd === "/playbooks" || cmd === "/playbook") { setActiveView("playbooks"); return true; }
         if (cmd === "/hooks" || cmd === "/hook") { setActiveView("hooks"); return true; }
+        if (cmd === "/maintenance" || cmd === "/retention") {
+          maintenance.setMaintenanceOpen(true);
+          return true;
+        }
         if (cmd === "/config-issues" || cmd === "/config-check") {
           setConfigIssuesOpen(true);
           sendFrame({ type: "list_config_issues" }, { silent: true });
@@ -2935,6 +2945,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       deleteSession,
       inboxMode,
       linkIdentities,
+      maintenance.setMaintenanceOpen,
       noteRunningSend,
       openDiffReview,
       openKanbanShipDialog,
@@ -4185,6 +4196,10 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           handleRemoteFrame(msg);
           break;
         }
+        case "maintenance_status": {
+          handleMaintenanceFrame(msg);
+          break;
+        }
         case "hub_overview":
         case "hub_request_updated":
         case "peer_tokens":
@@ -4213,6 +4228,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           break;
         }
         case "error": {
+          handleMaintenanceFrame(msg);
           const errMsg = String(msg.message || msg.code || "Daemon error");
           setDiffReview((prev) => (prev ? { ...prev, loading: false, prBusy: false } : prev));
           setCheckpointsLoading(false);
@@ -4324,6 +4340,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
     noteDaemonVersion,
     handleRemoteFrame,
     handleHubFrame,
+    handleMaintenanceFrame,
     handleCockpitFrame,
     onCockpitHello,
     onCockpitError,
@@ -4741,6 +4758,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       ackUpdateNotes: selfUpdate.ackUpdateNotes,
       remote,
       hub,
+      maintenance,
       reloadForUpdate: selfUpdate.reloadForUpdate,
     }),
     [
@@ -4963,6 +4981,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       selfUpdate.reloadForUpdate,
       remote,
       hub,
+      maintenance,
     ]
   );
 

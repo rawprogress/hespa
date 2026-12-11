@@ -126,6 +126,17 @@ check = true                      # false = never contact the network for update
 # [autopilot]
 # turn_stall_minutes = 20
 # sit_out_rate_limits = true
+
+# [retention]                     # daily maintenance; days, 0 = keep forever
+# archived_history_days = 0       # opt-in, e.g. 180: history of archived, idle threads
+# read_inbox_days = 30
+# audit_days = 180
+# media_days = 90                 # chat-bridge files of deleted threads / pruned history
+
+# [log]
+# format = "text"                 # or "json" (HESPA_LOG_FORMAT overrides)
+# max_size_mb = 10                # rotate daemon.log; 0 = never
+# keep = 5
 ```
 
 Every key, its type, default and meaning is listed below.
