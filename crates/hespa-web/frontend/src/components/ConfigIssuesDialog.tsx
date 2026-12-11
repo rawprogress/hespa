@@ -29,7 +29,7 @@ export function ConfigIssuesIndicator() {
         recheckConfig();
       }}
       title={`${configIssueCount(configIssues.length)}: open the list`}
-      className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 font-mono text-[11px] text-amber-600 transition-colors hover:bg-amber-500/15 dark:text-amber-400"
+      className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 font-mono text-2xs text-amber-600 transition-colors hover:bg-amber-500/15 dark:text-amber-400"
     >
       <AlertTriangle className="h-3 w-3" />
       {configIssues.length} config
@@ -65,7 +65,7 @@ export function ConfigIssuesDialog() {
                   >
                     {CONFIG_ISSUE_KIND_LABELS[issue.kind] ?? issue.kind}
                   </Badge>
-                  <span className="truncate font-mono text-[11px] text-foreground" title={configIssueLocation(issue)}>
+                  <span className="truncate font-mono text-2xs text-foreground" title={configIssueLocation(issue)}>
                     {configIssueLocation(issue)}
                   </span>
                 </div>

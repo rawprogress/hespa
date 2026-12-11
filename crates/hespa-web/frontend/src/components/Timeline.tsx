@@ -110,7 +110,7 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
           </span>
         )}
         {stats && (
-          <span className="shrink-0 font-mono text-[11px] tabular-nums" data-testid="tool-diff-stat">
+          <span className="shrink-0 font-mono text-2xs tabular-nums" data-testid="tool-diff-stat">
             <span className="text-emerald-600 dark:text-emerald-400">+{stats.add}</span>{" "}
             <span className="text-destructive">-{stats.del}</span>
           </span>
@@ -134,7 +134,7 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
             <ToolDiffs diffs={diffs} />
           ) : item.input != null ? (
             <div className="space-y-1">
-              <div className="font-mono text-[11px] font-medium text-muted-foreground">Input</div>
+              <div className="font-mono text-2xs font-medium text-muted-foreground">Input</div>
               <pre className="max-h-64 overflow-auto rounded-md border border-border bg-background p-2.5 font-mono text-xs text-muted-foreground">
                 {typeof item.input === "string" ? item.input : JSON.stringify(item.input, null, 2)}
               </pre>
@@ -143,7 +143,7 @@ const ToolCard = React.memo(function ToolCard({ item }: { item: ToolTimelineItem
 
           {hasResult && (
             <div className="space-y-1">
-              <div className="font-mono text-[11px] font-medium text-muted-foreground">
+              <div className="font-mono text-2xs font-medium text-muted-foreground">
                 {item.is_error ? "Error" : "Output"}
               </div>
               <pre
@@ -217,7 +217,7 @@ function SubagentStepView({ step }: { step: SubagentStep }) {
   }
   if (step.kind === "assistant") {
     return (
-      <div className="text-[13px]">
+      <div className="text-sm">
         <AssistantMessage text={step.text} />
       </div>
     );
@@ -325,7 +325,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
           )}
           <span
             className={cn(
-              "shrink-0 font-mono text-[11px] tabular-nums",
+              "shrink-0 font-mono text-2xs tabular-nums",
               statusTextClass(tone)
             )}
           >
@@ -342,7 +342,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
           />
         </span>
         {!open && collapsedLine && (
-          <span className="block truncate pl-[22px] font-mono text-[11px] text-muted-foreground">
+          <span className="block truncate pl-[22px] font-mono text-2xs text-muted-foreground">
             {collapsedLine}
           </span>
         )}
@@ -358,7 +358,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
         <div className="space-y-3 border-t border-border p-3">
           {input.prompt && (
             <div className="space-y-1">
-              <div className="font-mono text-[11px] font-medium text-muted-foreground">Prompt</div>
+              <div className="font-mono text-2xs font-medium text-muted-foreground">Prompt</div>
               <pre className="max-h-40 overflow-auto rounded-md border border-border bg-background p-2.5 font-mono text-xs whitespace-pre-wrap break-words text-muted-foreground">
                 {input.prompt}
               </pre>
@@ -366,7 +366,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
           )}
 
           <div className="space-y-1">
-            <div className="flex items-center justify-between font-mono text-[11px] font-medium text-muted-foreground">
+            <div className="flex items-center justify-between font-mono text-2xs font-medium text-muted-foreground">
               <span>
                 {steps.length} {steps.length === 1 ? "step" : "steps"}
               </span>
@@ -388,7 +388,7 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
               </div>
             )}
             {isRunning && steps.length > 0 && (
-              <div className="flex items-center gap-1.5 pl-3 font-mono text-[11px] text-muted-foreground">
+              <div className="flex items-center gap-1.5 pl-3 font-mono text-2xs text-muted-foreground">
                 <Loader2 className="h-3 w-3 animate-spin text-sky-400" aria-hidden />
                 {live?.activity || (live?.last_tool_name ? `Using ${live.last_tool_name}` : "Working…")}
               </div>
@@ -396,14 +396,14 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
           </div>
 
           {launchNote && (
-            <div className="font-mono text-[11px] text-muted-foreground whitespace-pre-wrap break-words">
+            <div className="font-mono text-2xs text-muted-foreground whitespace-pre-wrap break-words">
               {launchNote}
             </div>
           )}
 
           {resultText && (
             <div className="space-y-1">
-              <div className="font-mono text-[11px] font-medium text-muted-foreground">
+              <div className="font-mono text-2xs font-medium text-muted-foreground">
                 {tone === "error" ? "Error" : finished ? "Summary" : "Result"}
               </div>
               {tone === "error" ? (
@@ -412,14 +412,14 @@ const AgentCard = React.memo(function AgentCard({ item }: { item: ToolTimelineIt
                 </pre>
               ) : (
                 <div
-                  className="hespa-md max-h-72 overflow-auto rounded-md border border-border bg-background px-3 py-2 text-[13px]"
+                  className="hespa-md max-h-72 overflow-auto rounded-md border border-border bg-background px-3 py-2 text-sm"
                   dangerouslySetInnerHTML={{ __html: resultHtml }}
                 />
               )}
             </div>
           )}
           {finished?.output_file && (
-            <div className="truncate font-mono text-[11px] text-muted-foreground" title={finished.output_file}>
+            <div className="truncate font-mono text-2xs text-muted-foreground" title={finished.output_file}>
               output · {finished.output_file}
             </div>
           )}
@@ -471,7 +471,7 @@ const TaskRow = React.memo(function TaskRow({ item }: { item: TaskTimelineItem }
       </span>
       {detail && <span className="min-w-0 flex-1 truncate">· {detail}</span>}
       {duration && (
-        <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums">{duration}</span>
+        <span className="ml-auto shrink-0 font-mono text-2xs tabular-nums">{duration}</span>
       )}
     </div>
   );
@@ -499,7 +499,7 @@ const ToolImageStrip = React.memo(function ToolImageStrip({ images }: { images: 
               loading="lazy"
               className="h-24 max-w-[16rem] object-contain"
             />
-            <span className="block px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground group-hover:text-foreground">
+            <span className="block px-1.5 py-0.5 font-mono text-2xs tabular-nums text-muted-foreground group-hover:text-foreground">
               {dims}
             </span>
           </button>
@@ -517,7 +517,7 @@ const TaskListCard = React.memo(function TaskListCard({ items }: { items: TaskLi
       <div className="mb-1.5 flex items-center gap-2">
         <ListChecks className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="font-medium text-foreground">Tasks</span>
-        <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+        <span className="ml-auto font-mono text-2xs tabular-nums text-muted-foreground">
           {done}/{items.length}
         </span>
       </div>
@@ -583,7 +583,7 @@ const DeliverablesStrip = React.memo(function DeliverablesStrip({
                 />
               </button>
               <div className="flex items-center justify-between gap-1 px-2 py-1.5">
-                <span className="truncate font-mono text-[11px] text-foreground" title={f.filename}>
+                <span className="truncate font-mono text-2xs text-foreground" title={f.filename}>
                   {f.filename}
                 </span>
                 <a
@@ -612,10 +612,10 @@ const DeliverablesStrip = React.memo(function DeliverablesStrip({
               />
               <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
                 <div className="min-w-0">
-                  <div className="truncate font-mono text-[11px] text-foreground" title={f.filename}>
+                  <div className="truncate font-mono text-2xs text-foreground" title={f.filename}>
                     {f.filename}
                   </div>
-                  <div className="font-mono text-[10px] text-muted-foreground">
+                  <div className="font-mono text-2xs text-muted-foreground">
                     {sizeStr || f.mime_type}
                   </div>
                 </div>
@@ -640,13 +640,13 @@ const DeliverablesStrip = React.memo(function DeliverablesStrip({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <Badge variant="info">audio</Badge>
-                  <span className="truncate font-mono text-[11px] text-foreground" title={f.filename}>
+                  <span className="truncate font-mono text-2xs text-foreground" title={f.filename}>
                     {f.filename}
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   {sizeStr && (
-                    <span className="font-mono text-[10px] text-muted-foreground">{sizeStr}</span>
+                    <span className="font-mono text-2xs text-muted-foreground">{sizeStr}</span>
                   )}
                   <a
                     href={url}
@@ -674,7 +674,7 @@ const DeliverablesStrip = React.memo(function DeliverablesStrip({
               <div className="truncate text-xs font-medium text-foreground max-w-[200px]">
                 {f.filename}
               </div>
-              <div className="font-mono text-[11px] text-muted-foreground">
+              <div className="font-mono text-2xs text-muted-foreground">
                 {sizeStr || f.mime_type}
               </div>
             </div>
@@ -697,7 +697,7 @@ interface MessageActionsCtx {
 const MessageActionsContext = React.createContext<MessageActionsCtx | null>(null);
 
 const MSG_ACTION =
-  "inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0";
+  "inline-flex min-h-8 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-2xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer sm:min-h-0";
 
 /** Copy · send · fork from here · rewind files to here · edit & resend (last user message). */
 function MessageActionBar({
@@ -875,7 +875,7 @@ const BtwPanel = React.memo(function BtwPanel({
         ) : (
           <div
             onClick={handleMarkdownCopyClick}
-            className="hespa-md max-h-56 overflow-y-auto text-[13px]"
+            className="hespa-md max-h-56 overflow-y-auto text-sm"
             dangerouslySetInnerHTML={{ __html: answerHtml }}
           />
         )}
@@ -919,9 +919,9 @@ function UserAttachmentRow({ attachments, seq }: { attachments: Attachment[]; se
         return (
           <span
             key={idx}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/80 px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background/80 px-2 py-0.5 font-mono text-2xs text-muted-foreground"
           >
-            <Badge variant="info" className="px-1 py-0 text-[10px]">
+            <Badge variant="info" className="px-1 py-0 text-2xs">
               {badge}
             </Badge>
             <span className="max-w-[180px] truncate text-foreground">{name}</span>
@@ -971,7 +971,7 @@ function EngineReadinessCard({ engines }: { engines: EngineAvailability[] }) {
                   <XCircle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />
                 )}
               </div>
-              <div className="font-mono text-[10.5px] text-muted-foreground truncate">
+              <div className="font-mono text-2xs text-muted-foreground truncate">
                 {ready
                   ? [
                       eng.version || "ready",
@@ -990,7 +990,7 @@ function EngineReadinessCard({ engines }: { engines: EngineAvailability[] }) {
         })}
       </div>
       {readyCount === 0 && (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           Install at least one official CLI (<code className="font-mono">claude</code>,{" "}
           <code className="font-mono">codex</code>, or <code className="font-mono">agy</code>) and
           sign in with <code className="font-mono">hespa doctor</code>.
@@ -1030,7 +1030,7 @@ const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineIt
             </div>
           )}
           {item.ts && (
-            <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+            <div className="mt-1 text-right font-mono text-2xs text-muted-foreground tabular-nums">
               {formatTime(item.ts)}
             </div>
           )}
@@ -1113,7 +1113,7 @@ const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineIt
     return (
       <div key={item.id} className="flex items-center gap-3 py-1">
         <div className="h-px flex-1 bg-border" />
-        <span className="font-mono text-[11px] text-muted-foreground">
+        <span className="font-mono text-2xs text-muted-foreground">
           {contextCompactedLabel(item.trigger, item.pre_tokens, item.post_tokens)}
         </span>
         <div className="h-px flex-1 bg-border" />
@@ -1126,7 +1126,7 @@ const TimelineRow = React.memo(function TimelineRow({ item }: { item: TimelineIt
     return (
       <div
         key={item.id}
-        className="font-mono text-[11px] text-muted-foreground tabular-nums"
+        className="font-mono text-2xs text-muted-foreground tabular-nums"
       >
         {parts.join(" · ")}
       </div>
@@ -1484,7 +1484,7 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
                       className="self-end max-w-[85%] rounded-2xl rounded-br-sm border border-border bg-secondary px-3.5 py-2.5 text-sm text-foreground"
                     >
                       <div className="whitespace-pre-wrap break-words">{m.text}</div>
-                      <div className="mt-1 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+                      <div className="mt-1 text-right font-mono text-2xs text-muted-foreground tabular-nums">
                         {formatTime(m.ts)}
                       </div>
                     </div>
@@ -1497,7 +1497,7 @@ export function Timeline({ onPrefillComposer }: { onPrefillComposer: (text: stri
                         <span className="font-mono text-xs font-semibold text-foreground">
                           @{m.sender}
                         </span>
-                        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                           {formatTime(m.ts)}
                         </span>
                       </div>

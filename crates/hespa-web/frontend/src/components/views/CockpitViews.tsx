@@ -144,7 +144,7 @@ function LoadingState() {
 
 function SectionHeading({ label, count }: { label: string; count: number }) {
   return (
-    <h2 className="flex items-center gap-2 px-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+    <h2 className="flex items-center gap-2 px-0.5 text-2xs font-medium uppercase tracking-wide text-muted-foreground">
       {label}
       <span className="font-mono tabular-nums text-muted-foreground/70">{count}</span>
     </h2>
@@ -255,7 +255,7 @@ export function NeedsYouView() {
             ))
           )}
           {needsYou && needsYou.truncated > 0 && (
-            <p className="text-center text-[11px] text-muted-foreground">
+            <p className="text-center text-2xs text-muted-foreground">
               {needsYou.truncated} more {needsYou.truncated === 1 ? "item" : "items"} not shown
             </p>
           )}
@@ -440,7 +440,7 @@ function NeedsYouActions({ item }: { item: NeedsYouItem }) {
             onChange={(e) => setReply(e.target.value)}
             aria-label="Reply"
             placeholder={plan ? "Feedback for the architect (re-plans)…" : "Reply to unblock…"}
-            className="h-9 min-w-0 flex-1 text-[13px] sm:h-8"
+            className="h-9 min-w-0 flex-1 text-sm sm:h-8"
           />
           <Button
             type="submit"
@@ -799,7 +799,7 @@ function GoalRow({ goal }: { goal: MissionGoal }) {
         </span>
       </RowMeta>
       {g.last_gate_summary && (
-        <p className="line-clamp-2 font-mono text-[11px] text-muted-foreground/80">
+        <p className="line-clamp-2 font-mono text-2xs text-muted-foreground/80">
           {g.last_gate_summary}
         </p>
       )}

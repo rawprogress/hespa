@@ -80,7 +80,7 @@ export function PermissionModeField({
           </option>
         ))}
       </NativeSelect>
-      <p className="text-[11.5px] leading-snug text-muted-foreground" data-testid="permission-description">
+      <p className="text-2xs leading-snug text-muted-foreground" data-testid="permission-description">
         {info.description}
       </p>
     </div>
@@ -101,11 +101,11 @@ export function CommandChip({ command }: { command: string }) {
   };
   return (
     <span className="mt-1 flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2 py-1">
-      <code className="truncate font-mono text-[11px] text-foreground select-all">{command}</code>
+      <code className="truncate font-mono text-2xs text-foreground select-all">{command}</code>
       <button
         type="button"
         onClick={copy}
-        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-accent hover:text-foreground"
         title="Copy command"
       >
         {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}

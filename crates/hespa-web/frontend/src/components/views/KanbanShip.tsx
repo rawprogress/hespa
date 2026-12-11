@@ -138,7 +138,7 @@ function PrLink({ task, ship, className }: { task: KanbanTask; ship: KanbanShipS
   const label = ship.pr_number != null ? `PR #${ship.pr_number}` : "PR";
   if (!task.pr_url) {
     return (
-      <span className={className ?? "font-mono text-[10.5px] text-muted-foreground"}>{label}</span>
+      <span className={className ?? "font-mono text-2xs text-muted-foreground"}>{label}</span>
     );
   }
   return (
@@ -149,7 +149,7 @@ function PrLink({ task, ship, className }: { task: KanbanTask; ship: KanbanShipS
       onClick={(e) => e.stopPropagation()}
       className={
         className ??
-        "inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10.5px] text-sky-500 hover:underline"
+        "inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-2xs text-sky-500 hover:underline"
       }
     >
       {label}
@@ -238,7 +238,7 @@ export function ShipCardBadges({ task }: { task: KanbanTask }) {
       </div>
       {ship.ci === "failing" && ship.failing_checks.length > 0 && (
         <div
-          className="truncate font-mono text-[10.5px] text-destructive"
+          className="truncate font-mono text-2xs text-destructive"
           title={ship.failing_checks.join("\n")}
         >
           Failing: {ship.failing_checks.join(", ")}
@@ -255,7 +255,7 @@ export function ShipCardBadges({ task }: { task: KanbanTask }) {
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0 space-y-0.5">
-      <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+      <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
         {label}
       </div>
       <div className="min-w-0 truncate text-xs text-foreground">{children}</div>
@@ -332,7 +332,7 @@ export function KanbanShipSection({
   return (
     <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+        <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
           <GitPullRequest className="h-3.5 w-3.5" />
           Ship
         </div>
@@ -355,7 +355,7 @@ export function KanbanShipSection({
           )}
           {ship.stack_parent && (
             <div className="min-w-0 space-y-0.5">
-              <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+              <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
                 Stacked on
               </div>
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -377,7 +377,7 @@ export function KanbanShipSection({
                   {stackParent && (
                     <Badge
                       variant={stackParent.status === "done" ? "success" : "warning"}
-                      className="px-1 py-0 text-[10px]"
+                      className="px-1 py-0 text-2xs"
                     >
                       {stackParent.status}
                     </Badge>
@@ -385,7 +385,7 @@ export function KanbanShipSection({
                 </button>
                 {ship.stack_fork_sha && (
                   <span
-                    className="font-mono text-[10.5px] text-muted-foreground"
+                    className="font-mono text-2xs text-muted-foreground"
                     title={`Forked from parent commit ${ship.stack_fork_sha}`}
                   >
                     @ {ship.stack_fork_sha.slice(0, 7)}
@@ -447,7 +447,7 @@ export function KanbanShipSection({
 
       {ship.failing_checks.length > 0 && (
         <div className="space-y-1">
-          <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             Failing checks ({ship.failing_checks.length})
           </div>
           <div className="flex flex-wrap gap-1">
@@ -461,7 +461,7 @@ export function KanbanShipSection({
       )}
       {ship.pending_checks.length > 0 && (
         <div className="space-y-1">
-          <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             Pending checks ({ship.pending_checks.length})
           </div>
           <div className="flex flex-wrap gap-1">
@@ -476,7 +476,7 @@ export function KanbanShipSection({
 
       {ship.ci_batch && (
         <div className="space-y-1">
-          <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             CI failures collected at {ship.ci_batch.head_sha.slice(0, 7)} ({ship.ci_batch.runs.length})
           </div>
           <div className="flex flex-wrap gap-1">
@@ -491,7 +491,7 @@ export function KanbanShipSection({
               </Badge>
             ))}
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             One CI-fix turn with the failed job logs follows once the runs of this commit settle.
           </p>
         </div>
@@ -499,7 +499,7 @@ export function KanbanShipSection({
 
       {(ship.integrity_flags?.length ?? 0) > 0 && (
         <div className="space-y-1.5" data-testid="gate-integrity">
-          <div className="flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             <ShieldAlert className="h-3 w-3" />
             Gate integrity
           </div>
@@ -510,17 +510,17 @@ export function KanbanShipSection({
                 <li key={flag} className="flex min-w-0 items-start gap-1.5 text-xs">
                   <Badge
                     variant={accepted ? "outline" : "warning"}
-                    className="shrink-0 px-1.5 py-0 text-[10px]"
+                    className="shrink-0 px-1.5 py-0 text-2xs"
                   >
                     {accepted ? "accepted" : "open"}
                   </Badge>
-                  <span className="min-w-0 break-words font-mono text-[11px]">{flag}</span>
+                  <span className="min-w-0 break-words font-mono text-2xs">{flag}</span>
                 </li>
               );
             })}
           </ul>
           {openIntegrityFlags(ship).length > 0 && (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               The diff weakens tests or gates. Approve to accept these findings, or request changes.
             </p>
           )}
@@ -529,17 +529,17 @@ export function KanbanShipSection({
 
       {feedbackSummary(ship) && (
         <div className="space-y-1.5" data-testid="pr-feedback">
-          <div className="flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             <MessageSquare className="h-3 w-3" />
             PR review feedback
           </div>
-          <div className="font-mono text-[11px] text-foreground">{feedbackSummary(ship)}</div>
+          <div className="font-mono text-2xs text-foreground">{feedbackSummary(ship)}</div>
           {[...(ship.pr_feedback ?? []), ...(ship.pr_feedback_sent ?? [])].slice(0, 8).map((f) => (
             <div
               key={`${f.kind}-${f.id}`}
               className="min-w-0 rounded-md border border-border bg-background/80 px-2 py-1.5 text-xs"
             >
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
                 <span className="font-medium text-foreground">@{f.author}</span>
                 <span>{f.kind.replace("_", " ")}</span>
                 {f.path && (
@@ -624,7 +624,7 @@ export function KanbanShipSection({
 
       {task.status === "review" && (
         <div className="space-y-2 border-t border-border pt-3">
-          <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             Review verdict
           </div>
           <Textarea
@@ -909,7 +909,7 @@ export function BoardSettingsDialog({
               />
             </div>
           </div>
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             Round limits: blank inherits, 0 never escalates to a human.
           </p>
           <div className="space-y-1">
@@ -926,7 +926,7 @@ export function BoardSettingsDialog({
               <option value="on">On</option>
               <option value="off">Off</option>
             </NativeSelect>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               On: epic plans start right away instead of waiting in Planned for approval.
             </p>
           </div>
@@ -947,7 +947,7 @@ export function BoardSettingsDialog({
               <option value="fail">Fail (back to the coder)</option>
               <option value="off">Off</option>
             </NativeSelect>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               Deleted tests, new skip markers or changed gate/CI configuration in a task&apos;s diff.
             </p>
           </div>

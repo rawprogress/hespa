@@ -31,7 +31,7 @@ import type { HubRequest, PeerScope } from "@/lib/types";
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
-    <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+    <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
       {children}
     </h3>
   );

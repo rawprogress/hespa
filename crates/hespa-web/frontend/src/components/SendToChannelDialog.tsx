@@ -59,7 +59,7 @@ export function SendToChannelDialog() {
         </DialogHeader>
         <div className="grid gap-3">
           <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2">
-            <label className="grid gap-1 text-[12px] text-muted-foreground">
+            <label className="grid gap-1 text-xs text-muted-foreground">
               Channel
               <NativeSelect
                 aria-label="Channel"
@@ -74,7 +74,7 @@ export function SendToChannelDialog() {
                 ))}
               </NativeSelect>
             </label>
-            <label className="grid gap-1 text-[12px] text-muted-foreground">
+            <label className="grid gap-1 text-xs text-muted-foreground">
               Chat (optional)
               <Input
                 aria-label="Chat id"

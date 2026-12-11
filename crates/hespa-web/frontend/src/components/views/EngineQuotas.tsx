@@ -59,7 +59,7 @@ function WindowRow({ w, now }: { w: QuotaWindow; now: number }) {
           <div className={cn("h-full rounded-full transition-all", BAR_TONE[tone])} style={{ width: `${used}%` }} />
         )}
       </div>
-      {tail && <div className="font-mono text-[11px] text-muted-foreground tabular-nums">{tail}</div>}
+      {tail && <div className="font-mono text-2xs text-muted-foreground tabular-nums">{tail}</div>}
     </div>
   );
 }
@@ -76,7 +76,7 @@ export function EngineQuotaCard({ quota, now }: { quota: EngineQuota; now: numbe
         <Badge variant={statusVariant}>{engineStatusLabel(quota)}</Badge>
       </div>
       {quota.observed_at != null && (
-        <div className={cn("font-mono text-[11px] tabular-nums", quota.stale ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>
+        <div className={cn("font-mono text-2xs tabular-nums", quota.stale ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}>
           observed {quotaAge(quota.observed_at, now)}
           {quota.stale ? " · stale" : ""}
         </div>

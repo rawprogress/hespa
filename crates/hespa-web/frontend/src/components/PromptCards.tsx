@@ -139,7 +139,7 @@ function PermissionCard({
             className={cn(ACTION, "max-w-full")}
           >
             <span>Always allow</span>
-            <span className="min-w-0 max-w-[18rem] truncate font-mono text-[11px] opacity-75">
+            <span className="min-w-0 max-w-[18rem] truncate font-mono text-2xs opacity-75">
               {always}
             </span>
           </Button>
@@ -229,7 +229,7 @@ function QuestionCard({
           {questions.length === 1 ? "Question" : `${questions.length} questions`}
         </span>
         {questions.length > 1 && (
-          <span className="ml-auto font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="ml-auto font-mono text-2xs tabular-nums text-muted-foreground">
             {answeredCount}/{questions.length} answered
           </span>
         )}
@@ -271,7 +271,7 @@ function QuestionCard({
             Decline
           </Button>
           {!complete && (
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-2xs text-muted-foreground">
               {questions.length > 1 ? "Answer every question to submit" : "Pick an answer to submit"}
             </span>
           )}
@@ -323,11 +323,11 @@ function QuestionField({
 
   return (
     <fieldset className="min-w-0 space-y-1.5">
-      <legend className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[13px] font-medium leading-snug text-foreground">
+      <legend className="mb-1.5 flex flex-wrap items-center gap-1.5 text-sm font-medium leading-snug text-foreground">
         {q.header && <Badge variant="secondary">{q.header}</Badge>}
         <span className="min-w-0 break-words">{q.question}</span>
         {q.multiSelect && (
-          <span className="text-[11px] font-normal text-muted-foreground">Select all that apply</span>
+          <span className="text-2xs font-normal text-muted-foreground">Select all that apply</span>
         )}
       </legend>
 
@@ -343,7 +343,7 @@ function QuestionField({
           }}
           aria-label={q.question}
           placeholder="Type your answer…"
-          className="h-9 text-[13px] sm:h-8"
+          className="h-9 text-sm sm:h-8"
         />
       ) : (
         <div className="grid gap-1.5" role={q.multiSelect ? "group" : "radiogroup"}>
@@ -358,7 +358,7 @@ function QuestionField({
                 className={OPTION_INPUT}
               />
               <span className="min-w-0">
-                <span className="block break-words text-[13px] text-foreground">{o.label}</span>
+                <span className="block break-words text-sm text-foreground">{o.label}</span>
                 {o.description && (
                   <span className="block break-words text-xs text-muted-foreground">
                     {o.description}
@@ -382,7 +382,7 @@ function QuestionField({
             />
             <label
               htmlFor={`${groupName}-other`}
-              className="shrink-0 cursor-pointer text-[13px] text-foreground"
+              className="shrink-0 cursor-pointer text-sm text-foreground"
             >
               Other
             </label>
@@ -406,7 +406,7 @@ function QuestionField({
               }}
               aria-label={`Other answer: ${q.question}`}
               placeholder="Type your own answer…"
-              className="h-7 min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-[13px] shadow-none focus-visible:border-input focus-visible:bg-background"
+              className="h-7 min-w-0 flex-1 border-transparent bg-transparent px-1.5 text-sm shadow-none focus-visible:border-input focus-visible:bg-background"
             />
           </div>
         </div>
@@ -451,7 +451,7 @@ function PlanCard({
       {plan ? (
         <div
           onClick={handleMarkdownCopyClick}
-          className="hespa-md max-h-[40dvh] overflow-y-auto rounded-md border border-border bg-background px-3 py-2 text-[13px]"
+          className="hespa-md max-h-[40dvh] overflow-y-auto rounded-md border border-border bg-background px-3 py-2 text-sm"
           dangerouslySetInnerHTML={{ __html: planHtml }}
         />
       ) : (
@@ -475,7 +475,7 @@ function PlanCard({
             }}
             aria-label="Plan feedback"
             placeholder="What should change in the plan? (optional)"
-            className="min-h-[64px] text-[13px]"
+            className="min-h-[64px] text-sm"
           />
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="default" size="sm" onClick={keepPlanning} className={ACTION}>
@@ -489,7 +489,7 @@ function PlanCard({
             >
               Back
             </Button>
-            <span className="hidden text-[11px] text-muted-foreground sm:inline">
+            <span className="hidden text-2xs text-muted-foreground sm:inline">
               ⌘/Ctrl+Enter to send
             </span>
           </div>

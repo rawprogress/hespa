@@ -67,7 +67,7 @@ export function MemoryView() {
     if (!session) {
       return (
         <span
-          className="font-mono text-[11px] text-muted-foreground/70"
+          className="font-mono text-2xs text-muted-foreground/70"
           title="The thread this fact came from no longer exists"
         >
           · from a deleted thread
@@ -79,7 +79,7 @@ export function MemoryView() {
     return (
       <button
         type="button"
-        className="inline-flex max-w-[16rem] items-center gap-1 truncate font-mono text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline cursor-pointer"
+        className="inline-flex max-w-[16rem] items-center gap-1 truncate font-mono text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline cursor-pointer"
         title="Open the message this fact was learned from"
         data-testid="memory-fact-source"
         onClick={() => jumpToSeq(session.botId, sid, seq ?? 0)}
@@ -171,7 +171,7 @@ export function MemoryView() {
         className={`rounded-xl border border-border bg-card p-3.5 space-y-2 ${invalidated ? "opacity-60" : ""}`}
       >
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex flex-wrap items-baseline gap-1.5 text-[13.5px]">
+          <div className="flex flex-wrap items-baseline gap-1.5 text-sm">
             <span className="font-semibold text-foreground">{fact.subject}</span>
             <span className="font-mono text-xs text-muted-foreground">
               {fact.predicate}
@@ -192,7 +192,7 @@ export function MemoryView() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-2xs text-muted-foreground tabular-nums">
             <span>
               valid from {formatDateTime(fact.valid_from)}
               {fact.valid_until ? ` · until ${formatDateTime(fact.valid_until)}` : ""}
@@ -400,7 +400,7 @@ export function MemoryView() {
                   Memory review · {memoryReview.items.length} to check of{" "}
                   {memoryReview.scanned_facts} active facts
                 </span>
-                <span className="font-mono text-[11px] tabular-nums">
+                <span className="font-mono text-2xs tabular-nums">
                   stale after {memoryReview.stale_after_days} days ·{" "}
                   {formatDateTime(memoryReview.generated_at)}
                 </span>
@@ -414,7 +414,7 @@ export function MemoryView() {
                     className="space-y-2 rounded-xl border border-border bg-card p-3.5"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="flex flex-wrap items-baseline gap-1.5 text-[13.5px]">
+                      <div className="flex flex-wrap items-baseline gap-1.5 text-sm">
                         <span className="font-semibold text-foreground">{item.fact.subject}</span>
                         <span className="font-mono text-xs text-muted-foreground">
                           {item.fact.predicate}
@@ -518,7 +518,7 @@ export function MemoryView() {
             </DialogDescription>
           </DialogHeader>
           {forgetTarget && (
-            <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-[13px]">
+            <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-sm">
               <span className="font-semibold">{forgetTarget.subject}</span>{" "}
               <span className="font-mono text-xs text-muted-foreground">
                 {forgetTarget.predicate}

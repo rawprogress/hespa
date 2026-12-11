@@ -187,7 +187,7 @@ export function LibraryView() {
                   <div className="text-xs font-semibold text-foreground">
                     Install Portable Skill (agentskills.io / URL / Git)
                   </div>
-                  <div className="text-[11px] text-muted-foreground">
+                  <div className="text-2xs text-muted-foreground">
                     Fetch a portable <code className="font-mono">SKILL.md</code> package with
                     optional commit SHA verification.
                   </div>
@@ -203,7 +203,7 @@ export function LibraryView() {
               </div>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_220px]">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">
+                  <label className="text-2xs font-medium text-muted-foreground">
                     Source URL / Git Repo
                   </label>
                   <Input
@@ -215,7 +215,7 @@ export function LibraryView() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">
+                  <label className="text-2xs font-medium text-muted-foreground">
                     Pinned SHA (optional)
                   </label>
                   <Input
@@ -319,7 +319,7 @@ export function LibraryView() {
                       <p className="text-xs text-muted-foreground">{item.description}</p>
                     )}
                     {meta && (
-                      <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                      <div className="flex flex-wrap items-center gap-2.5 font-mono text-2xs text-muted-foreground tabular-nums">
                         <span>
                           {meta.use_count} {meta.use_count === 1 ? "use" : "uses"}
                         </span>
@@ -570,9 +570,9 @@ export function KnowledgeView() {
                   <span className="truncate" title={h.name}>
                     {knowledgeDocLabel(h.name)}
                   </span>
-                  {isVaultDoc(h) && <Badge variant="outline" className="shrink-0 text-[10px]">vault</Badge>}
+                  {isVaultDoc(h) && <Badge variant="outline" className="shrink-0 text-2xs">vault</Badge>}
                 </div>
-                <div className="line-clamp-2 text-[11px] text-muted-foreground">{h.snippet}</div>
+                <div className="line-clamp-2 text-2xs text-muted-foreground">{h.snippet}</div>
               </button>
             ))
           ) : !loadedLists.has("knowledge") ? (
@@ -599,7 +599,7 @@ export function KnowledgeView() {
                 <div className="truncate font-mono" title={d.name}>
                   {knowledgeDocLabel(d.name)}
                 </div>
-                <div className="text-[10px] opacity-70">
+                <div className="text-2xs opacity-70">
                   {formatDateTime(d.updated_at)}
                   {isVaultDoc(d) && " · vault · read-only"}
                 </div>
@@ -649,7 +649,7 @@ export function KnowledgeView() {
                 />
               )}
               {readOnly ? (
-                <Badge variant="outline" className="shrink-0 text-[11px]">
+                <Badge variant="outline" className="shrink-0 text-2xs">
                   <span className="hidden sm:inline">Read-only vault note</span>
                   <span className="sm:hidden">Read-only</span>
                 </Badge>
@@ -730,8 +730,8 @@ export function AuditView() {
                   <li key={entry.id} className="space-y-1.5 px-3 py-2.5 text-xs">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <Badge variant="outline">{entry.kind}</Badge>
-                      <span className="font-mono text-[11px] text-foreground">{botName(entry.bot_id)}</span>
-                      <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">
+                      <span className="font-mono text-2xs text-foreground">{botName(entry.bot_id)}</span>
+                      <span className="ml-auto font-mono text-2xs text-muted-foreground tabular-nums">
                         {formatDateTime(entry.ts)}
                       </span>
                     </div>
@@ -744,7 +744,7 @@ export function AuditView() {
               <div className="hidden overflow-x-auto rounded-xl border border-border bg-card sm:block">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-border bg-muted/50 text-[11px] font-medium text-muted-foreground">
+                    <tr className="border-b border-border bg-muted/50 text-2xs font-medium text-muted-foreground">
                       <th scope="col" className="px-3 py-2.5">Time</th>
                       <th scope="col" className="px-3 py-2.5">Kind</th>
                       <th scope="col" className="px-3 py-2.5">Bot</th>
@@ -754,13 +754,13 @@ export function AuditView() {
                   <tbody className="divide-y divide-border">
                     {filtered.map((entry) => (
                       <tr key={entry.id} className="hover:bg-accent/40">
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-2xs text-muted-foreground tabular-nums">
                           {formatDateTime(entry.ts)}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2">
                           <Badge variant="outline">{entry.kind}</Badge>
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-foreground">
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-2xs text-foreground">
                           {botName(entry.bot_id)}
                         </td>
                         <td className="break-words px-3 py-2 text-foreground">
@@ -788,7 +788,7 @@ function InlineCode({ text }: { text: string }) {
     <>
       {parts.map((part, i) =>
         i % 2 === 1 ? (
-          <code key={i} className="rounded bg-muted px-1 py-px font-mono text-[11px]">
+          <code key={i} className="rounded bg-muted px-1 py-px font-mono text-2xs">
             {part}
           </code>
         ) : (
@@ -858,7 +858,7 @@ export function QuotaView() {
                   <div className="font-mono text-2xl font-semibold tracking-tight text-foreground tabular-nums">
                     ${quotaStats.total_cost_usd.toFixed(2)}
                   </div>
-                  <div className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                  <div className="font-mono text-2xs text-muted-foreground tabular-nums">
                     {sortedCosts.reduce((sum, b) => sum + b.turns, 0)} total turns across{" "}
                     {sortedCosts.length} bot{sortedCosts.length === 1 ? "" : "s"}
                   </div>
@@ -903,7 +903,7 @@ export function QuotaView() {
                 <section className="space-y-2" aria-label="Engine limits">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-foreground">Engine limits</span>
-                    <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                       reset times in local time
                     </span>
                   </div>
@@ -922,7 +922,7 @@ export function QuotaView() {
                     <span className="text-xs font-semibold text-foreground">
                       Per-Bot Spend & Token Distribution
                     </span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="font-mono text-2xs text-muted-foreground">
                       spend · tokens
                     </span>
                   </div>
@@ -943,7 +943,7 @@ export function QuotaView() {
                             <span className="truncate font-medium text-foreground">
                               {bc.bot_name}
                             </span>
-                            <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
                               ${bc.cost_usd.toFixed(4)} · {formatTokens(totalToks)} tok · {bc.turns}t
                             </span>
                           </div>
@@ -971,7 +971,7 @@ export function QuotaView() {
               <div className="overflow-x-auto rounded-xl border border-border bg-card">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-border bg-muted/50 whitespace-nowrap text-[11px] font-medium text-muted-foreground">
+                    <tr className="border-b border-border bg-muted/50 whitespace-nowrap text-2xs font-medium text-muted-foreground">
                       <th className="px-3.5 py-2.5">Bot</th>
                       <th className="px-3.5 py-2.5 text-right">Turns</th>
                       <th className="px-3.5 py-2.5 text-right">Tokens (in → out)</th>

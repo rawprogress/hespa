@@ -127,7 +127,7 @@ export function CommandPalette() {
               placeholder="Type a command, view, bot, or session…"
               className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
             />
-            <span className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+            <span className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
               Esc
             </span>
           </div>
@@ -139,12 +139,12 @@ export function CommandPalette() {
 
             <Command.Group
               heading="Workspace Views"
-              className="px-1 py-1 text-[11px] font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
+              className="px-1 py-1 text-2xs font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
             >
               <Command.Item
                 value="needs you waiting attention permissions questions plan reviews blocked approvals cockpit"
                 onSelect={() => run(() => setActiveView("needs_you"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <BellDot className="h-4 w-4 text-muted-foreground" />
                 Needs You
@@ -152,14 +152,14 @@ export function CommandPalette() {
               <Command.Item
                 value="mission control running turns goals loops jobs background tasks stop interrupt cockpit"
                 onSelect={() => run(() => setActiveView("mission_control"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Radar className="h-4 w-4 text-muted-foreground" />
                 Mission Control
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setActiveView("kanban"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Kanban className="h-4 w-4 text-muted-foreground" />
                 Kanban Board
@@ -172,7 +172,7 @@ export function CommandPalette() {
                     openKanbanShipDialog("report");
                   })
                 }
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <ClipboardList className="h-4 w-4 text-muted-foreground" />
                 Epic Report
@@ -185,14 +185,14 @@ export function CommandPalette() {
                     openKanbanShipDialog("settings");
                   })
                 }
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <GitPullRequest className="h-4 w-4 text-muted-foreground" />
                 Board Ship Settings
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setActiveView("playbooks"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <BookMarked className="h-4 w-4 text-muted-foreground" />
                 AI Playbooks (Multi-Media Handbooks)
@@ -200,7 +200,7 @@ export function CommandPalette() {
               <Command.Item
                 value="cognitive memory facts recall review export forget delete"
                 onSelect={() => run(() => setActiveView("memory"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Brain className="h-4 w-4 text-muted-foreground" />
                 Cognitive Memory
@@ -208,21 +208,21 @@ export function CommandPalette() {
               <Command.Item
                 value="routines jobs scheduled triggers cron automation run history presets"
                 onSelect={() => run(() => setActiveView("jobs"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Clock className="h-4 w-4 text-muted-foreground" />
                 Routines &amp; Jobs
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setActiveView("hooks"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Webhook className="h-4 w-4 text-muted-foreground" />
                 Event Hooks & Webhooks
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setActiveView("library"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Layers className="h-4 w-4 text-muted-foreground" />
                 Skills & MCP Library
@@ -235,7 +235,7 @@ export function CommandPalette() {
                     setActiveView("library");
                   })
                 }
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Layers className="h-4 w-4 text-muted-foreground" />
                 MCP &amp; Skill Catalog
@@ -243,7 +243,7 @@ export function CommandPalette() {
               <Command.Item
                 value="routine recipes gallery morning briefing ci triage dependency audit pr review home server memory review"
                 onSelect={() => run(() => setRecipesOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Layers className="h-4 w-4 text-muted-foreground" />
                 Routine Recipes
@@ -251,28 +251,28 @@ export function CommandPalette() {
               <Command.Item
                 value="evolution evolve recursive self improvement skills code archive pareto ace gepa dgm hgm"
                 onSelect={() => run(() => setEvolutionOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Dna className="h-4 w-4 text-muted-foreground" />
                 Evolution (Skills &amp; Code Archive)
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setActiveView("knowledge"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <BookOpen className="h-4 w-4 text-muted-foreground" />
                 Shared Knowledge Docs
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setActiveView("audit"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Activity className="h-4 w-4 text-muted-foreground" />
                 Live Audit Trail
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setActiveView("quota"))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <BarChart3 className="h-4 w-4 text-muted-foreground" />
                 Quota & Spend
@@ -280,14 +280,14 @@ export function CommandPalette() {
               <Command.Item
                 keywords={["subagents", "agents", "tasks", "monitor", "shell"]}
                 onSelect={() => run(() => setTasksDialogOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <ListChecks className="h-4 w-4 text-muted-foreground" />
                 Background tasks
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setInboxOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Inbox className="h-4 w-4 text-muted-foreground" />
                 Inbox & Proposals
@@ -296,25 +296,25 @@ export function CommandPalette() {
 
             <Command.Group
               heading="Actions"
-              className="px-1 py-1 text-[11px] font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
+              className="px-1 py-1 text-2xs font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
             >
               <Command.Item
                 onSelect={() => run(() => setSearchOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Search className="h-4 w-4 text-muted-foreground" />
                 Search Transcript History
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setGoalModalOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Target className="h-4 w-4 text-muted-foreground" />
                 Configure Autonomous /goal
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setLoopModalOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Repeat className="h-4 w-4 text-muted-foreground" />
                 Configure Recurring /loop
@@ -322,14 +322,14 @@ export function CommandPalette() {
               <Command.Item
                 value="remind me reminder schedule one-shot at alarm later"
                 onSelect={() => run(() => openRemind())}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Bell className="h-4 w-4 text-muted-foreground" />
                 Remind Me…
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setCreateBotOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Plus className="h-4 w-4 text-muted-foreground" />
                 New Bot
@@ -337,7 +337,7 @@ export function CommandPalette() {
               <Command.Item
                 onSelect={() => run(() => remote.openPairing())}
                 keywords={["pair", "phone", "mobile", "qr", "device", "login"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <QrCode className="h-4 w-4 text-muted-foreground" />
                 Pair a Phone
@@ -345,7 +345,7 @@ export function CommandPalette() {
               <Command.Item
                 onSelect={() => run(() => remote.setDevicesOpen(true))}
                 keywords={["devices", "sessions", "sign out", "notifications", "push", "quiet hours"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Smartphone className="h-4 w-4 text-muted-foreground" />
                 Devices &amp; Notifications
@@ -353,7 +353,7 @@ export function CommandPalette() {
               <Command.Item
                 onSelect={() => run(() => setChannelsOpen(true))}
                 keywords={["channels", "bridges", "telegram", "discord", "slack", "matrix", "signal", "email", "status"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <RadioTower className="h-4 w-4 text-muted-foreground" />
                 Channels
@@ -361,7 +361,7 @@ export function CommandPalette() {
               <Command.Item
                 onSelect={() => run(() => sendChatInput("/send", []))}
                 keywords={["send", "telegram", "discord", "slack", "matrix", "signal", "email", "forward", "share", "reply"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Send className="h-4 w-4 text-muted-foreground" />
                 Send to Channel…
@@ -369,7 +369,7 @@ export function CommandPalette() {
               <Command.Item
                 onSelect={() => run(() => setIdentityOpen(true))}
                 keywords={["identity", "link", "telegram", "discord", "slack", "same person", "handoff"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Link2 className="h-4 w-4 text-muted-foreground" />
                 Linked Chat Identities
@@ -377,7 +377,7 @@ export function CommandPalette() {
               <Command.Item
                 onSelect={() => run(() => hub.setHubOpen(true))}
                 keywords={["hub", "peers", "hosts", "bot@host", "remote inbox", "peer tokens", "bridges"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Network className="h-4 w-4 text-muted-foreground" />
                 Hub (@bot@host)
@@ -385,7 +385,7 @@ export function CommandPalette() {
               <Command.Item
                 onSelect={() => run(() => setShortcutsOpen(true))}
                 keywords={["keyboard", "shortcuts", "hotkeys", "keys", "help"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Keyboard className="h-4 w-4 text-muted-foreground" />
                 Keyboard Shortcuts
@@ -398,7 +398,7 @@ export function CommandPalette() {
                   })
                 }
                 keywords={["config", "toml", "validate", "unknown key", "typo", "settings", "doctor", "schema"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <AlertTriangle className="h-4 w-4 text-muted-foreground" />
                 Config Problems
@@ -406,7 +406,7 @@ export function CommandPalette() {
               <Command.Item
                 onSelect={() => run(() => maintenance.setMaintenanceOpen(true))}
                 keywords={["maintenance", "retention", "prune", "cleanup", "vacuum", "database", "disk", "settings", "doctor"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Database className="h-4 w-4 text-muted-foreground" />
                 Maintenance &amp; Retention
@@ -414,70 +414,70 @@ export function CommandPalette() {
               <Command.Item
                 onSelect={() => run(() => setUpdatesOpen(true))}
                 keywords={["update", "upgrade", "version", "release", "what's new"]}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <CircleArrowUp className="h-4 w-4 text-muted-foreground" />
                 Updates
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setOnboardingOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Sparkles className="h-4 w-4 text-muted-foreground" />
                 Setup &amp; Onboarding Wizard
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => openThreadModal("thread", false))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Plus className="h-4 w-4 text-muted-foreground" />
                 New Sub-Thread
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => openThreadModal("thread", true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <GitBranch className="h-4 w-4 text-muted-foreground" />
                 New Git Worktree Thread
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => openThreadModal("fork", false))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <GitFork className="h-4 w-4 text-muted-foreground" />
                 Fork Active Session
               </Command.Item>
               <Command.Item
                 onSelect={() => run(openRewindModal)}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <History className="h-4 w-4 text-muted-foreground" />
                 Checkpoints & Rewind
               </Command.Item>
               <Command.Item
                 onSelect={() => run(undoRewind)}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Undo2 className="h-4 w-4 text-muted-foreground" />
                 Undo Last Restore
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setCreateRoomOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Hash className="h-4 w-4 text-muted-foreground" />
                 New War-Room
               </Command.Item>
               <Command.Item
                 onSelect={() => run(() => setAddHostOpen(true))}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 <Server className="h-4 w-4 text-muted-foreground" />
                 Add Remote Tailscale Host
               </Command.Item>
               <Command.Item
                 onSelect={() => run(toggleTheme)}
-                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                className="flex items-center gap-2 rounded-md px-2.5 py-2 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
               >
                 {isDarkTheme(theme) ? (
                   <Sun className="h-4 w-4 text-muted-foreground" />
@@ -490,7 +490,7 @@ export function CommandPalette() {
 
             <Command.Group
               heading="Appearance Themes"
-              className="px-1 py-1 text-[11px] font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
+              className="px-1 py-1 text-2xs font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
             >
               {THEME_MODES.map((t) => (
                 <Command.Item
@@ -501,7 +501,7 @@ export function CommandPalette() {
                       setTheme(t.id);
                     })
                   }
-                  className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                  className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
                     <span
@@ -511,7 +511,7 @@ export function CommandPalette() {
                     {t.label}
                   </span>
                   {theme === t.id && (
-                    <span className="font-mono text-[10px] text-muted-foreground">active</span>
+                    <span className="font-mono text-2xs text-muted-foreground">active</span>
                   )}
                 </Command.Item>
               ))}
@@ -520,11 +520,11 @@ export function CommandPalette() {
             {activeBot && (
               <Command.Group
                 heading={`Active Bot (${activeBot.name})`}
-                className="px-1 py-1 text-[11px] font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
+                className="px-1 py-1 text-2xs font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
               >
                 <Command.Item
                   onSelect={() => run(() => setEditingBot(activeBot))}
-                  className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                  className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
                 >
                   <Settings2 className="h-4 w-4 text-muted-foreground" />
                   Edit Bot ({activeBot.name})
@@ -541,7 +541,7 @@ export function CommandPalette() {
                       })
                     )
                   }
-                  className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-destructive aria-selected:bg-accent cursor-pointer"
+                  className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-destructive aria-selected:bg-accent cursor-pointer"
                 >
                   <Trash2 className="h-4 w-4" />
                   Delete Bot ({activeBot.name})
@@ -550,7 +550,7 @@ export function CommandPalette() {
                   <Command.Item
                     value="clear session context reset fresh"
                     onSelect={() => run(() => sendChatInput("/clear", []))}
-                    className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                    className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
                   >
                     <RotateCcw className="h-4 w-4 text-muted-foreground" />
                     Clear Session Context (/clear)
@@ -562,10 +562,10 @@ export function CommandPalette() {
                   onSelect={() =>
                     run(() => updateActiveBot({ model: null }, "Model → default"))
                   }
-                  className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                  className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
                 >
                   <span>Model → default</span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                  <span className="font-mono text-2xs text-muted-foreground">
                     {activeBot.name}
                   </span>
                 </Command.Item>
@@ -578,10 +578,10 @@ export function CommandPalette() {
                       onSelect={() =>
                         run(() => updateActiveBot({ model: m.id }, `Model → ${label}`))
                       }
-                      className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                      className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
                     >
                       <span className="truncate">Model → {label}</span>
-                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                      <span className="shrink-0 font-mono text-2xs text-muted-foreground">
                         {m.id !== label ? m.id : activeBot.name}
                       </span>
                     </Command.Item>
@@ -593,20 +593,20 @@ export function CommandPalette() {
             {bots.length > 0 && (
               <Command.Group
                 heading="Sessions"
-                className="px-1 py-1 text-[11px] font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
+                className="px-1 py-1 text-2xs font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
               >
                 {bots.flatMap((b) =>
                   (sessionsByBot[b.id] || []).map((s) => (
                     <Command.Item
                       key={s.id}
                       onSelect={() => run(() => selectSession(b.id, s.id))}
-                      className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                      className="flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
                     >
                       <span className="flex items-center gap-2">
                         <BotIcon className="h-3.5 w-3.5 text-muted-foreground" />
                         {b.name} / {s.title || "Main"}
                       </span>
-                      <span className="font-mono text-[11px] text-muted-foreground">
+                      <span className="font-mono text-2xs text-muted-foreground">
                         {botEngineTag(b)}
                       </span>
                     </Command.Item>
@@ -618,16 +618,16 @@ export function CommandPalette() {
             {rooms.length > 0 && (
               <Command.Group
                 heading="War-Rooms (experimental)"
-                className="px-1 py-1 text-[11px] font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
+                className="px-1 py-1 text-2xs font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
               >
                 {rooms.map((r) => (
                   <Command.Item
                     key={r.id}
                     onSelect={() => run(() => selectRoom(r.id))}
-                    className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                    className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
                   >
                     <span># {r.name}</span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="font-mono text-2xs text-muted-foreground">
                       {r.bot_ids.length} bots
                     </span>
                   </Command.Item>
@@ -638,7 +638,7 @@ export function CommandPalette() {
             {remoteHosts.some((rh) => rh.bots.length > 0) && (
               <Command.Group
                 heading="Remote Hosts"
-                className="px-1 py-1 text-[11px] font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
+                className="px-1 py-1 text-2xs font-medium text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pb-1"
               >
                 {remoteHosts.flatMap((rh) => {
                   const hn = rh.host.name || rh.host.tailscale_name || "peer";
@@ -646,12 +646,12 @@ export function CommandPalette() {
                     <Command.Item
                       key={`${rh.host.id}-${rb.id}`}
                       onSelect={() => run(() => selectRemoteBot(hn, rb.id, rb.name))}
-                      className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] text-foreground aria-selected:bg-accent cursor-pointer"
+                      className="flex items-center justify-between rounded-md px-2.5 py-1.5 text-sm text-foreground aria-selected:bg-accent cursor-pointer"
                     >
                       <span>
                         {hn}/{rb.name}
                       </span>
-                      <span className="font-mono text-[11px] text-muted-foreground">
+                      <span className="font-mono text-2xs text-muted-foreground">
                         {rh.connected ? "live" : "offline"}
                       </span>
                     </Command.Item>
@@ -661,7 +661,7 @@ export function CommandPalette() {
             )}
           </Command.List>
 
-          <div className="flex items-center justify-between border-t border-border px-3.5 py-2 text-[11px] text-muted-foreground">
+          <div className="flex items-center justify-between border-t border-border px-3.5 py-2 text-2xs text-muted-foreground">
             <span>↑↓ navigate · Enter run</span>
             <span>Esc close</span>
           </div>

@@ -108,7 +108,7 @@ function CopyCommand({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="flex items-stretch overflow-hidden rounded-md border border-border bg-background">
-      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-3 py-2 font-mono text-[12px] text-foreground">
+      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap px-3 py-2 font-mono text-xs text-foreground">
         {command}
       </code>
       <button
@@ -171,7 +171,7 @@ export function UpdateIndicator() {
       title={title}
       aria-label={title}
       className={cn(
-        "inline-flex h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-2 text-[11px] font-medium transition-colors sm:h-7 sm:min-w-7 sm:px-2.5",
+        "inline-flex h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border px-2 text-2xs font-medium transition-colors sm:h-7 sm:min-w-7 sm:px-2.5",
         kind === "update" &&
           "border-sky-500/35 bg-sky-500/10 text-sky-700 hover:bg-sky-500/15 dark:text-sky-300",
         kind === "busy" &&
@@ -262,7 +262,7 @@ export function UpdatesDialog() {
                   {st.latest_version ? displayVersion(st.latest_version) : "—"}
                 </span>
                 {newer && (
-                  <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                  <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1 text-2xs font-medium text-sky-700 dark:text-sky-300">
                     new
                   </span>
                 )}
@@ -323,8 +323,8 @@ export function UpdatesDialog() {
               )}
             >
               <span className="flex flex-col gap-0.5">
-                <span className="text-[13px] font-medium text-foreground">Automatic updates</span>
-                <span className="text-[11.5px] leading-snug text-muted-foreground">
+                <span className="text-sm font-medium text-foreground">Automatic updates</span>
+                <span className="text-2xs leading-snug text-muted-foreground">
                   {st.can_self_update
                     ? "Download new releases in the background and install them while no agent is running."
                     : "Unavailable for this install method."}
@@ -481,8 +481,8 @@ export function UpdateFooter() {
   let status: ReactNode = null;
   if (kind === "update") {
     status = (
-      <span className="flex items-center gap-1 text-sky-700 dark:text-sky-300">
-        <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+      <span className="flex items-center gap-1.5 font-medium text-signal">
+        <span className="h-1.5 w-1.5 rounded-full bg-signal" />
         {displayVersion(st?.latest_version)} available
       </span>
     );
@@ -494,9 +494,9 @@ export function UpdateFooter() {
       </span>
     );
   } else if (kind === "error") {
-    status = <span className="text-amber-700 dark:text-amber-400">Update failed</span>;
+    status = <span className="text-warning">Update failed</span>;
   } else if (st?.phase === "up_to_date") {
-    status = <span>Up to date</span>;
+    status = null;
   }
 
   return (
@@ -504,10 +504,10 @@ export function UpdateFooter() {
       type="button"
       onClick={() => setUpdatesOpen(true)}
       title="Updates"
-      className="flex min-h-8 w-full cursor-pointer items-center justify-between gap-2 border-t border-sidebar-border px-3.5 py-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-sidebar-accent/60 hover:text-foreground"
+      className="flex h-8 max-w-full cursor-pointer items-center gap-2 rounded-md px-2 text-2xs text-subtle-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground lg:h-7"
     >
-      <span className="font-mono tabular-nums">Hespa {version}</span>
-      {status}
+      {status ?? <span className="tabular-nums">{version}</span>}
+      {status && <span className="sr-only">Hespa {version}</span>}
     </button>
   );
 }

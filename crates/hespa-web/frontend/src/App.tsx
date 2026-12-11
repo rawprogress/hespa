@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { AlertCircle, CheckCircle2, X } from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
 import { BackgroundTasksDialog } from "@/components/BackgroundTasks";
 import { ConfigIssuesDialog } from "@/components/ConfigIssuesDialog";
@@ -120,14 +120,14 @@ function WorkspaceShell() {
       {/* Desktop Sidebar */}
       <aside
         aria-label="Workspace navigation"
-        className="hidden h-full w-[272px] shrink-0 border-r border-sidebar-border lg:block"
+        className="hidden h-full w-[260px] shrink-0 border-r border-sidebar-border lg:block"
       >
         <SidebarContent />
       </aside>
 
       {/* Mobile Sidebar Sheet */}
       <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
-        <SheetContent side="left" hideClose className="p-0">
+        <SheetContent side="left" hideClose className="w-[min(320px,88vw)] p-0">
           <SheetTitle className="sr-only">Workspace Navigation</SheetTitle>
           <SidebarContent />
         </SheetContent>
@@ -147,12 +147,15 @@ function WorkspaceShell() {
             <div
               role="status"
               aria-live="polite"
-              className={cn(
-                "flex max-w-full items-center gap-2.5 rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-lg",
-                toast.ok ? "border-emerald-500/40" : "border-destructive/50"
-              )}
+              key={toast.text}
+              className="hespa-toast flex min-h-10 max-w-full items-center gap-2.5 rounded-xl border border-border bg-popover py-1.5 pl-3 pr-1.5 text-sm text-popover-foreground shadow-lg"
             >
-              <span className="flex-1">{toast.text}</span>
+              {toast.ok ? (
+                <CheckCircle2 aria-hidden className="h-4 w-4 shrink-0 text-success" />
+              ) : (
+                <AlertCircle aria-hidden className="h-4 w-4 shrink-0 text-destructive" />
+              )}
+              <span className="flex-1 text-pretty">{toast.text}</span>
               {toast.actionLabel && toast.onAction && (
                 <Button
                   variant="default"
@@ -169,7 +172,7 @@ function WorkspaceShell() {
                 type="button"
                 onClick={dismissToast}
                 aria-label="Dismiss"
-                className="rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground hover:bg-accent hover:text-foreground cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>

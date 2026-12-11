@@ -613,7 +613,7 @@ export function Composer({
                   </span>
                   {goalGates.length > 0 && (
                     <span
-                      className="hidden font-mono text-[11px] text-muted-foreground sm:inline"
+                      className="hidden font-mono text-2xs text-muted-foreground sm:inline"
                       title={goalGates.map(gateLabel).join("\n")}
                     >
                       · {goalGates.length} gates
@@ -665,7 +665,7 @@ export function Composer({
                     LOOP {activeLoop.ticks_fired}/{activeLoop.max_ticks || "∞"}
                   </Badge>
                   <span className="truncate text-foreground">{activeLoop.prompt}</span>
-                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                  <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                     {activeLoop.status === "paused"
                       ? "paused"
                       : `in ${formatCountdown((new Date(activeLoop.next_run_at).getTime() - nowMs) / 1000)}`}
@@ -707,7 +707,7 @@ export function Composer({
         {/* Slash Autocomplete Popup */}
         {showSlashPopup && (
           <div className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-border bg-popover shadow-xl">
-            <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+            <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-2xs font-medium text-muted-foreground">
               <span>Commands</span>
               <span className="font-mono">{slashMatches.length}</span>
             </div>
@@ -725,7 +725,7 @@ export function Composer({
                   <span className="flex min-w-0 items-baseline gap-2">
                     <span className="font-mono font-semibold text-foreground">{cmd.name}</span>
                     {cmd.hint && (
-                      <span className="hidden font-mono text-[11px] text-muted-foreground sm:inline">
+                      <span className="hidden font-mono text-2xs text-muted-foreground sm:inline">
                         {cmd.hint}
                       </span>
                     )}
@@ -741,7 +741,7 @@ export function Composer({
         {/* @-ContextRef Popup */}
         {showAtRefPopup && (
           <div className="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-xl border border-border bg-popover shadow-xl">
-            <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+            <div className="flex items-center justify-between border-b border-border px-3 py-1.5 text-2xs font-medium text-muted-foreground">
               <span>Context References</span>
               <span className="font-mono">{contextRefItems.length}</span>
             </div>
@@ -797,10 +797,10 @@ export function Composer({
                       className="flex items-center gap-1.5 text-left cursor-pointer"
                       title="Click to preview pasted text"
                     >
-                      <Badge variant="info" className="text-[10px]">
+                      <Badge variant="info" className="text-2xs">
                         PASTE #{block.id}
                       </Badge>
-                      <span className="font-mono text-[11px] text-foreground">
+                      <span className="font-mono text-2xs text-foreground">
                         {block.lines > 1 ? `+${block.lines} lines` : `${block.chars} chars`}
                       </span>
                     </button>
@@ -833,15 +833,15 @@ export function Composer({
                       className="h-7 w-7 rounded object-cover"
                     />
                   ) : (
-                    <Badge variant="info" className="text-[10px]">
+                    <Badge variant="info" className="text-2xs">
                       {fileKindBadge(att.name, att.media_type)}
                     </Badge>
                   )}
                   <div className="max-w-[140px]">
-                    <div className="truncate text-[11.5px] font-medium text-foreground">
+                    <div className="truncate text-2xs font-medium text-foreground">
                       {att.name}
                     </div>
-                    <div className="font-mono text-[10px] text-muted-foreground">
+                    <div className="font-mono text-2xs text-muted-foreground">
                       {att.uploading ? "uploading…" : formatBytes(att.size_bytes)}
                     </div>
                   </div>
@@ -864,7 +864,7 @@ export function Composer({
                   const active = pastedBlocks.find((b) => b.id === previewPasteId);
                   if (!active) return null;
                   return (
-                    <pre className="max-h-36 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-[11px] whitespace-pre-wrap break-words text-muted-foreground">
+                    <pre className="max-h-36 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-2xs whitespace-pre-wrap break-words text-muted-foreground">
                       {active.text}
                     </pre>
                   );
@@ -936,7 +936,7 @@ export function Composer({
                       const label = found ? formatModelOption(found) : nextId || "default";
                       updateActiveBot({ model: nextId }, `Model → ${label}`);
                     }}
-                    className="h-8 max-w-[150px] shrink-0 truncate appearance-none sm:max-w-[200px] rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
+                    className="h-8 max-w-[150px] shrink-0 truncate appearance-none sm:max-w-[200px] rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-2xs text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
                   >
                     <option value="">model: default</option>
                     {activeBotModels.map((m) => (
@@ -959,7 +959,7 @@ export function Composer({
                         `Effort → ${e.target.value}`
                       )
                     }
-                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
+                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-2xs text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
                   >
                     <option value="default">effort: default</option>
                     <option value="low">effort: low</option>
@@ -978,7 +978,7 @@ export function Composer({
                         `Mode → ${e.target.value}`
                       )
                     }
-                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-[11px] text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
+                    className="h-8 shrink-0 appearance-none rounded-md border border-border bg-background bg-[url('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%2016%2016%22%20fill%3D%22none%22%20stroke%3D%22%23888%22%20stroke-width%3D%221.8%22%3E%3Cpath%20d%3D%22M4%206.5%208%2010.5%2012%206.5%22/%3E%3C/svg%3E')] bg-[length:10px] bg-[right_8px_center] bg-no-repeat pl-2.5 pr-6 font-mono text-2xs text-muted-foreground hover:border-ring/50 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer sm:h-7"
                   >
                     <option value="bypassPermissions">mode: bypass</option>
                     <option value="acceptEdits">mode: acceptEdits</option>
@@ -996,7 +996,7 @@ export function Composer({
                   onClick={() => setInboxMode(inboxMode === "queue" ? "steer" : "queue")}
                   title="Delivery mode while bot is running"
                   className={cn(
-                    "h-8 shrink-0 rounded-full border px-2.5 font-mono text-[11px] cursor-pointer sm:h-7",
+                    "h-8 shrink-0 rounded-full border px-2.5 font-mono text-2xs cursor-pointer sm:h-7",
                     inboxMode === "steer"
                       ? "border-amber-500/40 bg-amber-500/10 text-amber-500"
                       : "border-border bg-background text-muted-foreground"
@@ -1041,7 +1041,7 @@ export function Composer({
         </div>
 
         {/* Quiet desktop-only shortcut row */}
-        <div className="hidden items-center justify-end px-1 text-[11px] text-muted-foreground sm:flex">
+        <div className="hidden items-center justify-end px-1 text-2xs text-muted-foreground sm:flex">
           Enter send · Shift+Enter newline · / commands · @ context · ⌘K palette
         </div>
       </div>

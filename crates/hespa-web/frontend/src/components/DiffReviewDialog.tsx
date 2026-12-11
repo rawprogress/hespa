@@ -291,13 +291,13 @@ export function DiffReviewDialog() {
             <span className="text-xs text-muted-foreground">→ {diffReview?.baseBranch || "main"}</span>
             <Badge variant="success">+{totals.add}</Badge>
             <Badge variant="destructive">-{totals.del}</Badge>
-            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
               {files.length} files
             </span>
             {files.length > 0 && (
               <span
                 data-testid="diff-review-seen-count"
-                className="font-mono text-[11px] text-muted-foreground tabular-nums"
+                className="font-mono text-2xs text-muted-foreground tabular-nums"
               >
                 · {seenCount}/{files.length} seen
               </span>
@@ -307,7 +307,7 @@ export function DiffReviewDialog() {
                 href={diffReview.prUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-[11px] text-sky-500 hover:underline"
+                className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 font-mono text-2xs text-sky-500 hover:underline"
               >
                 PR
                 <ExternalLink className="h-3 w-3" />
@@ -374,7 +374,7 @@ export function DiffReviewDialog() {
                       )}
                       <span className="truncate font-mono">{f.path}</span>
                     </span>
-                    <span className="flex shrink-0 items-center gap-1 font-mono text-[10.5px] tabular-nums">
+                    <span className="flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums">
                       {cCount > 0 && <Badge variant="warning">{cCount}</Badge>}
                       <span className="text-emerald-500">+{f.additions}</span>
                       <span className="text-destructive">-{f.deletions}</span>
@@ -396,10 +396,10 @@ export function DiffReviewDialog() {
                       <span className="truncate">{activeFile.path}</span>
                     </div>
                     <div className="flex shrink-0 items-center gap-3">
-                      <span className="hidden text-[11px] text-muted-foreground lg:inline">
+                      <span className="hidden text-2xs text-muted-foreground lg:inline">
                         Click a line to comment · j/k file · v seen
                       </span>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground hover:text-foreground">
                         <input
                           type="checkbox"
                           data-testid="diff-review-seen"
@@ -450,10 +450,10 @@ export function DiffReviewDialog() {
                               isCommentable && "cursor-pointer hover:bg-accent/40"
                             )}
                           >
-                            <span className="w-8 shrink-0 select-none text-right text-[10.5px] text-muted-foreground/50 tabular-nums">
+                            <span className="w-8 shrink-0 select-none text-right text-2xs text-muted-foreground/50 tabular-nums">
                               {line.oldLine ?? ""}
                             </span>
-                            <span className="w-8 shrink-0 select-none text-right text-[10.5px] text-muted-foreground/60 tabular-nums">
+                            <span className="w-8 shrink-0 select-none text-right text-2xs text-muted-foreground/60 tabular-nums">
                               {line.newLine ?? ""}
                             </span>
                             <span className="w-4 shrink-0 opacity-0 group-hover:opacity-100 text-muted-foreground">
@@ -468,7 +468,7 @@ export function DiffReviewDialog() {
                               className="mx-12 my-1.5 flex items-start justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 font-sans text-xs text-foreground"
                             >
                               <div>
-                                <span className="font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                                <span className="font-mono text-2xs font-semibold text-amber-600 dark:text-amber-400">
                                   {c.file}:{c.side === "old" ? `-${c.line}` : c.line}
                                 </span>
                                 <p className="mt-0.5 whitespace-pre-wrap">{c.body}</p>

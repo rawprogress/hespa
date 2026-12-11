@@ -18,7 +18,7 @@ function Keys({ keys }: { keys: string[] }) {
       {keys.map((k) => (
         <kbd
           key={k}
-          className="min-w-[1.5rem] rounded border border-border bg-muted px-1.5 py-0.5 text-center font-mono text-[11px] text-foreground"
+          className="min-w-[1.5rem] rounded border border-border bg-muted px-1.5 py-0.5 text-center font-mono text-2xs text-foreground"
         >
           {k}
         </kbd>
@@ -30,7 +30,7 @@ function Keys({ keys }: { keys: string[] }) {
 function Section({ title, rows }: { title: string; rows: ShortcutHelpRow[] }) {
   return (
     <section className="space-y-1.5">
-      <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+      <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
         {title}
       </h3>
       <ul className="divide-y divide-border rounded-lg border border-border">
@@ -66,7 +66,7 @@ export function ShortcutsDialog() {
         <Section title="Anywhere" rows={rows.global} />
         <Section title="Composer" rows={rows.composer} />
         <section className="space-y-1.5">
-          <h3 className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          <h3 className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
             Slash commands
           </h3>
           <ul className="max-h-56 overflow-y-auto rounded-lg border border-border">
@@ -77,7 +77,7 @@ export function ShortcutsDialog() {
               >
                 <code className="shrink-0 font-mono text-foreground">{c.name}</code>
                 {c.hint && (
-                  <code className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  <code className="shrink-0 font-mono text-2xs text-muted-foreground">
                     {c.hint}
                   </code>
                 )}

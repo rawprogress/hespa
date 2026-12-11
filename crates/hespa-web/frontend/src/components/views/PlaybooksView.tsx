@@ -42,56 +42,56 @@ function SourceKindBadge({ kind }: { kind: PlaybookSourceKind }) {
   switch (kind) {
     case "video":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1 font-mono text-2xs">
           <Film className="h-3 w-3 text-sky-400" />
           video
         </Badge>
       );
     case "audio":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1 font-mono text-2xs">
           <Headphones className="h-3 w-3 text-violet-400" />
           audio
         </Badge>
       );
     case "document":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1 font-mono text-2xs">
           <FileText className="h-3 w-3 text-amber-400" />
           doc
         </Badge>
       );
     case "image":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1 font-mono text-2xs">
           <ImageIcon className="h-3 w-3 text-emerald-400" />
           image
         </Badge>
       );
     case "codebase":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1 font-mono text-2xs">
           <Code2 className="h-3 w-3 text-cyan-400" />
           code
         </Badge>
       );
     case "session":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1 font-mono text-2xs">
           <MessageSquare className="h-3 w-3 text-emerald-400" />
           session
         </Badge>
       );
     case "text_file":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1 font-mono text-2xs">
           <FileText className="h-3 w-3 text-muted-foreground" />
           text
         </Badge>
       );
     default:
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-[11px]">
+        <Badge variant="outline" className="gap-1 font-mono text-2xs">
           <Globe className="h-3 w-3 text-muted-foreground" />
           web
         </Badge>
@@ -396,29 +396,29 @@ export function PlaybooksView() {
 
         {/* Capability summary pills */}
         {playbookCapabilities && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-            <Badge variant="outline" className="font-mono text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
+            <Badge variant="outline" className="font-mono text-2xs">
               {playbookCapabilities.llm_configured
                 ? `LLM: ${playbookCapabilities.llm_model}${playbookCapabilities.llm_vision ? " · Vision" : ""}`
                 : "Backend: Hespa Bot"}
             </Badge>
             {playbookCapabilities.yt_dlp && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="font-mono text-2xs">
                 yt-dlp
               </Badge>
             )}
             {playbookCapabilities.ffmpeg && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="font-mono text-2xs">
                 ffmpeg
               </Badge>
             )}
             {playbookCapabilities.whisper_cli && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="font-mono text-2xs">
                 voice
               </Badge>
             )}
             {playbookCapabilities.pdftotext && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="font-mono text-2xs">
                 pdf
               </Badge>
             )}
@@ -440,11 +440,11 @@ export function PlaybooksView() {
             {activeProgress.stage !== "error" && (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
             )}
-            <span className="font-mono uppercase text-[11px] text-muted-foreground">
+            <span className="font-mono uppercase text-2xs text-muted-foreground">
               {activeProgress.stage}
             </span>
             {activeProgress.chapter_total > 0 && (
-              <span className="font-mono text-[11px] tabular-nums">
+              <span className="font-mono text-2xs tabular-nums">
                 {activeProgress.chapter_current}/{activeProgress.chapter_total}
               </span>
             )}
@@ -540,7 +540,7 @@ export function PlaybooksView() {
                       setObsFilter(tag);
                       setTab("observations");
                     }}
-                    className="rounded-md border border-border bg-secondary/60 px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                    className="rounded-md border border-border bg-secondary/60 px-2 py-0.5 font-mono text-2xs text-muted-foreground hover:text-foreground cursor-pointer"
                   >
                     #{tag} ({count})
                   </button>
@@ -592,7 +592,7 @@ export function PlaybooksView() {
                     className="flex flex-col items-start gap-1 rounded-lg border border-border bg-card p-4 text-left transition-colors hover:bg-accent/50 cursor-pointer"
                   >
                     <span className="text-sm font-medium text-foreground">{g.title}</span>
-                    <span className="font-mono text-[11px] text-muted-foreground">{g.rel_path}</span>
+                    <span className="font-mono text-2xs text-muted-foreground">{g.rel_path}</span>
                   </button>
                 ))}
               </div>
@@ -645,12 +645,12 @@ export function PlaybooksView() {
                       <div className="flex items-center gap-1.5">
                         <SourceKindBadge kind={o.source_kind} />
                         {o.skill_level && (
-                          <Badge variant="outline" className="font-mono text-[11px]">
+                          <Badge variant="outline" className="font-mono text-2xs">
                             {o.skill_level}
                           </Badge>
                         )}
                         {o.duration && (
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-2xs text-muted-foreground">
                             {o.duration}
                           </span>
                         )}
@@ -661,7 +661,7 @@ export function PlaybooksView() {
                       {o.stack.length > 0 && (
                         <>
                           <span>·</span>
-                          <span className="font-mono text-[11px]">{o.stack.join(", ")}</span>
+                          <span className="font-mono text-2xs">{o.stack.join(", ")}</span>
                         </>
                       )}
                     </div>
@@ -670,7 +670,7 @@ export function PlaybooksView() {
                         {o.tags.slice(0, 8).map((t) => (
                           <span
                             key={t}
-                            className="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                            className="rounded bg-secondary px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
                           >
                             {t}
                           </span>
@@ -741,7 +741,7 @@ export function PlaybooksView() {
                           >
                             {h.title}
                           </button>
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-2xs text-muted-foreground">
                             {h.rel_path}
                             {h.time_range ? ` · ${h.time_range}` : ""}
                           </span>
@@ -795,7 +795,7 @@ export function PlaybooksView() {
                           key={`${c.rel_path}-${i}`}
                           type="button"
                           onClick={() => openDoc(c.rel_path)}
-                          className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                          className="rounded border border-border bg-secondary px-2 py-0.5 font-mono text-2xs text-muted-foreground hover:text-foreground cursor-pointer"
                         >
                           {c.title}
                         </button>

@@ -814,7 +814,7 @@ export function JobsView() {
             >
               <Clock className="h-3.5 w-3.5" />
               Routines
-              <span className="font-mono text-[10px] opacity-75 tabular-nums">{jobs.length}</span>
+              <span className="font-mono text-2xs opacity-75 tabular-nums">{jobs.length}</span>
             </button>
             <button
               type="button"
@@ -832,7 +832,7 @@ export function JobsView() {
             >
               <History className="h-3.5 w-3.5" />
               Run History
-              <span className="font-mono text-[10px] opacity-75 tabular-nums">
+              <span className="font-mono text-2xs opacity-75 tabular-nums">
                 {jobRuns.length}
               </span>
             </button>
@@ -1015,23 +1015,23 @@ export function JobsView() {
                       </p>
                     )}
                     {action.kind === "evolve_layer_b" && (
-                      <p className="font-mono text-[11px] text-muted-foreground">
+                      <p className="font-mono text-2xs text-muted-foreground">
                         campaign: {action.campaign_id}
                       </p>
                     )}
                     {action.kind === "backup" && (
-                      <p className="font-mono text-[11px] text-muted-foreground">
+                      <p className="font-mono text-2xs text-muted-foreground">
                         dest: {action.dest_dir || "<data_dir>/backups"}
                         {action.keep_last != null ? ` · keep_last: ${action.keep_last}` : ""}
                       </p>
                     )}
                     {action.kind === "playbook_queue" && (
-                      <p className="font-mono text-[11px] text-muted-foreground">
+                      <p className="font-mono text-2xs text-muted-foreground">
                         playbook: {action.playbook}
                       </p>
                     )}
                     {action.kind === "epic_report" && (
-                      <p className="font-mono text-[11px] text-muted-foreground">
+                      <p className="font-mono text-2xs text-muted-foreground">
                         board: {action.board || "all boards"}
                       </p>
                     )}
@@ -1051,7 +1051,7 @@ export function JobsView() {
 
                     {/* Metadata & latest run strip */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-3 font-mono text-2xs text-muted-foreground">
                         {action.kind === "bot_prompt" && <span>target: {job.target}</span>}
                         {deliveryPolicy !== "silent" && <span>to: {deliverToLabel(job)}</span>}
                         {job.timezone && <span>tz: {timezoneLabel(job)}</span>}
@@ -1068,7 +1068,7 @@ export function JobsView() {
                           type="button"
                           onClick={() => openRoutineHistory(job.id)}
                           title="Inspect run history for this routine"
-                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary/40 px-2 py-0.5 font-mono text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary/40 px-2 py-0.5 font-mono text-2xs text-muted-foreground hover:bg-accent hover:text-foreground transition-colors cursor-pointer"
                         >
                           <History className="h-3 w-3" />
                           <span>{outcomeBadgeMeta(latestRun.outcome).label}</span>
@@ -1089,14 +1089,14 @@ export function JobsView() {
                               Private Job Scratchpad
                             </span>
                             {isLoadingScratch && (
-                              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                              <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
                                 <Loader2 className="h-3 w-3 animate-spin" />
                                 Loading…
                               </span>
                             )}
                           </div>
                           <span
-                            className={`font-mono text-[11px] tabular-nums ${
+                            className={`font-mono text-2xs tabular-nums ${
                               overCap
                                 ? "text-destructive font-medium"
                                 : nearCap
@@ -1119,7 +1119,7 @@ export function JobsView() {
                           placeholder="Persistent private state & notes carried across runs of this job…"
                         />
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] text-muted-foreground">
+                          <span className="text-2xs text-muted-foreground">
                             {overCap
                               ? "Exceeds 64 KiB limit — trim content before saving."
                               : "Injected exclusively into this job's runs (max 64 KiB)."}
@@ -1230,7 +1230,7 @@ export function JobsView() {
                         )}
                       </div>
 
-                      <div className="flex shrink-0 flex-wrap items-center gap-2.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                      <div className="flex shrink-0 flex-wrap items-center gap-2.5 font-mono text-2xs text-muted-foreground tabular-nums">
                         <span>{formatDateTime(run.started_at)}</span>
                         <span>
                           {run.duration_ms != null
@@ -1286,7 +1286,7 @@ export function JobsView() {
           {/* 1-Click Routine Presets bar (only when creating a new routine) */}
           {!editingJob && (
             <div className="space-y-1.5">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <div className="text-2xs font-medium uppercase tracking-wider text-muted-foreground">
                 1-Click Presets
               </div>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -1322,7 +1322,7 @@ export function JobsView() {
                         )}
                         <span className="truncate">{preset.label}</span>
                       </span>
-                      <span className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                      <span className="mt-0.5 font-mono text-2xs text-muted-foreground">
                         {preset.scheduleLabel}
                       </span>
                     </button>
@@ -1394,7 +1394,7 @@ export function JobsView() {
                   )}
                 </NativeSelect>
                 {isWatchKind(kind) && (
-                  <p className="text-[11px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     Feed and calendar watches run a Bot Prompt with the new content, or send it as a plain Reminder.
                   </p>
                 )}
@@ -1453,10 +1453,10 @@ export function JobsView() {
                   placeholder={specPlaceholder(kind)}
                 />
                 {kind === "at" && (
-                  <p className="text-[11px] text-muted-foreground">{AT_SPEC_HELP}</p>
+                  <p className="text-2xs text-muted-foreground">{AT_SPEC_HELP}</p>
                 )}
                 {WATCH_SPEC_HELP[kind] && (
-                  <p className="text-[11px] text-muted-foreground">{WATCH_SPEC_HELP[kind]}</p>
+                  <p className="text-2xs text-muted-foreground">{WATCH_SPEC_HELP[kind]}</p>
                 )}
               </div>
               <div className="space-y-1">
@@ -1470,7 +1470,7 @@ export function JobsView() {
                   <button
                     type="button"
                     onClick={() => setUseLocalTz(true)}
-                    className={`rounded-xs text-[11px] font-medium transition-colors cursor-pointer ${
+                    className={`rounded-xs text-2xs font-medium transition-colors cursor-pointer ${
                       useLocalTz
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
@@ -1481,7 +1481,7 @@ export function JobsView() {
                   <button
                     type="button"
                     onClick={() => setUseLocalTz(false)}
-                    className={`rounded-xs text-[11px] font-medium transition-colors cursor-pointer ${
+                    className={`rounded-xs text-2xs font-medium transition-colors cursor-pointer ${
                       !useLocalTz
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
@@ -1506,7 +1506,7 @@ export function JobsView() {
                   className="font-mono text-xs"
                   placeholder={DELIVER_TO_PLACEHOLDER}
                 />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   Comma-separated: {DELIVER_TO_HELP}. Blank = Inbox.
                 </p>
               </div>
@@ -1521,7 +1521,7 @@ export function JobsView() {
                   className="font-mono text-xs"
                   placeholder="Europe/Berlin"
                 />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   IANA name. Blank = {useLocalTz ? "host local time" : "UTC"}.
                 </p>
               </div>
@@ -1566,7 +1566,7 @@ export function JobsView() {
                   onChange={(e) => setPrompt(e.target.value)}
                   placeholder="Call the bank about the transfer."
                 />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   Sent as-is to the delivery targets. No LLM call.
                 </p>
               </div>
@@ -1579,7 +1579,7 @@ export function JobsView() {
                     <div className="text-xs font-medium text-foreground">
                       Let the bot summarize
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-2xs text-muted-foreground">
                       Off: a plain list of new unread Inbox items since the previous digest (no
                       LLM call). On: the bot writes a short summary.
                     </div>
@@ -1768,7 +1768,7 @@ export function JobsView() {
             <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-secondary/25 px-3 py-2">
               <div className="space-y-0.5">
                 <div className="text-xs font-medium text-foreground">Idle-Only Guard</div>
-                <div className="text-[11px] text-muted-foreground">
+                <div className="text-2xs text-muted-foreground">
                   Skip this run if the target bot already has an active turn running.
                 </div>
               </div>
@@ -1937,7 +1937,7 @@ export function RemindDialog() {
                 Reminder scheduled
               </div>
               <p className="text-xs text-muted-foreground whitespace-pre-wrap">{created.prompt}</p>
-              <div className="space-y-0.5 font-mono text-[11px] text-muted-foreground">
+              <div className="space-y-0.5 font-mono text-2xs text-muted-foreground">
                 <div>
                   next:{" "}
                   <span className="text-foreground">
@@ -1974,7 +1974,7 @@ export function RemindDialog() {
                 className="font-mono"
                 placeholder="+2h"
               />
-              <p className="text-[11px] text-muted-foreground">{AT_SPEC_HELP}</p>
+              <p className="text-2xs text-muted-foreground">{AT_SPEC_HELP}</p>
             </div>
             <div className="space-y-1">
               <label className="text-xs font-medium" htmlFor="remind-text">
@@ -2000,7 +2000,7 @@ export function RemindDialog() {
                 className="font-mono text-xs"
                 placeholder={DELIVER_TO_PLACEHOLDER}
               />
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-2xs text-muted-foreground">
                 Comma-separated: {DELIVER_TO_HELP}. Blank = Inbox.
               </p>
             </div>
@@ -2016,7 +2016,7 @@ export function RemindDialog() {
                   className="font-mono text-xs"
                   placeholder="Europe/Berlin"
                 />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   IANA name. Blank = host local time.
                 </p>
               </div>
@@ -2279,7 +2279,7 @@ export function HooksView() {
                       key={ev}
                       type="button"
                       onClick={() => toggleEvent(ev)}
-                      className={`rounded-md border px-2 py-1 font-mono text-[11px] cursor-pointer transition-colors ${
+                      className={`rounded-md border px-2 py-1 font-mono text-2xs cursor-pointer transition-colors ${
                         active
                           ? "border-primary bg-primary text-primary-foreground"
                           : "border-border bg-secondary text-muted-foreground hover:text-foreground"
@@ -2301,7 +2301,7 @@ export function HooksView() {
                   className="font-mono"
                   placeholder="./scripts/tool-guard.sh"
                 />
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-2xs text-muted-foreground">
                   tool_pre: <code>exit 2</code> or <code>{'{"decision":"deny","reason":"…"}'}</code>{" "}
                   blocks the call in every permission mode; <code>allow</code>, <code>ask</code>{" "}
                   and <code>additional_context</code> are supported too.
