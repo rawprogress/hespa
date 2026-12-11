@@ -56,8 +56,9 @@ Only through official surfaces:
 
 - Messages sent during a turn are steered into it (`turn/steer`); interrupts use
   `turn/interrupt`.
-- Command, file-change and permission approvals become permission cards (allow once,
-  allow for the session, deny); `requestUserInput` becomes a question card.
+- Command, file-change, permission and MCP tool approvals become permission cards
+  (allow once, allow for the session, deny); `requestUserInput` becomes a question card.
+  An MCP tool allowed "always" is not asked again for the rest of the session.
 - The Codex thread id is kept per session, so sessions resume after a daemon restart
   (`thread/resume`) and forks start from the parent thread (`thread/fork`).
 - Token usage, rate limits, plan updates and reasoning summaries feed the context meter,

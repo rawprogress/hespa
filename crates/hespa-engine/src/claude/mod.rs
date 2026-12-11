@@ -575,7 +575,8 @@ impl EngineFactory for ClaudeEngineFactory {
                                     if let Some(message) = version_drift_notice(
                                         claude_code_version,
                                         pinned_version.as_deref(),
-                                    ) {
+                                    ) && first_drift_notice(&message)
+                                    {
                                         let _ = tx_out
                                             .send(EventPayload::SystemNotice { message })
                                             .await;
@@ -875,6 +876,19 @@ pub fn model_matches(configured: &str, reported: &str) -> bool {
 
 /// Claude Code versions whose `stream-json` output is covered by recorded fixtures.
 pub const TESTED_CLAUDE_VERSIONS: &[&str] = &["2.1.336", "2.1.340"];
+
+/// Whether `message` is shown for the first time by this daemon. Every new Claude Code
+/// process (after `/clear`, a model switch, an idle reap) reports its version again; the
+/// drift notice is posted once per daemon run, not into every session restart.
+fn first_drift_notice(message: &str) -> bool {
+    static SHOWN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    SHOWN
+        .get_or_init(Default::default)
+        .lock()
+        .map(|mut shown| shown.insert(message.to_owned()))
+        .unwrap_or(true)
+}
 
 /// Notice for a Claude Code version outside the pinned/tested set, if any.
 pub fn version_drift_notice(reported: &str, pinned: Option<&str>) -> Option<String> {

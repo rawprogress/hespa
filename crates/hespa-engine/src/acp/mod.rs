@@ -65,8 +65,8 @@ use crate::sandbox;
 use crate::util::{
     MAX_INLINE_BINARY_BYTES, build_prompt_with_attachments, compute_loopback_no_proxy,
     configure_loopback_no_proxy, is_inline_raster_image_mime, load_native_session_id,
-    native_session_sidecar_path, persist_native_session_id, prepend_first_turn_context,
-    read_hespa_mcp_config, spawn_stderr_drain_tracked,
+    native_session_sidecar_path, native_session_sidecar_path_for, persist_native_session_id,
+    prepend_first_turn_context, read_hespa_mcp_config, spawn_stderr_drain_tracked,
 };
 use crate::{
     EngineCapabilities, EngineError, EngineFactory, EngineHandle, EngineHealth, LaunchConfig,
@@ -247,11 +247,19 @@ impl AcpEngineFactory {
     /// Spawns `agent` for `config` and performs the ACP handshake.
     pub async fn spawn_agent(
         &self,
-        config: LaunchConfig,
-        agent: ResolvedAgent,
+        mut config: LaunchConfig,
+        mut agent: ResolvedAgent,
     ) -> Result<(Box<dyn EngineHandle>, mpsc::Receiver<EventPayload>), EngineError> {
         sandbox::ensure_runtime_available(config.sandbox)?;
         let mcp = read_hespa_mcp_config(config.mcp_config_path.as_deref());
+        if agent.preset.map(|p| p.name) == Some("opencode") {
+            // Hespa's loopback MCP URL is not reachable from a sandbox container.
+            let hespa_mcp_url = mcp
+                .as_ref()
+                .filter(|_| config.sandbox == SandboxMode::Off)
+                .map(|m| m.url.as_str());
+            add_opencode_inline_config(&mut config, &mut agent, hespa_mcp_url);
+        }
         let token_env: Vec<(String, String)> = mcp
             .as_ref()
             .and_then(|m| m.bearer_token.clone())
@@ -289,6 +297,13 @@ impl AcpEngineFactory {
             scoped.extend(auth_env.iter().cloned());
             scoped.extend(token_env.iter().cloned());
             scoped.extend(agent.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+            scoped.extend(
+                config
+                    .extra_env
+                    .iter()
+                    .filter(|(k, _)| k == presets::OPENCODE_CONFIG_CONTENT_VAR)
+                    .cloned(),
+            );
             sandbox::build_container_command(&config, &agent.binary, &agent.args, &scoped)?
         };
 
@@ -764,13 +779,14 @@ impl Shared {
             Answer(Option<String>),
             Ask(EventPayload),
         }
-        let decision = self.with_state(|st| {
+        let (announced, decision) = self.with_state(|st| {
             let (tool_use_id, tool_name, title, input) = if tool_call.is_object() {
                 st.mapper.permission_view(&tool_call)
             } else {
                 (None, "Tool".to_owned(), String::new(), fallback_input(""))
             };
-            match st.permissions {
+            let announced = st.mapper.announce_for_permission(tool_use_id.as_deref());
+            let decision = match st.permissions {
                 PermissionMode::BypassPermissions => Decision::Answer(
                     pick_option(&options, &["allow_once", "allow_always"]).map(|o| o.id.clone()),
                 ),
@@ -808,8 +824,12 @@ impl Shared {
                         suggestions,
                     })
                 }
-            }
+            };
+            (announced, decision)
         });
+        if !announced.is_empty() {
+            self.emit(announced).await;
+        }
         match decision {
             Decision::Answer(option) => {
                 self.respond(&id, Ok(permission_outcome(option.as_deref())))
@@ -911,6 +931,47 @@ async fn read_loop(shared: Arc<Shared>, stdout: ChildStdout) {
     shared.on_exit().await;
 }
 
+/// Adds OpenCode's inline configuration (permission prompts, Hespa's MCP server without
+/// Code Mode) to the launch environment of an OpenCode session. Endpoint bots already
+/// define Hespa's server in their generated profile (`PROFILE_MCP_SERVER_ENV`).
+fn add_opencode_inline_config(
+    config: &mut LaunchConfig,
+    agent: &mut ResolvedAgent,
+    hespa_mcp_url: Option<&str>,
+) {
+    let var = presets::OPENCODE_CONFIG_CONTENT_VAR;
+    // Same precedence as the launch: the agent's own `env` over the bot's extra env. The
+    // merged value replaces both.
+    let explicit = agent.env.remove(var).or_else(|| {
+        config
+            .extra_env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == var)
+            .map(|(_, v)| v.clone())
+    });
+    let existing = explicit.or_else(|| std::env::var(var).ok());
+    let profile_defines_hespa = config
+        .extra_env
+        .iter()
+        .any(|(k, v)| k == presets::PROFILE_MCP_SERVER_ENV && !v.trim().is_empty());
+    let hespa = hespa_mcp_url
+        .filter(|_| !profile_defines_hespa)
+        .map(|url| (HESPA_MCP_SERVER_NAME, url, MCP_TOKEN_ENV));
+    let content = presets::opencode_inline_config(existing.as_deref(), hespa);
+    config.extra_env.retain(|(k, _)| k != var);
+    config.extra_env.push((var.to_owned(), content));
+    if hespa.is_some() {
+        config.extra_env.push((
+            presets::PROFILE_MCP_SERVER_ENV.to_owned(),
+            HESPA_MCP_SERVER_NAME.to_owned(),
+        ));
+    }
+}
+
+/// Name of Hespa's MCP server in agent configurations.
+const HESPA_MCP_SERVER_NAME: &str = "hespa";
+
 /// Normalizes a mode id for loose comparison (`accept-edits` == `acceptEdits`).
 fn norm_id(id: &str) -> String {
     id.chars()
@@ -921,6 +982,9 @@ fn norm_id(id: &str) -> String {
 
 /// The agent session mode that matches a Hespa permission mode, if the agent offers one.
 pub fn mode_for_permission(mode: PermissionMode, available: &[Choice]) -> Option<String> {
+    // Every mode but `plan` falls back to the agent's normal mode (`default`, OpenCode
+    // `build`), so leaving plan mode never keeps the agent in it; Hespa answers the
+    // agent's permission requests per mode itself.
     let candidates: &[&str] = match mode {
         PermissionMode::BypassPermissions => &[
             "bypassPermissions",
@@ -928,11 +992,15 @@ pub fn mode_for_permission(mode: PermissionMode, available: &[Choice]) -> Option
             "bypass",
             "fullAccess",
             "autoApprove",
+            "default",
+            "build",
         ],
-        PermissionMode::AcceptEdits => &["acceptEdits", "autoEdit", "autoEdits"],
+        PermissionMode::AcceptEdits => {
+            &["acceptEdits", "autoEdit", "autoEdits", "default", "build"]
+        }
         PermissionMode::Plan => &["plan"],
-        PermissionMode::Auto => &["auto", "default"],
-        PermissionMode::Manual | PermissionMode::DontAsk => &["default", "ask", "manual"],
+        PermissionMode::Auto => &["auto", "default", "build"],
+        PermissionMode::Manual | PermissionMode::DontAsk => &["default", "ask", "manual", "build"],
     };
     candidates.iter().find_map(|c| {
         let want = norm_id(c);
@@ -1086,8 +1154,39 @@ async fn handshake(
             notices
                 .push("Could not resume the previous ACP session; started a new one.".to_owned());
         }
-    } else if config.fork_from_session_id.is_some() {
-        notices.push("Forking is not supported for ACP agents; started a new session.".to_owned());
+    } else if let Some(parent) = config.fork_from_session_id {
+        let parent_sid = native_session_sidecar_path_for(config, parent)
+            .and_then(|path| load_native_session_id(Some(&path)));
+        match parent_sid {
+            Some(parent_sid) if agent.fork_session => {
+                let params =
+                    json!({"sessionId": parent_sid, "cwd": cwd, "mcpServers": mcp_servers});
+                match shared.call("session/fork", params, SESSION_TIMEOUT).await {
+                    Ok(result) => {
+                        let setup = SessionSetup::from_result(&result);
+                        if setup.session_id.is_some() {
+                            resumed = Some(setup);
+                        } else {
+                            notices.push(
+                                "The ACP agent returned no session from `session/fork`; started a new session."
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        debug!(error = %err, "ACP session/fork failed");
+                        notices.push(format!(
+                            "Could not fork the ACP session ({err}); started a new session."
+                        ));
+                    }
+                }
+            }
+            Some(_) => notices
+                .push("This ACP agent cannot fork sessions; started a new session.".to_owned()),
+            None => notices.push(
+                "The parent session has no ACP conversation yet; started a new session.".to_owned(),
+            ),
+        }
     }
 
     let was_resumed = resumed.is_some();
@@ -1180,25 +1279,60 @@ fn auth_hint(err: EngineError, agent: &AgentInfo, label: &str) -> EngineError {
 }
 
 async fn apply_permission_mode(shared: &Arc<Shared>, mode: PermissionMode) {
+    // Agents list their modes in `modes` (`session/set_mode`) or, like OpenCode 2.5, only
+    // as a `configOptions` entry of category `mode` (`session/set_config_option`).
     let target = shared.with_state(|st| {
         st.permissions = mode;
-        let target = mode_for_permission(mode, &st.setup.modes)?;
-        (st.setup.current_mode.as_deref() != Some(target.as_str()))
-            .then(|| (st.session_id.clone(), target))
+        if !st.setup.modes.is_empty() {
+            let target = mode_for_permission(mode, &st.setup.modes)?;
+            return (st.setup.current_mode.as_deref() != Some(target.as_str()))
+                .then(|| (st.session_id.clone(), None, target));
+        }
+        let option = st.setup.config_option("mode")?;
+        let target = mode_for_permission(mode, &option.values)?;
+        (option.current.as_deref() != Some(target.as_str()))
+            .then(|| (st.session_id.clone(), Some(option.id.clone()), target))
     });
-    let Some((Some(sid), mode_id)) = target else {
+    let Some((Some(sid), config_id, mode_id)) = target else {
         return;
     };
-    match shared
-        .call(
-            "session/set_mode",
-            json!({"sessionId": sid, "modeId": mode_id}),
-            CONTROL_TIMEOUT,
-        )
-        .await
-    {
-        Ok(_) => shared.with_state(|st| st.setup.current_mode = Some(mode_id)),
-        Err(err) => warn!(agent = %shared.label, error = %err, "ACP session/set_mode failed"),
+    match config_id {
+        None => match shared
+            .call(
+                "session/set_mode",
+                json!({"sessionId": sid, "modeId": mode_id}),
+                CONTROL_TIMEOUT,
+            )
+            .await
+        {
+            Ok(_) => shared.with_state(|st| st.setup.current_mode = Some(mode_id)),
+            Err(err) => warn!(agent = %shared.label, error = %err, "ACP session/set_mode failed"),
+        },
+        Some(config_id) => match shared
+            .call(
+                "session/set_config_option",
+                json!({"sessionId": sid, "configId": config_id, "value": mode_id}),
+                CONTROL_TIMEOUT,
+            )
+            .await
+        {
+            Ok(result) => shared.with_state(|st| match result.get("configOptions") {
+                Some(options) => st.setup.config_options = parse_config_options(Some(options)),
+                None => {
+                    if let Some(opt) = st
+                        .setup
+                        .config_options
+                        .iter_mut()
+                        .find(|o| o.id == config_id)
+                    {
+                        opt.current = Some(mode_id);
+                    }
+                }
+            }),
+            Err(err) => {
+                warn!(agent = %shared.label, error = %err, "ACP mode config option not applied");
+            }
+        },
     }
 }
 

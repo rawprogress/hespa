@@ -7,7 +7,7 @@
 //! (`ToolResult`, plus `ToolImage` for image content); `plan` becomes the unified
 //! `TaskListUpdated` checklist.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hespa_proto::{
     ContextUsage, EventPayload, SlashCommandInfo, TaskListItem, TaskListStatus, TurnUsage,
@@ -65,6 +65,33 @@ impl ToolCallState {
         self.content
             .iter()
             .find(|c| c.get("type").and_then(Value::as_str) == Some("diff"))
+    }
+
+    /// Whether the call carries enough to be shown. Agents such as OpenCode announce a
+    /// call as `pending` with an empty `rawInput` and send the real input (path, command)
+    /// in the next `tool_call_update`; announcing the empty shell would leave the card
+    /// without input or diff for good.
+    fn ready(&self) -> bool {
+        let has_input = self
+            .raw_input
+            .as_ref()
+            .is_some_and(|raw| !raw.as_object().is_some_and(serde_json::Map::is_empty));
+        has_input || !self.content.is_empty() || !matches!(self.status.as_str(), "" | "pending")
+    }
+
+    /// Whether the call edits or writes a file (ACP kind `edit`, or an edit/write tool name).
+    fn is_file_edit(&self) -> bool {
+        if self.kind == "edit" {
+            return true;
+        }
+        let name = self
+            .name
+            .as_deref()
+            .unwrap_or(self.title.as_str())
+            .to_ascii_lowercase();
+        ["edit", "write", "replace", "create_file"]
+            .iter()
+            .any(|w| name.contains(w))
     }
 
     /// Hespa tool name: file edits with a diff become `Edit` (rendered as a diff by every
@@ -130,6 +157,11 @@ impl ToolCallState {
             && (raw.is_object() && raw.as_object().is_some_and(|o| !o.is_empty())
                 || !raw.is_object())
         {
+            if self.is_file_edit()
+                && let Value::Object(obj) = raw
+            {
+                return Value::Object(with_edit_aliases(obj));
+            }
             return raw.clone();
         }
         let locations: Vec<Value> = self
@@ -227,6 +259,50 @@ impl ToolCallState {
     fn is_terminal(&self) -> bool {
         matches!(self.status.as_str(), "completed" | "failed")
     }
+}
+
+/// Agent spellings of file-edit arguments and the keys every Hespa client renders diffs
+/// from (`file_path` / `old_string` / `new_string` / `content`, as Claude Code names them).
+const EDIT_ARG_ALIASES: &[(&str, &[&str])] = &[
+    (
+        "file_path",
+        &[
+            "filePath",
+            "path",
+            "Path",
+            "TargetFile",
+            "AbsolutePath",
+            "absolute_path",
+        ],
+    ),
+    (
+        "old_string",
+        &["oldString", "old_str", "Target", "TargetContent"],
+    ),
+    (
+        "new_string",
+        &["newString", "new_str", "Replacement", "ReplacementContent"],
+    ),
+    ("content", &["Content", "CodeContent", "FileContent"]),
+];
+
+/// `raw` plus the Claude-style keys of its file-edit arguments (OpenCode `filePath` /
+/// `oldString`, Antigravity `Path` / `Target` / `Replacement` / `Content`, …), so tool
+/// cards render a diff. The agent's own keys are kept.
+fn with_edit_aliases(raw: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    let mut out = raw.clone();
+    for (canonical, spellings) in EDIT_ARG_ALIASES {
+        if out.contains_key(*canonical) {
+            continue;
+        }
+        if let Some(value) = spellings
+            .iter()
+            .find_map(|k| raw.get(*k).filter(|v| v.is_string()))
+        {
+            out.insert((*canonical).to_owned(), value.clone());
+        }
+    }
+    out
 }
 
 /// Antigravity's own tool name (`name`, else the title it repeats it in).
@@ -407,6 +483,10 @@ pub struct UpdateMapper {
     thought: String,
     turn_text: String,
     tools: HashMap<String, ToolCallState>,
+    /// Tool calls already closed in an earlier turn. Agents keep reporting a cancelled
+    /// call after the turn ended (Antigravity sends its final `tool_call_update` late);
+    /// re-announcing it would look like a new turn.
+    closed_tools: HashSet<String>,
     context: Option<ContextUsage>,
     cost_usd: f64,
     /// Antigravity (`agy acp`) shapes: MCP calls through `call_mcp_tool` / eager
@@ -557,20 +637,16 @@ impl UpdateMapper {
         else {
             return Vec::new();
         };
+        if self.closed_tools.contains(&id) {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let state = self.tools.entry(id.clone()).or_default();
         state.merge(update);
-        if !state.announced {
-            state.announced = true;
-            let snapshot = state.clone();
-            let (name, input) = self.tool_view(&snapshot);
-            out.extend(self.flush_text());
-            out.push(EventPayload::ToolCall {
-                tool_use_id: id.clone(),
-                tool_name: name,
-                input,
-            });
+        if !state.ready() {
+            return out;
         }
+        out.extend(self.announce(&id));
         let Some(state) = self.tools.get_mut(&id) else {
             return out;
         };
@@ -594,6 +670,36 @@ impl UpdateMapper {
             });
         }
         out
+    }
+
+    /// Announces tool call `id` (`ToolCall`, after flushing buffered text) unless it
+    /// already was.
+    fn announce(&mut self, id: &str) -> Vec<EventPayload> {
+        let Some(state) = self.tools.get_mut(id) else {
+            return Vec::new();
+        };
+        if state.announced {
+            return Vec::new();
+        }
+        state.announced = true;
+        let snapshot = state.clone();
+        let (name, input) = self.tool_view(&snapshot);
+        let mut out = self.flush_text();
+        out.push(EventPayload::ToolCall {
+            tool_use_id: id.to_owned(),
+            tool_name: name,
+            input,
+        });
+        out
+    }
+
+    /// Announces a tool call a permission request refers to before its prompt is shown,
+    /// so the prompt attaches to a visible card.
+    pub fn announce_for_permission(&mut self, id: Option<&str>) -> Vec<EventPayload> {
+        match id {
+            Some(id) if !self.closed_tools.contains(id) => self.announce(id),
+            _ => Vec::new(),
+        }
     }
 
     /// Merges the tool call of a `session/request_permission` and returns the Hespa tool
@@ -656,12 +762,14 @@ impl UpdateMapper {
         let mut ids: Vec<&String> = self
             .tools
             .iter()
-            .filter(|(_, s)| s.announced && !s.finished)
+            .filter(|(_, s)| !s.finished)
             .map(|(id, _)| id)
             .collect();
         ids.sort();
         let ids: Vec<String> = ids.into_iter().cloned().collect();
         for id in ids {
+            // A call still waiting for its input is shown now, so it gets its result.
+            out.extend(self.announce(&id));
             if let Some(state) = self.tools.get_mut(&id) {
                 state.finished = true;
                 let pending_question = antigravity
@@ -714,7 +822,19 @@ impl UpdateMapper {
             "Tool call did not finish"
         };
         out.extend(self.close_open_tools(open_reason, cancelled));
-        self.tools.retain(|_, s| !s.finished);
+        if self.closed_tools.len() > 4096 {
+            self.closed_tools.clear();
+        }
+        let finished: Vec<String> = self
+            .tools
+            .iter()
+            .filter(|(_, s)| s.finished)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in finished {
+            self.tools.remove(&id);
+            self.closed_tools.insert(id);
+        }
 
         let usage = turn_usage(usage_val.as_ref(), self.context, self.cost_usd, duration_ms);
         let (is_error, result_text) = if let Some(message) = error {
@@ -874,7 +994,9 @@ mod tests {
             vec![EventPayload::ToolCall {
                 tool_use_id: "c1".into(),
                 tool_name: "write_file".into(),
-                input: json!({"Content": "hi", "Path": "/ws/hello.txt"}),
+                // The agent's keys plus the Claude-style keys clients render diffs from.
+                input: json!({"Content": "hi", "Path": "/ws/hello.txt",
+                              "content": "hi", "file_path": "/ws/hello.txt"}),
             }]
         );
         let (ev, _) = m.on_update(&json!({
@@ -1124,7 +1246,7 @@ mod tests {
         // Unknown server prefix and native tools keep their names.
         let (ev3, _) = m.on_update(&json!({
             "sessionUpdate": "tool_call", "toolCallId": "c3", "title": "mcp_other_tool",
-            "status": "pending", "rawInput": {}
+            "status": "in_progress", "rawInput": {}
         }));
         let mut all = ev;
         all.extend(ev2);
@@ -1164,7 +1286,7 @@ mod tests {
         }));
         let (ev2, _) = m.on_update(&json!({
             "sessionUpdate": "tool_call", "toolCallId": "c2", "title": "mcp_hespa_bot_list",
-            "status": "pending", "rawInput": {}
+            "status": "in_progress", "rawInput": {}
         }));
         let mut all = ev;
         all.extend(ev2);
@@ -1232,7 +1354,7 @@ mod tests {
         m.set_mcp_servers(vec!["hespa".to_owned()]);
         let (events, _) = m.on_update(&json!({
             "sessionUpdate": "tool_call", "toolCallId": "t1",
-            "title": "hespa_memory_remember", "kind": "other", "status": "pending"
+            "title": "hespa_memory_remember", "kind": "other", "status": "in_progress"
         }));
         assert!(events.iter().any(|e| matches!(
             e,
@@ -1241,7 +1363,7 @@ mod tests {
         // Native tools and other agents keep their names.
         let (events, _) = m.on_update(&json!({
             "sessionUpdate": "tool_call", "toolCallId": "t2",
-            "title": "bash", "kind": "execute", "status": "pending"
+            "title": "bash", "kind": "execute", "status": "in_progress"
         }));
         assert!(events.iter().any(|e| matches!(
             e,
@@ -1251,11 +1373,134 @@ mod tests {
         plain.set_mcp_servers(vec!["hespa".to_owned()]);
         let (events, _) = plain.on_update(&json!({
             "sessionUpdate": "tool_call", "toolCallId": "t3",
-            "title": "hespa_memory_remember", "status": "pending"
+            "title": "hespa_memory_remember", "status": "in_progress"
         }));
         assert!(events.iter().any(|e| matches!(
             e,
             EventPayload::ToolCall { tool_name, .. } if tool_name == "hespa_memory_remember"
         )));
+    }
+
+    /// Shapes recorded from `opencode acp` 2.5.1: the call is announced `pending` with an
+    /// empty `rawInput`; the input follows in the first `tool_call_update`.
+    #[test]
+    fn opencode_calls_wait_for_their_input_before_they_are_announced() {
+        let mut m = UpdateMapper::opencode();
+        let (ev, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "w1", "name": "write", "title": "write",
+            "kind": "edit", "status": "pending", "locations": [], "rawInput": {}
+        }));
+        assert!(ev.is_empty(), "announced without input: {ev:?}");
+        let (ev, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "w1", "status": "in_progress",
+            "kind": "edit", "title": "write", "locations": [{"path": "/ws/a.txt"}],
+            "rawInput": {"path": "/ws/a.txt", "content": "hi\n"}
+        }));
+        assert_eq!(
+            ev,
+            vec![EventPayload::ToolCall {
+                tool_use_id: "w1".into(),
+                tool_name: "write".into(),
+                input: json!({"path": "/ws/a.txt", "content": "hi\n", "file_path": "/ws/a.txt"}),
+            }]
+        );
+
+        // `edit` arguments are camelCase in OpenCode.
+        let (ev, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "in_progress",
+            "kind": "edit", "name": "edit", "title": "edit",
+            "rawInput": {"filePath": "/ws/a.txt", "oldString": "hi", "newString": "hello"}
+        }));
+        let EventPayload::ToolCall { input, .. } = &ev[0] else {
+            panic!("expected a tool call: {ev:?}");
+        };
+        assert_eq!(input["file_path"], "/ws/a.txt");
+        assert_eq!(input["old_string"], "hi");
+        assert_eq!(input["new_string"], "hello");
+
+        // A call whose permission is requested before any input arrived is announced for
+        // the prompt.
+        let (ev, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "b1", "name": "shell", "title": "shell",
+            "kind": "execute", "status": "pending", "rawInput": {}
+        }));
+        assert!(ev.is_empty());
+        m.permission_view(&json!({"toolCallId": "b1", "rawInput": {"command": "ls"}}));
+        let ev = m.announce_for_permission(Some("b1"));
+        assert!(matches!(
+            &ev[..],
+            [EventPayload::ToolCall { tool_use_id, input, .. }] if tool_use_id == "b1" && input["command"] == "ls"
+        ));
+
+        // A call that never got its input is still shown and closed at the end of the turn.
+        m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "p1", "name": "read", "title": "read",
+            "kind": "read", "status": "pending", "rawInput": {}
+        }));
+        let out = m.finish_turn(Ok(&json!({"stopReason": "cancelled"})), 5, true);
+        let pos_call = out.iter().position(
+            |e| matches!(e, EventPayload::ToolCall { tool_use_id, .. } if tool_use_id == "p1"),
+        );
+        let pos_result = out.iter().position(
+            |e| matches!(e, EventPayload::ToolResult { tool_use_id, .. } if tool_use_id == "p1"),
+        );
+        assert!(
+            matches!((pos_call, pos_result), (Some(c), Some(r)) if c < r),
+            "{out:?}"
+        );
+    }
+
+    /// Antigravity sends the final `tool_call_update` of a cancelled call after the turn
+    /// ended; it must not reappear as a new call (the daemon would see a new turn).
+    #[test]
+    fn late_updates_of_closed_calls_are_ignored() {
+        let mut m = UpdateMapper::antigravity();
+        m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "r1", "name": "run_command",
+            "title": "sleep 97", "kind": "execute", "status": "in_progress",
+            "rawInput": {"CommandLine": "sleep 97"}
+        }));
+        let out = m.finish_turn(Ok(&json!({"stopReason": "cancelled"})), 5, true);
+        assert_eq!(results(&out).len(), 1);
+        let (ev, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "r1", "name": "run_command",
+            "title": "sleep 97", "kind": "execute", "status": "failed",
+            "rawInput": {"CommandLine": "sleep 97"},
+            "content": [{"type": "content", "content": {"type": "text", "text": "Command was terminated by signal or canceled."}}]
+        }));
+        assert!(ev.is_empty(), "late update leaked: {ev:?}");
+        assert!(m.announce_for_permission(Some("r1")).is_empty());
+    }
+
+    /// Antigravity edit tools use PascalCase arguments.
+    #[test]
+    fn antigravity_edit_inputs_get_diff_keys() {
+        let mut m = UpdateMapper::antigravity();
+        let (ev, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "e1", "name": "edit_file",
+            "title": "File hello.txt", "kind": "edit", "status": "in_progress",
+            "rawInput": {"Path": "/ws/hello.txt", "Target": "hi", "Replacement": "hello world"}
+        }));
+        let EventPayload::ToolCall {
+            tool_name, input, ..
+        } = &ev[0]
+        else {
+            panic!("expected a tool call: {ev:?}");
+        };
+        assert_eq!(tool_name, "edit_file");
+        assert_eq!(input["file_path"], "/ws/hello.txt");
+        assert_eq!(input["old_string"], "hi");
+        assert_eq!(input["new_string"], "hello world");
+        assert_eq!(input["Target"], "hi");
+
+        // Non-edit tools keep their input untouched.
+        let (ev, _) = m.on_update(&json!({
+            "sessionUpdate": "tool_call", "toolCallId": "r1", "name": "read_file",
+            "title": "read", "kind": "read", "status": "in_progress",
+            "rawInput": {"Path": "/ws/hello.txt"}
+        }));
+        assert!(
+            matches!(&ev[0], EventPayload::ToolCall { input, .. } if *input == json!({"Path": "/ws/hello.txt"}))
+        );
     }
 }

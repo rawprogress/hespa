@@ -295,3 +295,109 @@ mod tests {
         );
     }
 }
+
+/// Variable OpenCode reads inline configuration from; it is merged over every other
+/// configuration source.
+pub const OPENCODE_CONFIG_CONTENT_VAR: &str = "OPENCODE_CONFIG_CONTENT";
+
+/// OpenCode tool permissions Hespa sets to `ask`. OpenCode allows edits and shell
+/// commands by default; with `ask` it sends `session/request_permission`, which Hespa
+/// answers per the bot's permission mode (prompt in `manual`, allow in `bypass`, deny in
+/// `dontAsk`), like for every other engine.
+const OPENCODE_ASK_PERMISSIONS: &[&str] = &["edit", "bash", "webfetch"];
+
+/// Inline OpenCode configuration for a Hespa session: `permission` set to `ask` (see
+/// [`OPENCODE_ASK_PERMISSIONS`]) and, when `hespa_mcp_url` is given, Hespa's MCP server
+/// with Code Mode off, so its tools are offered and reported by name instead of behind
+/// OpenCode's `execute` tool. The Bearer token is read from `token_env` by OpenCode
+/// (`{env:…}`), never written into the value. `existing` (the user's own
+/// `OPENCODE_CONFIG_CONTENT`) is kept; Hespa's keys win.
+pub fn opencode_inline_config(
+    existing: Option<&str>,
+    hespa_mcp: Option<(&str, &str, &str)>,
+) -> String {
+    let mut root = existing
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let Some(obj) = root.as_object_mut() else {
+        return String::new();
+    };
+    let permission = obj
+        .entry("permission")
+        .or_insert_with(|| serde_json::json!({}));
+    if !permission.is_object() {
+        *permission = serde_json::json!({});
+    }
+    if let Some(perms) = permission.as_object_mut() {
+        for key in OPENCODE_ASK_PERMISSIONS {
+            perms.insert((*key).to_owned(), serde_json::json!("ask"));
+        }
+    }
+    if let Some((name, url, token_env)) = hespa_mcp {
+        let mcp = obj.entry("mcp").or_insert_with(|| serde_json::json!({}));
+        if !mcp.is_object() {
+            *mcp = serde_json::json!({});
+        }
+        if let Some(servers) = mcp.as_object_mut() {
+            servers.insert(
+                name.to_owned(),
+                serde_json::json!({
+                    "type": "remote",
+                    "url": url,
+                    "headers": { "Authorization": format!("Bearer {{env:{token_env}}}") },
+                    "oauth": false,
+                    "codemode": false,
+                }),
+            );
+        }
+    }
+    root.to_string()
+}
+
+#[cfg(test)]
+mod opencode_config_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn inline_config_asks_for_edits_and_shell_and_adds_hespa_without_code_mode() {
+        let raw = opencode_inline_config(
+            None,
+            Some((
+                "hespa",
+                "http://127.0.0.1:7420/mcp",
+                "HESPA_MCP_BEARER_TOKEN",
+            )),
+        );
+        let v: Value = serde_json::from_str(&raw).unwrap_or_default();
+        assert_eq!(v["permission"]["edit"], "ask");
+        assert_eq!(v["permission"]["bash"], "ask");
+        assert_eq!(v["permission"]["webfetch"], "ask");
+        assert_eq!(v["mcp"]["hespa"]["codemode"], false);
+        assert_eq!(v["mcp"]["hespa"]["url"], "http://127.0.0.1:7420/mcp");
+        assert_eq!(
+            v["mcp"]["hespa"]["headers"]["Authorization"],
+            "Bearer {env:HESPA_MCP_BEARER_TOKEN}"
+        );
+        assert!(!raw.contains("secret"));
+    }
+
+    #[test]
+    fn inline_config_keeps_the_users_own_content() {
+        let user = json!({"theme": "x", "permission": {"read": "deny", "edit": "allow"},
+                          "mcp": {"docs": {"type": "local"}}})
+        .to_string();
+        let raw = opencode_inline_config(Some(&user), None);
+        let v: Value = serde_json::from_str(&raw).unwrap_or_default();
+        assert_eq!(v["theme"], "x");
+        assert_eq!(v["permission"]["read"], "deny");
+        assert_eq!(v["permission"]["edit"], "ask");
+        assert_eq!(v["mcp"]["docs"]["type"], "local");
+        assert!(v["mcp"].get("hespa").is_none());
+        // Unparsable user content is replaced rather than breaking OpenCode's start.
+        let v: Value = serde_json::from_str(&opencode_inline_config(Some("{not json"), None))
+            .unwrap_or_default();
+        assert_eq!(v["permission"]["bash"], "ask");
+    }
+}

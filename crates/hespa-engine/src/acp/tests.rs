@@ -85,6 +85,15 @@ impl FakeAgent {
     }
 
     fn session_result(&self) -> Value {
+        if self.has("cfgmode") {
+            // OpenCode 2.5: modes only as a `configOptions` entry of category `mode`.
+            return json!({
+                "sessionId": self.session,
+                "configOptions": [{"id": "mode", "name": "Session Mode", "category": "mode",
+                    "type": "select", "currentValue": "build",
+                    "options": [{"value": "build", "name": "build"}, {"value": "plan", "name": "plan"}]}]
+            });
+        }
         json!({
             "sessionId": self.session,
             "modes": {"currentModeId": "default", "availableModes": [
@@ -128,7 +137,10 @@ impl FakeAgent {
                             "loadSession": self.has("load"),
                             "promptCapabilities": {"image": self.has("image"), "embeddedContext": true},
                             "mcpCapabilities": {"http": self.has("http")},
-                            "sessionCapabilities": if self.has("resume") { json!({"resume": {}}) } else { json!({}) }
+                            "sessionCapabilities": {
+                                "resume": if self.has("resume") { json!({}) } else { Value::Null },
+                                "fork": if self.has("fork") { json!({}) } else { Value::Null }
+                            }
                         },
                         "agentInfo": {"name": "fake-agent", "version": "9.9.9"},
                         "authMethods": [{"id": "fake-login", "name": "Fake Login"}]
@@ -186,7 +198,21 @@ impl FakeAgent {
                 }
                 "session/set_config_option" => {
                     self.record["set_config"] = json!([params["configId"], params["value"]]);
+                    if params["configId"] == "mode" {
+                        let mut modes = self.record["config_modes"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        modes.push(params["value"].clone());
+                        self.record["config_modes"] = json!(modes);
+                    }
                     self.reply(&id, json!({}));
+                }
+                "session/fork" => {
+                    self.record["fork_params"] = params.clone();
+                    self.session = format!("sess-fork-{}", std::process::id());
+                    let result = self.session_result();
+                    self.reply(&id, result);
                 }
                 "authenticate" => {
                     self.record["authenticate"] = params["methodId"].clone();
@@ -1114,9 +1140,21 @@ fn maps_permission_modes_to_agent_modes() {
         mode_for_permission(PermissionMode::Auto, &agy).as_deref(),
         Some("auto")
     );
+    // No bypass mode: the normal mode (Hespa answers every request), so switching from
+    // plan to bypass never leaves the agent in plan mode.
     assert_eq!(
-        mode_for_permission(PermissionMode::BypassPermissions, &agy),
-        None
+        mode_for_permission(PermissionMode::BypassPermissions, &agy).as_deref(),
+        Some("default")
+    );
+    // OpenCode 2.5 `mode` config option values.
+    let opencode = modes(&["build", "plan"]);
+    assert_eq!(
+        mode_for_permission(PermissionMode::BypassPermissions, &opencode).as_deref(),
+        Some("build")
+    );
+    assert_eq!(
+        mode_for_permission(PermissionMode::Plan, &opencode).as_deref(),
+        Some("plan")
     );
     assert_eq!(
         mode_for_permission(PermissionMode::Manual, &agy).as_deref(),
@@ -1294,4 +1332,117 @@ fn endpoint_auth_passes_the_key_under_the_preset_variable_and_allows_keyless() {
         auth_env(&with_key, opencode),
         Err(EngineError::MissingEnvVar(_))
     ));
+}
+
+#[tokio::test]
+async fn whole_session_forks_continue_the_parent_conversation_via_session_fork() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut parent = launch(tmp.path(), "fork", PermissionMode::Manual);
+    parent.state_dir = Some(tmp.path().join("state"));
+    let (handle, mut rx) = spawn(parent.clone()).await;
+    turn(handle.as_ref(), &mut rx, "hello").await;
+    handle.stop().await.unwrap();
+    let parent_sid =
+        std::fs::read_to_string(native_session_sidecar_path(&parent).unwrap()).unwrap();
+
+    let mut child = parent.clone();
+    child.engine_session_id = Uuid::new_v4();
+    child.fork_from_session_id = Some(parent.engine_session_id);
+    let (handle, mut rx) = spawn(child.clone()).await;
+    let record = record_of(&turn(handle.as_ref(), &mut rx, "echo-setup").await);
+    assert_eq!(record["fork_params"]["sessionId"], parent_sid.trim());
+    assert!(
+        record.get("new_params").is_none(),
+        "forks must not start empty"
+    );
+    let child_sid = std::fs::read_to_string(native_session_sidecar_path(&child).unwrap()).unwrap();
+    assert!(child_sid.starts_with("sess-fork-"), "{child_sid}");
+    handle.stop().await.unwrap();
+
+    // Agents without `sessionCapabilities.fork` start a new session and say so.
+    let mut plain = child.clone();
+    plain.engine_session_id = Uuid::new_v4();
+    plain.acp = Some(agent_config(""));
+    let (handle, mut rx) = spawn(plain).await;
+    let events = until(&mut rx, |e| matches!(e, EventPayload::SystemNotice { .. })).await;
+    assert!(events.iter().any(
+        |e| matches!(e, EventPayload::SystemNotice { message } if message.contains("cannot fork"))
+    ));
+    handle.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn plan_mode_uses_the_mode_config_option_when_the_agent_has_no_modes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (handle, mut rx) = spawn(launch(tmp.path(), "cfgmode", PermissionMode::Plan)).await;
+    let record = record_of(&turn(handle.as_ref(), &mut rx, "echo-setup").await);
+    assert_eq!(record["config_modes"], json!(["plan"]));
+
+    // Leaving plan mode switches back to the agent's normal mode.
+    handle
+        .set_permission_mode(PermissionMode::BypassPermissions)
+        .await
+        .unwrap();
+    let record = record_of(&turn(handle.as_ref(), &mut rx, "echo-setup").await);
+    assert_eq!(record["config_modes"], json!(["plan", "build"]));
+    handle.stop().await.unwrap();
+
+    // Manual on an agent already in `build` sends nothing.
+    let (handle, mut rx) = spawn(launch(tmp.path(), "cfgmode", PermissionMode::Manual)).await;
+    let record = record_of(&turn(handle.as_ref(), &mut rx, "echo-setup").await);
+    assert!(record.get("config_modes").is_none(), "{record}");
+    handle.stop().await.unwrap();
+}
+
+#[test]
+fn opencode_sessions_get_permission_prompts_and_hespa_without_code_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let preset = presets::find_preset("opencode");
+    let agent = || ResolvedAgent {
+        binary: "opencode".to_owned(),
+        args: vec!["acp".to_owned()],
+        env: BTreeMap::new(),
+        preset,
+    };
+    let content = |cfg: &LaunchConfig| -> Value {
+        let raw = cfg
+            .extra_env
+            .iter()
+            .find(|(k, _)| k == presets::OPENCODE_CONFIG_CONTENT_VAR)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        serde_json::from_str(&raw).unwrap_or(Value::Null)
+    };
+
+    let mut cfg = launch(tmp.path(), "", PermissionMode::Manual);
+    let mut a = agent();
+    add_opencode_inline_config(&mut cfg, &mut a, Some("http://127.0.0.1:7420/mcp"));
+    let v = content(&cfg);
+    assert_eq!(v["permission"]["edit"], "ask");
+    assert_eq!(v["mcp"]["hespa"]["codemode"], false);
+    // The ACP `mcpServers` entry is then skipped (OpenCode would wrap it in Code Mode).
+    assert!(
+        cfg.extra_env
+            .iter()
+            .any(|(k, v)| k == presets::PROFILE_MCP_SERVER_ENV && v == "hespa")
+    );
+
+    // Endpoint bots define Hespa's server in their generated profile already; the
+    // agent's own OPENCODE_CONFIG_CONTENT is merged, not replaced.
+    let mut cfg = launch(tmp.path(), "", PermissionMode::Manual);
+    cfg.extra_env.push((
+        presets::PROFILE_MCP_SERVER_ENV.to_owned(),
+        "hespa".to_owned(),
+    ));
+    let mut a = agent();
+    a.env.insert(
+        presets::OPENCODE_CONFIG_CONTENT_VAR.to_owned(),
+        r#"{"share":"disabled"}"#.to_owned(),
+    );
+    add_opencode_inline_config(&mut cfg, &mut a, Some("http://127.0.0.1:7420/mcp"));
+    let v = content(&cfg);
+    assert_eq!(v["share"], "disabled");
+    assert_eq!(v["permission"]["bash"], "ask");
+    assert!(v.get("mcp").is_none());
+    assert!(a.env.is_empty());
 }

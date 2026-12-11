@@ -150,7 +150,7 @@
 {"kind":"assistant_text","text":"pong","thinking_duration_ms":null}
 {"kind":"context_usage","usage":{"used_tokens":14897,"window_tokens":258400}}
 {"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.0,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":0.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
-{"kind":"turn_complete","usage":{"input_tokens":14892,"output_tokens":5,"cache_read_tokens":9728,"cache_creation_tokens":0,"thinking_tokens":0,"cost_usd":0.0,"duration_ms":4387,"context":{"used_tokens":14897,"window_tokens":258400}},"is_error":false,"result_text":null}
+{"kind":"turn_complete","usage":{"input_tokens":14892,"output_tokens":5,"cache_read_tokens":9728,"cache_creation_tokens":0,"thinking_tokens":0,"cost_usd":0.0,"duration_ms":4387,"context":{"used_tokens":14897,"window_tokens":258400}},"is_error":false,"result_text":"pong"}
 ## codex_app_server_approve
 {"kind":"text_delta","text":"I"}
 {"kind":"text_delta","text":"’ll"}
@@ -175,7 +175,7 @@
 {"kind":"assistant_text","text":"done","thinking_duration_ms":null}
 {"kind":"context_usage","usage":{"used_tokens":15367,"window_tokens":258400}}
 {"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.0,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":0.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
-{"kind":"turn_complete","usage":{"input_tokens":30267,"output_tokens":231,"cache_read_tokens":14720,"cache_creation_tokens":0,"thinking_tokens":141,"cost_usd":0.0,"duration_ms":8949,"context":{"used_tokens":15367,"window_tokens":258400}},"is_error":false,"result_text":null}
+{"kind":"turn_complete","usage":{"input_tokens":30267,"output_tokens":231,"cache_read_tokens":14720,"cache_creation_tokens":0,"thinking_tokens":141,"cost_usd":0.0,"duration_ms":8949,"context":{"used_tokens":15367,"window_tokens":258400}},"is_error":false,"result_text":"done"}
 ## codex_app_server_steer
 {"kind":"text_delta","text":"1"}
 {"kind":"text_delta","text":"."}
@@ -199,7 +199,7 @@
 {"kind":"assistant_text","text":"1. One is the beginning.  \n2. Two makes a pair.  \n3. Three forms a group.  \n4. Four feels balanced.  \n5. Five is where we stop.  \n\nSTEERED","thinking_duration_ms":null}
 {"kind":"context_usage","usage":{"used_tokens":15382,"window_tokens":258400}}
 {"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.01,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":1.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
-{"kind":"turn_complete","usage":{"input_tokens":30383,"output_tokens":317,"cache_read_tokens":9728,"cache_creation_tokens":0,"thinking_tokens":0,"cost_usd":0.0,"duration_ms":10050,"context":{"used_tokens":15382,"window_tokens":258400}},"is_error":false,"result_text":null}
+{"kind":"turn_complete","usage":{"input_tokens":30383,"output_tokens":317,"cache_read_tokens":9728,"cache_creation_tokens":0,"thinking_tokens":0,"cost_usd":0.0,"duration_ms":10050,"context":{"used_tokens":15382,"window_tokens":258400}},"is_error":false,"result_text":"1. One is the beginning.  \n2. Two makes a pair.  \n3. Three forms a group.  \n4. Four feels balanced.  \n5. Five is where we stop.  \n\nSTEERED"}
 ## codex_app_server_resume
 {"kind":"context_usage","usage":{"used_tokens":15382,"window_tokens":258400}}
 {"kind":"text_delta","text":"Count"}
@@ -214,7 +214,7 @@
 {"kind":"assistant_text","text":"Count from 1 to 30 slowly.","thinking_duration_ms":null}
 {"kind":"context_usage","usage":{"used_tokens":15414,"window_tokens":258400}}
 {"kind":"rate_limit","info":{"status":"allowed","rate_limit_type":"30_day","utilization":0.01,"resets_at":1799426921,"windows":[{"key":"codex:primary","label":"30-day","used_pct":1.0,"resets_at":1799426921,"limited":false,"source":"stream","observed_at":0,"stale":false}],"plan":"free"}}
-{"kind":"turn_complete","usage":{"input_tokens":15401,"output_tokens":13,"cache_read_tokens":15104,"cache_creation_tokens":0,"thinking_tokens":0,"cost_usd":0.0,"duration_ms":3937,"context":{"used_tokens":15414,"window_tokens":258400}},"is_error":false,"result_text":null}
+{"kind":"turn_complete","usage":{"input_tokens":15401,"output_tokens":13,"cache_read_tokens":15104,"cache_creation_tokens":0,"thinking_tokens":0,"cost_usd":0.0,"duration_ms":3937,"context":{"used_tokens":15414,"window_tokens":258400}},"is_error":false,"result_text":"Count from 1 to 30 slowly."}
 ## codex_exec
 {"kind":"session_init","model":"codex","claude_code_version":"codex-cli","permission_mode":"","api_key_source":"","tools":[],"mcp_servers":[],"slash_commands":[]}
 {"kind":"assistant_thinking","text":"Inspecting repository","duration_ms":null}

@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Fixed
+- **Engine audit fixes (Codex, OpenCode, Antigravity, ACP agents).** Found by running every installed engine CLI through Hespa's features:
+  - **Codex**: Hespa's own MCP tools (and every other MCP tool) were declined without asking in every mode but `bypassPermissions`, because Codex asks for MCP tool calls with an elicitation that Hespa treated as a form. They are now permission cards; *always* allows the tool for the rest of the session. Turns now carry the final reply as their result text, so chat bridges and `/handoff` see it. After an interrupt, the late report of the interrupted command no longer opens a phantom turn that kept the session *Running* and queued messages waiting forever. Startup warnings and MCP start failures are shown once per daemon run instead of in every new session, and long ones are shortened.
+  - **OpenCode**: never asked for permission, even in `manual`; it now asks for edits, shell commands and web fetches and Hespa answers per the bot's permission mode. Plan mode was ignored (OpenCode lists its modes only as a configuration option) and is now applied. Hespa's MCP tools ran hidden behind OpenCode's Code Mode `execute` tool and now appear by name. Tool cards were announced before OpenCode sent their input, so they had no input and edit cards no diff.
+  - **Antigravity**: edit cards showed no diff (its `Path`/`Target`/`Replacement` arguments are now also given as `file_path`/`old_string`/`new_string`). The late update of a cancelled tool call no longer reappears as a new call that left the session stuck after an interrupt. Switching from plan mode to `bypassPermissions` now leaves plan mode.
+  - **ACP agents**: forking a whole thread of an agent that supports `session/fork` (OpenCode, Antigravity) continues the parent's conversation instead of starting empty.
+  - **Claude Code**: the "has not been tested with this Hespa release" notice appears once per daemon run instead of after every `/clear` or model switch.
+
 ## [0.5.5] - 2026-12-11
 
 ### Upgrade notes
