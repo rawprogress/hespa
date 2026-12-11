@@ -81,11 +81,11 @@ export function ImageLightbox() {
           <div className="flex items-center gap-1.5">
             {canStep && (
               <>
-                <Button variant="outline" size="sm" onClick={() => step(-1)} aria-label="Previous image">
+                <Button variant="outline" size="sm" onClick={() => step(-1)} aria-label="Previous image" data-tip="Previous image" data-tip-kbd="←">
                   <ChevronLeft className="h-3.5 w-3.5" />
                   Previous
                 </Button>
-                <Button variant="outline" size="sm" onClick={() => step(1)} aria-label="Next image">
+                <Button variant="outline" size="sm" onClick={() => step(1)} aria-label="Next image" data-tip="Next image" data-tip-kbd="→">
                   Next
                   <ChevronRight className="h-3.5 w-3.5" />
                 </Button>
