@@ -67,7 +67,7 @@ pub fn resolve_read_path(workspace: &Path, path: &Path) -> Result<PathBuf, RpcEr
 
 /// Resolves a (possibly new) file for writing inside `workspace`. The deepest existing
 /// ancestor is canonicalized and must lie inside the workspace; the remaining components
-/// must be plain names.
+/// must be plain names that do not exist yet (so no dangling symlink is followed).
 pub fn resolve_write_path(workspace: &Path, path: &Path) -> Result<PathBuf, RpcError> {
     let root = canonical_root(workspace)?;
     let mut existing = path.to_path_buf();
@@ -78,6 +78,12 @@ pub fn resolve_write_path(workspace: &Path, path: &Path) -> Result<PathBuf, RpcE
                 let mut full = resolved;
                 for name in tail.iter().rev() {
                     full.push(name);
+                    // An entry that exists but did not canonicalize is a dangling (or
+                    // unreadable) symlink; writing through it would create its target,
+                    // which may lie outside the workspace.
+                    if std::fs::symlink_metadata(&full).is_ok() {
+                        return Err(outside(path));
+                    }
                 }
                 if !full.starts_with(&root) || full == root {
                     return Err(outside(path));
@@ -162,7 +168,20 @@ pub async fn write_text_file(workspace: &Path, params: &Value) -> Result<Value, 
             .await
             .map_err(|err| io_error(&path, &err))?;
     }
-    tokio::fs::write(&resolved, content)
+    // `O_NOFOLLOW` closes the race of the final component being swapped for a symlink
+    // between the check above and the open.
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.custom_flags(libc::O_NOFOLLOW);
+    let mut file = opts
+        .open(&resolved)
+        .await
+        .map_err(|err| io_error(&path, &err))?;
+    tokio::io::AsyncWriteExt::write_all(&mut file, content.as_bytes())
+        .await
+        .map_err(|err| io_error(&path, &err))?;
+    tokio::io::AsyncWriteExt::flush(&mut file)
         .await
         .map_err(|err| io_error(&path, &err))?;
     Ok(Value::Null)

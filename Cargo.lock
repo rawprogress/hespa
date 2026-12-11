@@ -1088,6 +1088,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "hespa-proto",
+ "libc",
  "proptest",
  "serde",
  "serde_json",

@@ -9,6 +9,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# `O_NOFOLLOW` for the workspace-jailed ACP file writes (already in the tree).
+libc.workspace = true
 hespa-proto.workspace = true
 async-trait.workspace = true
 base64.workspace = true
