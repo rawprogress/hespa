@@ -667,6 +667,28 @@ fn prompt_notice(perm: &PendingPermission, session_id: Uuid) -> String {
     )
 }
 
+/// One `> [image] name (type) -> path` line per attachment of a user message, so images and
+/// files in a followed thread stay addressable from the terminal.
+pub fn attachment_lines(attachments: &[hespa_proto::Attachment]) -> Vec<String> {
+    attachments
+        .iter()
+        .map(|att| match att {
+            hespa_proto::Attachment::Image { path, media_type } => {
+                let name = Path::new(path)
+                    .file_name()
+                    .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+                format!("> [image] {name} ({media_type}) -> {path}")
+            }
+            hespa_proto::Attachment::File {
+                path,
+                filename,
+                media_type,
+                size_bytes,
+            } => format!("> [file] {filename} ({media_type}, {size_bytes} bytes) -> {path}"),
+        })
+        .collect()
+}
+
 struct Follower {
     session_id: Uuid,
     json: bool,
@@ -688,8 +710,8 @@ impl Follower {
                 for line in text.lines() {
                     println!("> {line}");
                 }
-                if !attachments.is_empty() {
-                    println!("> [{} attachment(s)]", attachments.len());
+                for line in attachment_lines(attachments) {
+                    println!("{line}");
                 }
                 println!();
             }
@@ -1150,6 +1172,29 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
+
+    #[test]
+    fn attachment_lines_name_kind_type_and_path() {
+        let lines = attachment_lines(&[
+            hespa_proto::Attachment::Image {
+                path: "/tmp/uploads/sketch.png".to_owned(),
+                media_type: "image/png".to_owned(),
+            },
+            hespa_proto::Attachment::File {
+                path: "/tmp/uploads/notes.txt".to_owned(),
+                filename: "notes.txt".to_owned(),
+                media_type: "text/plain".to_owned(),
+                size_bytes: 12,
+            },
+        ]);
+        assert_eq!(
+            lines,
+            vec![
+                "> [image] sketch.png (image/png) -> /tmp/uploads/sketch.png".to_owned(),
+                "> [file] notes.txt (text/plain, 12 bytes) -> /tmp/uploads/notes.txt".to_owned(),
+            ]
+        );
+    }
 
     fn checkpoint(id: &str, label: &str) -> Result<Checkpoint> {
         Ok(Checkpoint {
