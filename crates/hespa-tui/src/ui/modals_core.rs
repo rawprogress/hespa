@@ -24,9 +24,8 @@ use super::{
 };
 use crate::app::{
     AppState, MODE_PICKER_CHOICES, MenuCategory, Modal, ONBOARDING_PERMISSION_CHOICES,
-    OnboardingEngine,
-    PERMISSION_CHOICES, PROFILE_CHOICES, SANDBOX_MODE_CHOICES, effort_hint, fuzzy_filter_commands,
-    permission_hint, profile_choice_label,
+    OnboardingEngine, PERMISSION_CHOICES, PROFILE_CHOICES, SANDBOX_MODE_CHOICES, effort_hint,
+    fuzzy_filter_commands, permission_hint, profile_choice_label,
 };
 use crate::fx::apply_backdrop_scrim;
 
@@ -131,18 +130,20 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                             eng.readiness()
                         };
                         let detail = match readiness {
-                            EngineReadiness::Ready => match (eng.version.as_deref(), eng.models.len()) {
-                                (Some(v), n) if n > 0 => {
-                                    let noun = if n == 1 { "model" } else { "models" };
-                                    format!("{v} ({n} {noun})")
+                            EngineReadiness::Ready => {
+                                match (eng.version.as_deref(), eng.models.len()) {
+                                    (Some(v), n) if n > 0 => {
+                                        let noun = if n == 1 { "model" } else { "models" };
+                                        format!("{v} ({n} {noun})")
+                                    }
+                                    (Some(v), _) => v.to_owned(),
+                                    (None, n) if n > 0 => {
+                                        let noun = if n == 1 { "model" } else { "models" };
+                                        format!("({n} {noun})")
+                                    }
+                                    (None, _) => String::new(),
                                 }
-                                (Some(v), _) => v.to_owned(),
-                                (None, n) if n > 0 => {
-                                    let noun = if n == 1 { "model" } else { "models" };
-                                    format!("({n} {noun})")
-                                }
-                                (None, _) => String::new(),
-                            },
+                            }
                             _ => eng
                                 .engine
                                 .fix_command(readiness)
@@ -170,7 +171,10 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                         EngineReadiness::Unknown => ("· unchecked", t.text_muted),
                     };
                     lines.push(Line::from(vec![
-                        Span::styled(format!("  {:<18}", truncate(&name, 18)), Style::default().fg(t.text)),
+                        Span::styled(
+                            format!("  {:<18}", truncate(&name, 18)),
+                            Style::default().fg(t.text),
+                        ),
                         Span::styled(badge, Style::default().fg(badge_color)),
                         Span::styled(
                             format!("  {}", truncate(&detail, 44)),

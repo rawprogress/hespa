@@ -283,10 +283,7 @@ pub(super) fn draw_endpoint_bot(
                 hespa_proto::OPENCODE_INSTALL_COMMAND,
                 Style::default().fg(t.text),
             ),
-            Span::styled(
-                "  (or see opencode.ai)",
-                Style::default().fg(t.text_muted),
-            ),
+            Span::styled("  (or see opencode.ai)", Style::default().fg(t.text_muted)),
         ]));
     }
     lines.push(modal_hint(

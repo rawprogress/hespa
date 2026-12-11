@@ -4030,8 +4030,19 @@ Options:
       --recipe <ID>
           Create a ready-made routine on the first bot (repeatable): morning-briefing, ci-triage, dependency-audit, pr-review, home-server-checks. See `hespa job recipes`
 
+      --permissions <PERMISSIONS>
+          Permission mode of the starter bot: what it may do without asking you (`bypass` runs everything, the default; `accept-edits`, `manual`, `plan`, …). Asked interactively when omitted
+
+          Possible values:
+          - bypass
+          - manual
+          - accept-edits
+          - plan
+          - dont-ask
+          - auto:         Claude Code classifier-based auto mode (other engines ask like `manual`)
+
   -h, --help
-          Print help
+          Print help (see a summary with '-h')
 ```
 
 ### `hespa channels`

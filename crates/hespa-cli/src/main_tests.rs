@@ -1333,7 +1333,16 @@ fn parses_v04_interop_and_parity_subcommands() -> Result<()> {
             skip_install: false,
             no_launch: false,
             ref recipes,
+            permissions: None,
         }) if recipes.is_empty()
+    ));
+    let with_mode = Cli::try_parse_from(["hespa", "onboard", "--permissions", "accept-edits"])?;
+    assert!(matches!(
+        with_mode.command,
+        Some(Commands::Onboard {
+            permissions: Some(crate::commands::CliPermissionMode::AcceptEdits),
+            ..
+        })
     ));
 
     let with_recipes = Cli::try_parse_from([

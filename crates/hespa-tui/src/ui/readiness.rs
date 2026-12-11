@@ -28,15 +28,18 @@ pub(crate) fn permission_explainer(
     width: usize,
     t: &Theme,
 ) -> Vec<Line<'static>> {
-    wrap_words(mode.plain_description(), width.saturating_sub(INDENT.len() + 1))
-        .into_iter()
-        .map(|l| {
-            Line::from(Span::styled(
-                format!("{INDENT}{l}"),
-                Style::default().fg(t.text_muted),
-            ))
-        })
-        .collect()
+    wrap_words(
+        mode.plain_description(),
+        width.saturating_sub(INDENT.len() + 1),
+    )
+    .into_iter()
+    .map(|l| {
+        Line::from(Span::styled(
+            format!("{INDENT}{l}"),
+            Style::default().fg(t.text_muted),
+        ))
+    })
+    .collect()
 }
 
 /// Status lines for the selected engine: `✓ ready`, `⚠ … not signed in` + sign-in
@@ -52,12 +55,20 @@ pub(crate) fn readiness_lines(
     let fix_line = |verb: &str| {
         fix.map(|cmd| {
             Line::from(vec![
-                Span::styled(format!("{INDENT}  {verb}: "), Style::default().fg(t.text_muted)),
+                Span::styled(
+                    format!("{INDENT}  {verb}: "),
+                    Style::default().fg(t.text_muted),
+                ),
                 Span::styled(truncate(cmd, cmd_width), Style::default().fg(t.text)),
             ])
         })
     };
-    let status = |text: &str, color| Line::from(Span::styled(format!("{INDENT}{text}"), Style::default().fg(color)));
+    let status = |text: &str, color| {
+        Line::from(Span::styled(
+            format!("{INDENT}{text}"),
+            Style::default().fg(color),
+        ))
+    };
     match readiness {
         EngineReadiness::Unknown => Vec::new(),
         EngineReadiness::Ready => vec![status("✓ ready", t.success)],

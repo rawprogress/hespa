@@ -152,7 +152,7 @@ pub(crate) fn read_api_key() -> Result<SecretString> {
 }
 
 /// Prompts on stderr and reads one line from the terminal without echoing it.
-fn read_hidden_line(prompt: &str) -> Result<String> {
+pub(crate) fn read_hidden_line(prompt: &str) -> Result<String> {
     use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
     use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
     eprint!("{prompt}");

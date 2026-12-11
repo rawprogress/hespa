@@ -78,10 +78,6 @@ pub use hub::{
     BridgeClaim, BridgeState, HubHostStatus, HubInboxItem, HubOverview, HubReply, HubRequest,
     HubRequestStatus, HubSubmission, HubTarget, PeerScope, PeerTokenInfo,
 };
-pub use readiness::{
-    DEFAULT_PERMISSION_MODE, EngineReadiness, OPENCODE_INSTALL_COMMAND, acp_preset_readiness,
-    endpoint_readiness, engine_readiness, readiness_message,
-};
 pub use identity::{IdentityGroup, IdentityRef, link_into, unlink_from};
 pub use kanban::{
     DEFAULT_KANBAN_BOARD, DEFAULT_KANBAN_MAX_RETRIES, EpicReport, EpicReportItem,
@@ -102,6 +98,10 @@ pub use playbooks::{
     DEFAULT_PLAYBOOK_FRAME_WIDTH, DEFAULT_PLAYBOOK_MAX_FRAMES, PlaybookCapabilities,
     PlaybookConfig, PlaybookGuideSummary, PlaybookIngestProgress, PlaybookLlmConfig,
     PlaybookObservationSummary, PlaybookSearchHit, PlaybookSourceKind, PlaybookSummary,
+};
+pub use readiness::{
+    DEFAULT_PERMISSION_MODE, EngineReadiness, OPENCODE_INSTALL_COMMAND, acp_preset_readiness,
+    endpoint_readiness, engine_readiness, readiness_message,
 };
 pub use remote::{
     DEMO_HOST_NAME, EscalationConfig, NotifyKind, NotifyPriority, PairingInfo, QuietHoursMode,

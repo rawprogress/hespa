@@ -526,6 +526,11 @@ pub(super) enum Commands {
         /// ci-triage, dependency-audit, pr-review, home-server-checks. See `hespa job recipes`.
         #[arg(long = "recipe", value_name = "ID")]
         recipes: Vec<String>,
+        /// Permission mode of the starter bot: what it may do without asking you
+        /// (`bypass` runs everything, the default; `accept-edits`, `manual`, `plan`, …).
+        /// Asked interactively when omitted.
+        #[arg(long, value_enum)]
+        permissions: Option<crate::commands::CliPermissionMode>,
     },
 
     /// Live status of the channel bridges (Telegram, Discord, Slack, Matrix, Signal, Email)

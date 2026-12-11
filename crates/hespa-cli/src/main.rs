@@ -24,6 +24,7 @@ mod docs_reference;
 mod hub_cmd;
 mod identity_cmd;
 mod import;
+mod onboard_bot;
 mod ops;
 mod prompts_cli;
 mod remote_cmd;
@@ -173,6 +174,7 @@ async fn main() -> Result<()> {
                         skip_install: false,
                         no_launch: true,
                         recipes: Vec::new(),
+                        permissions: None,
                     },
                 )
                 .await?;
@@ -565,6 +567,7 @@ async fn main() -> Result<()> {
             skip_install,
             no_launch,
             recipes,
+            permissions,
         }) => {
             let outcome = ops::run_onboard_wizard(
                 &config_path,
@@ -578,6 +581,7 @@ async fn main() -> Result<()> {
                     skip_install,
                     no_launch,
                     recipes,
+                    permissions: permissions.map(Into::into),
                 },
             )
             .await?;

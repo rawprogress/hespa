@@ -169,9 +169,7 @@ impl PermissionMode {
                 "Only reads and plans; shows you a plan to approve before it changes anything."
             }
             Self::Manual => "Asks you before every shell command, file edit or other risky action.",
-            Self::DontAsk => {
-                "Never asks you; anything that would need your approval is refused."
-            }
+            Self::DontAsk => "Never asks you; anything that would need your approval is refused.",
             Self::Auto => {
                 "The engine's reviewer allows safe actions and asks you about risky ones (Claude Code, Codex)."
             }
@@ -283,7 +281,10 @@ mod tests {
             PermissionMode::Auto,
         ] {
             assert!(mode.plain_description().ends_with('.'));
-            assert!(mode.label().contains(mode.as_cli_arg()) || mode == PermissionMode::BypassPermissions);
+            assert!(
+                mode.label().contains(mode.as_cli_arg())
+                    || mode == PermissionMode::BypassPermissions
+            );
         }
         assert_eq!(DEFAULT_PERMISSION_MODE, PermissionMode::default());
     }

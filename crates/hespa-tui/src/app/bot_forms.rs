@@ -182,7 +182,8 @@ impl AppState {
             .iter()
             .find_map(|want| {
                 choices.iter().position(|c| {
-                    matches!(c, OnboardingEngine::Cli(_)) && self.onboarding_readiness(*c).0 == *want
+                    matches!(c, OnboardingEngine::Cli(_))
+                        && self.onboarding_readiness(*c).0 == *want
                 })
             })
             .unwrap_or(0);
