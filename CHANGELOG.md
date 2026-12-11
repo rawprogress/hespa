@@ -16,6 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Internal
 - The release workflow tries each GitHub attestation (build provenance, SBOM) up to three times with a pause in between. If Sigstore stays unavailable, the release is still published with its minisign-signed checksums and the job summary warns that the attestation is missing (a transient Sigstore 502 blocked the v0.5.5 release).
+- The release SBOM gets a deterministic CycloneDX `serialNumber` (UUID v5 of tag and commit). cargo-cyclonedx omits it for reproducible output, and GitHub's SBOM attestation rejected the SBOM without it ("Unsupported SBOM format"). The SBOM job now validates `bomFormat`, `specVersion` and `serialNumber` and fails before anything is published; `scripts/test-packaging.sh` checks the post-processing.
 
 ## [0.5.5] - 2026-12-11
 

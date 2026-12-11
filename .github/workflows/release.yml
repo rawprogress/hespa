@@ -141,6 +141,13 @@ jobs:
           mkdir -p dist
           mv crates/hespa-cli/sbom.json "dist/hespa-${GITHUB_REF_NAME}-sbom.cdx.json"
 
+      # cargo-cyclonedx omits `serialNumber` under SOURCE_DATE_EPOCH, and actions/attest
+      # rejects CycloneDX without it ("Unsupported SBOM format"). Add a deterministic one
+      # (UUID v5 of tag + commit) and fail here, not in the publish job, if the SBOM is
+      # still not attestable.
+      - name: Add serial number and validate SBOM
+        run: python3 scripts/sbom-serial.py "dist/hespa-${GITHUB_REF_NAME}-sbom.cdx.json" "$GITHUB_REF_NAME" "$GITHUB_SHA"
+
       - name: Upload SBOM artifact
         uses: actions/upload-artifact@v7
         with:
