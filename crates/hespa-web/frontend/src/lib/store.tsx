@@ -3635,6 +3635,13 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
         case "hosts": {
           const nextHosts = msg.hosts || [];
           setHosts(nextHosts);
+          // The daemon reports each host's configured token variable: the auth dialog
+          // shows it after a reload (saving it unchanged no longer clears it).
+          setHostAuthByHost((prev) => {
+            const next = { ...prev };
+            for (const h of nextHosts) next[h.id] = h.auth_token_env ?? null;
+            return next;
+          });
           // Apply any pending auth_token_env attached during Add Host
           const pending = pendingHostAuthRef.current;
           for (const h of nextHosts) {

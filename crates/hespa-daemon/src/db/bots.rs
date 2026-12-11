@@ -531,7 +531,7 @@ impl Store {
     pub fn list_hosts(&self) -> Result<Vec<HostNode>, DbError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
-            "SELECT id, name, ws_url, tailscale_name, created_at
+            "SELECT id, name, ws_url, tailscale_name, created_at, auth_token_env
              FROM hosts ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], row_to_host)?;
@@ -566,6 +566,7 @@ impl Store {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned),
             created_at: now,
+            auth_token_env: None,
         };
 
         let conn = self.lock_conn();
@@ -688,6 +689,7 @@ fn row_to_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostNode> {
     let ws_url: String = row.get(2)?;
     let tailscale_name: Option<String> = row.get(3)?;
     let created_str: String = row.get(4)?;
+    let auth_token_env: Option<String> = row.get(5)?;
 
     Ok(HostNode {
         id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),
@@ -695,5 +697,6 @@ fn row_to_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<HostNode> {
         ws_url,
         tailscale_name,
         created_at: parse_rfc3339_or_now(&created_str),
+        auth_token_env: auth_token_env.filter(|s| !s.trim().is_empty()),
     })
 }

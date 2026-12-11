@@ -984,6 +984,7 @@ impl AppState {
             ws_url: "ws://studio-m4.ts.net:7420/ws".to_owned(),
             tailscale_name: Some("studio-m4.ts.net".to_owned()),
             created_at: now - ChronoDuration::days(5),
+            auth_token_env: Some("HESPA_STUDIO_TOKEN".to_owned()),
         };
         let remote_host2 = HostNode {
             id: Uuid::new_v4(),
@@ -991,6 +992,7 @@ impl AppState {
             ws_url: "ws://hetzner-eu.ts.net:7420/ws".to_owned(),
             tailscale_name: Some("hetzner-eu.ts.net".to_owned()),
             created_at: now - ChronoDuration::days(2),
+            auth_token_env: None,
         };
         let remote_host1_id = remote_host1.id;
         let remote_builder_id = Uuid::new_v4();

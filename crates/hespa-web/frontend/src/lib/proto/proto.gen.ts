@@ -1207,7 +1207,12 @@ export type HookConfig = { id: string, name: string, enabled: boolean, events: A
  */
 export type HookEvent = "turn_start" | "turn_end" | "tool_pre" | "tool_post" | "memory_write" | "kanban_done" | "goal_achieved";
 
-export type HostNode = { id: string, name: string, ws_url: string, tailscale_name: string | null, created_at: string, };
+export type HostNode = { id: string, name: string, ws_url: string, tailscale_name: string | null, created_at: string, 
+/**
+ * Name of the environment variable (or `secret:` ref) holding the peer token
+ * (`hespa host auth`); never the token itself.
+ */
+auth_token_env?: string, };
 
 /**
  * One registered peer as seen from the hub.

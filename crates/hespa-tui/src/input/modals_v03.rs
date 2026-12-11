@@ -2400,6 +2400,7 @@ async fn handle_hosts_modal_key(
                         ws_url,
                         tailscale_name,
                         created_at: chrono::Utc::now(),
+                        auth_token_env: auth_token_env.clone(),
                     };
                     if let Some(env_var) = auth_token_env {
                         state.host_auth_envs.insert(host_id, env_var);

@@ -1284,3 +1284,61 @@ async fn retrying_a_worktree_task_continues_in_its_worktree() {
         .count();
     assert_eq!(worktrees, 1);
 }
+
+/// Found by the feature audit: the `tool_post` hook payload had only the tool call id, so a
+/// hook could not tell which tool finished.
+#[tokio::test]
+async fn tool_post_hooks_receive_the_tool_name() {
+    let r = rig().await;
+    let out = r.tmp.path().join("tool_post.json");
+    r.store
+        .upsert_hook(&hespa_proto::HookConfig {
+            id: "post".to_owned(),
+            name: "post".to_owned(),
+            enabled: true,
+            events: vec![hespa_proto::HookEvent::ToolPost],
+            action: hespa_proto::HookAction::Shell {
+                command: format!("cat > '{}'", out.display()),
+                timeout_secs: 5,
+                fail_open: true,
+            },
+        })
+        .unwrap();
+    r.mgr
+        .dispatch_internal_turn(r.sid, "run the tests".to_owned())
+        .await
+        .unwrap();
+    wait_for_sends(&r.factory, 1).await;
+    r.factory
+        .emit(
+            0,
+            EventPayload::ToolCall {
+                tool_use_id: "toolu_7".to_owned(),
+                tool_name: "Bash".to_owned(),
+                input: serde_json::json!({ "command": "cargo test" }),
+            },
+        )
+        .await;
+    r.factory
+        .emit(
+            0,
+            EventPayload::ToolResult {
+                tool_use_id: "toolu_7".to_owned(),
+                content: "ok".to_owned(),
+                is_error: false,
+            },
+        )
+        .await;
+    r.factory.reply(0, "done").await;
+    let file = out.clone();
+    wait_until("the tool_post hook ran", || {
+        let done = std::fs::read_to_string(&file).is_ok_and(|s| s.contains("toolu_7"));
+        async move { done }
+    })
+    .await;
+    let payload: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(payload["event"], "tool_post");
+    assert_eq!(payload["data"]["tool_name"], "Bash");
+    assert_eq!(payload["data"]["is_error"], false);
+}

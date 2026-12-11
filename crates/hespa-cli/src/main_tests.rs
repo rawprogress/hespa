@@ -2731,7 +2731,10 @@ fn id_prefixes_resolve_to_exactly_one_id() {
     assert_eq!(resolve_id_prefix("DE48", &ids, "fact").unwrap(), c);
     assert_eq!(resolve_id_prefix("d3ba22bd-f38a", &ids, "fact").unwrap(), a);
     let ambiguous = resolve_id_prefix("d3ba", &ids, "fact").unwrap_err();
-    assert!(ambiguous.to_string().contains("matches 2 facts"), "{ambiguous}");
+    assert!(
+        ambiguous.to_string().contains("matches 2 facts"),
+        "{ambiguous}"
+    );
     assert!(resolve_id_prefix("ffff", &ids, "fact").is_err());
     assert!(resolve_id_prefix("not-hex", &ids, "fact").is_err());
     assert!(resolve_id_prefix("", &ids, "fact").is_err());

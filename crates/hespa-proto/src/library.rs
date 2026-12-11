@@ -169,6 +169,11 @@ pub struct HostNode {
     pub ws_url: String,
     pub tailscale_name: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// Name of the environment variable (or `secret:` ref) holding the peer token
+    /// (`hespa host auth`); never the token itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub auth_token_env: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

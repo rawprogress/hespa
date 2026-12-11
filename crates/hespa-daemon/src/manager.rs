@@ -427,6 +427,9 @@ struct WarmProcess {
     /// ACP agent's late update of a cancelled call); such an event is shown but never
     /// counts as a turn the engine started on its own.
     known_tool_ids: std::collections::HashSet<String>,
+    /// Tool name of each open tool call (id → name), so `tool_post` hooks can say which
+    /// tool finished. Bounded like `known_tool_ids`.
+    open_tool_names: HashMap<String, String>,
     /// Tool hook callbacks registered with the engine at startup (`None` = none).
     /// While set, `tool_pre` hooks are answered through the engine's own hook callbacks,
     /// so the interactive permission path must not evaluate them a second time.

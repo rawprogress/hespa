@@ -1825,6 +1825,11 @@ fn v9_schema_online_backup_sandbox_auth_pairing_scratch_contracts_and_curation()
         Some("MAC_STUDIO_TOKEN")
     );
     assert!(store.set_host_auth(host.id, Some("BAD-ENV NAME")).is_err());
+    // The host list carries the variable name, so clients show it after a restart.
+    assert_eq!(
+        store.list_hosts().unwrap()[0].auth_token_env.as_deref(),
+        Some("MAC_STUDIO_TOKEN")
+    );
 
     // 3. Job scratchpad + 64 KiB cap
     let job = store

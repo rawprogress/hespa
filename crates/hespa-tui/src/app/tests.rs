@@ -615,6 +615,21 @@ fn v04_server_frames_and_slash_commands_sync_app_state() {
         auth_token_env: None,
     });
     assert!(!state.host_auth_envs.contains_key(&host_id));
+    // After a restart the host list itself carries the configured variable.
+    state.apply_server_frame(ServerFrame::Hosts {
+        hosts: vec![hespa_proto::HostNode {
+            id: host_id,
+            name: "peer".to_owned(),
+            ws_url: "ws://peer:7420/ws".to_owned(),
+            tailscale_name: None,
+            created_at: now,
+            auth_token_env: Some("HESPA_MESH_KEY".to_owned()),
+        }],
+    });
+    assert_eq!(
+        state.host_auth_envs.get(&host_id).map(String::as_str),
+        Some("HESPA_MESH_KEY")
+    );
 
     state.apply_server_frame(ServerFrame::PairingCodes {
         codes: vec![ChannelPairingCode {
