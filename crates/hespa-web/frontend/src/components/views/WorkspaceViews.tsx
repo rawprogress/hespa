@@ -125,7 +125,7 @@ export function LibraryView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 border-b border-border px-4 py-2 sm:px-6">
         <div className="flex items-center gap-2">
           <label htmlFor="library-assign-bot" className="text-xs text-muted-foreground">
             Assign to bot:
@@ -319,7 +319,7 @@ export function LibraryView() {
                       <p className="text-xs text-muted-foreground">{item.description}</p>
                     )}
                     {meta && (
-                      <div className="flex flex-wrap items-center gap-2.5 font-mono text-2xs text-muted-foreground tabular-nums">
+                      <div className="flex flex-wrap items-center gap-2.5 text-2xs text-muted-foreground tabular-nums">
                         <span>
                           {meta.use_count} {meta.use_count === 1 ? "use" : "uses"}
                         </span>
@@ -513,7 +513,7 @@ export function KnowledgeView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 border-b border-border px-4 py-2 sm:px-6">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -690,7 +690,7 @@ export function AuditView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
+      <div className="flex items-center justify-between gap-2 min-h-12 border-b border-border px-4 py-2 sm:px-6">
         <Input
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
@@ -731,7 +731,7 @@ export function AuditView() {
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <Badge variant="outline">{entry.kind}</Badge>
                       <span className="font-mono text-2xs text-foreground">{botName(entry.bot_id)}</span>
-                      <span className="ml-auto font-mono text-2xs text-muted-foreground tabular-nums">
+                      <span className="ml-auto text-2xs text-muted-foreground tabular-nums">
                         {formatDateTime(entry.ts)}
                       </span>
                     </div>
@@ -744,7 +744,7 @@ export function AuditView() {
               <div className="hidden overflow-x-auto rounded-xl border border-border bg-card sm:block">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-border bg-muted/50 text-2xs font-medium text-muted-foreground">
+                    <tr className="border-b border-border text-2xs font-medium text-muted-foreground">
                       <th scope="col" className="px-3 py-2.5">Time</th>
                       <th scope="col" className="px-3 py-2.5">Kind</th>
                       <th scope="col" className="px-3 py-2.5">Bot</th>
@@ -754,7 +754,7 @@ export function AuditView() {
                   <tbody className="divide-y divide-border">
                     {filtered.map((entry) => (
                       <tr key={entry.id} className="hover:bg-accent/40">
-                        <td className="whitespace-nowrap px-3 py-2 font-mono text-2xs text-muted-foreground tabular-nums">
+                        <td className="whitespace-nowrap px-3 py-2 text-2xs text-muted-foreground tabular-nums">
                           {formatDateTime(entry.ts)}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2">
@@ -829,7 +829,7 @@ export function QuotaView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className="flex items-center justify-between border-b border-border px-4 py-3 sm:px-6">
+      <div className="flex items-center justify-between min-h-12 border-b border-border px-4 py-2 sm:px-6">
         <span className="text-xs text-muted-foreground">Engine usage limits, spend & cache efficiency</span>
         <Button
           variant="outline"
@@ -855,17 +855,17 @@ export function QuotaView() {
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="rounded-xl border border-border bg-card p-4 space-y-2">
                   <div className="text-xs text-muted-foreground">Total Spend</div>
-                  <div className="font-mono text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                  <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
                     ${quotaStats.total_cost_usd.toFixed(2)}
                   </div>
-                  <div className="font-mono text-2xs text-muted-foreground tabular-nums">
+                  <div className="text-2xs text-muted-foreground tabular-nums">
                     {sortedCosts.reduce((sum, b) => sum + b.turns, 0)} total turns across{" "}
                     {sortedCosts.length} bot{sortedCosts.length === 1 ? "" : "s"}
                   </div>
                 </div>
                 <div className="rounded-xl border border-border bg-card p-4 space-y-2">
                   <div className="text-xs text-muted-foreground">Cache Hit Ratio</div>
-                  <div className="font-mono text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                  <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
                     {cachePct}%
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
@@ -881,7 +881,7 @@ export function QuotaView() {
                       {highest ? `Highest: ${highest.name}` : "Highest engine usage"}
                     </span>
                   </div>
-                  <div className="font-mono text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                  <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
                     {utilPct != null ? `${Math.round(utilPct)}%` : "—"}
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
@@ -903,7 +903,7 @@ export function QuotaView() {
                 <section className="space-y-2" aria-label="Engine limits">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-foreground">Engine limits</span>
-                    <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                    <span className="text-2xs text-muted-foreground tabular-nums">
                       reset times in local time
                     </span>
                   </div>
@@ -943,7 +943,7 @@ export function QuotaView() {
                             <span className="truncate font-medium text-foreground">
                               {bc.bot_name}
                             </span>
-                            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                            <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                               ${bc.cost_usd.toFixed(4)} · {formatTokens(totalToks)} tok · {bc.turns}t
                             </span>
                           </div>
@@ -971,7 +971,7 @@ export function QuotaView() {
               <div className="overflow-x-auto rounded-xl border border-border bg-card">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
-                    <tr className="border-b border-border bg-muted/50 whitespace-nowrap text-2xs font-medium text-muted-foreground">
+                    <tr className="border-b border-border whitespace-nowrap text-2xs font-medium text-muted-foreground">
                       <th className="px-3.5 py-2.5">Bot</th>
                       <th className="px-3.5 py-2.5 text-right">Turns</th>
                       <th className="px-3.5 py-2.5 text-right">Tokens (in → out)</th>
@@ -992,16 +992,16 @@ export function QuotaView() {
                           <td className="px-3.5 py-2.5 font-medium text-foreground">
                             {bc.bot_name}
                           </td>
-                          <td className="px-3.5 py-2.5 text-right font-mono tabular-nums">
+                          <td className="px-3.5 py-2.5 text-right tabular-nums">
                             {bc.turns}
                           </td>
-                          <td className="px-3.5 py-2.5 text-right font-mono text-muted-foreground tabular-nums">
+                          <td className="px-3.5 py-2.5 text-right text-muted-foreground tabular-nums">
                             {formatTokens(bc.input_tokens)} → {formatTokens(bc.output_tokens)}
                           </td>
-                          <td className="px-3.5 py-2.5 text-right font-mono text-muted-foreground tabular-nums">
+                          <td className="px-3.5 py-2.5 text-right text-muted-foreground tabular-nums">
                             {formatTokens(bc.cache_read_tokens)}
                           </td>
-                          <td className="px-3.5 py-2.5 text-right font-mono font-medium text-foreground tabular-nums">
+                          <td className="px-3.5 py-2.5 text-right font-medium text-foreground tabular-nums">
                             ${bc.cost_usd.toFixed(4)}
                           </td>
                         </tr>

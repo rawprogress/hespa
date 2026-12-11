@@ -37,7 +37,7 @@ export function CatalogPanel({ onClose }: { onClose: () => void }) {
   const [expanded, setExpanded] = useState<string | null>(null);
 
   return (
-    <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+    <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="text-xs font-semibold text-foreground">MCP &amp; Skill Catalog</div>

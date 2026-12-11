@@ -215,7 +215,7 @@ export function ChannelsDialog() {
             <KeyRound className="h-3.5 w-3.5" />
             Pairing requests
             {pairingCodes.length > 0 && (
-              <span className="rounded-full bg-primary/15 px-1.5 font-mono text-2xs font-semibold tabular-nums">
+              <span className="rounded-full bg-primary/15 px-1.5 text-2xs font-semibold tabular-nums">
                 {pairingCodes.length}
               </span>
             )}

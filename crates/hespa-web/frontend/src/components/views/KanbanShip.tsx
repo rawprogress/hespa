@@ -195,12 +195,12 @@ export function ShipCardBadges({ task }: { task: KanbanTask }) {
         {showMerge && <MergeBadge merge={ship.merge} />}
         {ship.review_rounds > 0 && (
           <Badge variant="outline" title="Review rounds (changes requested)">
-            <span className="font-mono tabular-nums">review ×{ship.review_rounds}</span>
+            <span className="tabular-nums">review ×{ship.review_rounds}</span>
           </Badge>
         )}
         {ship.ci_fix_rounds > 0 && (
           <Badge variant="outline" title="CI-fix rounds dispatched">
-            <span className="font-mono tabular-nums">CI fix ×{ship.ci_fix_rounds}</span>
+            <span className="tabular-nums">CI fix ×{ship.ci_fix_rounds}</span>
           </Badge>
         )}
         {ship.stack_parent && (
@@ -219,7 +219,7 @@ export function ShipCardBadges({ task }: { task: KanbanTask }) {
         ) : (
           conflictRounds > 0 && (
             <Badge variant="outline" title="Conflict-resolver rounds dispatched">
-              <span className="font-mono tabular-nums">conflict ×{conflictRounds}</span>
+              <span className="tabular-nums">conflict ×{conflictRounds}</span>
             </Badge>
           )
         )}
@@ -232,7 +232,7 @@ export function ShipCardBadges({ task }: { task: KanbanTask }) {
         {feedbackCount(ship) > 0 && (
           <Badge variant="outline" title="Pull request review feedback being handled">
             <MessageSquare className="h-3 w-3" />
-            <span className="font-mono tabular-nums">feedback ×{feedbackCount(ship)}</span>
+            <span className="tabular-nums">feedback ×{feedbackCount(ship)}</span>
           </Badge>
         )}
       </div>
@@ -423,7 +423,7 @@ export function KanbanShipSection({
           <Field label="CI">{ship.ci}</Field>
           <Field label="Merge">{MERGE_META[ship.merge]?.label ?? ship.merge}</Field>
           <Field label="Rounds">
-            <span className="font-mono tabular-nums">
+            <span className="tabular-nums">
               review {ship.review_rounds} · CI fix {ship.ci_fix_rounds}
               {conflictRounds > 0 && ` · conflict ${conflictRounds}`}
             </span>
@@ -436,7 +436,7 @@ export function KanbanShipSection({
         <p className="text-xs text-muted-foreground">
           Not shipped yet.
           {(ship.review_rounds > 0 || ship.ci_fix_rounds > 0 || conflictRounds > 0) && (
-            <span className="font-mono tabular-nums">
+            <span className="tabular-nums">
               {" "}
               Rounds: review {ship.review_rounds} · CI fix {ship.ci_fix_rounds}
               {conflictRounds > 0 && ` · conflict ${conflictRounds}`}

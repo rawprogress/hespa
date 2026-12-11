@@ -291,13 +291,13 @@ export function DiffReviewDialog() {
             <span className="text-xs text-muted-foreground">→ {diffReview?.baseBranch || "main"}</span>
             <Badge variant="success">+{totals.add}</Badge>
             <Badge variant="destructive">-{totals.del}</Badge>
-            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+            <span className="text-2xs text-muted-foreground tabular-nums">
               {files.length} files
             </span>
             {files.length > 0 && (
               <span
                 data-testid="diff-review-seen-count"
-                className="font-mono text-2xs text-muted-foreground tabular-nums"
+                className="text-2xs text-muted-foreground tabular-nums"
               >
                 · {seenCount}/{files.length} seen
               </span>
@@ -374,7 +374,7 @@ export function DiffReviewDialog() {
                       )}
                       <span className="truncate font-mono">{f.path}</span>
                     </span>
-                    <span className="flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums">
+                    <span className="flex shrink-0 items-center gap-1 text-2xs tabular-nums">
                       {cCount > 0 && <Badge variant="warning">{cCount}</Badge>}
                       <span className="text-success">+{f.additions}</span>
                       <span className="text-destructive">-{f.deletions}</span>

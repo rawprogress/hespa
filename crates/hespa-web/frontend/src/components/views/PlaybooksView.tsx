@@ -42,56 +42,56 @@ function SourceKindBadge({ kind }: { kind: PlaybookSourceKind }) {
   switch (kind) {
     case "video":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <Film className="h-3 w-3 text-signal" />
+        <Badge variant="outline" className="gap-1">
+          <Film className="h-3 w-3 text-muted-foreground" />
           video
         </Badge>
       );
     case "audio":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <Headphones className="h-3 w-3 text-violet-400" />
+        <Badge variant="outline" className="gap-1">
+          <Headphones className="h-3 w-3 text-muted-foreground" />
           audio
         </Badge>
       );
     case "document":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <FileText className="h-3 w-3 text-warning" />
+        <Badge variant="outline" className="gap-1">
+          <FileText className="h-3 w-3 text-muted-foreground" />
           doc
         </Badge>
       );
     case "image":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <ImageIcon className="h-3 w-3 text-success" />
+        <Badge variant="outline" className="gap-1">
+          <ImageIcon className="h-3 w-3 text-muted-foreground" />
           image
         </Badge>
       );
     case "codebase":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <Code2 className="h-3 w-3 text-cyan-400" />
+        <Badge variant="outline" className="gap-1">
+          <Code2 className="h-3 w-3 text-muted-foreground" />
           code
         </Badge>
       );
     case "session":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-2xs">
-          <MessageSquare className="h-3 w-3 text-success" />
+        <Badge variant="outline" className="gap-1">
+          <MessageSquare className="h-3 w-3 text-muted-foreground" />
           session
         </Badge>
       );
     case "text_file":
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-2xs">
+        <Badge variant="outline" className="gap-1">
           <FileText className="h-3 w-3 text-muted-foreground" />
           text
         </Badge>
       );
     default:
       return (
-        <Badge variant="outline" className="gap-1 font-mono text-2xs">
+        <Badge variant="outline" className="gap-1">
           <Globe className="h-3 w-3 text-muted-foreground" />
           web
         </Badge>
@@ -397,28 +397,28 @@ export function PlaybooksView() {
         {/* Capability summary pills */}
         {playbookCapabilities && (
           <div className="flex flex-wrap items-center gap-1.5 text-2xs text-muted-foreground">
-            <Badge variant="outline" className="font-mono text-2xs">
+            <Badge variant="outline" className="text-2xs">
               {playbookCapabilities.llm_configured
                 ? `LLM: ${playbookCapabilities.llm_model}${playbookCapabilities.llm_vision ? " · Vision" : ""}`
                 : "Backend: Hespa Bot"}
             </Badge>
             {playbookCapabilities.yt_dlp && (
-              <Badge variant="outline" className="font-mono text-2xs">
+              <Badge variant="outline" className="text-2xs">
                 yt-dlp
               </Badge>
             )}
             {playbookCapabilities.ffmpeg && (
-              <Badge variant="outline" className="font-mono text-2xs">
+              <Badge variant="outline" className="text-2xs">
                 ffmpeg
               </Badge>
             )}
             {playbookCapabilities.whisper_cli && (
-              <Badge variant="outline" className="font-mono text-2xs">
+              <Badge variant="outline" className="text-2xs">
                 voice
               </Badge>
             )}
             {playbookCapabilities.pdftotext && (
-              <Badge variant="outline" className="font-mono text-2xs">
+              <Badge variant="outline" className="text-2xs">
                 pdf
               </Badge>
             )}
@@ -444,7 +444,7 @@ export function PlaybooksView() {
               {activeProgress.stage}
             </span>
             {activeProgress.chapter_total > 0 && (
-              <span className="font-mono text-2xs tabular-nums">
+              <span className="text-2xs tabular-nums">
                 {activeProgress.chapter_current}/{activeProgress.chapter_total}
               </span>
             )}
@@ -645,7 +645,7 @@ export function PlaybooksView() {
                       <div className="flex items-center gap-1.5">
                         <SourceKindBadge kind={o.source_kind} />
                         {o.skill_level && (
-                          <Badge variant="outline" className="font-mono text-2xs">
+                          <Badge variant="outline" className="text-2xs">
                             {o.skill_level}
                           </Badge>
                         )}
@@ -661,7 +661,7 @@ export function PlaybooksView() {
                       {o.stack.length > 0 && (
                         <>
                           <span>·</span>
-                          <span className="font-mono text-2xs">{o.stack.join(", ")}</span>
+                          <span className="text-2xs">{o.stack.join(", ")}</span>
                         </>
                       )}
                     </div>
@@ -685,7 +685,7 @@ export function PlaybooksView() {
         ) : tab === "search" ? (
           <div className="mx-auto max-w-4xl space-y-6">
             {/* Chapter-Level FTS5 BM25 Search */}
-            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-foreground">
                   Instant Chapter FTS5 BM25 Search
@@ -755,7 +755,7 @@ export function PlaybooksView() {
             </div>
 
             {/* Grounded Expert Consult */}
-            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
               <h3 className="text-sm font-semibold text-foreground">
                 Ask Playbook (Grounded Consult with Citations)
               </h3>
@@ -810,7 +810,7 @@ export function PlaybooksView() {
           /* Ingest & Queue Tab */
           <div className="mx-auto max-w-4xl space-y-6">
             {/* Multi-Media Source Ingest */}
-            <div className="space-y-4 rounded-xl border border-border bg-card p-4">
+            <div className="space-y-4 rounded-xl border border-border bg-card p-4 shadow-xs">
               <div>
                 <h3 className="text-sm font-semibold text-foreground">
                   Multi-Media & Multi-Source Ingest
@@ -939,7 +939,7 @@ export function PlaybooksView() {
             </div>
 
             {/* Batch Queue */}
-            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-foreground">
                   Batch Queue ({pendingQueue.length} pending)
@@ -980,7 +980,7 @@ export function PlaybooksView() {
             </div>
 
             {/* Direct Self-Learning Note / Contribution */}
-            <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+            <div className="space-y-3 rounded-xl border border-border bg-card p-4 shadow-xs">
               <h3 className="text-sm font-semibold text-foreground">
                 Quick Craft Note / Direct Contribution
               </h3>

@@ -255,10 +255,10 @@ export function UpdatesDialog() {
           <>
             <div className="divide-y divide-border rounded-lg border border-border bg-secondary/30">
               <InfoRow label="Installed">
-                <span className="font-mono tabular-nums">{displayVersion(st.current_version)}</span>
+                <span className="tabular-nums">{displayVersion(st.current_version)}</span>
               </InfoRow>
               <InfoRow label="Latest">
-                <span className="font-mono tabular-nums">
+                <span className="tabular-nums">
                   {st.latest_version ? displayVersion(st.latest_version) : "—"}
                 </span>
                 {newer && (
@@ -401,7 +401,7 @@ export function WhatsNewDialog() {
             <Sparkles className="h-4 w-4 text-muted-foreground" />
             Hespa updated
           </DialogTitle>
-          <DialogDescription className="font-mono tabular-nums">
+          <DialogDescription className="tabular-nums">
             {ju ? `${displayVersion(ju.from_version)} → ${displayVersion(ju.to_version)}` : ""}
           </DialogDescription>
         </DialogHeader>
@@ -455,7 +455,7 @@ export function UpdateReloadNotice() {
       <CircleArrowUp className="h-3.5 w-3.5 shrink-0 text-signal" />
       <span className="flex-1">
         {daemonDowngraded ? "Hespa now runs" : "Hespa was updated to"}{" "}
-        <span className="font-mono tabular-nums">{displayVersion(daemonUpdatedTo)}</span>
+        <span className="tabular-nums">{displayVersion(daemonUpdatedTo)}</span>
       </span>
       <Button variant="default" size="xs" onClick={reloadForUpdate}>
         <RotateCw className="h-3 w-3" />

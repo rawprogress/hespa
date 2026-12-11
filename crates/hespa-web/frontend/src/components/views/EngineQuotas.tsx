@@ -59,7 +59,7 @@ function WindowRow({ w, now }: { w: QuotaWindow; now: number }) {
           <div className={cn("h-full rounded-full transition-all", BAR_TONE[tone])} style={{ width: `${used}%` }} />
         )}
       </div>
-      {tail && <div className="font-mono text-2xs text-muted-foreground tabular-nums">{tail}</div>}
+      {tail && <div className="text-2xs text-muted-foreground tabular-nums">{tail}</div>}
     </div>
   );
 }

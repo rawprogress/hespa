@@ -192,7 +192,7 @@ export function MemoryView() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 font-mono text-2xs text-muted-foreground tabular-nums">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-2xs text-muted-foreground tabular-nums">
             <span>
               valid from {formatDateTime(fact.valid_from)}
               {fact.valid_until ? ` · until ${formatDateTime(fact.valid_until)}` : ""}
@@ -259,7 +259,7 @@ export function MemoryView() {
       {/* Stats + Recall Bar */}
       <div className="border-b border-border px-4 py-3.5 sm:px-6 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
             <Badge variant="outline">active {memoryStats.active_facts}</Badge>
             <Badge variant="outline">confirmed {memoryStats.confirmed_facts}</Badge>
             <Badge variant="outline">inferred {memoryStats.inferred_facts}</Badge>
@@ -400,7 +400,7 @@ export function MemoryView() {
                   Memory review · {memoryReview.items.length} to check of{" "}
                   {memoryReview.scanned_facts} active facts
                 </span>
-                <span className="font-mono text-2xs tabular-nums">
+                <span className="text-2xs tabular-nums">
                   stale after {memoryReview.stale_after_days} days ·{" "}
                   {formatDateTime(memoryReview.generated_at)}
                 </span>

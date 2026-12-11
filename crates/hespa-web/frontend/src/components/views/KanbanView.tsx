@@ -60,10 +60,10 @@ import {
 const BOARD_COLUMNS: { id: KanbanStatus; label: string; dot: string }[] = [
   { id: "planned", label: "Planned", dot: "border border-dashed border-muted-foreground/70" },
   { id: "todo", label: "Todo", dot: "bg-muted-foreground/50" },
-  { id: "ready", label: "Ready", dot: "bg-signal" },
-  { id: "running", label: "Running", dot: "bg-warning" },
-  { id: "review", label: "Review", dot: "bg-violet-500" },
-  { id: "awaiting_ci", label: "Awaiting CI", dot: "bg-signal-soft" },
+  { id: "ready", label: "Ready", dot: "bg-foreground/60" },
+  { id: "running", label: "Running", dot: "bg-signal" },
+  { id: "review", label: "Review", dot: "bg-warning" },
+  { id: "awaiting_ci", label: "Awaiting CI", dot: "bg-warning/50" },
   { id: "blocked", label: "Blocked", dot: "bg-destructive" },
   { id: "done", label: "Done", dot: "bg-success" },
 ];
@@ -400,13 +400,13 @@ export function KanbanView() {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 border-b border-border px-4 py-2 sm:px-6">
         <div className="flex flex-wrap items-center gap-2">
           <NativeSelect
             aria-label="Kanban board"
             value={kanbanBoardName}
             onChange={(e) => switchKanbanBoard(e.target.value)}
-            className="h-7 w-40 font-mono text-xs"
+            className="h-7 w-40 text-xs"
           >
             <option value="">All boards</option>
             {knownBoards.map((b) => (
@@ -415,7 +415,7 @@ export function KanbanView() {
               </option>
             ))}
           </NativeSelect>
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          <span className="text-xs text-muted-foreground tabular-nums">
             {visibleTasks.filter((t) => t.status !== "archived").length} tasks
           </span>
         </div>
@@ -510,23 +510,23 @@ export function KanbanView() {
                 key={col.id}
                 data-testid={`kanban-column-${col.id}`}
                 className={cn(
-                  "flex h-full w-[286px] shrink-0 flex-col rounded-xl border border-border bg-muted/30",
-                  planned && "border-dashed bg-transparent"
+                  "flex h-full w-[288px] shrink-0 flex-col rounded-xl bg-muted/50 dark:bg-muted/40",
+                  planned && "border border-dashed border-border bg-transparent dark:bg-transparent"
                 )}
               >
-                <div className="flex items-center justify-between border-b border-border px-3 py-2.5">
+                <div className="flex items-center justify-between px-3 pb-1 pt-2.5">
                   <div className="flex items-center gap-2">
                     <span className={cn("h-2 w-2 rounded-full", col.dot)} />
-                    <span className="text-xs font-semibold text-foreground">{col.label}</span>
+                    <span className="text-sm font-medium text-foreground">{col.label}</span>
                   </div>
-                  <span className="rounded-md bg-secondary px-1.5 py-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
+                  <span className="px-1 text-xs text-subtle-foreground tabular-nums">
                     {colTasks.length}
                   </span>
                 </div>
 
-                <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
                   {colTasks.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-border/80 px-3 py-6 text-center text-xs text-muted-foreground">
+                    <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-subtle-foreground">
                       {planned ? "No planned tasks yet" : "Empty"}
                     </div>
                   ) : (
@@ -535,7 +535,7 @@ export function KanbanView() {
                         key={task.id}
                         onClick={() => openTaskDetail(task)}
                         className={cn(
-                          "group cursor-pointer rounded-lg border border-border bg-card p-3 shadow-2xs transition-colors hover:border-ring/50 space-y-2",
+                          "group cursor-pointer space-y-2 rounded-lg border border-border bg-card p-3 shadow-xs transition-[border-color,box-shadow] duration-150 hover:border-border-strong hover:shadow-sm",
                           planned && "border-dashed bg-card/60 shadow-none"
                         )}
                       >
@@ -1482,7 +1482,7 @@ function EpicPlanBanner({
             {pending ? (
               <span className="font-medium text-foreground">
                 Plan pending approval ·{" "}
-                <span className="font-mono tabular-nums">
+                <span className="tabular-nums">
                   {count} {count === 1 ? "task" : "tasks"}
                 </span>
               </span>

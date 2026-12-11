@@ -233,7 +233,7 @@ function QuestionCard({
           {questions.length === 1 ? "Question" : `${questions.length} questions`}
         </span>
         {questions.length > 1 && (
-          <span className="ml-auto font-mono text-2xs tabular-nums text-muted-foreground">
+          <span className="ml-auto text-2xs tabular-nums text-muted-foreground">
             {answeredCount}/{questions.length} answered
           </span>
         )}

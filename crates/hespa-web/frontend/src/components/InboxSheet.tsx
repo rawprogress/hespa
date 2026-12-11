@@ -32,7 +32,7 @@ function PairingRequestsSection({
           <KeyRound className="h-3.5 w-3.5" />
           <span>Channel Pairing Requests</span>
           {codes.length > 0 && (
-            <span className="rounded-full bg-primary/15 px-1.5 py-0.2 font-mono text-2xs font-semibold text-foreground tabular-nums">
+            <span className="rounded-full bg-primary/15 px-1.5 py-0.2 text-2xs font-semibold text-foreground tabular-nums">
               {codes.length}
             </span>
           )}
@@ -66,7 +66,7 @@ function PairingRequestsSection({
                     {req.code}
                   </span>
                 </div>
-                <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                   exp {formatDateTime(req.expires_at)}
                 </span>
               </div>
@@ -198,7 +198,7 @@ export function InboxSheet() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="text-xs font-semibold text-foreground">{item.title}</div>
-                        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                        <span className="text-2xs text-muted-foreground tabular-nums">
                           {formatDateTime(item.created_at)}
                         </span>
                       </div>

@@ -227,7 +227,7 @@ function CandidateCard({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
-        <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+        <div className="flex flex-wrap items-center gap-3 tabular-nums">
           <span>uses: {candidate.uses}</span>
           <span>
             clean: {cleanPct !== null ? `${cleanPct}%` : "—"}
@@ -296,7 +296,7 @@ function VariantRow({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <div className="flex items-center gap-2.5 font-mono text-2xs text-muted-foreground tabular-nums">
+          <div className="flex items-center gap-2.5 text-2xs text-muted-foreground tabular-nums">
             <span className="text-foreground font-medium">score {variant.score.toFixed(2)}</span>
             <span>{formatDuration(variant.duration_ms)}</span>
             <span title="Huxley-Gödel Machine Clade Metaproductivity">
@@ -586,13 +586,13 @@ export function EvolutionModal() {
             <div className="text-2xs font-medium text-muted-foreground">
               Open Friction Episodes
             </div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-foreground tabular-nums">
+            <div className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">
               {evolutionSummary.open_episodes}
             </div>
           </div>
           <div className="rounded-lg border border-border bg-muted/25 px-3 py-2">
             <div className="text-2xs font-medium text-muted-foreground">Pending Candidates</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-foreground tabular-nums">
+            <div className="mt-0.5 text-lg font-semibold text-foreground tabular-nums">
               {evolutionSummary.pending_candidates}
             </div>
           </div>
@@ -601,11 +601,11 @@ export function EvolutionModal() {
               Active Pareto Skills
             </div>
             <div className="mt-0.5 flex items-baseline gap-2">
-              <span className="font-mono text-lg font-semibold text-foreground tabular-nums">
+              <span className="text-lg font-semibold text-foreground tabular-nums">
                 {evolutionSummary.active_skills}
               </span>
               {evolutionSummary.retired_skills > 0 && (
-                <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                <span className="text-2xs text-muted-foreground tabular-nums">
                   {evolutionSummary.retired_skills} retired
                 </span>
               )}
@@ -615,7 +615,7 @@ export function EvolutionModal() {
             <div className="text-2xs font-medium text-muted-foreground">
               Archive Campaigns &amp; Frontier
             </div>
-            <div className="mt-0.5 flex items-baseline gap-2 font-mono tabular-nums">
+            <div className="mt-0.5 flex items-baseline gap-2 tabular-nums">
               <span className="text-lg font-semibold text-foreground">
                 {evolutionSummary.campaigns_count}
               </span>
@@ -633,21 +633,21 @@ export function EvolutionModal() {
             <TabsTrigger value="skills">
               <Layers className="h-3.5 w-3.5" />
               Skills &amp; Context (ACE / GEPA)
-              <span className="ml-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
+              <span className="ml-0.5 text-2xs text-muted-foreground tabular-nums">
                 {evolutionCandidates.length}
               </span>
             </TabsTrigger>
             <TabsTrigger value="archive">
               <Cpu className="h-3.5 w-3.5" />
               Code Archive (DGM / HGM)
-              <span className="ml-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
+              <span className="ml-0.5 text-2xs text-muted-foreground tabular-nums">
                 {evolutionCampaigns.length}
               </span>
             </TabsTrigger>
             <TabsTrigger value="friction">
               <AlertTriangle className="h-3.5 w-3.5" />
               Friction Traces
-              <span className="ml-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
+              <span className="ml-0.5 text-2xs text-muted-foreground tabular-nums">
                 {evolutionEpisodes.length}
               </span>
             </TabsTrigger>
@@ -929,7 +929,7 @@ export function EvolutionModal() {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge variant="warning">{frictionKindLabel(ep.kind)}</Badge>
                           {ep.tool_name && <Badge variant="info">{ep.tool_name}</Badge>}
-                          <Badge variant="outline" className="font-mono tabular-nums">
+                          <Badge variant="outline" className="tabular-nums">
                             ×{ep.occurrences}
                           </Badge>
                           <Badge variant={ep.consumed ? "secondary" : "success"}>
@@ -941,7 +941,7 @@ export function EvolutionModal() {
                             </Badge>
                           )}
                         </div>
-                        <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                        <span className="text-2xs text-muted-foreground tabular-nums">
                           {formatDateTime(ep.mined_at)}
                         </span>
                       </div>

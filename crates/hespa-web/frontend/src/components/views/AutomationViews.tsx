@@ -785,13 +785,13 @@ export function JobsView() {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
       {/* Header Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-h-12 border-b border-border px-4 py-2 sm:px-6">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <span className="text-sm font-semibold tracking-tight text-foreground">
               Routines &amp; Jobs
             </span>
-            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+            <span className="text-xs text-muted-foreground tabular-nums">
               {enabledCount}/{jobs.length} active
             </span>
           </div>
@@ -814,7 +814,7 @@ export function JobsView() {
             >
               <Clock className="h-3.5 w-3.5" />
               Routines
-              <span className="font-mono text-2xs opacity-75 tabular-nums">{jobs.length}</span>
+              <span className="text-2xs opacity-75 tabular-nums">{jobs.length}</span>
             </button>
             <button
               type="button"
@@ -832,7 +832,7 @@ export function JobsView() {
             >
               <History className="h-3.5 w-3.5" />
               Run History
-              <span className="font-mono text-2xs opacity-75 tabular-nums">
+              <span className="text-2xs opacity-75 tabular-nums">
                 {jobRuns.length}
               </span>
             </button>
@@ -1187,7 +1187,7 @@ export function JobsView() {
                   ))}
                 </NativeSelect>
               </div>
-              <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              <span className="text-xs text-muted-foreground tabular-nums">
                 Showing {filteredRuns.length} {filteredRuns.length === 1 ? "run" : "runs"}
               </span>
             </div>
@@ -1230,7 +1230,7 @@ export function JobsView() {
                         )}
                       </div>
 
-                      <div className="flex shrink-0 flex-wrap items-center gap-2.5 font-mono text-2xs text-muted-foreground tabular-nums">
+                      <div className="flex shrink-0 flex-wrap items-center gap-2.5 text-2xs text-muted-foreground tabular-nums">
                         <span>{formatDateTime(run.started_at)}</span>
                         <span>
                           {run.duration_ms != null
@@ -2125,8 +2125,8 @@ export function HooksView() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
-        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+      <div className="flex items-center justify-between gap-2 min-h-12 border-b border-border px-4 py-2 sm:px-6">
+        <span className="text-xs text-muted-foreground tabular-nums">
           {hooks.length} configured hooks
         </span>
         <div className="flex items-center gap-2">

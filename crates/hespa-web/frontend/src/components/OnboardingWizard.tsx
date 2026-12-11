@@ -238,7 +238,7 @@ export function OnboardingWizard() {
             <div className="space-y-2">
               <div className="flex items-center justify-between text-xs font-medium text-foreground">
                 <span>Detected Engine CLIs</span>
-                <span className="font-mono text-2xs text-muted-foreground">
+                <span className="text-2xs text-subtle-foreground tabular-nums">
                   {readyEngines.length} ready
                 </span>
               </div>
@@ -294,7 +294,7 @@ export function OnboardingWizard() {
                         </div>
                         <span
                           className={cn(
-                            "rounded-full px-2 py-0.5 font-mono text-2xs",
+                            "rounded-sm px-1.5 py-0.5 text-2xs",
                             eng.available && eng.logged_in
                               ? "bg-success-soft text-success"
                               : eng.available
@@ -350,7 +350,7 @@ export function OnboardingWizard() {
                     </div>
                     <span
                       className={cn(
-                        "rounded-full px-2 py-0.5 font-mono text-2xs",
+                        "rounded-sm px-1.5 py-0.5 text-2xs",
                         endpointState === "missing"
                           ? "bg-secondary text-muted-foreground"
                           : "bg-success-soft text-success"

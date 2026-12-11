@@ -85,7 +85,7 @@ function RunningTaskRow({ task, now }: { task: LiveTask; now: number }) {
           <span className="truncate text-xs font-medium text-foreground">
             {taskTitle(task.task_type, task.subagent_type)}
           </span>
-          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+          <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
             {task.confirmed ? formatTaskDuration(elapsed) : "status unknown"}
           </span>
         </div>
@@ -179,7 +179,7 @@ export function BackgroundTaskList({
         <section aria-label="Running tasks">
           <div className="flex items-center justify-between px-3 pt-2 pb-1 text-2xs font-medium text-muted-foreground">
             <span>Running</span>
-            <span className="font-mono tabular-nums">{counts.total}</span>
+            <span className="tabular-nums">{counts.total}</span>
           </div>
           {showLegacy ? (
             <div className="px-3 pb-2 text-xs text-muted-foreground">
