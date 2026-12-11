@@ -1161,7 +1161,7 @@ Usage: hespa job update [OPTIONS] <JOB_ID>
 
 Arguments:
   <JOB_ID>
-
+          Routine id, unique id prefix or name
 
 Options:
       --name <NAME>
@@ -1269,7 +1269,7 @@ Usage: hespa job run <JOB_ID>
 
 Arguments:
   <JOB_ID>
-
+          Routine id, unique id prefix or name
 
 Options:
   -h, --help
@@ -1285,7 +1285,7 @@ Usage: hespa job runs [OPTIONS] [JOB_ID]
 
 Arguments:
   [JOB_ID]
-
+          Routine id, unique id prefix or name
 
 Options:
       --limit <LIMIT>
@@ -1302,7 +1302,7 @@ Usage: hespa job delete <ID>
 
 Arguments:
   <ID>
-
+          Routine id, unique id prefix or name
 
 Options:
   -h, --help
@@ -1316,7 +1316,7 @@ Usage: hespa job toggle --enabled <ENABLED> <ID>
 
 Arguments:
   <ID>
-
+          Routine id, unique id prefix or name
 
 Options:
       --enabled <ENABLED>
@@ -1335,7 +1335,7 @@ Usage: hespa job scratch [OPTIONS] <JOB_ID>
 
 Arguments:
   <JOB_ID>
-
+          Routine id, unique id prefix or name
 
 Options:
       --set <SET>
@@ -1924,7 +1924,7 @@ Usage: hespa memory confirm <ID>
 
 Arguments:
   <ID>
-
+          Fact id or unique id prefix (as `memory list` shows it)
 
 Options:
   -h, --help
@@ -1938,7 +1938,7 @@ Usage: hespa memory invalidate [OPTIONS] <ID>
 
 Arguments:
   <ID>
-
+          Fact id or unique id prefix (as `memory list` shows it)
 
 Options:
       --reason <REASON>
@@ -1974,7 +1974,7 @@ Usage: hespa memory forget [OPTIONS] <ID>
 
 Arguments:
   <ID>
-
+          Fact id or unique id prefix (as `memory list` shows it)
 
 Options:
       --hard
