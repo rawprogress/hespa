@@ -1,6 +1,6 @@
 ---
 source: crates/hespa-tui/src/ui/snapshot_tests.rs
-expression: "text(W, H, &state)"
+expression: screen
 ---
   ◆ HESPA       ● macbook-p… │  ◆ Quota & Utilization           ! 1 config  ctx 15%  quota 61%   ↑ v99.0.0   DEMO   ⌘K
    + Bot   + Worktree        │──────────────────────────────────────────────────────────────────────────────────────────
@@ -9,15 +9,15 @@ expression: "text(W, H, &state)"
 ▎ ◆ architect       claude 1 │   Engine limits
    │ Main ◆                  │   Claude Code               ok · observed 2m ago
    └ ⎇ sqlite-fts5-bench ✓ 1 │     5-hour                       ███████▋░░░░░░░░░░░░   38%   resets HH:MM
-   └ ws-auth-audit ⏸ ⏵2      │     weekly                       ████▊░░░░░░░░░░░░░░░   24%   resets Ddd HH:MM
-  ⠋ ops              codex 2 │     Opus weekly                  ████████████▎░░░░░░░   61%   resets Ddd HH:MM
+   └ ws-auth-audit ⏸ ⏵2      │     weekly                       ████▊░░░░░░░░░░░░░░░   24%   resets HH:MM
+  ⠋ ops              codex 2 │     Opus weekly                  ████████████▎░░░░░░░   61%   resets HH:MM
   ● research             agy │   Codex CLI (plus)          near limit · observed 2m ago
   ● coder                acp │     5-hour                       ████████████████▊░░░   84%   resets HH:MM
-  ● local                acp │     weekly                       █████████▍░░░░░░░░░░   47%   resets Ddd HH:MM
+  ● local                acp │     weekly                       █████████▍░░░░░░░░░░   47%   resets HH:MM
                              │   Antigravity CLI           ok · observed 2m ago
                              │     Gemini Models 5-hour         ██▍░░░░░░░░░░░░░░░░░   12%   resets HH:MM
-                             │     Gemini Models weekly         ███████████▍░░░░░░░░   57%   resets Ddd HH:MM
-                             │     Claude and GPT models weekly ██████████░░░░░░░░░░   50%   resets Ddd HH:MM
+                             │     Gemini Models weekly         ███████████▍░░░░░░░░   57%   resets HH:MM
+                             │     Claude and GPT models weekly ██████████░░░░░░░░░░   50%   resets HH:MM
                              │   ACP agent                 not reported by this engine
                              │
                              │   Cache Hit     ████████████▌░  89.2%     Total Spend  $0.1425
