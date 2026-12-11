@@ -53,6 +53,11 @@ fn renders_structured_main_menu_with_categories_and_filter() {
         selected: 0,
     };
     assert!(render_to_string(110, 32, &state).contains("Remote Tailscale Hosts"));
+    state.modal = Modal::CommandPalette {
+        query: "venice".to_owned(),
+        selected: 0,
+    };
+    assert!(render_to_string(110, 32, &state).contains("New Endpoint Bot"));
 
     state.modal = Modal::CommandPalette {
         query: "quota".to_owned(),

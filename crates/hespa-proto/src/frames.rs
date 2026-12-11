@@ -30,6 +30,31 @@ pub enum ClientFrame {
     DeleteBot {
         bot_id: Uuid,
     },
+    /// Lists the models of an OpenAI-compatible endpoint (`GET {base_url}/models`).
+    /// The key is `api_key`, else the variable `api_key_env` (daemon environment or
+    /// `secrets.env`), else the stored key of `bot_id`. `base_url` defaults to the bot's.
+    /// Answered with `endpoint_models`; results are cached briefly unless `refresh`.
+    ListEndpointModels {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api_key: Option<SecretString>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        api_key_env: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_id: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
+        refresh: bool,
+    },
+    /// Stores the API key of a bot with an API-key or custom-endpoint auth mode in
+    /// `<data_dir>/secrets.env` (mode 0600) and points the bot's `api_key_env` at it.
+    /// A blank key removes the stored key (keyless local endpoints). Answered with
+    /// `bot_updated`; the key itself is never sent back.
+    SetBotApiKey {
+        bot_id: Uuid,
+        api_key: SecretString,
+    },
     ListSessions {
         bot_id: Uuid,
     },
@@ -1097,6 +1122,20 @@ pub enum ServerFrame {
     },
     BotDeleted {
         bot_id: Uuid,
+    },
+    /// Models of an OpenAI-compatible endpoint (reply to `list_endpoint_models`), sorted
+    /// by id. `error` is set when the endpoint could not be reached or returned no list.
+    EndpointModels {
+        base_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot_id: Option<Uuid>,
+        #[serde(default)]
+        models: Vec<EndpointModelInfo>,
+        /// Served from the daemon's short-lived cache.
+        #[serde(default)]
+        cached: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     Sessions {
         bot_id: Uuid,

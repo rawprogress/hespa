@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+- **Bots on any OpenAI-compatible endpoint** (Venice AI, OpenRouter, Ollama, LM Studio, vLLM, llama.cpp server…). An endpoint bot runs [OpenCode](https://opencode.ai) over ACP with a provider configuration Hespa generates per bot in `<data_dir>/engines/opencode/<bot_id>/` (`OPENCODE_CONFIG`, `OPENCODE_DB`); your own OpenCode configuration and logins are not changed. Hespa lists every model of the endpoint (`GET {base_url}/models`, sorted, cached for five minutes, refreshable) with the context window and tool-calling, vision and reasoning hints the endpoint reports (Venice `model_spec`, OpenRouter, Ollama, LM Studio); models without tool calling are marked, not hidden.
+  - **Keys** entered in a client are stored by the daemon in `<data_dir>/secrets.env` (mode `0600`) under a per-bot name and reach OpenCode only through its environment: never in argv, the bot record, events, logs or the generated configuration, and clients show them masked. Deleting the bot removes the key and its OpenCode directory. Hespa's MCP server is defined in that profile with OpenCode's Code Mode off, so Hespa tools are called directly and reported as `mcp__hespa__<tool>`. `api_key_env` of every bot now also resolves from `secrets.env` when the daemon environment lacks it.
+  - **CLI**: `hespa bot create <name> --engine openai-compatible --base-url <url> [--api-key-stdin | --api-key-env VAR] --model <id>`, `hespa bot update … --base-url / --api-key-stdin / --api-key-env / --clear-api-key`, and `hespa models list --base-url <url> | --bot <bot> [--search …] [--refresh] [--json]`. `hespa doctor` reports whether OpenCode is on `PATH` (with an install hint) and checks each endpoint bot's reachability and model.
+  - **TUI**: `/endpoint` (also `/new endpoint`, the command menu, `Ctrl+E` in New Bot) opens the endpoint form with a masked key field and a searchable model picker (`Ctrl+R` refresh); Edit Bot and `/model` use the same picker for endpoint bots. Demo mode includes an endpoint bot with fake models.
+  - **Web PWA**: engine **OpenAI-compatible endpoint** in New Bot and Edit Bot with base URL, masked key (replace or remove) and a searchable model list with capability hints; the composer's model selector lists the endpoint's models.
+  - Protocol: `list_endpoint_models` → `endpoint_models`, and `set_bot_api_key`. Endpoint bots do not run in the container sandbox yet.
+
 ## [0.5.3] - 2026-12-11
 
 ### Upgrade notes

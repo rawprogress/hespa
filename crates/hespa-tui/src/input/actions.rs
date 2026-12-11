@@ -1125,6 +1125,7 @@ pub(super) async fn execute_command_action(
         CommandAction::OpenNeedsYou => open_needs_you(state, client_tx).await,
         CommandAction::OpenMission => open_mission(state, client_tx).await,
         CommandAction::NewBot => state.open_create_bot_modal(),
+        CommandAction::NewEndpointBot => state.open_create_endpoint_bot("", None),
         CommandAction::EditBot => {
             state.open_edit_bot_modal();
         }
@@ -1958,6 +1959,7 @@ pub(super) async fn execute_slash_command(
             state.trigger_modal_scrim();
         }
         SlashCommand::NewBot => state.open_create_bot_modal(),
+        SlashCommand::NewEndpointBot => state.open_create_endpoint_bot("", None),
         SlashCommand::EditBot => {
             state.open_edit_bot_modal();
         }

@@ -38,6 +38,7 @@
 - [Hub: bots on other hosts](guides/hub.md)
 - [Container sandbox](guides/container-sandbox.md)
 - [ACP agents and editor integration](guides/acp-and-editors.md)
+- [OpenAI-compatible endpoints: Venice, Ollama, LM Studio…](guides/openai-compatible-endpoints.md)
 - [OpenAI-compatible API](guides/openai-api.md)
 - [Hooks and webhooks](guides/hooks-and-webhooks.md)
 - [Playbooks](guides/playbooks.md)

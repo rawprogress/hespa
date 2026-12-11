@@ -275,10 +275,16 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
                 push_acp_agent_lines(&mut lines, state, acp_agent, *field == 6, t);
             }
             lines.push(modal_hint(
-                "Tab next   ←/→ select   Enter create   Esc cancel",
+                "Tab next   ←/→ select   Enter create   Ctrl+E endpoint bot   Esc cancel",
                 t,
             ));
             frame.render_widget(Paragraph::new(lines).block(block), popup);
+        }
+        Modal::EndpointBot(form) => {
+            super::modals_endpoint::draw_endpoint_bot(frame, area, state, form);
+        }
+        Modal::EndpointModels { bot_id, picker } => {
+            super::modals_endpoint::draw_endpoint_switch(frame, area, state, *bot_id, picker);
         }
         Modal::EditBot {
             bot_name,

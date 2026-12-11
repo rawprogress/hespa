@@ -236,6 +236,47 @@ impl AppState {
             }],
         );
 
+        // An OpenAI-compatible endpoint bot (OpenCode against a local server).
+        let bot5_id = Uuid::new_v4();
+        self.bots.push(Bot {
+            acp: Some(hespa_proto::endpoint_acp_config()),
+            id: bot5_id,
+            name: "local".to_owned(),
+            engine: EngineKind::Acp,
+            model: Some("demo-coder-large".to_owned()),
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::CustomEndpoint {
+                base_url: "http://localhost:11434/v1".to_owned(),
+                api_key_env: String::new(),
+            },
+            workspace_path: "~/hespa/bots/local".to_owned(),
+            persona: "Offline helper on a local model".to_owned(),
+            permissions: PermissionMode::BypassPermissions,
+            created_at: now,
+            isolated_profile: None,
+        });
+        self.sessions_by_bot.insert(
+            bot5_id,
+            vec![Session {
+                context: None,
+                id: Uuid::new_v4(),
+                bot_id: bot5_id,
+                kind: SessionKind::Main,
+                engine_session_id: Uuid::new_v4(),
+                title: "Main".to_owned(),
+                status: SessionStatus::Idle,
+                parent_id: None,
+                worktree_path: None,
+                unread_count: 0,
+                parked: None,
+                last_seq: 0,
+                pinned: false,
+                archived: false,
+                created_at: now,
+                updated_at: now,
+            }],
+        );
+
         let main1 = Uuid::new_v4();
         let thread1 = Uuid::new_v4();
         let tasks_thread = Uuid::new_v4();

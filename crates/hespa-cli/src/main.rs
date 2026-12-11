@@ -537,6 +537,9 @@ async fn main() -> Result<()> {
             };
             commands::run_maintenance_command(&ws_url, run, dry_run, vacuum, json_output).await
         }
+        Some(Commands::Models { action }) => {
+            commands::run_models_command(&ws_url, action, json_output).await
+        }
         Some(Commands::Quota { refresh }) => {
             commands::run_quota_command(&ws_url, refresh, json_output).await
         }

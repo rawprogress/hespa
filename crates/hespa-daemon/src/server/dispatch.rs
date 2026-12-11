@@ -29,6 +29,22 @@ pub(super) async fn dispatch_frame(
             .await
             .map(|()| None)
             .map_err(|e| e.to_string()),
+        ClientFrame::ListEndpointModels {
+            base_url,
+            api_key,
+            api_key_env,
+            bot_id,
+            refresh,
+        } => manager
+            .list_endpoint_models(base_url, api_key, api_key_env, bot_id, refresh)
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string()),
+        ClientFrame::SetBotApiKey { bot_id, api_key } => manager
+            .set_bot_api_key(bot_id, &api_key)
+            .await
+            .map(|_| None)
+            .map_err(|e| e.to_string()),
         ClientFrame::ListSessions { bot_id } => sessions_frame(manager, bot_id).map(Some),
         ClientFrame::CreateThread {
             bot_id,

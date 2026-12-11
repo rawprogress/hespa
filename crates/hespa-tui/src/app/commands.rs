@@ -332,6 +332,7 @@ pub enum CommandAction {
     SwitchMode,
     ToggleSendMode,
     NewBot,
+    NewEndpointBot,
     EditBot,
     NewThread,
     WorktreeThread,
@@ -539,6 +540,13 @@ pub const PALETTE_COMMANDS: &[PaletteCommand] = &[
         keywords: "find fts5 transcript messages",
     },
     // Network (Left Column)
+    PaletteCommand {
+        category: MenuCategory::Network,
+        action: CommandAction::NewEndpointBot,
+        label: "New Endpoint Bot (OpenAI-compatible)",
+        shortcut: "/endpoint",
+        keywords: "create bot openai compatible endpoint api key base url venice openrouter ollama lm studio vllm llama.cpp opencode models",
+    },
     PaletteCommand {
         category: MenuCategory::Network,
         action: CommandAction::OpenHosts,
@@ -996,6 +1004,11 @@ pub const SLASH_COMMANDS: &[SlashCommandDef] = &[
         takes_arg: false,
     },
     SlashCommandDef {
+        name: "/endpoint",
+        tooltip: "Create OpenAI-compatible endpoint bot",
+        takes_arg: false,
+    },
+    SlashCommandDef {
         name: "/thread",
         tooltip: "New thread",
         takes_arg: true,
@@ -1372,6 +1385,7 @@ pub enum SlashCommand {
     Maintenance,
     Bots,
     NewBot,
+    NewEndpointBot,
     NewThread(String),
     WorktreeThread(String),
     ForkSession(String),
@@ -1463,7 +1477,9 @@ pub fn parse_slash_command(input: &str) -> Option<SlashCommand> {
         "/config-issues" | "/config-check" => Some(SlashCommand::ConfigIssues),
         "/maintenance" | "/retention" => Some(SlashCommand::Maintenance),
         "/bots" | "/bot" => Some(SlashCommand::Bots),
+        "/new" if arg.eq_ignore_ascii_case("endpoint") => Some(SlashCommand::NewEndpointBot),
         "/new" => Some(SlashCommand::NewBot),
+        "/endpoint" => Some(SlashCommand::NewEndpointBot),
         "/thread" => Some(SlashCommand::NewThread(arg)),
         "/worktree" => Some(SlashCommand::WorktreeThread(arg)),
         "/fork" => Some(SlashCommand::ForkSession(arg)),

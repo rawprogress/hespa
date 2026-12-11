@@ -181,6 +181,13 @@ impl AppState {
                 self.config_issues = config_issues;
             }
             ServerFrame::Pong => {}
+            ServerFrame::EndpointModels {
+                base_url,
+                models,
+                cached,
+                error,
+                ..
+            } => self.apply_endpoint_models(base_url, models, cached, error),
             ServerFrame::Bots { bots } => {
                 let first_load = !self.initial_bots_loaded;
                 self.initial_bots_loaded = true;

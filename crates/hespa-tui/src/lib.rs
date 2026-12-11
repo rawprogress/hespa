@@ -220,6 +220,13 @@ async fn event_loop(
             let _ = tx.send(ClientFrame::ListRunning).await;
         }
 
+        // Endpoint model list wanted by the `/model` switch of an endpoint bot.
+        if let Some(tx) = client_tx
+            && let Some(frame) = state.take_endpoint_models_request()
+        {
+            let _ = tx.send(frame).await;
+        }
+
         // Older history wanted by a scroll to the top or a search jump.
         if let Some(tx) = client_tx
             && let Some(frame) = state.take_history_request()
@@ -343,6 +350,11 @@ async fn event_loop(
                                         auth_token_env: Some(auth_env),
                                     })
                                     .await;
+                            }
+                            if is_bot_created
+                                && let Some(frame) = input::pending_key_frame(state)
+                            {
+                                let _ = tx.send(frame).await;
                             }
                             if is_bots_list {
                                 for b in &state.bots {

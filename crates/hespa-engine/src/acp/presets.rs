@@ -17,6 +17,16 @@ use tokio::process::Command;
 use crate::env::EnvProfile;
 use crate::util::{binary_exists_on_path, output_with_busy_retry};
 
+/// Variable carrying an endpoint bot's API key into OpenCode. The per-bot OpenCode config
+/// Hespa generates references it as `{env:HESPA_ENDPOINT_API_KEY}`, so the key never
+/// appears in a file or on the command line.
+pub const OPENCODE_ENDPOINT_KEY_VAR: &str = "HESPA_ENDPOINT_API_KEY";
+
+/// Set (to the server name) in the launch environment when the generated OpenCode
+/// profile already defines Hespa's MCP server (with Code Mode off, so its tools are
+/// called directly); the ACP `mcpServers` list then leaves that server out.
+pub const PROFILE_MCP_SERVER_ENV: &str = "HESPA_PROFILE_MCP_SERVER";
+
 /// Upper bound for one `--help` / `--version` probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -34,6 +44,9 @@ pub struct AcpPreset {
     pub api_key_var: Option<&'static str>,
     /// Variable the agent reads a custom API base URL from (bot auth mode `custom_endpoint`).
     pub base_url_var: Option<&'static str>,
+    /// Variable that receives the key in auth mode `custom_endpoint` when it differs from
+    /// `api_key_var` (OpenCode endpoint bots read it through their generated config).
+    pub endpoint_key_var: Option<&'static str>,
     /// How ACP support shows up in `--help`.
     detect: Detect,
 }
@@ -56,6 +69,7 @@ pub const PRESETS: &[AcpPreset] = &[
         env_prefixes: &["GEMINI_", "GOOGLE_"],
         api_key_var: Some("GEMINI_API_KEY"),
         base_url_var: Some("GOOGLE_GEMINI_BASE_URL"),
+        endpoint_key_var: None,
         detect: Detect::GeminiFlag,
     },
     AcpPreset {
@@ -66,6 +80,7 @@ pub const PRESETS: &[AcpPreset] = &[
         env_prefixes: &["GEMINI_", "GOOGLE_"],
         api_key_var: Some("GEMINI_API_KEY"),
         base_url_var: None,
+        endpoint_key_var: None,
         detect: Detect::Subcommand,
     },
     AcpPreset {
@@ -76,6 +91,8 @@ pub const PRESETS: &[AcpPreset] = &[
         env_prefixes: &["OPENCODE_"],
         api_key_var: None,
         base_url_var: None,
+        // Read by the endpoint provider of the Hespa-generated OpenCode config.
+        endpoint_key_var: Some(OPENCODE_ENDPOINT_KEY_VAR),
         detect: Detect::Subcommand,
     },
     AcpPreset {
@@ -86,6 +103,7 @@ pub const PRESETS: &[AcpPreset] = &[
         env_prefixes: &["GOOSE_"],
         api_key_var: None,
         base_url_var: None,
+        endpoint_key_var: None,
         detect: Detect::Subcommand,
     },
 ];

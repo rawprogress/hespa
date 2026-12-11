@@ -571,6 +571,13 @@ pub enum Modal {
         selected: usize,
         custom: String,
     },
+    /// Create or edit an OpenAI-compatible endpoint bot (runs on OpenCode).
+    EndpointBot(Box<super::EndpointBotForm>),
+    /// Searchable runtime model switch for an endpoint bot (`/model`).
+    EndpointModels {
+        bot_id: Uuid,
+        picker: super::EndpointPicker,
+    },
     EffortPicker {
         selected: usize,
     },

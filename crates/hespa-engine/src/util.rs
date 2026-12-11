@@ -236,7 +236,7 @@ pub(crate) fn str_field(val: &Value, key: &str) -> Option<String> {
 /// Returns `true` when `binary` resolves to an executable file on disk or on `PATH`.
 ///
 /// Designed to resolve missing CLIs in microseconds without spawning a subprocess.
-pub(crate) fn binary_exists_on_path(binary: &str) -> bool {
+pub fn binary_exists_on_path(binary: &str) -> bool {
     let trimmed = binary.trim();
     if trimmed.is_empty() {
         return false;
@@ -334,20 +334,23 @@ pub(crate) fn collect_auth_env(
     match auth_mode {
         AuthMode::Subscription => Ok(Vec::new()),
         AuthMode::ApiKey { env_var } => {
-            let key =
-                std::env::var(env_var).map_err(|_| EngineError::MissingEnvVar(env_var.clone()))?;
+            let key = crate::secrets::resolve_env_secret(env_var)
+                .ok_or_else(|| EngineError::MissingEnvVar(env_var.clone()))?;
             Ok(vec![(api_key_var.to_owned(), key)])
         }
         AuthMode::CustomEndpoint {
             base_url,
             api_key_env,
         } => {
-            let key = std::env::var(api_key_env)
-                .map_err(|_| EngineError::MissingEnvVar(api_key_env.clone()))?;
-            Ok(vec![
-                (api_key_var.to_owned(), key),
-                (base_url_var.to_owned(), base_url.clone()),
-            ])
+            let mut out = Vec::with_capacity(2);
+            // An empty `api_key_env` means the endpoint needs no key (local servers).
+            if !api_key_env.trim().is_empty() {
+                let key = crate::secrets::resolve_env_secret(api_key_env)
+                    .ok_or_else(|| EngineError::MissingEnvVar(api_key_env.clone()))?;
+                out.push((api_key_var.to_owned(), key));
+            }
+            out.push((base_url_var.to_owned(), base_url.clone()));
+            Ok(out)
         }
     }
 }
@@ -355,8 +358,8 @@ pub(crate) fn collect_auth_env(
 /// Applies strict authentication environment variable hygiene to a child `Command`.
 ///
 /// Never reads keychains or silently falls back across providers: removes ambient
-/// keys in `Subscription` mode and injects only the explicitly referenced env var
-/// in `ApiKey` and `CustomEndpoint` modes.
+/// keys in `Subscription` mode and injects only the explicitly referenced secret
+/// (environment variable or `secrets.env` entry) in `ApiKey` and `CustomEndpoint` modes.
 pub(crate) fn configure_auth_env(
     cmd: &mut Command,
     auth_mode: &AuthMode,

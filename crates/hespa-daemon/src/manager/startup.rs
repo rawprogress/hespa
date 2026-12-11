@@ -81,6 +81,11 @@ impl SessionManager {
             .with_remote(Arc::clone(&remote))
             .with_state_dir(store.data_dir());
         let hub = crate::hub::HubState::open(store.data_dir());
+        // Bot API keys entered in a client live in `<data_dir>/secrets.env`; engines resolve
+        // `api_key_env` from the environment first, then from this file.
+        hespa_engine::secrets::set_secrets_file(Some(hespa_engine::secrets::secrets_env_path(
+            store.data_dir(),
+        )));
 
         // Untrusted taint is durable: reload it so a restart never "launders" a session or
         // Kanban task that already ingested external content.
@@ -166,6 +171,7 @@ impl SessionManager {
             ship_runtime: Arc::new(crate::ship::ShipRuntime::default()),
             memory_runtime: Arc::new(crate::memory_ops::MemoryRuntime::default()),
             maintenance: Arc::new(crate::maintenance::MaintenanceRuntime::default()),
+            endpoints: Arc::new(crate::endpoint::EndpointRuntime::default()),
         });
 
         // Recover crashed 'running' turns, stale session statuses, and orphaned

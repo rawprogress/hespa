@@ -477,6 +477,12 @@ pub(super) enum Commands {
         refresh: bool,
     },
 
+    /// List the models of an OpenAI-compatible endpoint (for `--engine openai-compatible` bots).
+    Models {
+        #[command(subcommand)]
+        action: commands::ModelsAction,
+    },
+
     /// Manage the central Skill and MCP server library.
     Library {
         #[command(subcommand)]
