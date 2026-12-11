@@ -18,6 +18,31 @@ pass "--help prints usage"
 if sh "$INSTALLER" --bogus >/dev/null 2>&1; then fail "unknown option accepted"; fi
 pass "unknown option is rejected"
 
+# Target detection: macOS and glibc Linux keep their targets, musl Linux (or --musl /
+# HESPA_LIBC=musl) gets the static musl build. `uname`, `getconf`, `ldd` and `ls` are stubbed.
+{
+  printf 'die() { printf "[error] %%s\\n" "$*" >&2; exit 1; }\n'
+  printf 'uname() { if [ "$1" = -s ]; then echo "$STUB_OS"; else echo "$STUB_ARCH"; fi; }\n'
+  printf 'getconf() { [ "$STUB_LIBC" = gnu ] && echo "glibc 2.39"; }\n'
+  printf 'ldd() { if [ "$STUB_LIBC" = musl ]; then echo "musl libc (x86_64)" >&2; else echo "ldd (GNU libc) 2.39"; fi; }\n'
+  printf 'ls() { [ "$STUB_LIBC" = musl ]; }\n'
+  sed -n '/^detect_linux_libc()/,/^}/p; /^detect_target()/,/^}/p' "$INSTALLER"
+  printf 'LINUX_LIBC="${LINUX_LIBC:-auto}"\ndetect_target\n'
+} > "$TMP/target.sh"
+grep -q '^detect_linux_libc()' "$TMP/target.sh" || fail "detect_linux_libc not found in install.sh"
+target_for() { env STUB_OS="$1" STUB_ARCH="$2" STUB_LIBC="$3" LINUX_LIBC="${4:-auto}" sh "$TMP/target.sh"; }
+[ "$(target_for Darwin arm64 none)" = aarch64-apple-darwin ] || fail "macOS arm64 target"
+[ "$(target_for Darwin x86_64 none musl)" = x86_64-apple-darwin ] || fail "--musl changed the macOS target"
+[ "$(target_for Linux x86_64 gnu)" = x86_64-unknown-linux-gnu ] || fail "glibc x86_64 target"
+[ "$(target_for Linux aarch64 gnu)" = aarch64-unknown-linux-gnu ] || fail "glibc aarch64 target"
+[ "$(target_for Linux x86_64 musl)" = x86_64-unknown-linux-musl ] || fail "musl x86_64 target"
+[ "$(target_for Linux aarch64 musl)" = aarch64-unknown-linux-musl ] || fail "musl aarch64 target"
+[ "$(target_for Linux x86_64 gnu musl)" = x86_64-unknown-linux-musl ] || fail "--musl on glibc"
+[ "$(target_for Linux x86_64 musl gnu)" = x86_64-unknown-linux-gnu ] || fail "HESPA_LIBC=gnu override"
+if target_for Linux x86_64 gnu bogus >/dev/null 2>&1; then fail "invalid HESPA_LIBC accepted"; fi
+out="$(sh "$INSTALLER" --musl --help)" || fail "--musl rejected"
+pass "target detection: macOS, glibc and musl Linux, --musl / HESPA_LIBC overrides"
+
 # The onboarding offer, extracted from install.sh with stubbed helpers and a fake
 # `hespa` that records its arguments.
 mkdir -p "$TMP/bin"

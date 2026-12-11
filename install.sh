@@ -8,6 +8,7 @@
 #   --version <tag>   Install a specific release tag (e.g. v0.4.0; default: latest)
 #   --dir <path>      Install directory (default: $HESPA_INSTALL_DIR or ~/.local/bin)
 #   --no-onboard      Skip launching `hespa onboard` after installation
+#   --musl            Linux: install the fully static musl build (auto-detected on musl systems)
 #   --yes             Non-interactive mode (accept defaults, skip prompts)
 #   -h, --help        Show this help message
 
@@ -18,6 +19,8 @@ REPO="${HESPA_REPO:-rawprogress/hespa}"
 MINISIGN_PUBKEY="${HESPA_MINISIGN_PUBKEY:-RWQwCpJHimub+6+v4itpBB3IhqM0OH4oW2AAQaabpqbuLAv0O2dnM01a}"
 VERSION="${HESPA_VERSION:-latest}"
 INSTALL_DIR="${HESPA_INSTALL_DIR:-$HOME/.local/bin}"
+# Linux C library of the pre-built binary: auto (detect), gnu or musl (static).
+LINUX_LIBC="${HESPA_LIBC:-auto}"
 RUN_ONBOARD=1
 NON_INTERACTIVE=0
 
@@ -38,6 +41,8 @@ Options:
   --version <tag>   Release tag to install (e.g. v0.4.0). Defaults to latest.
   --dir <path>      Target directory for the `hespa` binary (default: ~/.local/bin).
   --no-onboard      Do not offer or launch `hespa onboard` after install.
+  --musl            Linux: install the fully static musl build (the default on
+                    musl systems such as Alpine; glibc systems get the gnu build).
   --yes             Non-interactive mode (do not prompt on /dev/tty).
   -h, --help        Print this help.
 EOF
@@ -59,6 +64,10 @@ while [ "$#" -gt 0 ]; do
       RUN_ONBOARD=0
       shift
       ;;
+    --musl)
+      LINUX_LIBC=musl
+      shift
+      ;;
     --yes|-y)
       NON_INTERACTIVE=1
       shift
@@ -77,6 +86,25 @@ need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "Required command '$1' not found on PATH."
 }
 
+# Prints `musl` on musl-based Linux (Alpine, Void musl, ...), else `gnu`.
+detect_linux_libc() {
+  case "$LINUX_LIBC" in
+    gnu|musl) echo "$LINUX_LIBC"; return 0 ;;
+    auto) ;;
+    *) die "Unsupported HESPA_LIBC value: $LINUX_LIBC (use gnu or musl)" ;;
+  esac
+  # glibc first: Debian/Ubuntu with the `musl` package installed still get the gnu build.
+  if getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+    echo gnu
+  elif command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
+    echo musl
+  elif ls /lib/ld-musl-* >/dev/null 2>&1; then
+    echo musl
+  else
+    echo gnu
+  fi
+}
+
 detect_target() {
   os="$(uname -s)"
   arch="$(uname -m)"
@@ -89,9 +117,10 @@ detect_target() {
       esac
       ;;
     Linux)
+      libc="$(detect_linux_libc)" || exit 1
       case "$arch" in
-        x86_64|amd64)  echo "x86_64-unknown-linux-gnu" ;;
-        aarch64|arm64) echo "aarch64-unknown-linux-gnu" ;;
+        x86_64|amd64)  echo "x86_64-unknown-linux-${libc}" ;;
+        aarch64|arm64) echo "aarch64-unknown-linux-${libc}" ;;
         *) die "Unsupported Linux architecture for pre-built binary: $arch (build from source with: cargo install --git https://github.com/${REPO}.git hespa-cli)" ;;
       esac
       ;;

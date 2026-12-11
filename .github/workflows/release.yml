@@ -29,6 +29,12 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-15-intel
             target: x86_64-apple-darwin
+          # Fully static Linux builds (musl libc): no glibc version requirement, run on
+          # Alpine and other musl distributions. install.sh picks them on musl systems.
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
 
     steps:
       - name: Checkout repository
@@ -39,6 +45,17 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # C dependencies (bundled SQLite, ring) compile with the native musl-gcc wrapper.
+      - name: Install musl toolchain
+        if: endsWith(matrix.target, '-musl')
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+          echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
+
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
@@ -47,6 +64,17 @@ jobs:
       # `dist` profile: release + thin LTO + one codegen unit (only for published archives).
       - name: Build release binary
         run: cargo build --profile dist --locked -p hespa-cli --target ${{ matrix.target }}
+
+      - name: Verify the musl binary is statically linked
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          set -euo pipefail
+          info="$(file -b "target/${{ matrix.target }}/dist/hespa")"
+          echo "$info"
+          case "$info" in
+            *"statically linked"*|*"static-pie linked"*) ;;
+            *) echo "::error::musl build is not statically linked"; exit 1 ;;
+          esac
 
       # Data written by the previous signed release must survive this build's migrations;
       # a failure here blocks publishing (publish and publish-image need this job).
@@ -77,10 +105,59 @@ jobs:
           name: hespa-${{ matrix.target }}
           path: dist/*.tar.gz
 
+  # CycloneDX SBOM of the `hespa` binary's dependency graph (all targets), attached to the
+  # release, listed in the signed SHA256SUMS.txt and attested against the archives.
+  sbom:
+    name: SBOM (CycloneDX)
+    runs-on: ubuntu-latest
+
+    env:
+      CYCLONEDX_VERSION: 0.5.10
+      CYCLONEDX_SHA256: 2e4ef64a53c0a38d4b7d805c593b5f47ecd29821e98d81e484d03abaa0edb95f
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-cyclonedx (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          name="cargo-cyclonedx-x86_64-unknown-linux-gnu"
+          curl -fsSL -o "$RUNNER_TEMP/$name.tar.xz" \
+            "https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-${CYCLONEDX_VERSION}/$name.tar.xz"
+          echo "${CYCLONEDX_SHA256}  $RUNNER_TEMP/$name.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$name.tar.xz" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/$name/cargo-cyclonedx" "$HOME/.cargo/bin/cargo-cyclonedx"
+          cargo cyclonedx --version
+
+      - name: Generate SBOM
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo cyclonedx \
+            --format json --spec-version 1.5 --target all --override-filename sbom
+          mkdir -p dist
+          mv crates/hespa-cli/sbom.json "dist/hespa-${GITHUB_REF_NAME}-sbom.cdx.json"
+
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: hespa-sbom
+          path: dist/*.cdx.json
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, sbom]
     runs-on: ubuntu-latest
+
+    # Job-level permissions replace the workflow defaults: `id-token` + `attestations`
+    # let actions/attest-* sign build provenance and SBOM attestations via Sigstore.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
 
     env:
       # Must match `RELEASE_PUBLIC_KEY` in crates/hespa-daemon/src/update/mod.rs and install.sh.
@@ -101,10 +178,10 @@ jobs:
       - name: Generate SHA256 checksums and Homebrew formula
         run: |
           set -euo pipefail
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS.txt)
+          (cd dist && sha256sum -- *.tar.gz *.cdx.json > SHA256SUMS.txt)
           scripts/render-homebrew-formula.sh "${GITHUB_REF_NAME}" dist/SHA256SUMS.txt \
             "${GITHUB_REPOSITORY}" > dist/hespa.rb
-          (cd dist && sha256sum hespa.rb >> SHA256SUMS.txt)
+          (cd dist && sha256sum -- hespa.rb >> SHA256SUMS.txt)
 
       - name: Install minisign
         run: |
@@ -130,6 +207,18 @@ jobs:
           # Fail if the secret does not match the public key embedded in the binary.
           minisign -V -P "$HESPA_MINISIGN_PUBKEY" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
 
+      # Verify with `gh attestation verify <archive> --repo <owner>/<repo>`.
+      - name: Attest build provenance (archives, formula, SBOM)
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/SHA256SUMS.txt
+
+      - name: Attest SBOM for the release archives
+        uses: actions/attest-sbom@v4
+        with:
+          subject-path: dist/*.tar.gz
+          sbom-path: dist/hespa-${{ github.ref_name }}-sbom.cdx.json
+
       - name: Extract release notes from CHANGELOG.md
         id: notes
         run: |
@@ -153,6 +242,7 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/hespa.rb
+            dist/*.cdx.json
             dist/SHA256SUMS.txt
             dist/SHA256SUMS.txt.minisig
 

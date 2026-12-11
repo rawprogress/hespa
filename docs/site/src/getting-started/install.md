@@ -28,6 +28,18 @@ The script detects your OS and architecture, downloads the matching archive from
 release's `SHA256SUMS.txt`, installs `hespa` into `~/.local/bin` without `sudo`, and offers
 to start the [onboarding wizard](onboarding.md).
 
+On Linux it picks the glibc build, or the fully static musl build on musl distributions
+such as Alpine. Pass `--musl` (or set `HESPA_LIBC=musl`) to install the static build on a
+glibc system too, for example on an old distribution whose glibc is too old for the regular
+build:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/rawprogress/hespa/main/install.sh | sh -s -- --musl
+```
+
+Static builds are published from the first release after 0.5.3 on, and a static build
+updates itself to the static build of the next release.
+
 It also installs [shell completions and man pages](#shell-completions-and-man-pages), but
 only into directories that already exist (it never creates them):
 
@@ -85,7 +97,8 @@ Docker works the same way. The image runs the daemon; open the Web PWA at
 
 ## Option E: build from source
 
-Requires Rust 1.89 or newer.
+Requires Rust 1.91 or newer (`rust-version` in `Cargo.toml`, checked in CI). The repository's
+`rust-toolchain.toml` selects the current stable toolchain when you build with rustup.
 
 ```bash
 git clone https://github.com/rawprogress/hespa.git
@@ -132,6 +145,23 @@ hespa man --out-dir ~/.local/share/man/man1                    # all pages: hesp
 Release archives already contain them under `completions/` and `man/`. For zsh, make sure
 the directory is on `$fpath` before `compinit` runs (`fpath=(~/.zfunc $fpath)` in
 `~/.zshrc`).
+
+## Verify a download by hand
+
+The installer and the self-updater verify releases for you. To check an archive yourself:
+
+```bash
+tag=vX.Y.Z target=x86_64-unknown-linux-gnu    # the release and platform to check
+base=https://github.com/rawprogress/hespa/releases/download/$tag
+curl -fsSLO "$base/hespa-$tag-$target.tar.gz" -O "$base/SHA256SUMS.txt" -O "$base/SHA256SUMS.txt.minisig"
+minisign -Vm SHA256SUMS.txt -P RWQwCpJHimub+6+v4itpBB3IhqM0OH4oW2AAQaabpqbuLAv0O2dnM01a
+sha256sum --check --ignore-missing SHA256SUMS.txt     # macOS: shasum -a 256 -c --ignore-missing
+gh attestation verify "hespa-$tag-$target.tar.gz" --repo rawprogress/hespa
+```
+
+Each release also attaches a CycloneDX SBOM of the binary's dependencies,
+`hespa-<tag>-sbom.cdx.json`. SBOMs and build provenance attestations exist for releases
+after 0.5.3.
 
 ## Check the installation
 

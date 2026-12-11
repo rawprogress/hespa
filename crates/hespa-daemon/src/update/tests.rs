@@ -121,7 +121,74 @@ fn archive_name_matches_release_workflow() {
         release("v1.2.3").archive_name("aarch64-unknown-linux-gnu"),
         "hespa-v1.2.3-aarch64-unknown-linux-gnu.tar.gz"
     );
+    // Static musl builds are separate assets; a musl binary updates to the musl archive.
+    assert_eq!(
+        release("v1.2.3").archive_name("x86_64-unknown-linux-musl"),
+        "hespa-v1.2.3-x86_64-unknown-linux-musl.tar.gz"
+    );
+    assert_eq!(
+        release("v1.2.3").archive_name("aarch64-unknown-linux-musl"),
+        "hespa-v1.2.3-aarch64-unknown-linux-musl.tar.gz"
+    );
     assert!(!super::BUILD_TARGET.is_empty() && super::BUILD_TARGET != "unknown");
+}
+
+/// Every target published by release.yml, gnu and musl side by side.
+const RELEASE_TARGETS: [&str; 6] = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+];
+
+#[test]
+fn each_target_resolves_exactly_its_own_archive_and_checksum() {
+    let mut rel = release("v1.2.3");
+    let mut sums = String::new();
+    let extra = [
+        "hespa.rb",
+        "hespa-v1.2.3-sbom.cdx.json",
+        "SHA256SUMS.txt",
+        "SHA256SUMS.txt.minisig",
+    ];
+    let names: Vec<String> = RELEASE_TARGETS
+        .iter()
+        .map(|t| rel.archive_name(t))
+        .chain(extra.iter().map(|n| (*n).to_owned()))
+        .collect();
+    for (i, name) in names.iter().enumerate() {
+        rel.assets.push(ReleaseAsset {
+            name: name.clone(),
+            browser_download_url: format!("https://example.invalid/{name}"),
+            size: 1,
+        });
+        if name.ends_with(".tar.gz") || name.ends_with(".rb") || name.ends_with(".cdx.json") {
+            sums.push_str(&format!("{:064x}  {name}\n", i + 1));
+        }
+    }
+    let parsed = parse_checksums(&sums);
+    for (i, target) in RELEASE_TARGETS.iter().enumerate() {
+        let name = rel.archive_name(target);
+        let asset = rel.asset(&name).unwrap();
+        assert_eq!(asset.name, name);
+        assert!(
+            asset
+                .browser_download_url
+                .ends_with(&format!("-{target}.tar.gz"))
+        );
+        assert_eq!(parsed.get(&name), Some(&format!("{:064x}", i + 1)));
+    }
+    // The gnu name is a prefix of nothing and the musl name never matches a gnu asset.
+    assert!(
+        rel.asset("hespa-v1.2.3-x86_64-unknown-linux.tar.gz")
+            .is_none()
+    );
+    assert!(
+        rel.asset(&rel.archive_name("riscv64gc-unknown-linux-musl"))
+            .is_none()
+    );
 }
 
 #[test]
@@ -876,6 +943,42 @@ async fn archive_not_listed_in_signed_sums_is_rejected() {
     assert_eq!(host.last().phase, UpdatePhase::Error);
     assert!(host.last().error.unwrap_or_default().contains("not listed"));
     assert!(std::fs::read_to_string(&h.exe).unwrap().contains("0.4.0"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sibling_target_archives_are_never_downloaded() {
+    // A musl build next to the running target's archive (cf. x86_64-unknown-linux-gnu
+    // and x86_64-unknown-linux-musl): only the exact target name is fetched.
+    let h = Harness::new();
+    let source = FixtureSource::signed("v9.9.9");
+    let decoy = "hespa-v9.9.9-test-target-musl.tar.gz";
+    let decoy_url = format!("https://fixtures.invalid/{decoy}");
+    source.edit(|rel, files| {
+        rel.assets.insert(
+            0,
+            ReleaseAsset {
+                name: decoy.to_owned(),
+                browser_download_url: decoy_url.clone(),
+                size: 3,
+            },
+        );
+        files.insert(decoy_url.clone(), b"bad".to_vec());
+    });
+    let host = Arc::new(FakeHost::default());
+    let (mut updater, _rx) = Updater::new(
+        h.opts(InstallMethod::Standalone, "0.4.0"),
+        source.clone(),
+        host.clone(),
+    );
+    updater.handle(UpdateCommand::Check).await;
+    let downloads = source.downloads.lock().unwrap().clone();
+    assert!(!downloads.contains(&decoy_url), "{downloads:?}");
+    assert!(
+        downloads.iter().any(|u| u.ends_with(FIXTURE_ARCHIVE_NAME)),
+        "{downloads:?}"
+    );
+    assert_ne!(host.last().phase, UpdatePhase::Error, "{:?}", host.last());
 }
 
 #[cfg(unix)]
