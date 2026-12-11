@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
-use super::testkit::{FakeDaemon, FakeOutbox, FakeTransport, assistant_text, turn_complete};
+use super::testkit::{FakeDaemon, FakeOutbox, FakeTransport, assistant_text, event, turn_complete};
 use super::*;
 use crate::common::route_fixtures;
 use crate::interactive::fixtures::{ask_event, bash_event, cancelled_event, plan_event};
@@ -270,6 +270,40 @@ async fn dm_message_goes_to_main_and_replies_stream_back() {
     h.say(DM, "@ghost hi").await;
     let texts = h.texts();
     assert!(texts[0].2.contains("Bot @ghost not found"), "{texts:?}");
+}
+
+/// An engine error is posted once: the turn's `TurnComplete` repeats it as
+/// `result_text` (ACP, Codex, OpenCode), which must not become a second message.
+#[tokio::test]
+async fn engine_errors_are_posted_once() {
+    let mut h = harness();
+    h.connect().await;
+    h.say(DM, "hello").await;
+    let _ = h.frames();
+    let msg = "model not available";
+    h.state
+        .handle_session_event(event(
+            h.main.id,
+            1,
+            json!({"kind": "error", "message": msg}),
+        ))
+        .await;
+    let mut done = turn_complete(h.main.id, 2, Some(msg));
+    if let hespa_proto::EventPayload::TurnComplete { is_error, .. } = &mut done.payload {
+        *is_error = true;
+    }
+    h.state.handle_session_event(done).await;
+    let texts = h.texts();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].2.contains(msg));
+
+    // A different result text of the next turn is still posted.
+    h.state
+        .handle_session_event(turn_complete(h.main.id, 3, Some("all good")))
+        .await;
+    let texts = h.texts();
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert_eq!(texts[0].2, "all good");
 }
 
 #[tokio::test]

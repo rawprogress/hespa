@@ -25,6 +25,7 @@ impl SlackBridgeState {
             session_origin_target: HashMap::new(),
             channel_active_thread: HashMap::new(),
             sent_text_in_turn: HashSet::new(),
+            error_sent_in_turn: HashMap::new(),
             router: ChatRouter::new(ChannelKind::Slack, Vec::new()),
             pending_bot_dispatches: Vec::new(),
             pending_session_dispatches: HashMap::new(),

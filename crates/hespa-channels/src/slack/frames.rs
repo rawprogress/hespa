@@ -573,6 +573,7 @@ impl SlackBridgeState {
                 }
                 EventPayload::TurnStarted { .. } | EventPayload::TurnComplete { .. } => {
                     self.sent_text_in_turn.remove(&event.session_id);
+                    self.error_sent_in_turn.remove(&event.session_id);
                     self.voice_turns.clear(event.session_id);
                 }
                 _ => {}
@@ -583,6 +584,7 @@ impl SlackBridgeState {
         match event.payload {
             EventPayload::TurnStarted { .. } => {
                 self.sent_text_in_turn.remove(&event.session_id);
+                self.error_sent_in_turn.remove(&event.session_id);
                 self.voice_turns.clear(event.session_id);
             }
             EventPayload::AssistantText { text, .. } => {
@@ -681,6 +683,7 @@ impl SlackBridgeState {
                 ..
             } => {
                 let already_sent = self.sent_text_in_turn.remove(&event.session_id);
+                let error_sent = self.error_sent_in_turn.remove(&event.session_id);
                 let spoken = self.voice_turns.take(event.session_id);
                 if !is_error && let Some(text) = spoken {
                     self.spawn_voice_reply(&target, text);
@@ -688,6 +691,7 @@ impl SlackBridgeState {
                 if let Some(text) = result_text
                     && !text.trim().is_empty()
                     && !already_sent
+                    && error_sent.as_deref().map(str::trim) != Some(text.trim())
                 {
                     let formatted = if is_error {
                         format!("*Error:* {text}")
@@ -702,6 +706,7 @@ impl SlackBridgeState {
                 if !message.trim().is_empty() {
                     self.reply(&target, format!("*Engine error:* {message}"))
                         .await;
+                    self.error_sent_in_turn.insert(event.session_id, message);
                 }
             }
             _ => {}

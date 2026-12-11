@@ -422,6 +422,11 @@ struct WarmProcess {
     turn_output_seen: bool,
     /// A `TaskFinished` arrived since the current turn began, before any turn output.
     turn_saw_task_finish: bool,
+    /// Tool call ids this process already reported. An engine can still report a tool of
+    /// a turn that already ended (Codex finishing the command of an interrupted turn, an
+    /// ACP agent's late update of a cancelled call); such an event is shown but never
+    /// counts as a turn the engine started on its own.
+    known_tool_ids: std::collections::HashSet<String>,
     /// Tool hook callbacks registered with the engine at startup (`None` = none).
     /// While set, `tool_pre` hooks are answered through the engine's own hook callbacks,
     /// so the interactive permission path must not evaluate them a second time.
@@ -886,6 +891,20 @@ fn is_phantom_turn_complete(payload: &EventPayload) -> bool {
             if usage.input_tokens == 0 && usage.output_tokens == 0
     )
 }
+
+/// The tool call id of a `ToolCall` / `ToolResult` / `ToolImage` / tool permission prompt.
+fn event_tool_id(payload: &EventPayload) -> Option<&str> {
+    match payload {
+        EventPayload::ToolCall { tool_use_id, .. }
+        | EventPayload::ToolResult { tool_use_id, .. }
+        | EventPayload::ToolImage { tool_use_id, .. } => Some(tool_use_id.as_str()),
+        EventPayload::PermissionRequest { tool_use_id, .. } => tool_use_id.as_deref(),
+        _ => None,
+    }
+}
+
+/// Upper bound of [`WarmProcess::known_tool_ids`] (cleared when exceeded).
+const KNOWN_TOOL_IDS_MAX: usize = 4096;
 
 fn opens_engine_turn(payload: &EventPayload) -> bool {
     // `SessionInit` is deliberately excluded: some engines emit it when a process starts,
