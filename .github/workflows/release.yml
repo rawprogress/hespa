@@ -208,16 +208,98 @@ jobs:
           minisign -V -P "$HESPA_MINISIGN_PUBKEY" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig
 
       # Verify with `gh attestation verify <archive> --repo <owner>/<repo>`.
+      # Attestations go through Sigstore, whose transient errors (HTTP 5xx) must not block a
+      # release: each one is tried up to three times with a pause in between, and the
+      # release is published without it if all attempts fail (the minisign-signed
+      # SHA256SUMS.txt stays the trust anchor; see "Report missing attestations").
       - name: Attest build provenance (archives, formula, SBOM)
+        id: provenance-1
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/SHA256SUMS.txt
+
+      - name: Wait before retrying build provenance
+        if: steps.provenance-1.outcome == 'failure'
+        run: sleep 30
+
+      - name: Attest build provenance (attempt 2)
+        id: provenance-2
+        if: steps.provenance-1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: dist/SHA256SUMS.txt
+
+      - name: Wait before retrying build provenance again
+        if: steps.provenance-2.outcome == 'failure'
+        run: sleep 90
+
+      - name: Attest build provenance (attempt 3)
+        id: provenance-3
+        if: steps.provenance-2.outcome == 'failure'
+        continue-on-error: true
         uses: actions/attest-build-provenance@v4
         with:
           subject-checksums: dist/SHA256SUMS.txt
 
       - name: Attest SBOM for the release archives
+        id: sbom-1
+        continue-on-error: true
         uses: actions/attest-sbom@v4
         with:
           subject-path: dist/*.tar.gz
           sbom-path: dist/hespa-${{ github.ref_name }}-sbom.cdx.json
+
+      - name: Wait before retrying the SBOM attestation
+        if: steps.sbom-1.outcome == 'failure'
+        run: sleep 30
+
+      - name: Attest SBOM for the release archives (attempt 2)
+        id: sbom-2
+        if: steps.sbom-1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-sbom@v4
+        with:
+          subject-path: dist/*.tar.gz
+          sbom-path: dist/hespa-${{ github.ref_name }}-sbom.cdx.json
+
+      - name: Wait before retrying the SBOM attestation again
+        if: steps.sbom-2.outcome == 'failure'
+        run: sleep 90
+
+      - name: Attest SBOM for the release archives (attempt 3)
+        id: sbom-3
+        if: steps.sbom-2.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-sbom@v4
+        with:
+          subject-path: dist/*.tar.gz
+          sbom-path: dist/hespa-${{ github.ref_name }}-sbom.cdx.json
+
+      - name: Report missing attestations
+        if: steps.provenance-3.outcome == 'failure' || steps.sbom-3.outcome == 'failure'
+        env:
+          PROVENANCE_FAILED: ${{ steps.provenance-3.outcome == 'failure' }}
+          SBOM_FAILED: ${{ steps.sbom-3.outcome == 'failure' }}
+        run: |
+          set -euo pipefail
+          if [ "$PROVENANCE_FAILED" = "true" ] && [ "$SBOM_FAILED" = "true" ]; then
+            list="build provenance and SBOM"
+          elif [ "$PROVENANCE_FAILED" = "true" ]; then
+            list="build provenance"
+          else
+            list="SBOM"
+          fi
+          echo "::warning title=Attestation missing::${list} attestation failed after 3 attempts; the release is published without it."
+          {
+            echo "## Attestation missing"
+            echo
+            echo "The ${list} attestation failed after 3 attempts (Sigstore unavailable?)."
+            echo "The release is published anyway: the minisign-signed \`SHA256SUMS.txt\` remains"
+            echo "the trust anchor, but \`gh attestation verify\` fails for this release until the"
+            echo "attestation exists. Re-run this job to add it (the release is updated in place)."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Extract release notes from CHANGELOG.md
         id: notes
