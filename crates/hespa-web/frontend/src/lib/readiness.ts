@@ -140,3 +140,14 @@ export const PERMISSION_MODES: PermissionModeInfo[] = [
 export function permissionModeInfo(mode: PermissionMode): PermissionModeInfo {
   return PERMISSION_MODES.find((m) => m.value === mode) ?? PERMISSION_MODES[0];
 }
+
+/** `base`, or `base-2`, `base-3`, … when a bot already has that name (case-insensitive),
+ *  so running onboarding again does not collide with the first bot. */
+export function freeBotName(base: string, taken: string[]): string {
+  const names = new Set(taken.map((n) => n.toLowerCase()));
+  if (!names.has(base.toLowerCase())) return base;
+  for (let i = 2; ; i++) {
+    const candidate = `${base}-${i}`;
+    if (!names.has(candidate.toLowerCase())) return candidate;
+  }
+}

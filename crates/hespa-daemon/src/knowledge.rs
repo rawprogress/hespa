@@ -28,69 +28,10 @@ pub fn knowledge_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("shared").join("KNOWLEDGE")
 }
 
-/// Validates and sanitizes a knowledge document name into a safe single-component slug.
-/// Rejects path traversal attempts (`/`, `\`, `..`, null bytes) and empty names.
+/// Validates and sanitizes a knowledge document name into a safe single-component slug
+/// (see [`hespa_proto::knowledge_doc_slug`]).
 pub fn sanitize_doc_name(raw_name: &str) -> Result<String, String> {
-    let trimmed = raw_name.trim();
-    if trimmed.is_empty() {
-        return Err("knowledge document name cannot be empty".to_owned());
-    }
-    if trimmed.contains('\0')
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
-        || trimmed.contains("..")
-    {
-        return Err(format!(
-            "invalid knowledge document name `{trimmed}`: path separators and `..` are forbidden"
-        ));
-    }
-
-    // `get` instead of slicing: the last three bytes may split a multi-byte character.
-    let without_ext = match trimmed.len().checked_sub(3).and_then(|cut| {
-        trimmed
-            .get(cut..)
-            .filter(|ext| ext.eq_ignore_ascii_case(".md"))
-            .map(|_| &trimmed[..cut])
-    }) {
-        Some(stem) => stem,
-        None => trimmed,
-    };
-
-    let mut slug = String::with_capacity(without_ext.len());
-    let mut prev_dash = false;
-    for ch in without_ext.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            slug.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if (ch == '-' || ch.is_whitespace() || ch == '.') && !prev_dash && !slug.is_empty() {
-            slug.push('-');
-            prev_dash = true;
-        } else if !ch.is_ascii_alphanumeric()
-            && ch != '-'
-            && ch != '_'
-            && !ch.is_whitespace()
-            && ch != '.'
-        {
-            return Err(format!(
-                "invalid character `{ch}` in knowledge document name `{trimmed}`"
-            ));
-        }
-    }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-
-    if slug.is_empty() || slug == "." || slug == ".." {
-        return Err(format!("invalid knowledge document name `{trimmed}`"));
-    }
-
-    // Verify filename is a single normal path component.
-    let candidate = PathBuf::from(format!("{slug}.md"));
-    let mut comps = candidate.components();
-    match (comps.next(), comps.next()) {
-        (Some(Component::Normal(_)), None) => Ok(slug),
-        _ => Err(format!("invalid knowledge document name `{trimmed}`")),
-    }
+    hespa_proto::knowledge_doc_slug(raw_name)
 }
 
 /// Lists all Markdown knowledge documents sorted by name.
@@ -145,8 +86,14 @@ pub fn list_docs(data_dir: &Path) -> io::Result<Vec<KnowledgeDoc>> {
     Ok(docs)
 }
 
-/// Creates or overwrites a knowledge document under `<data_dir>/shared/KNOWLEDGE/<slug>.md`.
-pub fn save_doc(data_dir: &Path, name: &str, content: &str) -> Result<KnowledgeDoc, String> {
+/// Creates a knowledge document under `<data_dir>/shared/KNOWLEDGE/<slug>.md`. An
+/// existing document is only replaced with `overwrite`.
+pub fn save_doc(
+    data_dir: &Path,
+    name: &str,
+    content: &str,
+    overwrite: bool,
+) -> Result<KnowledgeDoc, String> {
     if name.trim().starts_with(KNOWLEDGE_VAULT_PREFIX) {
         return Err(
             "vault notes are read-only; Hespa never writes to the knowledge vault".to_owned(),
@@ -170,6 +117,11 @@ pub fn save_doc(data_dir: &Path, name: &str, content: &str) -> Result<KnowledgeD
         return Err("refusing to write outside knowledge directory".to_owned());
     }
 
+    if !overwrite && path.exists() {
+        return Err(format!(
+            "knowledge document `{slug}` already exists; save it with overwrite to replace it"
+        ));
+    }
     fs::write(&path, content)
         .map_err(|err| format!("failed writing knowledge document `{slug}`: {err}"))?;
 
@@ -186,6 +138,30 @@ pub fn save_doc(data_dir: &Path, name: &str, content: &str) -> Result<KnowledgeD
         source: KnowledgeSource::Shared,
         truncated: false,
     })
+}
+
+/// Deletes a shared knowledge document; returns its slug. Vault notes are never touched.
+pub fn delete_doc(data_dir: &Path, name: &str) -> Result<String, String> {
+    if name.trim().starts_with(KNOWLEDGE_VAULT_PREFIX) {
+        return Err(
+            "vault notes are read-only; Hespa never deletes from the knowledge vault".to_owned(),
+        );
+    }
+    let slug = sanitize_doc_name(name)?;
+    let dir = knowledge_dir(data_dir);
+    let path = dir.join(format!("{slug}.md"));
+    if path.parent() != Some(dir.as_path()) {
+        return Err("refusing to delete outside knowledge directory".to_owned());
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(slug),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            Err(format!("no knowledge document `{slug}`"))
+        }
+        Err(err) => Err(format!(
+            "failed deleting knowledge document `{slug}`: {err}"
+        )),
+    }
 }
 
 /// Fast case-insensitive line-context search across all curated knowledge documents.
@@ -555,7 +531,7 @@ mod tests {
     #[test]
     fn hand_placed_docs_are_readable_and_bad_files_do_not_break_the_list() {
         let tmp = tempfile::tempdir().unwrap();
-        save_doc(tmp.path(), "runbook", "restart the cache\n").unwrap();
+        save_doc(tmp.path(), "runbook", "restart the cache\n", false).unwrap();
         let dir = knowledge_dir(tmp.path());
         std::fs::write(dir.join("Team Notes.md"), "gamma ray\n").unwrap();
         std::fs::write(dir.join("binary.md"), [0xff_u8, 0xfe, b'x']).unwrap();
@@ -581,6 +557,27 @@ mod tests {
     }
 
     #[test]
+    fn saving_over_a_doc_needs_overwrite_and_docs_can_be_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        save_doc(tmp.path(), "Runbook", "v1", false).unwrap();
+        let err = save_doc(tmp.path(), "runbook.md", "v2", false).unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(read_doc(tmp.path(), None, "runbook").unwrap().content, "v1");
+        save_doc(tmp.path(), "runbook", "v2", true).unwrap();
+        assert_eq!(read_doc(tmp.path(), None, "runbook").unwrap().content, "v2");
+
+        assert_eq!(delete_doc(tmp.path(), "Runbook.md").unwrap(), "runbook");
+        assert!(list_docs(tmp.path()).unwrap().is_empty());
+        assert!(
+            delete_doc(tmp.path(), "runbook")
+                .unwrap_err()
+                .contains("no knowledge")
+        );
+        assert!(delete_doc(tmp.path(), "../etc").is_err());
+        assert!(delete_doc(tmp.path(), "vault:Projects/Plan.md").is_err());
+    }
+
+    #[test]
     fn save_list_and_search_knowledge_docs() {
         let tmp = tempfile::tempdir().unwrap();
 
@@ -590,6 +587,7 @@ mod tests {
             tmp.path(),
             "Deploy Playbook.md",
             "# Production Deploys\nAlways run cargo clippy before tagging.\nTailscale MagicDNS host: studio.ts.net\n",
+            false,
         )
         .unwrap();
         assert_eq!(doc.name, "deploy-playbook");
@@ -598,6 +596,7 @@ mod tests {
             tmp.path(),
             "architecture",
             "# Architecture\nSingle-owner SQLite with WAL and FULLFSYNC.\n",
+            false,
         )
         .unwrap();
 
@@ -633,13 +632,13 @@ mod tests {
             "bad$name",
         ] {
             assert!(
-                save_doc(tmp.path(), bad, "content").is_err(),
+                save_doc(tmp.path(), bad, "content", false).is_err(),
                 "expected `{bad}` to be rejected"
             );
         }
 
         let oversized = "a".repeat(KNOWLEDGE_MAX_BYTES + 1);
-        let err = save_doc(tmp.path(), "huge", &oversized).unwrap_err();
+        let err = save_doc(tmp.path(), "huge", &oversized, false).unwrap_err();
         assert!(err.contains("limit"));
     }
 
@@ -663,7 +662,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, root.join("Projects/link.md")).unwrap();
 
-        save_doc(data.path(), "runbook", "Backup audit runs monthly.").unwrap();
+        save_doc(data.path(), "runbook", "Backup audit runs monthly.", false).unwrap();
 
         let listed: Vec<String> = list_vault_docs(root).into_iter().map(|d| d.name).collect();
         assert_eq!(
@@ -700,7 +699,7 @@ mod tests {
             );
         }
         assert!(read_doc(data.path(), None, "vault:Projects/Plan.md").is_err());
-        assert!(save_doc(data.path(), "vault:Projects/Plan.md", "overwrite").is_err());
+        assert!(save_doc(data.path(), "vault:Projects/Plan.md", "overwrite", true).is_err());
         assert_eq!(
             fs::read_to_string(root.join("Projects/Plan.md")).unwrap(),
             "# Plan\nShip the quarterly backup audit.\n"

@@ -140,6 +140,9 @@ check = true                      # false = never contact the network for update
 # format = "text"                 # or "json" (HESPA_LOG_FORMAT overrides)
 # max_size_mb = 10                # rotate daemon.log; 0 = never
 # keep = 5
+
+# [hub]
+# offline_timeout_secs = 30       # fail open @bot@host requests of a peer offline this long; 0 = wait
 ```
 
 Every key, its type, default and meaning is listed below.

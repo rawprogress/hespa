@@ -33,6 +33,7 @@ predicates are deduplicated case- and diacritic-insensitively.
 ```bash
 hespa memory remember "deploy" "target" "eu-central-1"
 hespa memory remember "Always run cargo clippy before committing"
+hespa memory remember --bot coder "deploy" "branch" "release"
 hespa memory recall "deploy"
 hespa memory history "deploy"
 hespa memory invalidate <fact-id> --reason "migrated to us-east-1"
@@ -40,6 +41,15 @@ hespa memory invalidate <fact-id> --reason "migrated to us-east-1"
 
 TUI and Web: `/remember <note>` or `/remember subject | predicate | object`, and the
 Memory view. Saved facts show a short confirmation toast.
+
+**Scope.** A fact is either shared across all bots or belongs to one bot. The rule is the
+same in every client:
+
+- `/remember` in a conversation stores the fact for the bot you are talking to (shared
+  when no bot is selected).
+- The Memory view's form (Web: *Scope*; TUI: `a`, then the *Scope* field with ←/→) and
+  `hespa memory remember` store shared facts unless you pick a bot (`--bot <name|id>` in
+  the CLI).
 
 Facts a bot saved during a conversation remember where they came from (the thread and
 message). The Web Memory view shows a "from <thread> · #<seq>" link on every such fact
@@ -141,6 +151,18 @@ applied directly by default or held for approval in the Inbox
 
 Markdown files in `shared/KNOWLEDGE/` are searchable by every bot through
 `knowledge_search` and listed with `hespa knowledge list` and the Knowledge view.
+
+```bash
+hespa knowledge save runbook ./runbook.md              # creates `runbook`
+hespa knowledge save runbook ./runbook.md --overwrite  # replaces it
+hespa knowledge delete runbook
+```
+
+Saving never replaces another doc silently: the CLI needs `--overwrite`, the TUI asks you
+to save a second time, and the Web PWA asks for confirmation. Saving the doc you opened
+replaces it directly. Delete a doc with `d` (twice) in the TUI knowledge view or the
+trash button in the Web editor; vault notes are never deleted. The Web PWA confirms a save
+or delete only after the daemon reports it done.
 
 ### Knowledge vault
 

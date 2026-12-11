@@ -23,6 +23,8 @@ pub mod peer_tokens;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use hespa_proto::{ClientFrame, PeerScope};
 use uuid::Uuid;
@@ -94,8 +96,13 @@ pub struct HubState {
     /// Session id → correlation id of the running `hub_submit` turn.
     pub(crate) active_turns: Mutex<HashMap<Uuid, Uuid>>,
     pub bridges: LocalBridges,
-    /// Serializes outbound poll rounds.
+    /// Serializes outbound poll rounds (and cancellations, so a reply in flight does not
+    /// overwrite a cancelled request).
     pub(crate) poll_lock: tokio::sync::Mutex<()>,
+    /// `[hub] offline_timeout_secs` (`0` = wait for the peer indefinitely).
+    offline_timeout_secs: AtomicU64,
+    /// Peer name → when polling it first failed (cleared on the next successful poll).
+    unreachable_since: Mutex<HashMap<String, Instant>>,
 }
 
 impl HubState {
@@ -106,7 +113,36 @@ impl HubState {
             active_turns: Mutex::new(HashMap::new()),
             bridges: LocalBridges::default(),
             poll_lock: tokio::sync::Mutex::new(()),
+            offline_timeout_secs: AtomicU64::new(hespa_proto::DEFAULT_HUB_OFFLINE_TIMEOUT_SECS),
+            unreachable_since: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_offline_timeout_secs(&self, secs: u64) {
+        self.offline_timeout_secs.store(secs, Ordering::Relaxed);
+    }
+
+    /// Records a failed poll of `host` at `now`. Returns how long the peer has been
+    /// unreachable once that exceeds the offline timeout (`None` while it may still come
+    /// back, or when the timeout is off).
+    pub(crate) fn peer_unreachable(&self, host: &str, now: Instant) -> Option<Duration> {
+        let since = *self
+            .unreachable_since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(host.to_ascii_lowercase())
+            .or_insert(now);
+        let timeout = self.offline_timeout_secs.load(Ordering::Relaxed);
+        let offline = now.saturating_duration_since(since);
+        (timeout > 0 && offline >= Duration::from_secs(timeout)).then_some(offline)
+    }
+
+    /// The peer answered a poll: its offline clock restarts.
+    pub(crate) fn peer_reachable(&self, host: &str) {
+        self.unreachable_since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&host.to_ascii_lowercase());
     }
 
     pub(crate) fn lock_inbound(&self) -> std::sync::MutexGuard<'_, HashSet<Uuid>> {

@@ -321,6 +321,27 @@ impl AppState {
         self.apply_hub_request(request);
     }
 
+    /// Demo-mode cancellation of an open request.
+    pub fn apply_demo_hub_cancel(&mut self, correlation_id: Uuid) {
+        let Some(mut request) = self
+            .hub
+            .as_ref()
+            .and_then(|hub| {
+                hub.requests
+                    .iter()
+                    .find(|r| r.correlation_id == correlation_id)
+            })
+            .cloned()
+        else {
+            return;
+        };
+        request.status = HubRequestStatus::Failed;
+        request.error = Some("cancelled".to_owned());
+        request.delivered = true;
+        request.updated_at = Utc::now();
+        self.apply_hub_request(request);
+    }
+
     /// Demo-mode token creation.
     pub fn apply_demo_peer_token(&mut self, name: &str, scopes: Vec<PeerScope>) {
         let now = Utc::now();
@@ -381,6 +402,36 @@ mod tests {
         state.status_banner = None;
         state.apply_hub_request(running);
         assert!(state.status_banner.is_none());
+    }
+
+    #[test]
+    fn demo_cancel_fails_the_open_request() {
+        let mut state = AppState::new(
+            crate::theme::Theme::neutral(),
+            false,
+            std::path::PathBuf::from("/tmp/bots"),
+        );
+        state.hub = Some(AppState::demo_hub_overview("laptop"));
+        let open = state
+            .hub
+            .as_ref()
+            .unwrap()
+            .requests
+            .iter()
+            .find(|r| !r.status.is_final())
+            .unwrap()
+            .correlation_id;
+        state.apply_demo_hub_cancel(open);
+        let req = state
+            .hub
+            .as_ref()
+            .unwrap()
+            .requests
+            .iter()
+            .find(|r| r.correlation_id == open)
+            .unwrap();
+        assert_eq!(req.status, HubRequestStatus::Failed);
+        assert_eq!(req.error.as_deref(), Some("cancelled"));
     }
 
     #[test]

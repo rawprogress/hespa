@@ -206,6 +206,12 @@ impl SessionManager {
             HandoffTarget::Discord => hespa_proto::ChannelKind::Discord,
             HandoffTarget::Slack => hespa_proto::ChannelKind::Slack,
         };
+        if let Err(err) = self
+            .store
+            .record_channel_chat(channel, &chat_id, session_id, bot.id)
+        {
+            tracing::warn!(%session_id, error = %err, "failed recording the handoff chat");
+        }
         let _ = self.tx.send(DaemonBroadcast::ChatRetargeted {
             channel,
             chat_id,
@@ -223,6 +229,17 @@ impl SessionManager {
             ),
         );
         Ok(detail)
+    }
+
+    /// The chats of `channel` paired with sessions (most recent [`crate::db::MAX_CHANNEL_CHATS`],
+    /// oldest first), for channel bridges that (re)connect.
+    pub fn list_channel_chats(
+        &self,
+        channel: hespa_proto::ChannelKind,
+    ) -> Result<Vec<hespa_proto::ChannelSessionChat>, ManagerError> {
+        Ok(self
+            .store
+            .list_channel_chats(channel, crate::db::MAX_CHANNEL_CHATS)?)
     }
 
     /// Every identity link group.

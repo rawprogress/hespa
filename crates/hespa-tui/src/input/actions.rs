@@ -1152,6 +1152,7 @@ pub(super) async fn execute_command_action(
             state.open_tool_output(None);
         }
         CommandAction::OpenHosts => open_hosts(state, client_tx).await,
+        CommandAction::OpenOnboarding => state.open_onboarding(),
         CommandAction::CopyLastReply => copy_last_reply(state),
         CommandAction::SendToChannel => {
             state.composer_set("/send ");
@@ -2227,6 +2228,7 @@ pub(super) async fn execute_slash_command(
         SlashCommand::Remind(arg) => remind(&arg, state, client_tx).await,
         SlashCommand::Knowledge(query) => open_knowledge(query, state, client_tx).await,
         SlashCommand::Hosts => open_hosts(state, client_tx).await,
+        SlashCommand::Onboard => state.open_onboarding(),
         SlashCommand::Quota => open_quota(state, client_tx).await,
         SlashCommand::Tasks => state.open_tasks_modal(),
         SlashCommand::ToolOutput => {

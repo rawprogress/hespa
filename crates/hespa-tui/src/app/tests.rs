@@ -215,6 +215,8 @@ fn slash_command_parser_covers_v03_commands_and_passes_through_unknown() {
         Some(SlashCommand::Knowledge(String::new()))
     );
     assert_eq!(parse_slash_command("/hosts"), Some(SlashCommand::Hosts));
+    assert_eq!(parse_slash_command("/onboard"), Some(SlashCommand::Onboard));
+    assert_eq!(parse_slash_command("/setup"), Some(SlashCommand::Onboard));
     assert_eq!(parse_slash_command("/quota"), Some(SlashCommand::Quota));
     assert_eq!(parse_slash_command("/copy"), Some(SlashCommand::Copy));
     assert_eq!(
@@ -299,6 +301,21 @@ fn slash_command_parser_covers_v03_commands_and_passes_through_unknown() {
     assert_eq!(parse_slash_command("/compact"), None);
     assert_eq!(parse_slash_command("/verify all"), None);
     assert_eq!(parse_slash_command("normal message"), None);
+}
+
+#[test]
+fn onboarding_again_picks_a_free_bot_name() {
+    use super::bot_forms::free_bot_name;
+    assert_eq!(free_bot_name("main", std::iter::empty()), "main");
+    assert_eq!(
+        free_bot_name("main", ["Main", "main-2", "coder"].into_iter()),
+        "main-3"
+    );
+    let onboard = fuzzy_filter_commands("onboarding");
+    assert_eq!(
+        onboard.first().map(|c| c.action),
+        Some(CommandAction::OpenOnboarding)
+    );
 }
 
 #[test]

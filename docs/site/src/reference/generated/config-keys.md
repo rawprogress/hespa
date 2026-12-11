@@ -123,6 +123,14 @@ GitHub events, untrusted Kanban tasks and CI / review follow-ups (`[github]`).
 |---|---|---|---|
 | `trust_tools` | boolean | `false` | Keep the bot's permission mode in sessions holding this source's content. |
 
+### `[hub]`
+
+`@bot@host` requests to peer daemons (`[hub]`).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `offline_timeout_secs` | integer | `30` | Seconds a peer may stay unreachable while it holds an open `@bot@host` request; after that the request fails ("peer offline") and the failure goes back to where the message came from. `0` keeps open requests waiting for the peer indefinitely. |
+
 ### `[jobs]`
 
 Scheduled job behavior (`[jobs]`).

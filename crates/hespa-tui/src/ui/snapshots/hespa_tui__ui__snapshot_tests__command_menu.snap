@@ -21,7 +21,7 @@ expression: "text(W, H, &state)"
                              │    Harness-MCP     │ Ready  │ Loopback /mcp with Bearer tokens                          ┃
                              │    SQLite Store    │ Ready  │ Exclusive lock + WAL + FTS5                               ┃
                              │                                                                                         ┃
-                             │ ╭ Commands · 1–10 of 94 ─────────────────────────────────────────────────╮              ┃
+                             │ ╭ Commands · 1–10 of 95 ─────────────────────────────────────────────────╮              ┃
                              │ │ ▸ /model         — Switch model                        hespa           │              ┃
                              │ │   /effort        — Reasoning effort                    hespa           │              ┃
                              │ │   /mode          — Permission mode                     hespa           │              ┃

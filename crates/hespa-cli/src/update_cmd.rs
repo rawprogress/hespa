@@ -569,7 +569,21 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         assert!(ws_url_reachable(&format!("ws://127.0.0.1:{port}/ws")).await);
         drop(listener);
-        assert!(!ws_url_reachable(&format!("ws://127.0.0.1:{port}/ws")).await);
+        // A test running in parallel may bind a freed port again: one of a few freed
+        // ports is enough.
+        let mut unreachable = !ws_url_reachable(&format!("ws://127.0.0.1:{port}/ws")).await;
+        for _ in 0..4 {
+            if unreachable {
+                break;
+            }
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            unreachable = !ws_url_reachable(&format!("ws://127.0.0.1:{port}/ws")).await;
+        }
+        assert!(unreachable);
         assert!(!ws_url_reachable("http://127.0.0.1/ws").await);
     }
 }

@@ -96,6 +96,41 @@ impl SlackBridgeState {
             .share_thread(channel_id, bot_id, session, main_id);
     }
 
+    /// The channels sessions were paired with, from the daemon (`channel_chats`, oldest
+    /// first): after a daemon restart their replies reach the channel again (top level;
+    /// the thread a reply belonged to is not kept). Sessions this bridge already follows
+    /// keep their live state.
+    pub(super) async fn seed_session_chats(&mut self, chats: Vec<hespa_proto::ChannelSessionChat>) {
+        let known: HashSet<Uuid> = self.session_origin_target.keys().copied().collect();
+        for c in chats {
+            let channel_id = c.chat.trim().to_owned();
+            if known.contains(&c.session_id)
+                || !is_channel_authorized(&self.config.allowed_channel_ids, &channel_id)
+            {
+                continue;
+            }
+            self.continuity.retarget(c.session_id, &channel_id);
+            self.session_origin_target
+                .insert(c.session_id, SlackTarget::new(channel_id, None));
+            self.session_last_seq
+                .entry(c.session_id)
+                .or_insert(c.last_seq);
+            if self.subscribed_sessions.insert(c.session_id) {
+                let after_seq = self
+                    .session_last_seq
+                    .get(&c.session_id)
+                    .copied()
+                    .unwrap_or(c.last_seq);
+                self.send_ws(ClientFrame::Subscribe {
+                    session_id: c.session_id,
+                    after_seq,
+                    tail: None,
+                })
+                .await;
+            }
+        }
+    }
+
     /// `/handoff slack` moved a session to `channel_id`: route the channel there and
     /// deliver replies.
     pub(super) async fn retarget_chat(&mut self, channel_id: &str, bot_id: Uuid, session_id: Uuid) {

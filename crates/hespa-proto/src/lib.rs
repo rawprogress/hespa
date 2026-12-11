@@ -54,9 +54,9 @@ pub use cockpit::{
 };
 pub use config_issues::{ConfigIssue, ConfigIssueKind};
 pub use delivery::{
-    ChannelDelivery, ChannelRoute, ChannelSendReport, DeliveryTarget, FEATURE_CHANNEL_DELIVERY,
-    FEATURE_TURN_STARTED, JobsConfig, inbox_route_chats, mention_required, resolve_route,
-    route_mirrors, routes_for,
+    ChannelDelivery, ChannelRoute, ChannelSendReport, ChannelSessionChat, DeliveryTarget,
+    FEATURE_CHANNEL_DELIVERY, FEATURE_TURN_STARTED, JobsConfig, inbox_route_chats,
+    mention_required, resolve_route, route_mirrors, routes_for,
 };
 pub use endpoint::{
     BotEndpoint, EndpointModelInfo, MANAGED_KEY_ENV_PREFIX, OPENCODE_PRESET, SecretString,
@@ -75,8 +75,9 @@ pub use goals::{
 };
 pub use hooks::{DEFAULT_HOOK_TIMEOUT_SECS, HookAction, HookConfig, HookEvent};
 pub use hub::{
-    BridgeClaim, BridgeState, HubHostStatus, HubInboxItem, HubOverview, HubReply, HubRequest,
-    HubRequestStatus, HubSubmission, HubTarget, PeerScope, PeerTokenInfo,
+    BridgeClaim, BridgeState, DEFAULT_HUB_OFFLINE_TIMEOUT_SECS, HubConfig, HubHostStatus,
+    HubInboxItem, HubOverview, HubReply, HubRequest, HubRequestStatus, HubSubmission, HubTarget,
+    PeerScope, PeerTokenInfo,
 };
 pub use identity::{IdentityGroup, IdentityRef, link_into, unlink_from};
 pub use kanban::{

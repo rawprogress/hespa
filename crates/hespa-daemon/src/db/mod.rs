@@ -5,6 +5,7 @@ mod attendance;
 mod audit;
 mod autopilot;
 mod bots;
+mod channel_chats;
 mod cockpit;
 mod engine_quota;
 mod evolution;
@@ -41,6 +42,7 @@ use uuid::Uuid;
 
 pub use autopilot::ParkedJobRunRow;
 pub use bots::{BotUpdate, persona_filename};
+pub use channel_chats::MAX_CHANNEL_CHATS;
 pub(crate) use jobs::normalize_schedule_spec;
 pub use kanban::{CreateKanbanSpec, UpdateKanbanPatch};
 pub(crate) use persona_file::is_unmanaged_persona_text;

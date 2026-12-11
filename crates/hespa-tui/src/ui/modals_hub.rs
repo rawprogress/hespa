@@ -258,7 +258,7 @@ pub(super) fn draw_hub_modal(
     let (lines, hint) = match mode {
         HubModalMode::Browse => (
             browse_lines(state, width, selected),
-            "↑↓ select · s send · n new token · d revoke · r refresh · Esc close",
+            "↑↓ select · s send · c cancel · n new token · d revoke · r refresh · Esc close",
         ),
         HubModalMode::Send {
             target,

@@ -383,6 +383,11 @@ async fn message_routing_commands_and_assistant_reply_end_to_end() {
     };
     let (mut state, _internal_rx) = test_discord_state(cfg, ws_out_tx, discord_out_tx);
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let bot_id = Uuid::new_v4();
     let main_session_id = Uuid::new_v4();
@@ -584,6 +589,11 @@ async fn new_chat_commands_update_bot_recall_memory_and_enforce_allowlist() {
     };
     let (mut state, _internal_rx) = test_discord_state(cfg, ws_out_tx, discord_out_tx);
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let bot_id = Uuid::new_v4();
     let main_session_id = Uuid::new_v4();
@@ -834,6 +844,11 @@ async fn v5_power_commands_deliverables_and_save_upload_work_end_to_end() {
     };
     let (mut state, _internal_rx) = test_discord_state(cfg, ws_out_tx, discord_out_tx);
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let bot_id = Uuid::new_v4();
     let main_session_id = Uuid::new_v4();
@@ -1178,6 +1193,11 @@ async fn inbound_discord_attachments_parse_enforce_size_cap_and_dispatch() {
     };
     let (mut state, mut internal_rx) = test_discord_state(cfg, ws_out_tx, discord_out_tx);
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let bot_id = Uuid::new_v4();
     let main_session_id = Uuid::new_v4();
@@ -1288,6 +1308,11 @@ async fn discord_interactive_permissions_and_interaction_create_roundtrip() {
     };
     let (mut state, _internal_rx) = test_discord_state(cfg, ws_out_tx, discord_out_tx);
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let session_id = Uuid::new_v4();
     state
@@ -1430,6 +1455,11 @@ async fn discord_replay_delivers_missed_replies_and_stop_and_errors() {
     };
     let (mut state, _internal_rx) = test_discord_state(cfg, ws_out_tx, discord_out_tx);
     state.handle_ws_event(WsBridgeEvent::Connected).await;
+    // The bridge asks for the chats stored with sessions (daemon restarts).
+    assert!(matches!(
+        ws_out_rx.try_recv(),
+        Ok(ClientFrame::ListChannelChats { .. })
+    ));
 
     let bot_id = Uuid::new_v4();
     let sid = Uuid::new_v4();

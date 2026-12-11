@@ -202,9 +202,33 @@ async fn handle_browse_key(
                 state.status_banner = Some("Select a peer token to revoke".to_owned());
             }
         }
+        KeyCode::Char('c') => cancel_selected_request(state, client_tx).await,
         KeyCode::Char('r') => refresh(state, client_tx).await,
         KeyCode::Char('q') => state.modal = Modal::None,
         _ => {}
+    }
+}
+
+/// `c`: gives up on the selected open request (it fails as cancelled).
+async fn cancel_selected_request(
+    state: &mut AppState,
+    client_tx: Option<&mpsc::Sender<ClientFrame>>,
+) {
+    let Some(req) = state.selected_hub_request() else {
+        state.status_banner = Some("Select an open request to cancel".to_owned());
+        return;
+    };
+    if req.status.is_final() {
+        state.status_banner = Some(format!("The request to @{} is finished", req.target()));
+        return;
+    }
+    let (correlation_id, target) = (req.correlation_id, req.target());
+    if state.demo_mode {
+        state.apply_demo_hub_cancel(correlation_id);
+        state.status_banner = Some(format!("Cancelled the request to @{target}"));
+    } else if let Some(tx) = client_tx {
+        state.status_banner = Some(format!("Cancelling the request to @{target}…"));
+        let _ = tx.send(ClientFrame::HubCancel { correlation_id }).await;
     }
 }
 

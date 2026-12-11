@@ -64,6 +64,13 @@ impl SessionManager {
         if !steered && let Some(origin) = &origin {
             self.note_queued_origin(delivery_id, origin.clone());
         }
+        if let Some(MessageOrigin::Channel { channel, chat }) = &origin
+            && let Err(err) =
+                self.store
+                    .record_channel_chat(*channel, chat, session_id, session.bot_id)
+        {
+            tracing::warn!(%session_id, error = %err, "failed recording the session's chat");
+        }
         let user_ev = self.store.append_event(
             session_id,
             session.bot_id,

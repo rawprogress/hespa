@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { isVaultDoc, knowledgeDocLabel, upsertKnowledgeDoc } from "./knowledge";
+import {
+  isVaultDoc,
+  knowledgeDocLabel,
+  knowledgeDocSlug,
+  knowledgeOpDone,
+  upsertKnowledgeDoc,
+} from "./knowledge";
 import type { KnowledgeDoc } from "./types";
 
 const doc = (name: string, content: string, extra: Partial<KnowledgeDoc> = {}): KnowledgeDoc => ({
@@ -28,5 +34,28 @@ describe("knowledge helpers", () => {
     expect(next[1].content).toBe("# Plan");
     expect(next[1].truncated).toBeUndefined();
     expect(upsertKnowledgeDoc(list, doc("new", "y"))).toHaveLength(3);
+  });
+});
+
+describe("knowledgeDocSlug", () => {
+  it("matches the daemon's file names", () => {
+    expect(knowledgeDocSlug("Deploy Playbook.md")).toBe("deploy-playbook");
+    expect(knowledgeDocSlug("  notes.MD ")).toBe("notes");
+    expect(knowledgeDocSlug("a -- b")).toBe("a-b");
+    expect(knowledgeDocSlug("snake_case")).toBe("snake_case");
+    expect(knowledgeDocSlug("../etc")).toBeNull();
+    expect(knowledgeDocSlug("a/b")).toBeNull();
+    expect(knowledgeDocSlug("Häuser")).toBeNull();
+    expect(knowledgeDocSlug("   ")).toBeNull();
+  });
+});
+
+describe("knowledgeOpDone", () => {
+  it("confirms a save by content and a delete by absence", () => {
+    const docs = [doc("runbook", "v2")];
+    expect(knowledgeOpDone({ kind: "save", slug: "runbook", content: "v2" }, docs)).toBe(true);
+    expect(knowledgeOpDone({ kind: "save", slug: "runbook", content: "v3" }, docs)).toBe(false);
+    expect(knowledgeOpDone({ kind: "delete", slug: "runbook" }, docs)).toBe(false);
+    expect(knowledgeOpDone({ kind: "delete", slug: "runbook" }, [])).toBe(true);
   });
 });

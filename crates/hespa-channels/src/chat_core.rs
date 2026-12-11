@@ -1429,6 +1429,9 @@ impl<T: ChatTransport> CoreState<T> {
                     })
                     .await;
                 }
+                let channel = self.kind();
+                self.send_ws(ClientFrame::ListChannelChats { channel })
+                    .await;
             }
             WsEvent::Disconnected => {
                 warn!(
@@ -1625,6 +1628,9 @@ impl<T: ChatTransport> CoreState<T> {
                         .await;
                     }
                 }
+            }
+            ServerFrame::ChannelChats { channel, chats } if channel == self.kind() => {
+                self.seed_session_chats(chats).await;
             }
             ServerFrame::ChannelDelivery { delivery } => {
                 self.handle_channel_delivery(delivery).await;
@@ -2758,6 +2764,40 @@ impl<T: ChatTransport> CoreState<T> {
             untrusted: conv.untrusted,
         })
         .await;
+    }
+
+    /// The chats sessions were paired with, from the daemon (`channel_chats`, oldest
+    /// first): after a daemon restart their replies reach the chat again. Sessions this
+    /// bridge already follows keep their live state.
+    pub(crate) async fn seed_session_chats(&mut self, chats: Vec<hespa_proto::ChannelSessionChat>) {
+        let known: HashSet<Uuid> = self.origin.keys().copied().collect();
+        for c in chats {
+            let chat = c.chat.trim().to_owned();
+            if known.contains(&c.session_id) || !self.chat_allowed(&chat) {
+                continue;
+            }
+            let target = ChatTarget::chat(chat.clone());
+            self.reply_origins.retarget(c.session_id, &chat);
+            self.chat_targets
+                .entry(c.session_id)
+                .or_default()
+                .insert(chat, target.clone());
+            self.origin.insert(c.session_id, target);
+            self.last_seq.entry(c.session_id).or_insert(c.last_seq);
+            if self.subscribed.insert(c.session_id) {
+                let after_seq = self
+                    .last_seq
+                    .get(&c.session_id)
+                    .copied()
+                    .unwrap_or(c.last_seq);
+                self.send_ws(ClientFrame::Subscribe {
+                    session_id: c.session_id,
+                    after_seq,
+                    tail: None,
+                })
+                .await;
+            }
+        }
     }
 
     async fn send_to_session(&mut self, session: &Session, d: Dispatch) {

@@ -377,8 +377,17 @@ pub(super) async fn dispatch_frame(
             .read_knowledge(&name)
             .map(|doc| Some(ServerFrame::KnowledgeDocument { doc }))
             .map_err(|e| e.to_string()),
-        ClientFrame::SaveKnowledge { name, content } => manager
-            .save_knowledge(&name, &content)
+        ClientFrame::SaveKnowledge {
+            name,
+            content,
+            overwrite,
+        } => manager
+            .save_knowledge(&name, &content, overwrite)
+            .and_then(|_| manager.list_knowledge())
+            .map(|docs| Some(ServerFrame::KnowledgeList { docs }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::DeleteKnowledge { name } => manager
+            .delete_knowledge(&name)
             .and_then(|_| manager.list_knowledge())
             .map(|docs| Some(ServerFrame::KnowledgeList { docs }))
             .map_err(|e| e.to_string()),
@@ -1679,6 +1688,10 @@ pub(super) async fn dispatch_frame(
             .resolve_pairing_code(&code, false)
             .map(|_| None)
             .map_err(|e| e.to_string()),
+        ClientFrame::ListChannelChats { channel } => manager
+            .list_channel_chats(channel)
+            .map(|chats| Some(ServerFrame::ChannelChats { channel, chats }))
+            .map_err(|e| e.to_string()),
         ClientFrame::ListIdentityLinks => manager
             .list_identity_links()
             .map(|groups| Some(ServerFrame::IdentityLinks { groups }))
@@ -1910,6 +1923,11 @@ pub(super) async fn dispatch_frame(
             origin,
         } => manager
             .hub_send(&target, &text, origin)
+            .await
+            .map(|request| Some(ServerFrame::HubRequestUpdated { request }))
+            .map_err(|e| e.to_string()),
+        ClientFrame::HubCancel { correlation_id } => manager
+            .hub_cancel(correlation_id)
             .await
             .map(|request| Some(ServerFrame::HubRequestUpdated { request }))
             .map_err(|e| e.to_string()),

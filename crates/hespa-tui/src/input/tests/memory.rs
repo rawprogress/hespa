@@ -122,16 +122,24 @@ async fn memory_modal_confirm_invalidate_history_recall_and_remember_emit_v4_fra
     )
     .await;
     handle_paste("Zed", &mut live);
-    handle_key(
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
-        &mut live,
-        Some(&tx),
-    )
-    .await;
+    // The scope field starts at "shared"; → picks the first bot.
+    let first_bot = live.bots.first().map(|b| b.id);
+    assert!(first_bot.is_some());
+    for code in [KeyCode::Tab, KeyCode::Right, KeyCode::Enter] {
+        handle_key(
+            KeyEvent::new(code, KeyModifiers::NONE),
+            &mut live,
+            Some(&tx),
+        )
+        .await;
+    }
     assert!(matches!(
         rx.try_recv(),
         Ok(ClientFrame::RememberMemory { ref spec })
-            if spec.subject == "user" && spec.predicate == "editor" && spec.object == "Zed"
+            if spec.subject == "user"
+                && spec.predicate == "editor"
+                && spec.object == "Zed"
+                && spec.bot_id == first_bot
     ));
 
     handle_key(
@@ -414,4 +422,16 @@ async fn demo_memory_review_and_hard_delete_work_offline() {
     assert!(frame.contains("Delete permanently?"), "{frame}");
     handle_key(key('y'), &mut demo, None).await;
     assert!(demo.memory_facts.len() < before);
+}
+
+#[test]
+fn remember_scope_cycles_shared_then_each_bot() {
+    use crate::input::modals_v03::cycle_scope;
+    let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let bots = [a, b];
+    assert_eq!(cycle_scope(None, &bots, false), Some(a));
+    assert_eq!(cycle_scope(Some(a), &bots, false), Some(b));
+    assert_eq!(cycle_scope(Some(b), &bots, false), None);
+    assert_eq!(cycle_scope(None, &bots, true), Some(b));
+    assert_eq!(cycle_scope(None, &[], false), None);
 }

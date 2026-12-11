@@ -25,6 +25,10 @@ impl BridgeState {
                     })
                     .await;
                 }
+                self.send_ws(ClientFrame::ListChannelChats {
+                    channel: ChannelKind::Telegram,
+                })
+                .await;
             }
             WsBridgeEvent::Disconnected => {
                 warn!("disconnected from Hespa daemon WebSocket; will reconnect");
@@ -475,6 +479,10 @@ impl BridgeState {
                 self.handle_channel_delivery(delivery).await;
             }
             ServerFrame::IdentityLinks { groups } => continuity::set_groups(&groups),
+            ServerFrame::ChannelChats {
+                channel: ChannelKind::Telegram,
+                chats,
+            } => self.seed_session_chats(chats).await,
             ServerFrame::ChatRetargeted {
                 channel: ChannelKind::Telegram,
                 chat_id,

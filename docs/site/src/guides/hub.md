@@ -55,6 +55,14 @@ runs the bot is a *peer*.
   the peer and polls it every few seconds. The peer queues the message on the bot's Main
   session, prefixed with `[via hub from <host>]`. The final reply goes back to where the
   request came from: the chat, ntfy or the Inbox. Send errors are answered in the chat.
+- **Offline peers.** A peer that goes offline after it accepted a request gets
+  `[hub] offline_timeout_secs` (default 30) to come back; after that its open requests
+  fail with "`<host>` has been offline for … s" and the failure goes back to where they
+  came from. `0` keeps them waiting until the peer returns.
+- **Cancel.** `hespa hub cancel <id>` (the id prefix from `hespa hub`), `c` on a request in
+  `/hub` in the TUI, or the ✕ on an open request in the Web Hub dialog stops waiting for a
+  reply. A message from a chat gets "Cancelled." there. If the peer already started the
+  turn, it may still finish it on the peer.
 - **Peer tokens are scoped.** `read` covers listing bots, sessions, Needs-You and unread
   Inbox items and subscribing to session events; `message` covers hub requests and
   messages to a bot's Main session (no attachments). Shell, permission answers,
@@ -74,7 +82,8 @@ runs the bot is a *peer*.
 - **`not available to peer tokens`**: the frame needs the owner's own token (for example
   creating bots or answering permission prompts). Do that on the peer itself.
 - **Requests stay queued**: check `hespa hub` on the hub for the peer's reachability and
-  `hespa host live`; the peer must be online to accept the message.
+  `hespa host live`; the peer must be online to accept the message. A request whose peer
+  is reachable but whose bot is busy stays open; cancel it if you no longer need it.
 - **`401` after revoking**: create a new token on the peer and update the variable on the
   hub.
 

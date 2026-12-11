@@ -23,6 +23,7 @@ import {
   RadioTower,
   Repeat,
   Search,
+  Sparkles,
   Target,
   Trash2,
 } from "lucide-react";
@@ -117,6 +118,7 @@ export function Topbar() {
     openDiffReview,
     confirmAction,
     setUpdatesOpen,
+    setOnboardingOpen,
     remote,
     channelStatuses,
     setChannelsOpen,
@@ -397,6 +399,10 @@ export function Topbar() {
               <DropdownMenu.Item onSelect={() => setUpdatesOpen(true)} className={MENU_ITEM}>
                 <CircleArrowUp />
                 Updates
+              </DropdownMenu.Item>
+              <DropdownMenu.Item onSelect={() => setOnboardingOpen(true)} className={MENU_ITEM}>
+                <Sparkles />
+                Run Onboarding Again
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Portal>

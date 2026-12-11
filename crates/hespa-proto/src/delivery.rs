@@ -283,6 +283,25 @@ impl<'de> Deserialize<'de> for DeliveryTarget {
     }
 }
 
+/// A chat of one channel that wrote to a session or got it by `/handoff`
+/// (`ServerFrame::ChannelChats`). Stored by the daemon, so a bridge that starts after a
+/// daemon restart still sends the session's replies to the chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct ChannelSessionChat {
+    pub session_id: Uuid,
+    pub bot_id: Uuid,
+    pub chat: String,
+    /// The session's newest event when the list was read: events after it are new.
+    pub last_seq: i64,
+    /// When the chat last wrote to the session (or got it by `/handoff`).
+    pub updated_at: DateTime<Utc>,
+}
+
 /// Targeted job output for one messaging channel (`ServerFrame::ChannelDelivery`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(

@@ -249,9 +249,18 @@ pub enum ClientFrame {
     SearchKnowledge {
         query: String,
     },
+    /// Creates a shared document (replies with `knowledge_list`). An existing document
+    /// is only replaced with `overwrite`; without it the save fails.
     SaveKnowledge {
         name: String,
         content: String,
+        #[serde(default)]
+        overwrite: bool,
+    },
+    /// Deletes a shared document (replies with `knowledge_list`); vault notes are never
+    /// deleted.
+    DeleteKnowledge {
+        name: String,
     },
     /// Full text of one document (shared or `vault:<path>`), answered with `KnowledgeDocument`.
     ReadKnowledge {
@@ -866,6 +875,12 @@ pub enum ClientFrame {
     RejectPairingCode {
         code: String,
     },
+    /// The chats of `channel` paired with sessions, oldest first (answered with
+    /// `channel_chats`). Channel bridges read it when they connect, so replies of a
+    /// session reach its chat across daemon restarts.
+    ListChannelChats {
+        channel: ChannelKind,
+    },
     /// Lists cross-channel identity links (answered with `IdentityLinks`).
     ListIdentityLinks,
     /// Links identities into one group (existing groups of any of them are merged).
@@ -1031,6 +1046,12 @@ pub enum ClientFrame {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<DeliveryTarget>,
+    },
+    /// Gives up on an open `@bot@host` request (replies with `hub_request_updated`). The
+    /// request fails as cancelled and is no longer polled; a peer that already started
+    /// the turn may still finish it.
+    HubCancel {
+        correlation_id: Uuid,
     },
     /// Peer → peer: run a message on a bot's Main session (replies with `hub_submitted`).
     HubSubmit {
@@ -1549,6 +1570,12 @@ pub enum ServerFrame {
     },
     PairingCodes {
         codes: Vec<ChannelPairingCode>,
+    },
+    /// Reply to `list_channel_chats`: the chats of `channel` paired with sessions,
+    /// oldest first.
+    ChannelChats {
+        channel: ChannelKind,
+        chats: Vec<ChannelSessionChat>,
     },
     /// All identity link groups (reply to `ListIdentityLinks`; broadcast after changes).
     IdentityLinks {

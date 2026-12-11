@@ -194,6 +194,7 @@ fn seed_workspace_data(
     mgr.save_knowledge(
         "api-conventions",
         "# API conventions\n\n- Errors are `{ code, message }` JSON.\n- Rate-limited requests get `429` with `Retry-After`.\n",
+        true,
     )?;
 
     // The second fact was learned in the main conversation (shows a source link).

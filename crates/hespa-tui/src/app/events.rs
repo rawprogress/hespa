@@ -1265,10 +1265,11 @@ impl AppState {
             ServerFrame::PeerTokenCreated { token, secret } => {
                 self.apply_peer_token_created(token, secret);
             }
-            // Peer-to-peer replies; never addressed to the TUI.
+            // Peer-to-peer and channel-bridge replies; never addressed to the TUI.
             ServerFrame::HubSubmitted { .. }
             | ServerFrame::HubReplies { .. }
-            | ServerFrame::BridgeClaims { .. } => {}
+            | ServerFrame::BridgeClaims { .. }
+            | ServerFrame::ChannelChats { .. } => {}
             ServerFrame::TestNotificationSent { channels } => {
                 self.apply_test_notification_sent(&channels);
             }

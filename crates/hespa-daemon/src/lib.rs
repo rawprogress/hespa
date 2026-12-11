@@ -553,6 +553,7 @@ mod tests {
             &ClientFrame::SaveKnowledge {
                 name: "mesh-guide".to_owned(),
                 content: "# Tailscale Mesh\nUse MagicDNS hostnames for peer daemons.\n".to_owned(),
+                overwrite: false,
             },
         )
         .await;
@@ -560,6 +561,54 @@ mod tests {
             ServerFrame::KnowledgeList { docs } => {
                 assert_eq!(docs.len(), 1);
                 assert_eq!(docs[0].name, "mesh-guide");
+            }
+            other => panic!("unexpected frame: {other:?}"),
+        }
+        // Saving over it needs `overwrite`; a scratch doc can be deleted again.
+        send(
+            &mut ws,
+            &ClientFrame::SaveKnowledge {
+                name: "mesh-guide".to_owned(),
+                content: "replaced".to_owned(),
+                overwrite: false,
+            },
+        )
+        .await;
+        match recv_until(&mut ws, |f| {
+            matches!(
+                f,
+                ServerFrame::Error { .. } | ServerFrame::KnowledgeList { .. }
+            )
+        })
+        .await
+        {
+            ServerFrame::Error { message, .. } => assert!(message.contains("already exists")),
+            other => panic!("unexpected frame: {other:?}"),
+        }
+        send(
+            &mut ws,
+            &ClientFrame::SaveKnowledge {
+                name: "scratch".to_owned(),
+                content: "temporary".to_owned(),
+                overwrite: false,
+            },
+        )
+        .await;
+        let _ = recv_until(&mut ws, |f| matches!(f, ServerFrame::KnowledgeList { .. })).await;
+        send(
+            &mut ws,
+            &ClientFrame::DeleteKnowledge {
+                name: "scratch".to_owned(),
+            },
+        )
+        .await;
+        match recv_until(&mut ws, |f| matches!(f, ServerFrame::KnowledgeList { .. })).await {
+            ServerFrame::KnowledgeList { docs } => {
+                assert_eq!(docs.len(), 1);
+                assert_eq!(
+                    docs[0].content,
+                    "# Tailscale Mesh\nUse MagicDNS hostnames for peer daemons.\n"
+                );
             }
             other => panic!("unexpected frame: {other:?}"),
         }

@@ -3237,3 +3237,54 @@ fn engine_switch_seeds_only_the_new_engine_file() {
             .contains("<!-- hespa:persona -->\nHelpful reviewer.\n<!-- /hespa:persona -->")
     );
 }
+
+#[test]
+fn channel_chats_are_kept_per_session_and_follow_deletes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (bot, main) = store
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "coder".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
+            persona: String::new(),
+            model: None,
+            effort: ReasoningEffort::default(),
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+    let tg = hespa_proto::ChannelKind::Telegram;
+    store
+        .record_channel_chat(tg, "42", main.id, bot.id)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    store
+        .record_channel_chat(tg, "77", main.id, bot.id)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    // Writing again moves the chat to the end (most recent).
+    store
+        .record_channel_chat(tg, " 42 ", main.id, bot.id)
+        .unwrap();
+    store
+        .record_channel_chat(tg, "  ", main.id, bot.id)
+        .unwrap();
+    store
+        .record_channel_chat(hespa_proto::ChannelKind::Slack, "C1", main.id, bot.id)
+        .unwrap();
+
+    let chats = store.list_channel_chats(tg, 10).unwrap();
+    let names: Vec<&str> = chats.iter().map(|c| c.chat.as_str()).collect();
+    assert_eq!(names, ["77", "42"]);
+    assert!(
+        chats
+            .iter()
+            .all(|c| c.session_id == main.id && c.bot_id == bot.id)
+    );
+    assert_eq!(store.list_channel_chats(tg, 1).unwrap()[0].chat, "42");
+
+    store.delete_bot(bot.id).unwrap();
+    assert!(store.list_channel_chats(tg, 10).unwrap().is_empty());
+}

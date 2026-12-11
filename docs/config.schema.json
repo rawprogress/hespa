@@ -402,6 +402,19 @@
       },
       "type": "object"
     },
+    "HubConfig": {
+      "description": "`[hub]` section of `config.toml`.",
+      "properties": {
+        "offline_timeout_secs": {
+          "default": 30,
+          "description": "Seconds a peer may stay unreachable while it holds an open `@bot@host` request;\nafter that the request fails (\"peer offline\") and the failure goes back to where\nthe message came from. `0` keeps open requests waiting for the peer indefinitely.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "JobsConfig": {
       "description": "`[jobs]` section of `config.toml`.",
       "properties": {
@@ -1599,6 +1612,10 @@
     "github": {
       "$ref": "#/$defs/SourceTrustConfig",
       "description": "GitHub events, untrusted Kanban tasks and CI / review follow-ups (`[github]`)."
+    },
+    "hub": {
+      "$ref": "#/$defs/HubConfig",
+      "description": "`@bot@host` requests to peer daemons (`[hub]`)."
     },
     "jobs": {
       "$ref": "#/$defs/JobsConfig",

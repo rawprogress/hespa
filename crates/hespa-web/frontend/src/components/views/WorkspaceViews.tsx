@@ -33,7 +33,12 @@ import { engineDisplayName, formatDateTime, formatTokens } from "@/lib/format";
 import { engineQuotas, maxUsedPct } from "@/lib/quota";
 import { EngineQuotaCard } from "@/components/views/EngineQuotas";
 import { useHespa } from "@/lib/store";
-import { isVaultDoc, KNOWLEDGE_VAULT_PREFIX, knowledgeDocLabel } from "@/lib/knowledge";
+import {
+  isVaultDoc,
+  KNOWLEDGE_VAULT_PREFIX,
+  knowledgeDocLabel,
+  knowledgeDocSlug,
+} from "@/lib/knowledge";
 import { cn } from "@/lib/utils";
 import type { LibraryItemKind } from "@/lib/types";
 import { CatalogPanel } from "@/components/views/CatalogPanel";
@@ -463,11 +468,24 @@ export function LibraryView() {
 }
 
 export function KnowledgeView() {
-  const { knowledgeDocs, knowledgeHits, clearKnowledgeHits, sendFrame, showToast, loadedLists } = useHespa();
+  const {
+    knowledgeDocs,
+    knowledgeHits,
+    clearKnowledgeHits,
+    sendFrame,
+    showToast,
+    loadedLists,
+    saveKnowledge,
+    deleteKnowledge,
+    confirmAction,
+  } = useHespa();
   const [query, setQuery] = useState("");
   const [docName, setDocName] = useState("");
   const [docContent, setDocContent] = useState("");
   const [pendingRead, setPendingRead] = useState<string | null>(null);
+  // Slug of the shared doc the editor opened (`null` for a new doc): saving it again
+  // replaces it without asking; saving under another existing name asks first.
+  const [openedSlug, setOpenedSlug] = useState<string | null>(null);
   const readOnly = docName.startsWith(KNOWLEDGE_VAULT_PREFIX);
   // A document is open (selected or new). Phones show either the list or the editor.
   const editing = docName !== "" || docContent !== "" || pendingRead !== null;
@@ -475,15 +493,18 @@ export function KnowledgeView() {
     setDocName("");
     setDocContent("");
     setPendingRead(null);
+    setOpenedSlug(null);
   };
   const newDoc = () => {
     setPendingRead(null);
+    setOpenedSlug(null);
     setDocName("notes.md");
     setDocContent("# Notes\n\n");
   };
 
   const selectDoc = (name: string, content: string) => {
     setDocName(name);
+    setOpenedSlug(name.startsWith(KNOWLEDGE_VAULT_PREFIX) ? null : knowledgeDocSlug(name));
     const known = knowledgeDocs.find((d) => d.name === name);
     if (name.startsWith(KNOWLEDGE_VAULT_PREFIX) && (!known || known.truncated)) {
       setDocContent("");
@@ -507,8 +528,42 @@ export function KnowledgeView() {
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!docName.trim() || readOnly) return;
-    sendFrame({ type: "save_knowledge", name: docName.trim(), content: docContent });
-    showToast(`Saved ${docName.trim()}`, true);
+    const slug = knowledgeDocSlug(docName);
+    if (!slug) {
+      showToast(`"${docName.trim()}" is not a valid document name`, false);
+      return;
+    }
+    const exists = knowledgeDocs.some((d) => !isVaultDoc(d) && knowledgeDocSlug(d.name) === slug);
+    const save = () => {
+      saveKnowledge(docName, docContent, exists);
+      setOpenedSlug(slug);
+    };
+    if (exists && openedSlug !== slug) {
+      confirmAction({
+        title: `Replace ${slug}?`,
+        description: "A shared doc with this name exists. Saving replaces its content.",
+        confirmLabel: "Replace",
+        destructive: true,
+        onConfirm: save,
+      });
+      return;
+    }
+    save();
+  };
+
+  const handleDelete = () => {
+    const slug = openedSlug;
+    if (!slug) return;
+    confirmAction({
+      title: `Delete ${slug}?`,
+      description: "The shared doc is removed for every bot. This cannot be undone.",
+      confirmLabel: "Delete",
+      destructive: true,
+      onConfirm: () => {
+        deleteKnowledge(slug);
+        closeDoc();
+      },
+    });
   };
 
   return (
@@ -654,10 +709,24 @@ export function KnowledgeView() {
                   <span className="sm:hidden">Read-only</span>
                 </Badge>
               ) : (
-                <Button type="submit" variant="default" size="sm" disabled={!docName.trim()}>
-                  <Save className="h-3.5 w-3.5" />
-                  Save
-                </Button>
+                <>
+                  {openedSlug && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={handleDelete}
+                      aria-label={`Delete ${openedSlug}`}
+                      title="Delete this doc"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                  <Button type="submit" variant="default" size="sm" disabled={!docName.trim()}>
+                    <Save className="h-3.5 w-3.5" />
+                    Save
+                  </Button>
+                </>
               )}
             </div>
             <Textarea

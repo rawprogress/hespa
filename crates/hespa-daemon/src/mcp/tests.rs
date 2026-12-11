@@ -354,8 +354,12 @@ async fn mcp_knowledge_search_and_worktree_thread_done_diff() {
         })
         .unwrap();
 
-    mgr.save_knowledge("runbook", "# Runbook\nRestart daemon via launchctl.\n")
-        .unwrap();
+    mgr.save_knowledge(
+        "runbook",
+        "# Runbook\nRestart daemon via launchctl.\n",
+        false,
+    )
+    .unwrap();
 
     let main_token = mgr.mcp_registry().issue_token(bot.id, main.id).await;
     let app = build_router(Arc::clone(&mgr));
@@ -579,7 +583,7 @@ async fn mcp_knowledge_hides_the_vault_from_tainted_sessions_unless_opted_in() {
     std::fs::create_dir_all(vault.join("Private")).unwrap();
     std::fs::write(vault.join("Private/Bank.md"), "IBAN zebra-secret").unwrap();
     mgr.set_knowledge_vault(Some(vault.to_str().unwrap()));
-    mgr.save_knowledge("team-notes", "shared zebra facts")
+    mgr.save_knowledge("team-notes", "shared zebra facts", false)
         .unwrap();
 
     let (bot, main) = mgr

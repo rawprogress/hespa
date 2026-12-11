@@ -31,7 +31,7 @@ expression: "text(W, H, &state)"
                      │   Fork Session                 /fork    Quota & Spend               /quota │                    ┃
 ─────────────────────│   Search History    Ctrl+F · /search                                       │────── Tab to focus ╮
   WORKSPACE          │                                        SYSTEM                              │                    │
-  Needs you 13  Runni│  NETWORK                                Config Problems     /config-issues │                    │
+  Needs you 13  Runni│  NETWORK                                Run Onboarding Again      /onboard │                    │
   Chat          Kanba│  ↑/↓ select   Enter run   Esc close                                        │────────────────────╯
   Playbooks     Memor╰────────────────────────────────────────────────────────────────────────────╯rl+G · Shift+Tab · Ct
   Rooms         Jobs         │ ────────────────────────────────────────────────────────────────────────────────────────

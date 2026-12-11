@@ -257,7 +257,11 @@ fn snapshot_needs_you_and_mission_control() {
 fn snapshot_quota_modal() {
     let mut state = demo(Theme::neutral());
     state.modal = Modal::Quota;
-    insta::assert_snapshot!("quota", text(W, H, &state));
+    // Reset times late in the day fall on the next day and gain a weekday
+    // (`Ddd HH:MM`): show them like same-day ones so the snapshot does not depend on
+    // the time of day.
+    let screen = text(W, H, &state).replace("resets Ddd HH:MM", "resets HH:MM");
+    insta::assert_snapshot!("quota", screen);
 }
 
 #[test]
