@@ -848,6 +848,15 @@ pub async fn capture_checkpoint(workspace: &Path) -> Option<(String, Option<Stri
         return None;
     }
 
+    // The full state (tracked changes and untracked, non-ignored files) as a snapshot
+    // commit, so a rewind also removes files created after the checkpoint. Workspaces with
+    // very many or very large untracked files fall back to `git stash create` (tracked
+    // files only).
+    if untracked_within_snapshot_limits(workspace).await
+        && let Ok(commit) = snapshot_commit(workspace, CHECKPOINT_SNAPSHOT_MESSAGE).await
+    {
+        return Some((git_head, Some(commit)));
+    }
     let stash_ref = match run_git(workspace, &["stash", "create"]).await {
         Ok(out) if out.status.success() => {
             let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -857,6 +866,107 @@ pub async fn capture_checkpoint(workspace: &Path) -> Option<(String, Option<Stri
     };
 
     Some((git_head, stash_ref))
+}
+
+/// Commit message of full checkpoint snapshots (see [`capture_checkpoint`]).
+const CHECKPOINT_SNAPSHOT_MESSAGE: &str = "Hespa checkpoint";
+/// Untracked files a checkpoint snapshot takes at most (count and total bytes).
+const CHECKPOINT_UNTRACKED_MAX_FILES: usize = 2_000;
+const CHECKPOINT_UNTRACKED_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Untracked, non-ignored files of `workspace` (relative paths).
+async fn untracked_files(workspace: &Path) -> Result<Vec<String>, String> {
+    let out = run_git(
+        workspace,
+        &["ls-files", "--others", "--exclude-standard", "-z"],
+    )
+    .await?;
+    if !out.status.success() {
+        return Err(git_error_detail(&out));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+async fn untracked_within_snapshot_limits(workspace: &Path) -> bool {
+    let Ok(files) = untracked_files(workspace).await else {
+        return false;
+    };
+    if files.len() > CHECKPOINT_UNTRACKED_MAX_FILES {
+        return false;
+    }
+    let mut total = 0u64;
+    for rel in &files {
+        total += std::fs::symlink_metadata(workspace.join(rel)).map_or(0, |m| m.len());
+        if total > CHECKPOINT_UNTRACKED_MAX_BYTES {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `commit` is a full checkpoint snapshot (one parent, Hespa's message) rather
+/// than a `git stash create` commit (tracked files only).
+async fn is_checkpoint_snapshot(workspace: &Path, commit: &str) -> bool {
+    let Ok(out) = run_git(workspace, &["log", "-1", "--format=%P%x00%s", commit]).await else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (parents, subject) = text.trim().split_once('\0').unwrap_or_default();
+    parents.split_whitespace().count() == 1 && subject == CHECKPOINT_SNAPSHOT_MESSAGE
+}
+
+/// Paths in the tree of `commit`.
+async fn tree_paths(
+    workspace: &Path,
+    commit: &str,
+) -> Result<std::collections::HashSet<String>, String> {
+    let out = run_git(
+        workspace,
+        &["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit],
+    )
+    .await?;
+    if !out.status.success() {
+        return Err(git_error_detail(&out));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Untracked files that are not part of the snapshot `commit`: created after it.
+async fn files_created_since(workspace: &Path, commit: &str) -> Result<Vec<String>, String> {
+    let known = tree_paths(workspace, commit).await?;
+    Ok(untracked_files(workspace)
+        .await?
+        .into_iter()
+        .filter(|p| !known.contains(p))
+        .collect())
+}
+
+/// Removes `files` (relative to `workspace`) and then directories they leave empty.
+fn remove_created_files(workspace: &Path, files: &[String]) {
+    for rel in files {
+        let path = workspace.join(rel);
+        if std::fs::remove_file(&path).is_err() {
+            continue;
+        }
+        let mut dir = path.parent();
+        while let Some(d) = dir {
+            if d == workspace || !d.starts_with(workspace) || std::fs::remove_dir(d).is_err() {
+                break;
+            }
+            dir = d.parent();
+        }
+    }
 }
 
 /// Restores a Git workspace to `git_head` and optionally reapplies `stash_ref`.
@@ -885,6 +995,20 @@ pub async fn restore_checkpoint(
         " The previous state is saved as `{backup_ref}`; use \"Undo restore\" (or `hespa rewind <session> --undo`) to bring it back."
     );
 
+    let snapshot = match stash_ref.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(commit) if is_checkpoint_snapshot(workspace, commit).await => Some(commit),
+        _ => None,
+    };
+    // Files created after a full snapshot are removed (they are in the safety snapshot).
+    let created = match snapshot {
+        Some(commit) => files_created_since(workspace, commit)
+            .await
+            .map_err(|err| {
+                format!("refusing to rewind: could not list the files created since: {err}")
+            })?,
+        None => Vec::new(),
+    };
+
     let reset = run_git(workspace, &["reset", "--hard", git_head]).await?;
     if !reset.status.success() {
         let detail = git_error_detail(&reset);
@@ -892,6 +1016,30 @@ pub async fn restore_checkpoint(
     }
 
     let short_head = git_head.get(..8).unwrap_or(git_head);
+    if let Some(commit) = snapshot {
+        // Working tree = the snapshot (tracked changes, deletions and the untracked files
+        // of that moment); the index goes back to HEAD so changes stay unstaged.
+        let read = run_git(workspace, &["read-tree", "-u", "--reset", commit]).await?;
+        if !read.status.success() {
+            let detail = git_error_detail(&read);
+            return Err(format!(
+                "reset to `{short_head}` succeeded, but restoring the checkpoint's files failed: {detail}.{backup_note}"
+            ));
+        }
+        let _ = run_git(workspace, &["reset", "-q"]).await;
+        remove_created_files(workspace, &created);
+        let removed = match created.len() {
+            0 => String::new(),
+            1 => " Removed 1 file created after the checkpoint.".to_owned(),
+            n => format!(" Removed {n} files created after the checkpoint."),
+        };
+        return Ok((
+            format!(
+                "Rewound workspace to commit `{short_head}` and restored its files.{removed}{backup_note}"
+            ),
+            backup_ref,
+        ));
+    }
     if let Some(stash) = stash_ref.map(str::trim).filter(|s| !s.is_empty()) {
         let apply_index = run_git(workspace, &["stash", "apply", "--index", stash]).await?;
         if !apply_index.status.success() {
@@ -1022,8 +1170,9 @@ pub async fn delete_session_checkpoint_refs(workspace: &Path, session_id: Uuid) 
 const REWIND_PREVIEW_PATCH_BUDGET: usize = 256 * 1024;
 
 /// What restoring a checkpoint would change in the working tree: one entry per file, as a
-/// diff from the current files to the checkpoint's (untracked files are left alone by a
-/// restore and not listed).
+/// diff from the current files to the checkpoint's. For full snapshots this includes
+/// untracked files (files created since are listed as removed); older checkpoints cover
+/// tracked files only and leave untracked files alone.
 pub async fn checkpoint_preview(
     workspace: &Path,
     git_head: &str,
@@ -1047,22 +1196,40 @@ pub async fn checkpoint_preview(
             target.get(..8).unwrap_or(target)
         ));
     }
-    // `-R` (working tree -> checkpoint) also swaps the path prefixes; swap them back so
-    // the headers read `a/<path> b/<path>` like every other diff.
-    let out = run_git(
-        workspace,
-        &[
-            "diff",
-            "-R",
-            "--src-prefix=b/",
-            "--dst-prefix=a/",
-            "--no-color",
-            "--no-ext-diff",
-            "-M",
-            target,
-        ],
-    )
-    .await?;
+    let out = if is_checkpoint_snapshot(workspace, target).await {
+        // Full snapshot: compare the complete current state (untracked files included)
+        // with it, so files created since show up as removed.
+        let current = snapshot_tree(workspace).await?;
+        run_git(
+            workspace,
+            &[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "-M",
+                &current,
+                target,
+            ],
+        )
+        .await?
+    } else {
+        // `-R` (working tree -> checkpoint) also swaps the path prefixes; swap them back
+        // so the headers read `a/<path> b/<path>` like every other diff.
+        run_git(
+            workspace,
+            &[
+                "diff",
+                "-R",
+                "--src-prefix=b/",
+                "--dst-prefix=a/",
+                "--no-color",
+                "--no-ext-diff",
+                "-M",
+                target,
+            ],
+        )
+        .await?
+    };
     if !out.status.success() {
         return Err(git_error_detail(&out));
     }
@@ -1116,6 +1283,11 @@ pub async fn undo_rewind(workspace: &Path, backup_ref: Option<&str>) -> Result<S
         return Err(format!("rewind snapshot `{backup}` no longer exists"));
     }
 
+    // Files created after the snapshot (e.g. by a turn since the rewind) are in the safety
+    // snapshot below and are removed with the restore.
+    let created = files_created_since(workspace, &backup)
+        .await
+        .map_err(|err| format!("refusing to undo: could not list the current files: {err}"))?;
     let safety = snapshot_before_rewind(workspace, "Hespa safety snapshot before undoing /rewind")
         .await
         .map_err(|err| {
@@ -1130,7 +1302,7 @@ pub async fn undo_rewind(workspace: &Path, backup_ref: Option<&str>) -> Result<S
             git_error_detail(&reset)
         ));
     }
-    let checkout = run_git(workspace, &["checkout", &backup, "--", "."]).await?;
+    let checkout = run_git(workspace, &["read-tree", "-u", "--reset", &backup]).await?;
     if !checkout.status.success() {
         return Err(format!(
             "restoring the files of `{backup}` failed: {}. The state before this undo is saved as `{safety}`.",
@@ -1139,6 +1311,7 @@ pub async fn undo_rewind(workspace: &Path, backup_ref: Option<&str>) -> Result<S
     }
     // Leave the restored changes unstaged, as they were before the rewind.
     let _ = run_git(workspace, &["reset", "-q"]).await;
+    remove_created_files(workspace, &created);
     Ok(format!(
         "Undid the restore: the workspace is back to the state saved in `{backup}`. The state before this undo is saved as `{safety}`."
     ))
@@ -1172,26 +1345,32 @@ const REWIND_BACKUP_REF_PREFIX: &str = "refs/hespa/rewind-backups/";
 /// Number of pre-rewind snapshots kept per repository.
 const REWIND_BACKUPS_KEPT: usize = 20;
 
-/// Records the complete current state (HEAD plus tracked changes and untracked, non-ignored
-/// files) as a commit on top of HEAD and pins it under `refs/hespa/rewind-backups/`.
-///
-/// Uses a temporary index file, so the working tree, the real index and the stash stay
-/// untouched. Returns the new ref name. Only the newest snapshots are kept.
-async fn snapshot_before_rewind(workspace: &Path, message: &str) -> Result<String, String> {
+/// Writes the complete current state (HEAD plus tracked changes and untracked, non-ignored
+/// files) as a tree, through a temporary index file: the working tree, the real index and
+/// the stash stay untouched.
+async fn snapshot_tree(workspace: &Path) -> Result<String, String> {
     let git_dir_out = run_git(workspace, &["rev-parse", "--absolute-git-dir"]).await?;
     if !git_dir_out.status.success() {
         return Err(git_error_detail(&git_dir_out));
     }
     let git_dir = PathBuf::from(String::from_utf8_lossy(&git_dir_out.stdout).trim());
-    let index = git_dir.join("hespa-rewind-snapshot.index");
-    let _ = std::fs::remove_file(&index);
+    let index = git_dir.join(format!("hespa-snapshot-{}.index", Uuid::new_v4()));
     let index_str = index.to_string_lossy().into_owned();
     let env = [("GIT_INDEX_FILE", index_str.as_str())];
-
+    // Start from a copy of the real index: its stat cache spares hashing every unchanged
+    // file (`add -A` then makes it match the working tree).
+    let real_index = run_git(workspace, &["rev-parse", "--git-path", "index"])
+        .await
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| workspace.join(String::from_utf8_lossy(&out.stdout).trim()));
+    let copied = real_index.is_some_and(|real| std::fs::copy(real, &index).is_ok());
     let result = async {
-        let read = run_git_env(workspace, &["read-tree", "HEAD"], &env).await?;
-        if !read.status.success() {
-            return Err(git_error_detail(&read));
+        if !copied {
+            let read = run_git_env(workspace, &["read-tree", "HEAD"], &env).await?;
+            if !read.status.success() {
+                return Err(git_error_detail(&read));
+            }
         }
         let add = run_git_env(workspace, &["add", "-A"], &env).await?;
         if !add.status.success() {
@@ -1201,30 +1380,44 @@ async fn snapshot_before_rewind(workspace: &Path, message: &str) -> Result<Strin
         if !tree_out.status.success() {
             return Err(git_error_detail(&tree_out));
         }
-        let tree = String::from_utf8_lossy(&tree_out.stdout).trim().to_owned();
-        // A fixed, generic identity: the repository may have none configured.
-        let ident = [
-            ("GIT_AUTHOR_NAME", "Hespa"),
-            ("GIT_AUTHOR_EMAIL", "hespa@localhost"),
-            ("GIT_COMMITTER_NAME", "Hespa"),
-            ("GIT_COMMITTER_EMAIL", "hespa@localhost"),
-        ];
-        let commit_out = run_git_env(
-            workspace,
-            &["commit-tree", &tree, "-p", "HEAD", "-m", message],
-            &ident,
-        )
-        .await?;
-        if !commit_out.status.success() {
-            return Err(git_error_detail(&commit_out));
-        }
-        Ok(String::from_utf8_lossy(&commit_out.stdout)
-            .trim()
-            .to_owned())
+        Ok(String::from_utf8_lossy(&tree_out.stdout).trim().to_owned())
     }
     .await;
     let _ = std::fs::remove_file(&index);
-    let commit = result?;
+    result
+}
+
+/// [`snapshot_tree`] as a commit on top of HEAD.
+async fn snapshot_commit(workspace: &Path, message: &str) -> Result<String, String> {
+    let tree = snapshot_tree(workspace).await?;
+    // A fixed, generic identity: the repository may have none configured.
+    let ident = [
+        ("GIT_AUTHOR_NAME", "Hespa"),
+        ("GIT_AUTHOR_EMAIL", "hespa@localhost"),
+        ("GIT_COMMITTER_NAME", "Hespa"),
+        ("GIT_COMMITTER_EMAIL", "hespa@localhost"),
+    ];
+    let commit_out = run_git_env(
+        workspace,
+        &["commit-tree", &tree, "-p", "HEAD", "-m", message],
+        &ident,
+    )
+    .await?;
+    if !commit_out.status.success() {
+        return Err(git_error_detail(&commit_out));
+    }
+    Ok(String::from_utf8_lossy(&commit_out.stdout)
+        .trim()
+        .to_owned())
+}
+
+/// Records the complete current state (HEAD plus tracked changes and untracked, non-ignored
+/// files) as a commit on top of HEAD and pins it under `refs/hespa/rewind-backups/`.
+///
+/// Uses a temporary index file, so the working tree, the real index and the stash stay
+/// untouched. Returns the new ref name. Only the newest snapshots are kept.
+async fn snapshot_before_rewind(workspace: &Path, message: &str) -> Result<String, String> {
+    let commit = snapshot_commit(workspace, message).await?;
 
     let ref_name = format!(
         "{REWIND_BACKUP_REF_PREFIX}{}",
@@ -1534,19 +1727,19 @@ mod tests {
             "pinned checkpoint commit was pruned"
         );
 
-        // Now overwrite README.md as if a bad turn broke it, and add a new untracked file
-        // the user wants to keep.
+        // Now overwrite README.md as if a bad turn broke it, and let it create a file.
         std::fs::write(repo.join("README.md"), "BROKEN BY BAD TURN\n").unwrap();
         std::fs::write(repo.join("notes.txt"), "work since the checkpoint\n").unwrap();
 
-        // The preview lists what a restore changes (untracked files are left alone).
+        // The preview lists what a restore changes, including the removed new file.
         let preview = checkpoint_preview(&repo, &head, stash_ref.as_deref())
             .await
             .unwrap();
-        assert_eq!(preview.len(), 1, "{preview:?}");
-        assert_eq!(preview[0].path, "README.md");
-        assert!(preview[0].patch.contains("+Checkpoint dirty state"));
-        assert!(preview[0].patch.contains("-BROKEN BY BAD TURN"));
+        assert_eq!(preview.len(), 2, "{preview:?}");
+        let readme = preview.iter().find(|f| f.path == "README.md").unwrap();
+        assert!(readme.patch.contains("+Checkpoint dirty state"));
+        assert!(readme.patch.contains("-BROKEN BY BAD TURN"));
+        assert!(preview.iter().any(|f| f.path == "notes.txt"));
 
         let (rewind_msg, undo_ref) = restore_checkpoint(&repo, &head, stash_ref.as_deref())
             .await
@@ -1557,6 +1750,8 @@ mod tests {
             std::fs::read_to_string(repo.join("README.md")).unwrap(),
             "# Hespa Repo\nCheckpoint dirty state\n"
         );
+        assert!(!repo.join("notes.txt").exists(), "{rewind_msg}");
+        assert!(rewind_msg.contains("Removed 1 file"), "{rewind_msg}");
 
         // The pre-rewind state (tracked edits and untracked files) is pinned and recoverable.
         assert!(rewind_msg.contains(REWIND_BACKUP_REF_PREFIX));
@@ -1618,6 +1813,68 @@ mod tests {
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&left.stdout).trim().is_empty());
+    }
+
+    /// Rewind restores the files of the checkpoint: files created later are removed,
+    /// untracked files that already existed and deleted tracked files come back; undo
+    /// brings the newer state back.
+    #[tokio::test]
+    async fn rewind_removes_files_created_after_the_checkpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@example.com"],
+            &["config", "user.name", "T"],
+        ] {
+            assert!(run_git(&repo, args).await.unwrap().status.success());
+        }
+        std::fs::write(repo.join("lib.rs"), "fn a() {}\n").unwrap();
+        std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+        run_git(&repo, &["add", "-A"]).await.unwrap();
+        run_git(&repo, &["commit", "-qm", "init"]).await.unwrap();
+        std::fs::write(repo.join("draft.md"), "my notes\n").unwrap();
+
+        let (head, snap) = capture_checkpoint(&repo).await.unwrap();
+        assert!(is_checkpoint_snapshot(&repo, snap.as_deref().unwrap()).await);
+
+        // The turn: deletes a tracked file, edits the draft, creates files and a build dir.
+        std::fs::remove_file(repo.join("lib.rs")).unwrap();
+        std::fs::write(repo.join("draft.md"), "overwritten\n").unwrap();
+        std::fs::create_dir_all(repo.join("src/gen")).unwrap();
+        std::fs::write(repo.join("src/gen/new.rs"), "fn b() {}\n").unwrap();
+        std::fs::create_dir_all(repo.join("target")).unwrap();
+        std::fs::write(repo.join("target/out.bin"), "build\n").unwrap();
+
+        let (msg, backup) = restore_checkpoint(&repo, &head, snap.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(repo.join("lib.rs")).unwrap(),
+            "fn a() {}\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.join("draft.md")).unwrap(),
+            "my notes\n"
+        );
+        assert!(!repo.join("src").exists(), "{msg}");
+        // Ignored files are not touched.
+        assert!(repo.join("target/out.bin").exists());
+        // Nothing is staged; the draft is untracked again.
+        let status = run_git(&repo, &["status", "--porcelain"]).await.unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&status.stdout).trim(),
+            "?? draft.md"
+        );
+
+        undo_rewind(&repo, Some(&backup)).await.unwrap();
+        assert!(repo.join("src/gen/new.rs").exists());
+        assert!(!repo.join("lib.rs").exists());
+        assert_eq!(
+            std::fs::read_to_string(repo.join("draft.md")).unwrap(),
+            "overwritten\n"
+        );
     }
 
     #[tokio::test]

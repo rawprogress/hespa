@@ -662,7 +662,14 @@ async fn open_acp_session(
     .await?;
 
     let session = loop {
-        match recv_frame(ws).await? {
+        match crate::client::recv_matching(ws, |f| {
+            matches!(
+                f,
+                ServerFrame::SessionUpdated { .. } | ServerFrame::Sessions { .. }
+            )
+        })
+        .await?
+        {
             ServerFrame::SessionUpdated { session } if session.bot_id == bot.id => break session,
             ServerFrame::Sessions { bot_id, sessions } if bot_id == bot.id => {
                 if let Some(main) = sessions

@@ -2410,6 +2410,7 @@ async fn handle_hosts_modal_key(
                         host: node,
                         connected: false,
                         bots: Vec::new(),
+                        error: None,
                     });
                     state.status_banner = Some(format!("Added host `{name}`"));
                 } else if let Some(tx) = client_tx {

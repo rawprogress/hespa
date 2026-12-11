@@ -52,6 +52,7 @@ async fn hello_ack_issues_show_a_banner_and_the_view_rechecks() {
         kanban_open_count: 0,
         hooks_count: 0,
         config_issues: vec![issue("thme"), issue("colr")],
+        features: Vec::new(),
     });
     assert_eq!(state.config_issues.len(), 2);
     assert!(

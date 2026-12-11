@@ -808,6 +808,7 @@ fn hello_ack_v4_compat_and_v5_roundtrip() {
             kanban_open_count: 0,
             hooks_count: 0,
             config_issues: Vec::new(),
+            features: Vec::new(),
         }
     );
 
@@ -843,8 +844,35 @@ fn hello_ack_v4_compat_and_v5_roundtrip() {
             message: "unknown key `telegram.bot_tokn`".to_owned(),
             suggestion: Some("bot_token_env".to_owned()),
         }],
+        features: vec![crate::FEATURE_REQUEST_IDS.to_owned()],
     };
     assert_server_frame(&v5_ack, "hello_ack");
+
+    // Tagged requests and their answers round-trip.
+    let request = ClientFrame::Request {
+        request_id: "r1".to_owned(),
+        frame: Box::new(ClientFrame::ListBots),
+    };
+    let json = serde_json::to_value(&request).unwrap();
+    assert_eq!(json["type"], "request");
+    assert_eq!(json["frame"]["type"], "list_bots");
+    assert_eq!(
+        serde_json::from_value::<ClientFrame>(json).unwrap(),
+        request
+    );
+    assert_server_frame(
+        &ServerFrame::Reply {
+            request_id: "r1".to_owned(),
+            frame: Box::new(ServerFrame::Bots { bots: Vec::new() }),
+        },
+        "reply",
+    );
+    assert_server_frame(
+        &ServerFrame::RequestDone {
+            request_id: "r1".to_owned(),
+        },
+        "request_done",
+    );
 }
 
 #[test]
@@ -1425,6 +1453,7 @@ fn evolution_layer_a_and_b_types_and_frames_roundtrip() {
         status: EvolutionCandidateStatus::Candidate,
         pareto_status: ParetoStatus::Frontier,
         library_item_id: None,
+        promoted_fact_id: None,
         uses: 4,
         clean_turns: 4,
         error_turns: 0,

@@ -134,7 +134,11 @@ pub async fn run_session_command(
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::SessionUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::SessionUpdated { session } => {
                     if json_output {
                         println!("{}", serde_json::to_string_pretty(&session)?);
@@ -169,7 +173,11 @@ pub async fn run_session_command(
             .await?;
             // Other session updates may arrive first; the fork is the new child thread.
             let forked = loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::SessionUpdated { .. })
+                })
+                .await?
+                {
                     ServerFrame::SessionUpdated { session }
                         if session.parent_id == Some(session_id) =>
                     {
@@ -194,7 +202,11 @@ pub async fn run_session_command(
         SessionAction::Rename { session, title } => {
             let session_id = resolve_session(&mut ws, &session).await?.session.id;
             send_frame(&mut ws, &ClientFrame::RenameSession { session_id, title }).await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::SessionUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::SessionUpdated { session } => {
                     if json_output {
                         println!("{}", serde_json::to_string_pretty(&session)?);
@@ -216,7 +228,11 @@ pub async fn run_session_command(
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::SessionUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::SessionUpdated { session } => {
                     if json_output {
                         println!("{}", serde_json::to_string_pretty(&session)?);
@@ -240,7 +256,11 @@ pub async fn run_session_command(
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::SessionUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::SessionUpdated { session } => {
                     if json_output {
                         println!("{}", serde_json::to_string_pretty(&session)?);
@@ -260,7 +280,11 @@ pub async fn run_session_command(
         SessionAction::Delete { session } => {
             let session_id = resolve_session(&mut ws, &session).await?.session.id;
             send_frame(&mut ws, &ClientFrame::DeleteSession { session_id }).await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::SessionDeleted { .. })
+            })
+            .await?
+            {
                 ServerFrame::SessionDeleted { session_id, .. } => {
                     if json_output {
                         println!(
@@ -278,17 +302,8 @@ pub async fn run_session_command(
         SessionAction::Interrupt { session } => {
             let session_id = resolve_session(&mut ws, &session).await?.session.id;
             send_frame(&mut ws, &ClientFrame::Interrupt { session_id }).await?;
-            send_frame(&mut ws, &ClientFrame::Ping).await?;
-            loop {
-                match recv_frame(&mut ws).await? {
-                    ServerFrame::Pong => {
-                        println!("Sent interrupt to session {session_id}.");
-                        break;
-                    }
-                    ServerFrame::Error { message, .. } => bail!("{message}"),
-                    _ => {}
-                }
-            }
+            crate::client::recv_ack(&mut ws).await?;
+            println!("Sent interrupt to session {session_id}.");
         }
     }
     Ok(())

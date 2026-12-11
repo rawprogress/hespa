@@ -11,7 +11,8 @@ pub enum HostAction {
         tailscale_name: Option<String>,
     },
     Remove {
-        id: Uuid,
+        /// Host name or UUID.
+        host: String,
     },
     Send {
         host: String,
@@ -71,7 +72,11 @@ pub async fn run_host_command(url: &str, action: HostAction) -> Result<()> {
                         println!("No remote Tailscale hosts registered.");
                     } else {
                         for r in hosts {
-                            let status = if r.connected { "connected" } else { "offline" };
+                            let status = match (&r.error, r.connected) {
+                                (_, true) => "connected".to_owned(),
+                                (Some(err), false) => format!("offline: {err}"),
+                                (None, false) => "offline".to_owned(),
+                            };
                             println!("{} [{}] ({})", r.host.name, status, r.host.ws_url);
                             for b in r.bots {
                                 println!("  - {} ({})", b.name, b.engine.as_str());
@@ -105,10 +110,23 @@ pub async fn run_host_command(url: &str, action: HostAction) -> Result<()> {
                 other => bail!("unexpected reply: {other:?}"),
             }
         }
-        HostAction::Remove { id } => {
-            send_frame(&mut ws, &ClientFrame::RemoveHost { host_id: id }).await?;
+        HostAction::Remove { host } => {
+            send_frame(&mut ws, &ClientFrame::ListHosts).await?;
+            let hosts = loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::Hosts { hosts } => break hosts,
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            };
+            let parsed_id = Uuid::parse_str(&host).ok();
+            let target = hosts
+                .into_iter()
+                .find(|h| h.name == host || parsed_id.is_some_and(|id| h.id == id))
+                .with_context(|| format!("remote host `{host}` not found"))?;
+            send_frame(&mut ws, &ClientFrame::RemoveHost { host_id: target.id }).await?;
             match recv_frame(&mut ws).await? {
-                ServerFrame::Hosts { .. } => println!("Removed host {id}."),
+                ServerFrame::Hosts { .. } => println!("Removed host `{}`.", target.name),
                 ServerFrame::Error { message, .. } => bail!("{message}"),
                 other => bail!("unexpected reply: {other:?}"),
             }
@@ -123,13 +141,8 @@ pub async fn run_host_command(url: &str, action: HostAction) -> Result<()> {
                 },
             )
             .await?;
-            // SendRemoteMessage returns no error frame on success; send Ping as sync barrier.
-            send_frame(&mut ws, &ClientFrame::Ping).await?;
-            match recv_frame(&mut ws).await? {
-                ServerFrame::Pong => println!("Delivered message to {host}/{bot}."),
-                ServerFrame::Error { message, .. } => bail!("{message}"),
-                other => bail!("unexpected reply: {other:?}"),
-            }
+            crate::client::recv_ack(&mut ws).await?;
+            println!("Delivered message to {host}/{bot}.");
         }
         HostAction::Auth {
             host,
@@ -163,7 +176,11 @@ pub async fn run_host_command(url: &str, action: HostAction) -> Result<()> {
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::HostAuthUpdated { .. })
+                })
+                .await?
+                {
                     ServerFrame::HostAuthUpdated {
                         host_id,
                         auth_token_env: saved,

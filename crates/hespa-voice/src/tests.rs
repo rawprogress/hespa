@@ -148,6 +148,16 @@ async fn whisper_cpp_without_ffmpeg_needs_wav_and_falls_back_to_the_endpoint() {
             ..VoiceConfig::default()
         },
     );
+    // Not reported ready: chat voice notes (OGG, WebM) would fail without ffmpeg.
+    let status = local_only.status();
+    assert!(!status.available(), "{status:?}");
+    assert!(
+        status
+            .backends
+            .iter()
+            .any(|b| b.kind == BackendKind::WhisperCpp && b.detail.contains("ffmpeg not found")),
+        "{status:?}"
+    );
     assert_eq!(local_only.transcribe(&wav).await.unwrap().text, "unused");
     let err = local_only
         .transcribe(&e.audio)

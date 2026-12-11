@@ -679,6 +679,7 @@ async fn gepa_pareto_classification_and_auto_rollback_on_regression() {
         status: EvolutionCandidateStatus::Active,
         pareto_status: ParetoStatus::Unmeasured,
         library_item_id: None,
+        promoted_fact_id: None,
         uses,
         clean_turns: clean,
         error_turns: uses.saturating_sub(clean),
@@ -1521,5 +1522,101 @@ async fn auto_confirm_evolve_bot_promotes_immediately_posts_inbox_and_supports_r
     assert_eq!(
         std::fs::read_to_string(&claude_md_path).unwrap(),
         original_claude_md
+    );
+}
+
+/// Rolling back a promoted memory fact invalidates only the fact the promotion created;
+/// the same fact recorded before (by the user) stays. A context rule whose markers were
+/// edited away is reported instead of rolled back silently.
+#[tokio::test]
+async fn rollbacks_remove_only_what_the_promotion_created() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let factory = Arc::new(ScriptedEngineFactory::new("ok"));
+    let mgr = SessionManager::new(Arc::clone(&store), factory, None, "test-host".to_owned());
+    let ws = tmp.path().join("evo-bot");
+    let (bot_id, _main) = make_bot(&mgr, &ws, "evo-bot", EngineKind::ClaudeCode);
+    let propose = |kind, title: &'static str, content: &'static str| {
+        mgr.propose_evolution_candidate(&crate::evolution::agent_evo::ProposeEvolutionSpec {
+            bot_id,
+            source_session_id: None,
+            artifact_kind: kind,
+            title,
+            content,
+            hypothesis: "h",
+            evidence_summary: "e",
+        })
+        .unwrap()
+    };
+    let remember = |object: &str| {
+        mgr.remember_memory(&hespa_proto::RememberFactSpec {
+            bot_id: Some(bot_id),
+            subject: "repo".to_owned(),
+            predicate: "uses".to_owned(),
+            object: object.to_owned(),
+            valid_from: None,
+            source_session_id: None,
+            source_seq: None,
+            epistemic: EpistemicState::Confirmed,
+            base_salience: None,
+        })
+        .unwrap()
+        .fact
+    };
+    let valid = |id: Uuid| {
+        mgr.list_memory(Some(bot_id), false, 500)
+            .unwrap()
+            .0
+            .iter()
+            .any(|f| f.id == id)
+    };
+
+    // The user already knows the fact: promoting the same triple creates nothing, and its
+    // rollback leaves the user's fact alone.
+    let own = remember("pnpm");
+    let dup = propose(
+        EvolutionArtifactKind::MemoryFact,
+        "pnpm",
+        "repo | uses | pnpm",
+    );
+    let dup = mgr.promote_evolution_candidate(dup.id).unwrap();
+    assert_eq!(dup.promoted_fact_id, None);
+    mgr.rollback_evolution_candidate(dup.id).unwrap();
+    assert!(
+        valid(own.id),
+        "the user's own fact must survive the rollback"
+    );
+
+    // A new fact: the promotion records it, and the rollback invalidates exactly that.
+    let new = propose(
+        EvolutionArtifactKind::MemoryFact,
+        "nextest",
+        "repo | uses | nextest",
+    );
+    let new = mgr.promote_evolution_candidate(new.id).unwrap();
+    let fact_id = new.promoted_fact_id.expect("the created fact is recorded");
+    assert!(valid(fact_id));
+    mgr.rollback_evolution_candidate(new.id).unwrap();
+    assert!(!valid(fact_id));
+    assert!(valid(own.id));
+
+    // A context rule whose markers were edited away: rolled back with a note to remove it.
+    let rule = propose(
+        EvolutionArtifactKind::ContextDelta,
+        "Use pnpm",
+        "- Always run pnpm.",
+    );
+    mgr.promote_evolution_candidate(rule.id).unwrap();
+    let persona = ws.join("CLAUDE.md");
+    let (start, end) = crate::evolution::agent_evo::ace_delta_markers(rule.id);
+    let text = std::fs::read_to_string(&persona).unwrap();
+    std::fs::write(&persona, text.replace(&start, "").replace(&end, "")).unwrap();
+    mgr.rollback_evolution_candidate(rule.id).unwrap();
+    let inbox = mgr.list_postfach(false).unwrap();
+    assert!(
+        inbox
+            .iter()
+            .any(|i| i.title.contains("remove `Use pnpm` by hand")),
+        "{inbox:?}"
     );
 }

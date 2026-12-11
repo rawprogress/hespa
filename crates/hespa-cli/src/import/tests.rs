@@ -825,6 +825,14 @@ async fn mock_daemon() -> (String, Arc<Mutex<MockState>>) {
                 while let Some(Ok(msg)) = ws.next().await {
                     let Message::Text(text) = msg else { continue };
                     let frame: ClientFrame = serde_json::from_str(text.as_str()).unwrap();
+                    // Ping is the CLI's barrier against daemons without request ids.
+                    if matches!(frame, ClientFrame::Ping) {
+                        let json = serde_json::to_string(&ServerFrame::Pong).unwrap();
+                        if ws.send(Message::Text(json.into())).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     let replies = {
                         let mut st = shared.lock().unwrap();
                         let r = handle(&mut st, &frame);

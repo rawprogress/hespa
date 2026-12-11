@@ -139,6 +139,11 @@ pub use workspace::*;
 /// Current wire protocol version spoken by this binary.
 pub const PROTOCOL_VERSION: u32 = 5;
 
+/// Daemon capability (`hello_ack.features`): answers `request` frames with `reply` frames
+/// carrying the request's id and ends each with `request_done`, so clients can tell their
+/// answer apart from broadcasts.
+pub const FEATURE_REQUEST_IDS: &str = "request_ids";
+
 /// Client capability: understands unsolicited `update_status` server frames.
 pub const FEATURE_UPDATE_STATUS: &str = "update_status";
 

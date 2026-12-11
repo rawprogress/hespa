@@ -1016,11 +1016,13 @@ impl AppState {
                     created_at: now,
                     isolated_profile: None,
                 }],
+                error: None,
             },
             RemoteHostState {
                 host: remote_host2,
                 connected: false,
                 bots: Vec::new(),
+                error: Some("unreachable: connection refused".to_owned()),
             },
         ];
         self.remote_sessions.insert(
@@ -1985,6 +1987,7 @@ impl AppState {
                 status: EvolutionCandidateStatus::Active,
                 pareto_status: ParetoStatus::Frontier,
                 library_item_id: Some(lib_rust_id),
+                promoted_fact_id: None,
                 uses: 12,
                 clean_turns: 11,
                 error_turns: 1,
@@ -2005,6 +2008,7 @@ impl AppState {
                 status: EvolutionCandidateStatus::Candidate,
                 pareto_status: ParetoStatus::Unmeasured,
                 library_item_id: None,
+                promoted_fact_id: None,
                 uses: 0,
                 clean_turns: 0,
                 error_turns: 0,

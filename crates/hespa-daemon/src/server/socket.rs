@@ -43,10 +43,12 @@ pub(super) async fn ws_handler(
 }
 
 /// Resolves once the Web PWA session `id` is revoked (never for token-authenticated or
-/// loopback connections).
+/// loopback connections). When revocations were missed (the channel lagged), `is_active`
+/// decides.
 pub(super) async fn wait_for_revocation(
     revocations: Option<&mut tokio::sync::broadcast::Receiver<String>>,
     id: Option<&str>,
+    is_active: impl Fn(&str) -> bool,
 ) {
     let (Some(rx), Some(id)) = (revocations, id) else {
         return std::future::pending().await;
@@ -54,6 +56,7 @@ pub(super) async fn wait_for_revocation(
     loop {
         match rx.recv().await {
             Ok(revoked) if revoked == id => return,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) if !is_active(id) => return,
             Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
             Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                 return std::future::pending().await;
@@ -62,18 +65,12 @@ pub(super) async fn wait_for_revocation(
     }
 }
 
-/// Resolves once the peer token of a peer connection is revoked (never otherwise).
-pub(super) async fn wait_for_peer_revocation(manager: &SessionManager, peer: Option<&PeerGrant>) {
-    let Some(grant) = peer else {
-        return std::future::pending().await;
-    };
-    loop {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        if !manager.hub().tokens.is_active(&grant.token_id) {
-            return;
-        }
-    }
-}
+/// How often a Web PWA connection re-checks that its session still exists (sessions can
+/// also end without a revocation event, e.g. evicted by the session cap or expired).
+const WEB_SESSION_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often a peer connection re-checks that its peer token is still active.
+const PEER_TOKEN_RECHECK: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) async fn handle_socket(
     socket: WebSocket,
@@ -128,6 +125,8 @@ pub(super) async fn handle_socket(
     });
 
     let mut forwarder: Option<JoinHandle<()>> = None;
+    // Ordered `request_done` frames for the forwarder (set with it after the handshake).
+    let mut barrier_tx: Option<mpsc::Sender<ServerFrame>> = None;
     let mut greeted = false;
     // Whether the client ended the connection (close frame, EOF, read error); otherwise the
     // daemon did (handshake rejected, token revoked) and closes with a handshake below.
@@ -136,16 +135,40 @@ pub(super) async fn handle_socket(
     // Set once the client's `hello` advertises `FEATURE_PAGED_HISTORY`.
     let mut paged_history = false;
 
+    // Checked on a timer kept outside the loop, so a busy connection is checked too.
+    let mut access_recheck = tokio::time::interval(if peer.is_some() {
+        PEER_TOKEN_RECHECK
+    } else {
+        WEB_SESSION_RECHECK
+    });
+    access_recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let next = tokio::select! {
             next = ws_rx.next() => next,
-            () = wait_for_revocation(revocations.as_mut(), web_session.as_deref()) => {
+            () = wait_for_revocation(
+                revocations.as_mut(),
+                web_session.as_deref(),
+                |id| manager.remote().session_active(id),
+            ) => {
                 info!("closing WebSocket of a revoked Web PWA session");
                 break;
             }
-            () = wait_for_peer_revocation(&manager, peer.as_ref()) => {
-                info!("closing the WebSocket of a revoked peer token");
-                break;
+            _ = access_recheck.tick(), if web_session.is_some() || peer.is_some() => {
+                if web_session
+                    .as_deref()
+                    .is_some_and(|id| !manager.remote().session_active(id))
+                {
+                    info!("closing WebSocket of an ended Web PWA session");
+                    break;
+                }
+                if peer
+                    .as_ref()
+                    .is_some_and(|grant| !manager.hub().tokens.is_active(&grant.token_id))
+                {
+                    info!("closing the WebSocket of a revoked peer token");
+                    break;
+                }
+                continue;
             }
         };
         let Some(msg_res) = next else {
@@ -174,6 +197,12 @@ pub(super) async fn handle_socket(
                         continue;
                     }
                 };
+                // A `request` carries an id its answers are tagged with.
+                let (frame, request_id) = match frame {
+                    ClientFrame::Request { request_id, frame } => (*frame, Some(request_id)),
+                    frame => (frame, None),
+                };
+                let reply = ReplyTx::new(out_tx.clone(), request_id);
 
                 if !greeted {
                     match frame {
@@ -214,6 +243,7 @@ pub(super) async fn handle_socket(
                                     kanban_open_count,
                                     hooks_count,
                                     config_issues: crate::config_validate::current_issues(),
+                                    features: vec![hespa_proto::FEATURE_REQUEST_IDS.to_owned()],
                                 })
                                 .await;
                             // Older clients (and peers) break on unknown pushes: only
@@ -269,6 +299,8 @@ pub(super) async fn handle_socket(
 
                             // Start broadcast forwarding only after HelloAck is queued so
                             // no live notification can ever race ahead of the handshake.
+                            let (tx, barriers) = mpsc::channel(CLIENT_QUEUE_CAPACITY);
+                            barrier_tx = Some(tx);
                             forwarder = Some(spawn_broadcast_forwarder(
                                 Arc::clone(&manager),
                                 manager.subscribe(),
@@ -284,6 +316,7 @@ pub(super) async fn handle_socket(
                                         && peer.is_none(),
                                     peer: peer.is_some(),
                                 },
+                                barriers,
                             ));
                         }
                         _ => {
@@ -301,33 +334,59 @@ pub(super) async fn handle_socket(
 
                 let frame = match peer.as_ref() {
                     Some(grant) => match gate_peer_frame(&manager, grant, frame) {
-                        Ok(frame) => frame,
+                        Ok(frame) => Some(frame),
                         Err(GateError::Revoked) => {
                             info!(peer = %grant.name, "closing the WebSocket of a revoked peer token");
                             break;
                         }
                         Err(GateError::Denied(message)) => {
-                            let _ = out_tx
+                            let _ = reply
                                 .send(ServerFrame::Error {
                                     code: "forbidden".to_owned(),
                                     message,
                                 })
                                 .await;
-                            continue;
+                            None
                         }
                     },
-                    None => frame,
+                    None => Some(frame),
                 };
-                dispatch_frame(
-                    frame,
-                    &manager,
-                    &subscriptions,
-                    &remote_proxies,
-                    &out_tx,
-                    peer.as_ref(),
-                    paged_history,
-                )
-                .await;
+                match frame {
+                    Some(ClientFrame::Request { .. }) => {
+                        let _ = reply
+                            .send(ServerFrame::Error {
+                                code: "invalid_frame".to_owned(),
+                                message: "requests do not nest".to_owned(),
+                            })
+                            .await;
+                    }
+                    Some(frame) => {
+                        dispatch_frame(
+                            frame,
+                            &manager,
+                            &subscriptions,
+                            &remote_proxies,
+                            &reply,
+                            peer.as_ref(),
+                            paged_history,
+                        )
+                        .await;
+                    }
+                    None => {}
+                }
+                if let Some(request_id) = reply.done_id() {
+                    // Every request ends with `request_done`, through the forwarder so it
+                    // follows the broadcasts the request caused.
+                    let done = ServerFrame::RequestDone { request_id };
+                    match &barrier_tx {
+                        Some(tx) => {
+                            let _ = tx.send(done).await;
+                        }
+                        None => {
+                            let _ = out_tx.send(done).await;
+                        }
+                    }
+                }
             }
             Message::Close(_) => {
                 client_closed = true;

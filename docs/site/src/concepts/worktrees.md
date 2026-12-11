@@ -65,7 +65,10 @@ In a Git workspace, Hespa records a checkpoint of the files before every turn. `
 `hespa rewind <session> --to N`) restores an earlier checkpoint. **Rewind files to here**
 on a message (`/rewind #seq`, `hespa rewind <session> --message <seq>`) picks the first
 checkpoint taken at or after that message, i.e. the files as they were before the next
-turn changed them. The current state,
+turn changed them. A checkpoint covers tracked and untracked (not ignored) files, so a
+rewind also removes files created after it; ignored files such as build output are left
+alone. In a workspace with more than 2,000 or 64 MiB of untracked files, checkpoints cover
+tracked files only and a rewind keeps untracked files. The current state,
 including uncommitted and untracked files, is first saved as
 `refs/hespa/rewind-backups/<timestamp>` (the newest 20 are kept), so a rewind can be
 undone with `git restore --source=<ref> --worktree -- .`.

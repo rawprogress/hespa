@@ -1227,7 +1227,11 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::KanbanTaskUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::KanbanTaskUpdated { task } => {
                     println!(
                         "Created Kanban task `{}` (id={}, board={}, status={}).",
@@ -1350,32 +1354,36 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
         }
         KanbanAction::Dispatch { board } => {
             send_frame(&mut ws, &ClientFrame::DispatchKanban { board }).await?;
-            send_frame(&mut ws, &ClientFrame::Ping).await?;
-            let mut printed = false;
-            loop {
-                match recv_frame(&mut ws).await? {
-                    ServerFrame::KanbanBoard { board, tasks } => {
-                        print_kanban_tasks(&board, &tasks, &std::collections::HashMap::new());
-                        printed = true;
-                    }
-                    ServerFrame::KanbanTaskUpdated { task } => {
-                        println!(
-                            "Dispatched task `{}` ({}) -> {}.",
-                            task.title,
-                            task.id,
-                            task.status.as_str()
-                        );
-                        printed = true;
-                    }
-                    ServerFrame::Pong => {
-                        if !printed {
-                            println!("Kanban dispatch complete.");
+            let mut started: Vec<KanbanTask> = Vec::new();
+            let mut board_view = None;
+            for frame in crate::client::recv_until_done(&mut ws).await? {
+                match frame {
+                    ServerFrame::KanbanBoard { board, tasks } => board_view = Some((board, tasks)),
+                    ServerFrame::KanbanTaskUpdated { task }
+                        if task.status == KanbanStatus::Running =>
+                    {
+                        match started.iter_mut().find(|t| t.id == task.id) {
+                            Some(known) => *known = task,
+                            None => started.push(task),
                         }
-                        break;
                     }
                     ServerFrame::Error { message, .. } => bail!("{message}"),
                     _ => {}
                 }
+            }
+            for task in &started {
+                println!(
+                    "Dispatched task `{}` ({}) -> {}.",
+                    task.title,
+                    task.id,
+                    task.status.as_str()
+                );
+            }
+            if started.is_empty() {
+                println!("No task was ready to dispatch.");
+            }
+            if let Some((board, tasks)) = board_view {
+                print_kanban_tasks(&board, &tasks, &std::collections::HashMap::new());
             }
         }
         KanbanAction::Delete { task_id } => {
@@ -1410,7 +1418,11 @@ pub async fn run_kanban_command(url: &str, action: KanbanAction, json_output: bo
             )
             .await?;
             let contracts = loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::KanbanContracts { .. })
+                })
+                .await?
+                {
                     ServerFrame::KanbanContracts { contracts } => break contracts,
                     ServerFrame::Error { message, .. } => bail!("{message}"),
                     _ => {}
@@ -1782,7 +1794,11 @@ pub async fn run_goal_command(url: &str, action: GoalActionCmd) -> Result<()> {
     };
     send_frame(&mut ws, &frame).await?;
     loop {
-        match recv_frame(&mut ws).await? {
+        match crate::client::recv_matching(&mut ws, |f| {
+            matches!(f, ServerFrame::GoalUpdated { .. })
+        })
+        .await?
+        {
             ServerFrame::GoalUpdated {
                 session_id: updated,
                 goal,
@@ -1876,7 +1892,11 @@ pub async fn run_loop_command(url: &str, action: LoopActionCmd) -> Result<()> {
     };
     send_frame(&mut ws, &frame).await?;
     loop {
-        match recv_frame(&mut ws).await? {
+        match crate::client::recv_matching(&mut ws, |f| {
+            matches!(f, ServerFrame::LoopUpdated { .. })
+        })
+        .await?
+        {
             ServerFrame::LoopUpdated {
                 session_id: updated,
                 session_loop,

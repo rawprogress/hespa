@@ -213,7 +213,9 @@ pub(crate) async fn store_api_key(
 ) -> Result<hespa_proto::Bot> {
     send_frame(ws, &ClientFrame::SetBotApiKey { bot_id, api_key }).await?;
     loop {
-        match recv_frame(ws).await? {
+        match crate::client::recv_matching(ws, |f| matches!(f, ServerFrame::BotUpdated { .. }))
+            .await?
+        {
             ServerFrame::BotUpdated { bot, .. } if bot.id == bot_id => return Ok(bot),
             ServerFrame::Error { message, .. } => bail!("{message}"),
             _ => {}
@@ -387,7 +389,11 @@ pub async fn run_bot_command(
             )
             .await?;
 
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::BotCreated { .. })
+            })
+            .await?
+            {
                 ServerFrame::BotCreated { bot, main_session } => {
                     let bot = match api_key {
                         Some(key) => store_api_key(&mut ws, bot.id, key).await?,
@@ -531,7 +537,11 @@ pub async fn run_bot_command(
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::BotUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::BotUpdated { bot, persona_sync } => {
                     if let Some(report) = &persona_sync {
                         print_persona_sync(report, &bot.name);
@@ -570,7 +580,11 @@ pub async fn run_bot_command(
         BotAction::Delete { name } => {
             let bot = find_bot_by_name(&mut ws, &name).await?;
             send_frame(&mut ws, &ClientFrame::DeleteBot { bot_id: bot.id }).await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::BotDeleted { .. })
+            })
+            .await?
+            {
                 ServerFrame::BotDeleted { .. } => println!("Deleted bot `{name}`."),
                 ServerFrame::Error { message, .. } => bail!("{message}"),
                 other => bail!("unexpected reply: {other:?}"),
@@ -595,7 +609,11 @@ pub async fn run_bot_command(
             )
             .await?;
             let sandboxes = loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::BotSandboxes { .. })
+                })
+                .await?
+                {
                     ServerFrame::BotSandboxes { sandboxes } => break sandboxes,
                     ServerFrame::Error { message, .. } => bail!("{message}"),
                     _ => {}

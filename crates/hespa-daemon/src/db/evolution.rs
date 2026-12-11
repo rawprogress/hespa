@@ -164,8 +164,8 @@ impl Store {
                 id, bot_id, parent_candidate_id, artifact_kind, title, content,
                 hypothesis, evidence_summary, source_session_id, status, pareto_status,
                 library_item_id, uses, clean_turns, error_turns, avg_retries,
-                created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                created_at, updated_at, promoted_fact_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             params![
                 candidate.id.to_string(),
                 candidate.bot_id.to_string(),
@@ -185,6 +185,7 @@ impl Store {
                 candidate.avg_retries,
                 candidate.created_at.to_rfc3339(),
                 candidate.updated_at.to_rfc3339(),
+                candidate.promoted_fact_id.map(|u| u.to_string()),
             ],
         )?;
         Ok(candidate.clone())
@@ -196,7 +197,7 @@ impl Store {
             "SELECT id, bot_id, parent_candidate_id, artifact_kind, title, content,
                     hypothesis, evidence_summary, source_session_id, status, pareto_status,
                     library_item_id, uses, clean_turns, error_turns, avg_retries,
-                    created_at, updated_at
+                    created_at, updated_at, promoted_fact_id
              FROM evolution_candidates WHERE id = ?1",
             params![id.to_string()],
             row_to_candidate,
@@ -216,7 +217,7 @@ impl Store {
                 "SELECT id, bot_id, parent_candidate_id, artifact_kind, title, content,
                         hypothesis, evidence_summary, source_session_id, status, pareto_status,
                         library_item_id, uses, clean_turns, error_turns, avg_retries,
-                        created_at, updated_at
+                        created_at, updated_at, promoted_fact_id
                  FROM evolution_candidates
                  WHERE bot_id = ?1
                  ORDER BY updated_at DESC",
@@ -230,7 +231,7 @@ impl Store {
                 "SELECT id, bot_id, parent_candidate_id, artifact_kind, title, content,
                         hypothesis, evidence_summary, source_session_id, status, pareto_status,
                         library_item_id, uses, clean_turns, error_turns, avg_retries,
-                        created_at, updated_at
+                        created_at, updated_at, promoted_fact_id
                  FROM evolution_candidates
                  ORDER BY updated_at DESC",
             )?;
@@ -251,7 +252,7 @@ impl Store {
             "SELECT id, bot_id, parent_candidate_id, artifact_kind, title, content,
                     hypothesis, evidence_summary, source_session_id, status, pareto_status,
                     library_item_id, uses, clean_turns, error_turns, avg_retries,
-                    created_at, updated_at
+                    created_at, updated_at, promoted_fact_id
              FROM evolution_candidates
              WHERE bot_id = ?1 AND status = 'active'
              ORDER BY updated_at DESC",
@@ -288,6 +289,25 @@ impl Store {
                     now,
                     id.to_string(),
                 ],
+            )?
+        };
+        if affected == 0 {
+            return Err(DbError::EvolutionCandidateNotFound(id));
+        }
+        self.get_evolution_candidate(id)
+    }
+
+    /// Records the memory fact a `memory_fact` promotion created (`None` = none).
+    pub fn set_evolution_candidate_promoted_fact(
+        &self,
+        id: Uuid,
+        fact_id: Option<Uuid>,
+    ) -> Result<EvolutionCandidate, DbError> {
+        let affected = {
+            let conn = self.lock_conn();
+            conn.execute(
+                "UPDATE evolution_candidates SET promoted_fact_id = ?1 WHERE id = ?2",
+                params![fact_id.map(|u| u.to_string()), id.to_string()],
             )?
         };
         if affected == 0 {
@@ -740,6 +760,7 @@ fn row_to_candidate(row: &rusqlite::Row<'_>) -> rusqlite::Result<EvolutionCandid
     let avg_retries: f64 = row.get(15)?;
     let created_str: String = row.get(16)?;
     let updated_str: String = row.get(17)?;
+    let fact_str: Option<String> = row.get(18)?;
 
     Ok(EvolutionCandidate {
         id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::nil()),
@@ -754,6 +775,7 @@ fn row_to_candidate(row: &rusqlite::Row<'_>) -> rusqlite::Result<EvolutionCandid
         status: EvolutionCandidateStatus::parse_str(&status_str),
         pareto_status: ParetoStatus::parse_str(&pareto_str),
         library_item_id: lib_str.and_then(|s| Uuid::parse_str(&s).ok()),
+        promoted_fact_id: fact_str.and_then(|s| Uuid::parse_str(&s).ok()),
         uses: u32::try_from(uses_i64.max(0)).unwrap_or(0),
         clean_turns: u32::try_from(clean_i64.max(0)).unwrap_or(0),
         error_turns: u32::try_from(err_i64.max(0)).unwrap_or(0),

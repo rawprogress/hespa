@@ -180,7 +180,8 @@ impl AppState {
                 });
                 self.config_issues = config_issues;
             }
-            ServerFrame::Pong => {}
+            // The TUI does not send tagged requests.
+            ServerFrame::Pong | ServerFrame::Reply { .. } | ServerFrame::RequestDone { .. } => {}
             ServerFrame::EndpointModels {
                 base_url,
                 models,

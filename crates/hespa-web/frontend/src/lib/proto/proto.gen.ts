@@ -423,7 +423,7 @@ export type ClientFrame = { "type": "hello", protocol_version: number, client_na
  * Optional capabilities the client understands (e.g. [`FEATURE_UPDATE_STATUS`]).
  * The daemon only sends frames gated on a feature to clients advertising it.
  */
-features?: Array<string>, } | { "type": "ping" } | { "type": "list_bots" } | { "type": "create_bot", spec: CreateBotSpec, } | { "type": "update_bot", bot_id: string, spec: UpdateBotSpec, } | { "type": "delete_bot", bot_id: string, } | { "type": "list_endpoint_models", base_url?: string | null, api_key?: SecretString | null, api_key_env?: string | null, bot_id?: string | null, refresh?: boolean, } | { "type": "set_bot_api_key", bot_id: string, api_key: SecretString, } | { "type": "list_sessions", bot_id: string, } | { "type": "create_thread", bot_id: string, title: string, worktree?: boolean, 
+features?: Array<string>, } | { "type": "request", request_id: string, frame: ClientFrame, } | { "type": "ping" } | { "type": "list_bots" } | { "type": "create_bot", spec: CreateBotSpec, } | { "type": "update_bot", bot_id: string, spec: UpdateBotSpec, } | { "type": "delete_bot", bot_id: string, } | { "type": "list_endpoint_models", base_url?: string | null, api_key?: SecretString | null, api_key_env?: string | null, bot_id?: string | null, refresh?: boolean, } | { "type": "set_bot_api_key", bot_id: string, api_key: SecretString, } | { "type": "list_sessions", bot_id: string, } | { "type": "create_thread", bot_id: string, title: string, worktree?: boolean, 
 /**
  * Client-chosen session id (lets bridges match the `session_updated` broadcast
  * without comparing titles). Not supported together with `worktree`.
@@ -962,7 +962,16 @@ export type EvolutionCampaignStatus = "idle" | "running" | "paused" | "completed
 /**
  * Layer-A candidate skill, ACE context delta, or memory triple with full trace provenance.
  */
-export type EvolutionCandidate = { id: string, bot_id: string, parent_candidate_id: string | null, artifact_kind: EvolutionArtifactKind, title: string, content: string, hypothesis: string, evidence_summary: string, source_session_id: string | null, status: EvolutionCandidateStatus, pareto_status: ParetoStatus, library_item_id: string | null, uses: number, clean_turns: number, error_turns: number, avg_retries: number, created_at: string, updated_at: string, };
+export type EvolutionCandidate = { id: string, bot_id: string, parent_candidate_id: string | null, artifact_kind: EvolutionArtifactKind, title: string, content: string, hypothesis: string, evidence_summary: string, source_session_id: string | null, status: EvolutionCandidateStatus, pareto_status: ParetoStatus, 
+/**
+ * The library item a `skill` promotion created (a rollback detaches it).
+ */
+library_item_id: string | null, 
+/**
+ * The memory fact a `memory_fact` promotion created (`None` when the fact already
+ * existed); a rollback invalidates only that fact.
+ */
+promoted_fact_id?: string, uses: number, clean_turns: number, error_turns: number, avg_retries: number, created_at: string, updated_at: string, };
 
 /**
  * Lifecycle state of a Layer-A evolved candidate.
@@ -2597,7 +2606,11 @@ public_url?: string | null,
  */
 session_days?: number, };
 
-export type RemoteHostState = { host: HostNode, connected: boolean, bots: Array<Bot>, };
+export type RemoteHostState = { host: HostNode, connected: boolean, bots: Array<Bot>, 
+/**
+ * Why the host is not connected (unreachable, authentication failed, …).
+ */
+error?: string, };
 
 /**
  * Phone notification state shown next to the device list.
@@ -2773,7 +2786,11 @@ export type ServerFrame = { "type": "hello_ack", protocol_version: number, min_p
  * Problems in `config.toml`, `.hespa.toml` files and stored bot settings
  * (unknown keys, newer `config_version`, unreadable values).
  */
-config_issues?: Array<ConfigIssue>, } | { "type": "pong" } | { "type": "bots", bots: Array<Bot>, } | { "type": "bot_created", bot: Bot, main_session: Session, } | { "type": "bot_updated", bot: Bot, 
+config_issues?: Array<ConfigIssue>, 
+/**
+ * Daemon capabilities (e.g. [`crate::FEATURE_REQUEST_IDS`]).
+ */
+features?: Array<string>, } | { "type": "reply", request_id: string, frame: ServerFrame, } | { "type": "request_done", request_id: string, } | { "type": "pong" } | { "type": "bots", bots: Array<Bot>, } | { "type": "bot_created", bot: Bot, main_session: Session, } | { "type": "bot_updated", bot: Bot, 
 /**
  * Set when the update touched the bot's persona files (persona edit or engine
  * switch): which files got the persona and which were left alone.

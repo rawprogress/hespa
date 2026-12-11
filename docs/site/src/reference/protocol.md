@@ -52,8 +52,26 @@ Frames are tagged unions with a snake_case `type` field.
   `bot_created`, `sessions`, `session_updated`, `event`, `search_results`, list results
   for every domain, `pong`, and `error` (`code` and `message`).
 
-Replies are not correlated by id; a client applies each server frame to its state as it
-arrives, the same way it handles pushed updates from other clients.
+A client that applies every frame to its state (like the TUI and the Web PWA) can send
+frames as they are and treat replies like pushed updates from other clients.
+
+### Request ids
+
+A client that needs the answer to one request (like the CLI) wraps it with an id, when
+the daemon's `hello_ack.features` lists `request_ids`:
+
+```json
+{ "type": "request", "request_id": "cli-1", "frame": { "type": "list_bots" } }
+```
+
+The daemon wraps its direct answer (a list, a created object, an `error`) in
+`{ "type": "reply", "request_id": "cli-1", "frame": { … } }` and ends every request with
+`{ "type": "request_done", "request_id": "cli-1" }`, also when there was no direct answer.
+Changes are confirmed by the broadcast they cause (`bot_updated`, `session_updated`, …),
+which arrives untagged *before* `request_done`, so a client can pick it from the frames it
+received for the request. Broadcasts from other clients may arrive in between; requests do
+not nest. Daemons without `request_ids` answer the plain frame; a `ping` then serves as the
+barrier (its `pong` comes after the answers to earlier frames).
 
 ## Session events
 

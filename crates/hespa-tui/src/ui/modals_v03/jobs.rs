@@ -1159,7 +1159,7 @@ pub(in crate::ui) fn draw_v03_modal(frame: &mut Frame<'_>, area: Rect, state: &A
                     let dels: u32 = files.iter().map(|f| f.deletions).sum();
                     header.push(Line::from(Span::styled(
                         format!(
-                            "{} file(s) in {} change (+{adds} −{dels}); untracked files are kept.",
+                            "{} file(s) in {} change (+{adds} −{dels}); files created later are removed.",
                             files.len(),
                             truncate(workspace, 48)
                         ),

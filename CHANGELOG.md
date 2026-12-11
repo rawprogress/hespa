@@ -5,10 +5,23 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Upgrade notes
+- Database schema v31 (adds one column for evolution rollbacks); a pre-migration backup is written as usual.
+- `/rewind` now also removes files created after the checkpoint (checkpoints include untracked, non-ignored files). *Undo restore* brings them back.
+
 ### Added
+- **Request ids in the WebSocket protocol.** Clients may wrap a frame in `request { request_id, frame }`; the daemon tags its answer (`reply`) and ends every request with `request_done`, after the broadcasts the request caused. Advertised as `request_ids` in `hello_ack.features`. The CLI uses it for every command, so its answers are no longer confused with other clients' broadcasts (see the [protocol reference](docs/site/src/reference/protocol.md#request-ids)).
 - **Send a file from the TUI and the Web PWA.** `/send <channel>[:chat] --file <path> [text]` attaches a file from the daemon host (quote paths with spaces), like `hespa channels send --file`; the Web PWA's *Send to channel* dialog has a file field.
 
 ### Fixed
+- **Rewind removes files the agent created.** A checkpoint now covers tracked and untracked (not ignored) files; restoring it removes files created after it, and the preview lists them. *Undo restore* restores the pre-rewind state exactly, including deleted files. Ignored files (build output) are never touched; in workspaces with more than 2,000 or 64 MiB of untracked files checkpoints keep covering tracked files only.
+- **CLI commands recognise their own answer.** Every request/response command (`bot`, `session`, `job`, `memory`, `room`, `host`, `kanban`, `inbox`, `library`, import, …) matches its answer by request id instead of taking the first frame that looks right; `hespa kanban dispatch` lists the tasks it started.
+- **Web PWA connections** of a session that ended without a revocation reaching them (for example evicted by the session limit) are closed; busy connections and peer connections are rechecked regularly.
+- **Evolution:** rolling back a promoted memory fact invalidates only the fact the promotion created; the same fact recorded earlier stays. The Inbox says when a proposal was promoted automatically, and rolling back a context rule whose block markers were edited away posts a note to remove it by hand.
+- **Voice:** whisper.cpp is no longer reported ready without `ffmpeg` (chat voice notes would fail); `hespa doctor` says what is missing.
+- **Config:** with a `config.toml` that does not load, `hespa doctor` and `hespa restore` run on the defaults, and every other command points to `hespa config validate` and the backups. The onboarding wizard asks again after a mistyped bind address.
+- **Update:** `hespa update` no longer replaces the binary under a daemon that runs on another address than `daemon_bind`; it asks for `--url` or to stop the daemon first.
+- **Remote hosts:** an offline host shows why (unreachable, authentication failed, …) in `hespa host live`, the TUI and the Web PWA; host URLs must be `ws://` or `wss://`; `hespa host remove` takes the host name.
 - **Chat channels:**
   - `mirror = true` on a route now reaches every mirroring chat that wrote to the session (or got it by `/handoff`), not only the chat that wrote last.
   - A mention in a Slack channel starts one turn instead of two (Slack delivers it as both a message and a mention event).

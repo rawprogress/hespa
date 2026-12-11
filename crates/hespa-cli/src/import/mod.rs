@@ -625,7 +625,9 @@ pub async fn apply_plan(
         )
         .await?;
         let created = loop {
-            match recv_frame(ws).await? {
+            match crate::client::recv_matching(ws, |f| matches!(f, ServerFrame::BotCreated { .. }))
+                .await?
+            {
                 ServerFrame::BotCreated { bot: created, .. } if created.name == bot.name => {
                     break created;
                 }
@@ -745,27 +747,12 @@ pub async fn apply_plan(
             },
         )
         .await?;
-        sent_facts += 1;
+        match crate::client::recv_ack(ws).await {
+            Ok(()) => sent_facts += 1,
+            Err(err) => report.failed.push(format!("memory fact: {err}")),
+        }
     }
     if sent_facts > 0 {
-        send_frame(
-            ws,
-            &ClientFrame::ListMemory {
-                bot_id: None,
-                include_invalidated: false,
-                limit: 100_000,
-            },
-        )
-        .await?;
-        loop {
-            match recv_frame(ws).await? {
-                ServerFrame::MemoryList { .. } => break,
-                ServerFrame::Error { message, .. } => {
-                    report.failed.push(format!("memory fact: {message}"));
-                }
-                _ => {}
-            }
-        }
         report.created.push(format!("{sent_facts} memory fact(s)"));
     }
 
@@ -807,7 +794,9 @@ pub async fn apply_plan(
         )
         .await?;
         let created = loop {
-            match recv_frame(ws).await? {
+            match crate::client::recv_matching(ws, |f| matches!(f, ServerFrame::JobUpdated { .. }))
+                .await?
+            {
                 ServerFrame::JobUpdated { job: created }
                     if created.name == job.name && created.bot_id == bot_id =>
                 {
@@ -849,7 +838,7 @@ pub async fn apply_plan(
 async fn existing_workspace(ws: &mut WsStream, bot_id: Uuid) -> Result<PathBuf> {
     send_frame(ws, &ClientFrame::ListBots).await?;
     loop {
-        match recv_frame(ws).await? {
+        match crate::client::recv_matching(ws, |f| matches!(f, ServerFrame::Bots { .. })).await? {
             ServerFrame::Bots { bots } => {
                 return bots
                     .into_iter()

@@ -100,7 +100,11 @@ pub async fn run_pairing_command(
             )
             .await?;
             let (approved, channel, external_id, persisted, persist_error) = loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::PairingResolved { .. })
+                })
+                .await?
+                {
                     ServerFrame::PairingResolved {
                         code: resolved_code,
                         approved,
@@ -157,7 +161,11 @@ pub async fn run_pairing_command(
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::PairingResolved { .. })
+                })
+                .await?
+                {
                     ServerFrame::PairingResolved {
                         code: resolved_code,
                         ..
@@ -777,10 +785,20 @@ pub async fn run_onboard_wizard(
 
     // ── Step 3/5: Theme, Network Bind & Background Service ───────────────────
     println!("\nStep 3/5 · Appearance, Network & Background Service");
-    let bind_input = prompt_line("  Daemon bind address", &cfg.daemon_bind, opts.yes)?;
-    let parsed_bind: std::net::SocketAddr = bind_input
-        .parse()
-        .with_context(|| format!("invalid daemon bind address `{bind_input}`"))?;
+    // A typo asks again instead of ending the wizard (non-interactive runs keep failing).
+    let (bind_input, parsed_bind) = loop {
+        let input = prompt_line("  Daemon bind address", &cfg.daemon_bind, opts.yes)?;
+        match input.parse::<std::net::SocketAddr>() {
+            Ok(addr) => break (input, addr),
+            Err(_) if !opts.yes && io::stdin().is_terminal() => {
+                println!("  `{input}` is not an address with a port (for example 127.0.0.1:7420).");
+            }
+            Err(err) => {
+                return Err(anyhow::anyhow!(err))
+                    .with_context(|| format!("invalid daemon bind address `{input}`"));
+            }
+        }
+    };
     cfg.daemon_bind = bind_input;
 
     let theme_prompt = format!("  Theme ({})", BUILTIN_THEMES.join(" / "));
@@ -1137,7 +1155,9 @@ async fn create_starter_bot(
     )
     .await?;
     loop {
-        match recv_frame(ws).await? {
+        match crate::client::recv_matching(ws, |f| matches!(f, ServerFrame::BotCreated { .. }))
+            .await?
+        {
             ServerFrame::BotCreated { bot, .. } => {
                 println!(
                     "  ✓ Created bot `@{}` ({}) at {}.",

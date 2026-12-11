@@ -18,6 +18,13 @@ pub enum ClientFrame {
         #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
         features: Vec<String>,
     },
+    /// A request whose answers come back tagged with `request_id` ([`ServerFrame::Reply`]),
+    /// ended by a [`ServerFrame::RequestDone`]. Only for daemons advertising
+    /// [`crate::FEATURE_REQUEST_IDS`]; requests do not nest.
+    Request {
+        request_id: String,
+        frame: Box<ClientFrame>,
+    },
     Ping,
     ListBots,
     CreateBot {
@@ -1108,6 +1115,22 @@ pub enum ServerFrame {
         /// (unknown keys, newer `config_version`, unreadable values).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         config_issues: Vec<ConfigIssue>,
+        /// Daemon capabilities (e.g. [`crate::FEATURE_REQUEST_IDS`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(feature = "ts", ts(as = "Option<Vec<String>>", optional))]
+        features: Vec<String>,
+    },
+    /// Direct answer to a [`ClientFrame::Request`]: the frame the request produced, tagged
+    /// with its id. Broadcasts the request caused still arrive untagged.
+    Reply {
+        request_id: String,
+        frame: Box<ServerFrame>,
+    },
+    /// Ends every [`ClientFrame::Request`]: its replies and the broadcasts it caused arrived
+    /// before this frame. A request that changed something without a direct answer is
+    /// confirmed by those broadcasts.
+    RequestDone {
+        request_id: String,
     },
     Pong,
     Bots {

@@ -111,11 +111,13 @@ impl MeshClient {
                 host: host.clone(),
                 connected: true,
                 bots,
+                error: None,
             },
-            Err(_) => RemoteHostState {
+            Err(err) => RemoteHostState {
                 host: host.clone(),
                 connected: false,
                 bots: Vec::new(),
+                error: Some(err),
             },
         }
     }

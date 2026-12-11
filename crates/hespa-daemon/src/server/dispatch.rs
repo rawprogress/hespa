@@ -5,12 +5,14 @@ pub(super) async fn dispatch_frame(
     manager: &Arc<SessionManager>,
     subscriptions: &Subscriptions,
     remote_proxies: &RemoteProxies,
-    out_tx: &mpsc::Sender<ServerFrame>,
+    out_tx: &ReplyTx,
     peer: Option<&PeerGrant>,
     paged_history: bool,
 ) {
     let result: Result<Option<ServerFrame>, String> = match frame {
         ClientFrame::Hello { .. } => Ok(None),
+        // `handle_socket` unwraps a request before dispatching it.
+        ClientFrame::Request { .. } => Err("requests do not nest".to_owned()),
         ClientFrame::Ping => Ok(Some(ServerFrame::Pong)),
         ClientFrame::ListBots => bots_frame(manager).map(Some),
         // Mutations below broadcast their canonical ServerFrame via `SessionManager`
@@ -163,6 +165,7 @@ pub(super) async fn dispatch_frame(
                     // Background tasks are ephemeral (never replayed): follow the replay
                     // with the engine's current snapshot so running tasks survive reloads.
                     let _ = out_tx
+                        .untagged()
                         .send(ServerFrame::Event {
                             event: hespa_proto::SessionEvent {
                                 seq: 0,
@@ -626,7 +629,7 @@ pub(super) async fn dispatch_frame(
             Ok((cmd_tx, mut evt_rx)) => {
                 let host_key = host_name.to_ascii_lowercase();
                 let proxy_id = NEXT_PROXY_ID.fetch_add(1, Ordering::Relaxed);
-                let out_relay = out_tx.clone();
+                let out_relay = out_tx.untagged();
                 let host_for_relay = host_name.clone();
                 let proxies_cleanup = Arc::clone(remote_proxies);
                 let key_for_cleanup = (host_key.clone(), session_id);
@@ -840,7 +843,7 @@ pub(super) async fn dispatch_frame(
             // Engine reads take seconds: answer in the background so later frames on this
             // connection are not held up.
             let manager = Arc::clone(manager);
-            let out_tx = out_tx.clone();
+            let out_tx = out_tx.deferred();
             tokio::spawn(async move {
                 manager.refresh_engine_quotas().await;
                 let frame = match manager.quota_stats().await {
@@ -1194,7 +1197,7 @@ pub(super) async fn dispatch_frame(
             // A run takes seconds: answer in the background so later frames on this
             // connection are not held up.
             let manager = Arc::clone(manager);
-            let out_tx = out_tx.clone();
+            let out_tx = out_tx.deferred();
             tokio::spawn(async move {
                 let opts = crate::maintenance::RunOptions {
                     trigger: hespa_proto::MaintenanceTrigger::Manual,
@@ -1442,7 +1445,7 @@ pub(super) async fn dispatch_frame(
             max_frames,
         } => {
             let mgr = Arc::clone(manager);
-            let out = out_tx.clone();
+            let out = out_tx.deferred();
             tokio::spawn(async move {
                 match mgr
                     .ingest_playbook_source(
@@ -1484,7 +1487,7 @@ pub(super) async fn dispatch_frame(
             synthesize_after,
         } => {
             let mgr = Arc::clone(manager);
-            let out = out_tx.clone();
+            let out = out_tx.deferred();
             tokio::spawn(async move {
                 match mgr
                     .run_playbook_queue(&playbook, bot_id, lang, synthesize_after)
@@ -1525,7 +1528,7 @@ pub(super) async fn dispatch_frame(
             min_guide_sources,
         } => {
             let mgr = Arc::clone(manager);
-            let out = out_tx.clone();
+            let out = out_tx.deferred();
             tokio::spawn(async move {
                 match mgr
                     .synthesize_playbook(
@@ -1572,7 +1575,7 @@ pub(super) async fn dispatch_frame(
             limit,
         } => {
             let mgr = Arc::clone(manager);
-            let out = out_tx.clone();
+            let out = out_tx.deferred();
             tokio::spawn(async move {
                 match mgr
                     .consult_playbook(&playbook, &question, bot_id, lang, limit)
@@ -1762,7 +1765,7 @@ pub(super) async fn dispatch_frame(
         },
         ClientFrame::EvolveBot { bot_id } => {
             let mgr = Arc::clone(manager);
-            let out = out_tx.clone();
+            let out = out_tx.deferred();
             tokio::spawn(async move {
                 match mgr.evolve_bot(bot_id).await {
                     Ok(_) => {
@@ -1802,7 +1805,7 @@ pub(super) async fn dispatch_frame(
         }
         ClientFrame::StepEvolutionCampaign { campaign_id } => {
             let mgr = Arc::clone(manager);
-            let out = out_tx.clone();
+            let out = out_tx.deferred();
             tokio::spawn(async move {
                 match mgr.step_evolution_campaign(campaign_id).await {
                     Ok(_) => {

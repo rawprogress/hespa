@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::DbError;
 
-pub(super) const CURRENT_SCHEMA_VERSION: i64 = 30;
+pub(super) const CURRENT_SCHEMA_VERSION: i64 = 31;
 
 pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> {
     let mut user_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -917,6 +917,18 @@ pub(super) fn migrate(conn: &Connection, db_path: &Path) -> Result<(), DbError> 
         sql.push_str(super::retention::RETENTION_SCHEMA);
         sql.push_str(super::retention::USAGE_BACKFILL);
         apply_step(conn, 30, &sql)?;
+    }
+
+    if user_version < 31 {
+        // The memory fact a `memory_fact` evolution promotion created, so a rollback
+        // invalidates only that fact (it lives in memory.db: no foreign key).
+        let cols = table_columns(conn, "evolution_candidates")?;
+        let sql = if cols.contains("promoted_fact_id") {
+            ""
+        } else {
+            "ALTER TABLE evolution_candidates ADD COLUMN promoted_fact_id TEXT;"
+        };
+        apply_step(conn, 31, sql)?;
     }
 
     Ok(())

@@ -71,6 +71,12 @@ pub(super) fn draw_hosts_modal(
                                     Style::default().fg(t.text_muted).bg(row_bg),
                                 ),
                             ];
+                            if let Some(err) = peer.error.as_deref().filter(|_| !peer.connected) {
+                                peer_spans.push(Span::styled(
+                                    format!("  {}", truncate(err, 48)),
+                                    Style::default().fg(t.warning).bg(row_bg),
+                                ));
+                            }
                             if let Some(auth_env) = state.host_auth_envs.get(&peer.host.id) {
                                 peer_spans.push(Span::styled(
                                     format!("  [auth: {auth_env}]"),

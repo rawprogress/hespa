@@ -255,7 +255,11 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::MemoryUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::MemoryUpdated { fact } => {
                     println!(
                         "Stored fact {} ({} · {} → {}, {}).",
@@ -273,7 +277,11 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
         MemoryAction::Confirm { id } => {
             let id = resolve_fact_id(&mut ws, &id).await?;
             send_frame(&mut ws, &ClientFrame::ConfirmMemory { fact_id: id }).await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::MemoryUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::MemoryUpdated { fact } => {
                     println!(
                         "Confirmed fact {} ({} · {} → {}).",
@@ -294,7 +302,11 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
                 },
             )
             .await?;
-            match recv_frame(&mut ws).await? {
+            match crate::client::recv_matching(&mut ws, |f| {
+                matches!(f, ServerFrame::MemoryUpdated { .. })
+            })
+            .await?
+            {
                 ServerFrame::MemoryUpdated { fact } => {
                     println!("Invalidated fact {}.", fact.id);
                 }
@@ -319,7 +331,11 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
                 )
                 .await?;
                 loop {
-                    match recv_frame(&mut ws).await? {
+                    match crate::client::recv_matching(&mut ws, |f| {
+                        matches!(f, ServerFrame::MemoryUpdated { .. })
+                    })
+                    .await?
+                    {
                         ServerFrame::MemoryUpdated { fact } if fact.id == id => {
                             println!(
                                 "Invalidated fact {} (history kept; `--hard` deletes it permanently).",
@@ -346,7 +362,11 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
             )
             .await?;
             loop {
-                match recv_frame(&mut ws).await? {
+                match crate::client::recv_matching(&mut ws, |f| {
+                    matches!(f, ServerFrame::MemoryForgotten { .. })
+                })
+                .await?
+                {
                     ServerFrame::MemoryForgotten { fact_ids } if fact_ids.contains(&id) => {
                         if json_output {
                             println!("{}", serde_json::to_string_pretty(&fact_ids)?);

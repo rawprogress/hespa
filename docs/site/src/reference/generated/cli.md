@@ -3889,11 +3889,11 @@ Options:
 #### `hespa host remove`
 
 ```text
-Usage: hespa host remove <ID>
+Usage: hespa host remove <HOST>
 
 Arguments:
-  <ID>
-
+  <HOST>
+          Host name or UUID
 
 Options:
   -h, --help

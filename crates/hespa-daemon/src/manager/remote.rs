@@ -11,7 +11,17 @@ impl SessionManager {
         ws_url: &str,
         tailscale_name: Option<&str>,
     ) -> Result<HostNode, ManagerError> {
-        Ok(self.store.add_host(name, ws_url, tailscale_name)?)
+        let url = ws_url.trim();
+        let valid = ["ws://", "wss://"].iter().any(|scheme| {
+            url.strip_prefix(scheme)
+                .is_some_and(|rest| !rest.is_empty())
+        });
+        if !valid {
+            return Err(ManagerError::Db(DbError::InvalidInput(format!(
+                "`{url}` is not a WebSocket URL: use ws://<host>:<port>/ws or wss://<host>/ws"
+            ))));
+        }
+        Ok(self.store.add_host(name, url, tailscale_name)?)
     }
 
     pub fn remove_host(&self, host_id: Uuid) -> Result<(), ManagerError> {

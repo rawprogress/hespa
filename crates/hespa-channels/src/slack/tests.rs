@@ -530,6 +530,7 @@ async fn slack_formats_antigravity_bot_and_engine_availability() {
             kanban_open_count: 0,
             hooks_count: 0,
             config_issues: Vec::new(),
+            features: Vec::new(),
         })
         .await;
     state
