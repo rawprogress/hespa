@@ -1500,3 +1500,8 @@ async fn act_on(
 #[cfg(test)]
 #[path = "matrix_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "matrix_proptests.rs"]
+mod proptests;
