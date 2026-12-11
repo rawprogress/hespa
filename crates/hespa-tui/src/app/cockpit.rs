@@ -654,8 +654,10 @@ impl AppState {
             generated_at: now,
             ..MissionSnapshot::default()
         };
-        for (bot_id, sessions) in &self.sessions_by_bot {
-            let Some(bot) = self.bots.iter().find(|b| b.id == *bot_id) else {
+        // Bot order, not `HashMap` order, so the demo renders the same way every time.
+        for bot in &self.bots {
+            let bot_id = &bot.id;
+            let Some(sessions) = self.sessions_by_bot.get(bot_id) else {
                 continue;
             };
             for (idx, s) in sessions
@@ -710,14 +712,24 @@ impl AppState {
         }
         let first = snapshot.turns.first().cloned();
         if let Some(turn) = &first {
-            if let Some(goal) = self.goals_by_session.values().next() {
+            if let Some(goal) = self
+                .goals_by_session
+                .iter()
+                .min_by_key(|(sid, _)| **sid)
+                .map(|(_, goal)| goal)
+            {
                 snapshot.goals.push(MissionGoal {
                     goal: goal.clone(),
                     bot_name: turn.bot_name.clone(),
                     session_title: turn.session_title.clone(),
                 });
             }
-            if let Some(session_loop) = self.loops_by_session.values().next() {
+            if let Some(session_loop) = self
+                .loops_by_session
+                .iter()
+                .min_by_key(|(sid, _)| **sid)
+                .map(|(_, session_loop)| session_loop)
+            {
                 snapshot.loops.push(MissionLoop {
                     session_loop: session_loop.clone(),
                     bot_name: turn.bot_name.clone(),
