@@ -158,6 +158,23 @@ pub const ONBOARDING_PERMISSION_CHOICES: &[PermissionMode] = &[
     PermissionMode::AcceptEdits,
 ];
 
+/// Engine choice in the onboarding first-bot step: a CLI engine or an OpenAI-compatible
+/// endpoint (which continues in the endpoint form for base URL, key and model).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnboardingEngine {
+    Cli(EngineKind),
+    Endpoint,
+}
+
+impl OnboardingEngine {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Cli(engine) => engine.display_name(),
+            Self::Endpoint => "OpenAI-compatible endpoint",
+        }
+    }
+}
+
 /// Selectable job kinds cycled in the Create/Edit Routine wizard.
 pub const JOB_KIND_CHOICES: &[JobKind] = &[
     JobKind::Cron,

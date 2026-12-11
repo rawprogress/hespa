@@ -26,6 +26,7 @@ pub mod maintenance;
 pub mod memory;
 pub mod playbooks;
 pub mod prompts;
+pub mod readiness;
 pub mod remote;
 pub mod session_ops;
 pub mod update;
@@ -76,6 +77,10 @@ pub use hooks::{DEFAULT_HOOK_TIMEOUT_SECS, HookAction, HookConfig, HookEvent};
 pub use hub::{
     BridgeClaim, BridgeState, HubHostStatus, HubInboxItem, HubOverview, HubReply, HubRequest,
     HubRequestStatus, HubSubmission, HubTarget, PeerScope, PeerTokenInfo,
+};
+pub use readiness::{
+    DEFAULT_PERMISSION_MODE, EngineReadiness, OPENCODE_INSTALL_COMMAND, acp_preset_readiness,
+    endpoint_readiness, engine_readiness, readiness_message,
 };
 pub use identity::{IdentityGroup, IdentityRef, link_into, unlink_from};
 pub use kanban::{

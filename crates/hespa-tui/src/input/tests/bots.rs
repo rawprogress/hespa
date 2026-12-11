@@ -563,3 +563,125 @@ async fn edit_bot_profile_field_exists_for_antigravity_only() {
         Some(None)
     );
 }
+
+#[tokio::test]
+async fn onboarding_refuses_an_engine_that_is_not_installed() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    for e in &mut state.engines {
+        if e.engine == hespa_proto::EngineKind::ClaudeCode {
+            e.available = false;
+            e.logged_in = false;
+        }
+    }
+    state.open_onboarding();
+    if let Modal::Onboarding {
+        step, engine_idx, ..
+    } = &mut state.modal
+    {
+        *step = 1;
+        *engine_idx = 0; // Claude Code
+    }
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert!(matches!(state.modal, Modal::Onboarding { step: 1, .. }));
+    assert!(!state.bots.iter().any(|b| b.name == "main"));
+    let banner = state.status_banner.clone().unwrap_or_default();
+    assert!(banner.contains("not installed"), "{banner}");
+    assert!(banner.contains("claude.ai/install.sh"), "{banner}");
+}
+
+#[tokio::test]
+async fn onboarding_defaults_to_a_ready_engine() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    for e in &mut state.engines {
+        if e.engine == hespa_proto::EngineKind::ClaudeCode {
+            e.available = false;
+        }
+    }
+    state.open_onboarding();
+    let choices = state.onboarding_engine_choices();
+    let Modal::Onboarding { engine_idx, .. } = &state.modal else {
+        panic!("onboarding");
+    };
+    assert_eq!(
+        choices.get(*engine_idx),
+        Some(&crate::app::OnboardingEngine::Cli(
+            hespa_proto::EngineKind::Codex
+        ))
+    );
+}
+
+#[tokio::test]
+async fn onboarding_endpoint_choice_continues_in_the_endpoint_form() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    state.open_onboarding();
+    let endpoint_idx = state
+        .onboarding_engine_choices()
+        .iter()
+        .position(|c| *c == crate::app::OnboardingEngine::Endpoint)
+        .unwrap_or_default();
+    if let Modal::Onboarding {
+        step,
+        engine_idx,
+        perm_idx,
+        ..
+    } = &mut state.modal
+    {
+        *step = 1;
+        *engine_idx = endpoint_idx;
+        *perm_idx = 1; // manual
+    }
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    let Modal::EndpointBot(form) = &state.modal else {
+        panic!("expected the endpoint form, got {:?}", state.modal);
+    };
+    assert!(form.onboarding);
+    assert_eq!(form.name, "main");
+    assert_eq!(
+        crate::app::PERMISSION_CHOICES.get(form.perm_idx),
+        Some(&hespa_proto::PermissionMode::Manual)
+    );
+}
+
+#[tokio::test]
+async fn new_bot_refuses_an_engine_that_is_not_installed() {
+    let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
+    for e in &mut state.engines {
+        if e.engine == hespa_proto::EngineKind::Codex {
+            e.available = false;
+        }
+    }
+    state.open_create_bot_modal();
+    let codex_idx = state
+        .visible_engine_choices(None)
+        .iter()
+        .position(|k| *k == hespa_proto::EngineKind::Codex)
+        .unwrap_or_default();
+    if let Modal::CreateBot {
+        name, engine_idx, ..
+    } = &mut state.modal
+    {
+        "coder".clone_into(name);
+        *engine_idx = codex_idx;
+    }
+    let before = state.bots.len();
+    handle_key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut state,
+        None,
+    )
+    .await;
+    assert_eq!(state.bots.len(), before);
+    assert!(matches!(state.modal, Modal::CreateBot { .. }));
+    let banner = state.status_banner.clone().unwrap_or_default();
+    assert!(banner.contains("npm install -g @openai/codex"), "{banner}");
+}

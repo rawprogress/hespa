@@ -17,6 +17,8 @@ fn renders_two_step_guided_onboarding_flow() {
     assert!(step1.contains("● ready"));
     assert!(step1.contains("t cycle theme"));
     assert!(step1.contains("hespa onboard"));
+    assert!(step1.contains("OpenAI-compatible"));
+    assert!(step1.contains("endpoint via OpenCode"));
     assert_clean_macos_ui(&step1);
 
     if let Modal::Onboarding { step, .. } = &mut state.modal {
@@ -27,8 +29,21 @@ fn renders_two_step_guided_onboarding_flow() {
     assert!(step2.contains("Step 2 of 3 · First Bot"));
     assert!(step2.contains("main"));
     assert!(step2.contains("Claude Code"));
-    assert!(step2.contains("bypassPermissions"));
+    assert!(step2.contains("Autonomous (bypass) · default"));
+    assert!(step2.contains("edits files and uses the network"));
+    assert!(step2.contains("✓ ready"));
     assert_clean_macos_ui(&step2);
+
+    // An engine that is not installed is flagged with its install command.
+    for e in &mut state.engines {
+        if e.engine == hespa_proto::EngineKind::ClaudeCode {
+            e.available = false;
+            e.logged_in = false;
+        }
+    }
+    let step2 = render_to_string(100, 34, &state);
+    assert!(step2.contains("not installed"));
+    assert!(step2.contains("claude.ai/install.sh"));
 }
 
 #[test]

@@ -21,7 +21,7 @@ use crate::app::{
     AppState, CommandAction, Focus, HooksModalMode, HostsModalMode, JobsModalMode,
     KanbanDetailInputMode, KanbanModalMode, KnowledgeModalMode, LibraryModalMode,
     MODE_PICKER_CHOICES, MemoryModalMode, MenuCategory, Modal, ONBOARDING_PERMISSION_CHOICES,
-    PERMISSION_CHOICES, PROFILE_CHOICES, RoomsModalMode, SANDBOX_MODE_CHOICES,
+    OnboardingEngine, PERMISSION_CHOICES, PROFILE_CHOICES, RoomsModalMode, SANDBOX_MODE_CHOICES,
     fuzzy_filter_commands,
 };
 
@@ -300,7 +300,43 @@ pub(super) async fn handle_modal_key(
                     }
                 }
                 if should_submit {
-                    if let Some(spec) = state.build_create_bot_spec() {
+                    let (choice, perm) = match &state.modal {
+                        Modal::Onboarding {
+                            engine_idx,
+                            perm_idx,
+                            ..
+                        } => (
+                            state.onboarding_engine_choices().get(*engine_idx).copied(),
+                            ONBOARDING_PERMISSION_CHOICES.get(*perm_idx).copied(),
+                        ),
+                        _ => (None, None),
+                    };
+                    let readiness = choice.map(|c| (c, state.onboarding_readiness(c)));
+                    if let Some((c, (r, fix))) = readiness
+                        && r.blocks_creation()
+                    {
+                        // Never create a bot that cannot run: say why and how to fix it.
+                        state.status_banner = hespa_proto::readiness_message(c.label(), r, fix);
+                    } else if choice == Some(OnboardingEngine::Endpoint) {
+                        // Base URL, key and model are asked in the endpoint form.
+                        let (name, workspace) = match &state.modal {
+                            Modal::Onboarding {
+                                name,
+                                workspace,
+                                workspace_custom,
+                                ..
+                            } => (name.clone(), workspace_custom.then(|| workspace.clone())),
+                            _ => (String::new(), None),
+                        };
+                        state.open_create_endpoint_bot(&name, workspace);
+                        if let Modal::EndpointBot(form) = &mut state.modal {
+                            form.onboarding = true;
+                            form.perm_idx = perm
+                                .and_then(|p| PERMISSION_CHOICES.iter().position(|c| *c == p))
+                                .unwrap_or(0);
+                            form.field = crate::app::endpoint_bots::FIELD_URL;
+                        }
+                    } else if let Some(spec) = state.build_create_bot_spec() {
                         let bot_name = spec.name.trim().to_owned();
                         if let Some(tx) = client_tx {
                             let _ = tx.send(ClientFrame::CreateBot { spec }).await;
@@ -451,7 +487,19 @@ pub(super) async fn handle_modal_key(
                     _ => {}
                 }
             }
-            if should_submit {
+            let acp_agent = match &state.modal {
+                Modal::CreateBot { acp_agent, .. } => acp_agent.clone(),
+                _ => String::new(),
+            };
+            let readiness = state.engine_readiness(selected_engine, &acp_agent);
+            if should_submit && readiness.blocks_creation() {
+                // Never create a bot that cannot run: say why and how to fix it.
+                state.status_banner = hespa_proto::readiness_message(
+                    selected_engine.display_name(),
+                    readiness,
+                    selected_engine.fix_command(readiness),
+                );
+            } else if should_submit {
                 if let Some(spec) = state.build_create_bot_spec() {
                     if let Some(tx) = client_tx {
                         let _ = tx.send(ClientFrame::CreateBot { spec }).await;
