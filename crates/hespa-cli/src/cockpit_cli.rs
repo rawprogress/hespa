@@ -569,19 +569,22 @@ async fn fetch_needs(ws: &mut WsStream, include_remote: bool) -> Result<NeedsYou
         match recv_frame(ws).await? {
             ServerFrame::NeedsYou { snapshot } => return Ok(snapshot),
             ServerFrame::Error { message, .. } => bail!("{message}"),
-            // Unsolicited pushes (the CLI does not ask for them, but stay tolerant).
-            ServerFrame::NeedsYouUpdated { .. } => {}
-            other => bail!("unexpected reply: {other:?}"),
+            // The daemon pushes session, Kanban, goal… updates to every connection; while
+            // agents work they can arrive before the reply.
+            _ => {}
         }
     }
 }
 
 async fn fetch_running(ws: &mut WsStream) -> Result<MissionSnapshot> {
     send_frame(ws, &ClientFrame::ListRunning).await?;
-    match recv_frame(ws).await? {
-        ServerFrame::MissionControl { snapshot } => Ok(snapshot),
-        ServerFrame::Error { message, .. } => bail!("{message}"),
-        other => bail!("unexpected reply: {other:?}"),
+    loop {
+        match recv_frame(ws).await? {
+            ServerFrame::MissionControl { snapshot } => return Ok(snapshot),
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            // Unrelated pushes (see `fetch_needs`).
+            _ => {}
+        }
     }
 }
 
@@ -757,8 +760,8 @@ pub async fn run_needs_command(
                 return Ok(());
             }
             ServerFrame::Error { message, .. } => bail!("{message}"),
-            ServerFrame::NeedsYouUpdated { .. } => {}
-            other => bail!("unexpected reply: {other:?}"),
+            // Answering a prompt resumes the turn: its session updates arrive first.
+            _ => {}
         }
     }
 }
@@ -1269,5 +1272,54 @@ mod tests {
         assert_eq!(value["turns"][0]["origin"], "chat");
         assert_eq!(value["jobs"][0]["job_name"], "nightly-backup");
         Ok(())
+    }
+
+    /// Found by the feature audit: `hespa needs` / `hespa ps` / `hespa needs allow` failed
+    /// with "unexpected reply: SessionUpdated" when the daemon pushed an update of a busy
+    /// session before the reply.
+    #[tokio::test]
+    async fn needs_and_running_skip_pushes_that_arrive_before_the_reply() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        crate::client::set_cli_data_dir(std::env::temp_dir().join("hespa-cli-cockpit-no-token"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let push: ServerFrame = serde_json::from_value(json!({
+                "type": "kanban_task_deleted",
+                "task_id": "00000000-0000-4000-8000-000000000001",
+            }))
+            .unwrap();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let frame: ClientFrame = serde_json::from_str(text.as_str()).unwrap();
+                let replies = match frame {
+                    ClientFrame::ListNeedsYou { .. } => vec![
+                        push.clone(),
+                        ServerFrame::NeedsYou {
+                            snapshot: NeedsYouSnapshot::default(),
+                        },
+                    ],
+                    ClientFrame::ListRunning => vec![
+                        push.clone(),
+                        ServerFrame::MissionControl {
+                            snapshot: MissionSnapshot::default(),
+                        },
+                    ],
+                    _ => Vec::new(),
+                };
+                for reply in replies {
+                    let json = serde_json::to_string(&reply).unwrap();
+                    ws.send(Message::Text(json.into())).await.unwrap();
+                }
+            }
+        });
+        let (mut ws, _) = tokio_tungstenite::connect_async(url.as_str())
+            .await
+            .unwrap();
+        assert!(fetch_needs(&mut ws, false).await.unwrap().items.is_empty());
+        assert!(fetch_running(&mut ws).await.unwrap().turns.is_empty());
     }
 }

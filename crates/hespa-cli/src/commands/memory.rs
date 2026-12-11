@@ -26,10 +26,12 @@ pub enum MemoryAction {
         inferred: bool,
     },
     Confirm {
-        id: Uuid,
+        /// Fact id or unique id prefix (as `memory list` shows it).
+        id: String,
     },
     Invalidate {
-        id: Uuid,
+        /// Fact id or unique id prefix (as `memory list` shows it).
+        id: String,
         #[arg(long)]
         reason: Option<String>,
     },
@@ -41,7 +43,8 @@ pub enum MemoryAction {
     /// Forget a fact. Without `--hard` the fact is invalidated (history is kept); with
     /// `--hard` it is permanently deleted together with its whole history.
     Forget {
-        id: Uuid,
+        /// Fact id or unique id prefix (as `memory list` shows it).
+        id: String,
         /// Permanently delete the fact, every version it superseded or was superseded
         /// by, its access log, embeddings and audit mentions. Cannot be undone.
         #[arg(long)]
@@ -90,6 +93,32 @@ impl From<CliMemoryExportFormat> for MemoryExportFormat {
         match value {
             CliMemoryExportFormat::Json => Self::Json,
             CliMemoryExportFormat::Markdown => Self::Markdown,
+        }
+    }
+}
+
+/// A fact id, or a unique prefix of one (the 8 characters `memory list` prints).
+async fn resolve_fact_id(ws: &mut crate::client::WsStream, reference: &str) -> Result<Uuid> {
+    if let Ok(id) = Uuid::parse_str(reference.trim()) {
+        return Ok(id);
+    }
+    send_frame(
+        ws,
+        &ClientFrame::ListMemory {
+            bot_id: None,
+            include_invalidated: true,
+            limit: u32::MAX,
+        },
+    )
+    .await?;
+    loop {
+        match recv_frame(ws).await? {
+            ServerFrame::MemoryList { facts, .. } => {
+                let ids: Vec<Uuid> = facts.iter().map(|f| f.id).collect();
+                return crate::commands_v04::resolve_id_prefix(reference, &ids, "memory fact");
+            }
+            ServerFrame::Error { message, .. } => bail!("{message}"),
+            _ => {}
         }
     }
 }
@@ -242,6 +271,7 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
             }
         }
         MemoryAction::Confirm { id } => {
+            let id = resolve_fact_id(&mut ws, &id).await?;
             send_frame(&mut ws, &ClientFrame::ConfirmMemory { fact_id: id }).await?;
             match recv_frame(&mut ws).await? {
                 ServerFrame::MemoryUpdated { fact } => {
@@ -255,6 +285,7 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
             }
         }
         MemoryAction::Invalidate { id, reason } => {
+            let id = resolve_fact_id(&mut ws, &id).await?;
             send_frame(
                 &mut ws,
                 &ClientFrame::InvalidateMemory {
@@ -277,6 +308,7 @@ pub async fn run_memory_command(url: &str, action: MemoryAction, json_output: bo
             yes,
             reason,
         } => {
+            let id = resolve_fact_id(&mut ws, &id).await?;
             if !hard {
                 send_frame(
                     &mut ws,

@@ -1151,8 +1151,8 @@ fn parses_job_toggle_false_session_bot_update_inbox_and_global_flags() -> Result
     assert!(matches!(
         toggle.command,
         Some(Commands::Job {
-            action: JobAction::Toggle { id, enabled: false }
-        }) if id == jid
+            action: JobAction::Toggle { ref id, enabled: false }
+        }) if *id == jid_str
     ));
 
     // Session subcommands.
@@ -1598,10 +1598,10 @@ fn parses_v04_interop_and_parity_subcommands() -> Result<()> {
         job_scratch.command,
         Some(Commands::Job {
             action: JobAction::Scratch {
-                job_id,
+                ref job_id,
                 set: Some(ref text),
             }
-        }) if job_id == id && text == "last checked commit abc123"
+        }) if *job_id == id.to_string() && text == "last checked commit abc123"
     ));
 
     Ok(())
@@ -2261,7 +2261,7 @@ fn parses_routine_job_subcommands_and_system_actions() -> Result<()> {
                 local_tz: false,
                 ..
             }
-        }) if job_id == jid
+        }) if job_id == jid.to_string()
             && n == "ci-watcher-v2"
             && s == "900"
             && p == "Check CI status"
@@ -2294,7 +2294,7 @@ fn parses_routine_job_subcommands_and_system_actions() -> Result<()> {
                 local_tz: true,
                 ..
             }
-        }) if job_id == jid && ah == "08:00-20:00"
+        }) if job_id == jid.to_string() && ah == "08:00-20:00"
     ));
 
     // `hespa job run <job_id>` (with --json).
@@ -2304,7 +2304,7 @@ fn parses_routine_job_subcommands_and_system_actions() -> Result<()> {
         run_now.command,
         Some(Commands::Job {
             action: JobAction::Run { job_id }
-        }) if job_id == jid
+        }) if job_id == jid.to_string()
     ));
 
     // `hespa job runs [job_id] [--limit 20]`.
@@ -2328,7 +2328,7 @@ fn parses_routine_job_subcommands_and_system_actions() -> Result<()> {
                 job_id: Some(parsed),
                 limit: 20,
             }
-        }) if parsed == jid
+        }) if parsed == jid.to_string()
     ));
 
     Ok(())
@@ -2716,4 +2716,23 @@ fn bot_update_auth_mode_switches_to_and_keeps_endpoints() -> Result<()> {
     );
     assert!(commands::updated_auth_mode(&AuthMode::Subscription, true, None, None).is_err());
     Ok(())
+}
+
+/// Found by the feature audit: `memory list`, `hespa ps` and Needs You show 8-character
+/// ids, but `memory forget`, `kanban show/move` and `job runs` only took full UUIDs.
+#[test]
+fn id_prefixes_resolve_to_exactly_one_id() {
+    use crate::commands_v04::resolve_id_prefix;
+    let a = Uuid::parse_str("d3ba22bd-f38a-4105-98d0-3ba26e6edb13").unwrap();
+    let b = Uuid::parse_str("d3ba9999-0000-4000-8000-000000000000").unwrap();
+    let c = Uuid::parse_str("de48fad3-d9d7-410c-b804-74a057c9ef50").unwrap();
+    let ids = [a, b, c];
+    assert_eq!(resolve_id_prefix("d3ba22bd", &ids, "fact").unwrap(), a);
+    assert_eq!(resolve_id_prefix("DE48", &ids, "fact").unwrap(), c);
+    assert_eq!(resolve_id_prefix("d3ba22bd-f38a", &ids, "fact").unwrap(), a);
+    let ambiguous = resolve_id_prefix("d3ba", &ids, "fact").unwrap_err();
+    assert!(ambiguous.to_string().contains("matches 2 facts"), "{ambiguous}");
+    assert!(resolve_id_prefix("ffff", &ids, "fact").is_err());
+    assert!(resolve_id_prefix("not-hex", &ids, "fact").is_err());
+    assert!(resolve_id_prefix("", &ids, "fact").is_err());
 }
