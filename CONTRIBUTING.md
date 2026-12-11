@@ -52,9 +52,14 @@ For Web PWA changes (`crates/hespa-web/frontend/`), also run typecheck and rebui
 
 ```bash
 pnpm --dir crates/hespa-web/frontend typecheck
+pnpm --dir crates/hespa-web/frontend lint
 pnpm --dir crates/hespa-web/frontend test
 pnpm --dir crates/hespa-web/frontend build
 ```
+
+ESLint (`eslint.config.js`) checks TypeScript, the rules of hooks and hook dependencies, and fast-refresh boundaries; it has no formatting rules. Disable a rule narrowly and with a reason: for one line (`// eslint-disable-next-line <rule> -- <why>`), or for a whole file only for `react-refresh/only-export-components` in modules that deliberately export helpers next to components.
+
+`vite build` writes the entry (`app.js`, `app.css`, `index.html`) and content-hashed chunks in `assets/chunks/` (lazily loaded views and dialogs, plus `vendor-react` and `vendor-radix`). `hespa-web/build.rs` embeds every file in that directory, the daemon serves them at `/chunks/<name>` with immutable caching and lists them in `sw.js`, which precaches them for offline use. Load a view or dialog that is not on the first screen with `lazyNamed()` (`src/lib/lazy.ts`) and mount it through `<MountWhen>` or `<Suspense>` (`src/components/Deferred.tsx`); a module that is also imported statically elsewhere stays in the entry (Vite warns about it).
 
 The Web PWA's wire types are generated from `hespa-proto` with [ts-rs](https://github.com/Aleph-Alpha/ts-rs) into `crates/hespa-web/frontend/src/lib/proto/` (committed; `src/lib/types.ts` re-exports them and adds UI-only types). After changing any `hespa-proto` type, regenerate them; `make check` and CI fail when they are stale:
 

@@ -123,7 +123,7 @@ export function DiffReviewDialog() {
   } | null>(null);
   const [draftBody, setDraftBody] = useState("");
 
-  const files = diffReview?.files ?? [];
+  const files = useMemo(() => diffReview?.files ?? [], [diffReview]);
   const activeFile = files[selectedIdx] ?? files[0] ?? null;
   const fingerprints = useMemo(() => files.map((f) => patchFingerprint(f.patch)), [files]);
   const seenFlags = files.map((f, i) => isSeen(draft, f.path, fingerprints[i]));

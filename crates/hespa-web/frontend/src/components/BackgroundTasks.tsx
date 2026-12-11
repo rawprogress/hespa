@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- helpers shared with the composer and timeline live next to the dialog */
 import { useEffect, useState } from "react";
 import { AlertTriangle, Ban, Check, CircleDashed, Loader2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";

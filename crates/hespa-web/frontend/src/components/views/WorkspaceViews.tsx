@@ -805,6 +805,7 @@ export function QuotaView() {
   // A new report (the refresh answer) ends the refresh.
   useEffect(() => setRefreshing(false), [quotaStats]);
   const engines = engineQuotas(quotaStats);
+  // eslint-disable-next-line react-hooks/purity -- reset countdowns are relative to this render
   const nowSecs = Math.floor(Date.now() / 1000);
   const canRefresh = engines.some((e) => e.can_refresh);
   const highest = engines.reduce<{ name: string; pct: number } | null>((acc, e) => {

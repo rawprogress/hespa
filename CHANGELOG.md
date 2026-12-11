@@ -5,6 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Changed
+- **The Web PWA loads faster.** Views and dialogs that are not on screen at start (Jobs, Hooks, Cockpit, Kanban, Playbooks, Memory, the workspace views, New/Edit Bot and the other workspace dialogs, the command palette, onboarding, recipes, devices, channels, identity, Hub, shortcuts, maintenance, diff review, Evolution) load as separate chunks, and React and Radix UI get their own long-lived chunks. JavaScript needed for the first screen drops from 1,090 KB to 734 KB (gzip: 304 KB to 221 KB); the rest is fetched in the background once the page is idle. The daemon serves the chunks from `/chunks/` with `Cache-Control: public, max-age=31536000, immutable`, so after an update the browser only downloads the chunks that changed. The service worker (cache `hespa-pwa-shell-v4`) precaches every chunk, so all views keep working offline, and drops chunks of earlier builds.
+
+### Internal
+- The Web PWA frontend is linted with ESLint (flat config: `typescript-eslint`, `react-hooks`, `react-refresh`; no formatting rules) in `make check` and CI (`pnpm lint`).
+- `.gitattributes` marks the built Web PWA assets, the generated TypeScript bindings, the generated reference docs and lockfiles as `linguist-generated`, so GitHub collapses them in diffs.
+
 ## [0.5.4] - 2026-12-11
 
 ### Added

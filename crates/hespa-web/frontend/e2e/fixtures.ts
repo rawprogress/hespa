@@ -117,7 +117,7 @@ async function startDaemon(port: number, demo: boolean): Promise<Running> {
   } catch (err) {
     const log = readLog(logPath);
     await stopDaemon(running);
-    throw new Error(`${(err as Error).message}\n--- daemon log ---\n${log}`);
+    throw new Error(`${(err as Error).message}\n--- daemon log ---\n${log}`, { cause: err });
   }
   return running;
 }

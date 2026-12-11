@@ -56,9 +56,9 @@ cmd_check() {
   log "0/4 Checking generated Web PWA wire types (hespa-proto → TypeScript)..."
   ./scripts/gen-ts-types.sh --check
 
-  log "1/4 Frontend typecheck & Web PWA build..."
+  log "1/4 Frontend typecheck, lint & Web PWA build..."
   if command -v pnpm >/dev/null 2>&1; then
-    (cd crates/hespa-web/frontend && pnpm run typecheck && pnpm run test && pnpm run build)
+    (cd crates/hespa-web/frontend && pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build)
   else
     warn "pnpm not found on PATH; skipping frontend rebuild (using committed crates/hespa-web/assets/)."
   fi

@@ -1,0 +1,10 @@
+# Generated files: collapsed in GitHub diffs and left out of language statistics.
+# Rebuild them instead of editing (see CONTRIBUTING.md).
+crates/hespa-web/assets/app.js linguist-generated=true
+crates/hespa-web/assets/app.css linguist-generated=true
+crates/hespa-web/assets/index.html linguist-generated=true
+crates/hespa-web/assets/chunks/** linguist-generated=true
+crates/hespa-web/frontend/src/lib/proto/*.gen.ts linguist-generated=true
+crates/hespa-web/frontend/pnpm-lock.yaml linguist-generated=true
+docs/site/src/reference/generated/** linguist-generated=true
+Cargo.lock linguist-generated=true

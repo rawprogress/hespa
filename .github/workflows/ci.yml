@@ -86,6 +86,10 @@ jobs:
         working-directory: crates/hespa-web/frontend
         run: pnpm typecheck
 
+      - name: Lint frontend (ESLint)
+        working-directory: crates/hespa-web/frontend
+        run: pnpm lint
+
       - name: Unit-test frontend helpers
         working-directory: crates/hespa-web/frontend
         run: pnpm test
