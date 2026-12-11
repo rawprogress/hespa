@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- the bot form exports its helpers next to the fields */
 import { useState } from "react";
 import { AlertCircle, Check, CheckCircle2, Copy, XCircle } from "lucide-react";
 import { NativeSelect } from "@/components/ui/input";
