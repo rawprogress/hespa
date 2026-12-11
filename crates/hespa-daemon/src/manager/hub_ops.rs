@@ -42,6 +42,22 @@ pub(crate) fn spawn_hub_poller(weak: Weak<SessionManager>) {
     });
 }
 
+/// Error text of a request the user cancelled.
+const CANCELLED: &str = "cancelled";
+
+/// The same failure for every request in `ids`.
+fn failed_replies(ids: Vec<Uuid>, error: &str) -> Vec<HubReply> {
+    ids.into_iter()
+        .map(|correlation_id| HubReply {
+            correlation_id,
+            status: HubRequestStatus::Failed,
+            reply: None,
+            error: Some(error.to_owned()),
+            updated_at: Utc::now(),
+        })
+        .collect()
+}
+
 fn reply_text(req: &HubRequest) -> String {
     match req.status {
         HubRequestStatus::Done => req
@@ -225,30 +241,92 @@ impl SessionManager {
         for (host, ids) in by_host {
             let replies = match self.resolve_host_endpoint(&host) {
                 Ok((ws_url, token)) => {
-                    match crate::mesh::hub_poll_with_auth(&ws_url, token.as_deref(), ids).await {
-                        Ok(replies) => replies,
+                    match crate::mesh::hub_poll_with_auth(&ws_url, token.as_deref(), ids.clone())
+                        .await
+                    {
+                        Ok(replies) => {
+                            self.hub.peer_reachable(&host);
+                            replies
+                        }
                         Err(err) => {
-                            // Unreachable for now: keep the requests open.
                             debug!(%host, error = %err, "hub poll failed");
-                            continue;
+                            // Unreachable for now: keep the requests open until the
+                            // peer has been offline for `[hub] offline_timeout_secs`.
+                            let Some(offline) =
+                                self.hub.peer_unreachable(&host, std::time::Instant::now())
+                            else {
+                                continue;
+                            };
+                            let error = format!(
+                                "{host} has been offline for {} s ({err})",
+                                offline.as_secs()
+                            );
+                            failed_replies(ids, &error)
                         }
                     }
                 }
-                Err(err) => ids
-                    .into_iter()
-                    .map(|correlation_id| HubReply {
-                        correlation_id,
-                        status: HubRequestStatus::Failed,
-                        reply: None,
-                        error: Some(err.to_string()),
-                        updated_at: Utc::now(),
-                    })
-                    .collect(),
+                Err(err) => failed_replies(ids, &err.to_string()),
             };
             for reply in replies {
                 self.apply_hub_reply(&reply);
             }
         }
+    }
+
+    /// Applies `[hub]` (how long a peer may stay offline while it holds open requests).
+    pub fn set_hub_config(&self, config: &hespa_proto::HubConfig) {
+        self.hub
+            .set_offline_timeout_secs(config.offline_timeout_secs);
+    }
+
+    /// Gives up on an open request: it fails as cancelled and is no longer polled. A
+    /// message that came from a channel chat gets a note there; the Inbox gets nothing
+    /// (the user cancelled it themselves).
+    pub async fn hub_cancel(&self, correlation_id: Uuid) -> Result<HubRequest, ManagerError> {
+        let _serial = self.hub.poll_lock.lock().await;
+        let req = self
+            .store
+            .get_hub_request(correlation_id)?
+            .ok_or_else(|| ManagerError::Mesh(format!("no hub request {correlation_id}")))?;
+        if req.status.is_final() {
+            return Err(ManagerError::Mesh(format!(
+                "the request to @{} already {}",
+                req.target(),
+                if req.status == HubRequestStatus::Done {
+                    "has its reply"
+                } else {
+                    "failed"
+                }
+            )));
+        }
+        let Some(mut updated) = self.store.update_hub_request(
+            correlation_id,
+            HubRequestStatus::Failed,
+            None,
+            Some(CANCELLED),
+        )?
+        else {
+            return Ok(req);
+        };
+        if let Some(DeliveryTarget::Channel { channel, chat }) = &updated.origin {
+            let _ = self.tx.send(DaemonBroadcast::ChannelDelivery(Box::new(
+                hespa_proto::ChannelDelivery {
+                    id: correlation_id,
+                    channel: *channel,
+                    chat: chat.clone(),
+                    bot_id: Uuid::nil(),
+                    session_id: None,
+                    title: format!("@{}", updated.target()),
+                    text: "Cancelled.".to_owned(),
+                    created_at: Utc::now(),
+                    files: Vec::new(),
+                },
+            )));
+        }
+        self.store.mark_hub_request_delivered(correlation_id)?;
+        updated.delivered = true;
+        self.broadcast_hub_request(&updated);
+        Ok(updated)
     }
 
     fn apply_hub_reply(&self, reply: &HubReply) {
@@ -639,6 +717,115 @@ mod tests {
         assert!(!mgr.is_session_untrusted(main.id).await);
         let launches = factory.launches().await;
         assert_eq!(launches[0].permissions, PermissionMode::BypassPermissions);
+    }
+
+    fn open_request(host: &str) -> HubRequest {
+        let now = Utc::now();
+        HubRequest {
+            correlation_id: Uuid::new_v4(),
+            host: host.to_owned(),
+            bot: "coder".to_owned(),
+            text: "run the benchmarks".to_owned(),
+            origin: None,
+            status: HubRequestStatus::Queued,
+            reply: None,
+            error: None,
+            delivered: false,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_to_an_offline_peer_time_out_or_can_be_cancelled() {
+        use super::super::race_tests::ManualFactory;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::db::Store::open(tmp.path()).unwrap());
+        let mgr = SessionManager::new(
+            Arc::clone(&store),
+            Arc::new(ManualFactory::default()),
+            None,
+            "hub-host".to_owned(),
+        );
+        // A port nothing listens on: every poll fails right away.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        mgr.add_host("mini", &format!("ws://127.0.0.1:{port}"), None)
+            .unwrap();
+        let waiting = open_request("mini");
+        let cancelled = open_request("mini");
+        store.insert_hub_request(&waiting).unwrap();
+        store.insert_hub_request(&cancelled).unwrap();
+
+        // Within the timeout the requests stay open.
+        mgr.set_hub_config(&hespa_proto::HubConfig {
+            offline_timeout_secs: 1,
+        });
+        mgr.hub_poll_round().await;
+        let req = store
+            .get_hub_request(waiting.correlation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.status, HubRequestStatus::Queued);
+
+        // Cancelling fails the request at once and marks it handled.
+        let req = mgr.hub_cancel(cancelled.correlation_id).await.unwrap();
+        assert_eq!(req.status, HubRequestStatus::Failed);
+        assert_eq!(req.error.as_deref(), Some(CANCELLED));
+        assert!(req.delivered);
+        assert!(mgr.hub_cancel(cancelled.correlation_id).await.is_err());
+
+        // Past the timeout the open request fails as offline and is delivered.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        mgr.hub_poll_round().await;
+        let req = store
+            .get_hub_request(waiting.correlation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.status, HubRequestStatus::Failed);
+        assert!(
+            req.error
+                .as_deref()
+                .unwrap()
+                .contains("mini has been offline")
+        );
+        assert!(req.delivered);
+        // The cancelled request kept its own reason.
+        let req = store
+            .get_hub_request(cancelled.correlation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(req.error.as_deref(), Some(CANCELLED));
+    }
+
+    #[test]
+    fn offline_clock_restarts_when_the_peer_answers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hub = HubState::open(tmp.path());
+        let start = std::time::Instant::now();
+        hub.set_offline_timeout_secs(30);
+        assert!(hub.peer_unreachable("Mini", start).is_none());
+        assert!(
+            hub.peer_unreachable("mini", start + Duration::from_secs(29))
+                .is_none()
+        );
+        assert_eq!(
+            hub.peer_unreachable("mini", start + Duration::from_secs(31)),
+            Some(Duration::from_secs(31))
+        );
+        hub.peer_reachable("MINI");
+        let later = start + Duration::from_secs(40);
+        assert!(hub.peer_unreachable("mini", later).is_none());
+        // `0` waits indefinitely.
+        hub.set_offline_timeout_secs(0);
+        assert!(
+            hub.peer_unreachable("mini", later + Duration::from_secs(3600))
+                .is_none()
+        );
     }
 
     #[test]

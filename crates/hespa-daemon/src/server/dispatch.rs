@@ -1913,6 +1913,11 @@ pub(super) async fn dispatch_frame(
             .await
             .map(|request| Some(ServerFrame::HubRequestUpdated { request }))
             .map_err(|e| e.to_string()),
+        ClientFrame::HubCancel { correlation_id } => manager
+            .hub_cancel(correlation_id)
+            .await
+            .map(|request| Some(ServerFrame::HubRequestUpdated { request }))
+            .map_err(|e| e.to_string()),
         ClientFrame::HubSubmit { submission } => match peer {
             Some(grant) => manager
                 .hub_submit(grant, submission)

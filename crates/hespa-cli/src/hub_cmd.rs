@@ -37,6 +37,12 @@ pub enum HubAction {
         #[arg(long, default_value_t = 900)]
         timeout: u64,
     },
+    /// Give up on an open request (id or id prefix from `hespa hub`). The peer may still
+    /// finish a turn it already started; its reply is no longer fetched.
+    Cancel {
+        /// Request id (the first characters are enough).
+        id: String,
+    },
     /// Peer tokens: restricted credentials for other Hespa daemons.
     #[command(subcommand)]
     Token(TokenAction),
@@ -209,6 +215,22 @@ fn render_tokens(tokens: &[PeerTokenInfo]) -> Vec<String> {
         .collect()
 }
 
+/// The one listed request whose id starts with `prefix`.
+fn resolve_request_id(requests: &[HubRequest], prefix: &str) -> Result<Uuid> {
+    let prefix = prefix.trim().to_ascii_lowercase();
+    if prefix.is_empty() {
+        bail!("give the request id shown by `hespa hub`");
+    }
+    let mut matches = requests
+        .iter()
+        .filter(|r| r.correlation_id.to_string().starts_with(&prefix));
+    match (matches.next(), matches.next()) {
+        (Some(req), None) => Ok(req.correlation_id),
+        (Some(_), Some(_)) => bail!("`{prefix}` matches several requests; give more characters"),
+        (None, _) => bail!("no recent hub request starts with `{prefix}` (see `hespa hub`)"),
+    }
+}
+
 fn short(id: Uuid) -> String {
     id.to_string().chars().take(8).collect()
 }
@@ -257,6 +279,32 @@ pub async fn run_hub(ws_url: &str, action: Option<HubAction>, json_output: bool)
                 request
             };
             print_request(&request, json_output, wait)?;
+        }
+        HubAction::Cancel { id } => {
+            let correlation_id = match Uuid::parse_str(id.trim()) {
+                Ok(id) => id,
+                Err(_) => {
+                    let hub = fetch_overview(&mut ws, false).await?;
+                    resolve_request_id(&hub.requests, &id)?
+                }
+            };
+            send_frame(&mut ws, &ClientFrame::HubCancel { correlation_id }).await?;
+            let request = loop {
+                match recv_frame(&mut ws).await? {
+                    ServerFrame::HubRequestUpdated { request }
+                        if request.correlation_id == correlation_id =>
+                    {
+                        break request;
+                    }
+                    ServerFrame::Error { message, .. } => bail!("{message}"),
+                    _ => {}
+                }
+            };
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&request)?);
+            } else {
+                println!("Cancelled the request to @{}.", request.target());
+            }
         }
         HubAction::Token(TokenAction::List) => {
             send_frame(&mut ws, &ClientFrame::ListPeerTokens).await?;
@@ -391,6 +439,35 @@ fn print_request(request: &HubRequest, json_output: bool, waited: bool) -> Resul
 mod tests {
     use super::*;
     use hespa_proto::{BridgeClaim, ChannelKind, HubHostStatus};
+
+    #[test]
+    fn cancel_ids_resolve_by_unique_prefix() {
+        let now = Utc::now();
+        let req = |id: &str| HubRequest {
+            correlation_id: Uuid::parse_str(id).unwrap(),
+            host: "mini".to_owned(),
+            bot: "coder".to_owned(),
+            text: "hi".to_owned(),
+            origin: None,
+            status: HubRequestStatus::Queued,
+            reply: None,
+            error: None,
+            delivered: false,
+            created_at: now,
+            updated_at: now,
+        };
+        let requests = vec![
+            req("aa11aaaa-0000-4000-8000-000000000001"),
+            req("aa22aaaa-0000-4000-8000-000000000002"),
+        ];
+        assert_eq!(
+            resolve_request_id(&requests, "AA2").unwrap(),
+            requests[1].correlation_id
+        );
+        assert!(resolve_request_id(&requests, "aa").is_err());
+        assert!(resolve_request_id(&requests, "bb").is_err());
+        assert!(resolve_request_id(&requests, " ").is_err());
+    }
 
     #[test]
     fn overview_lists_peers_requests_bridges_and_tokens() {

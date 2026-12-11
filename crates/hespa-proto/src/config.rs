@@ -598,6 +598,9 @@ pub struct HespaConfig {
     /// Daemon log format and rotation (`[log]`).
     #[serde(default, skip_serializing_if = "LogConfig::is_default")]
     pub log: LogConfig,
+    /// `@bot@host` requests to peer daemons (`[hub]`).
+    #[serde(default, skip_serializing_if = "HubConfig::is_default")]
+    pub hub: HubConfig,
 }
 
 /// `[knowledge]` in `config.toml`.
@@ -1076,6 +1079,7 @@ impl Default for HespaConfig {
             memory: MemoryConfig::default(),
             retention: RetentionConfig::default(),
             log: LogConfig::default(),
+            hub: HubConfig::default(),
         }
     }
 }

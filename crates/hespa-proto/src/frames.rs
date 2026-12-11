@@ -1032,6 +1032,12 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<DeliveryTarget>,
     },
+    /// Gives up on an open `@bot@host` request (replies with `hub_request_updated`). The
+    /// request fails as cancelled and is no longer polled; a peer that already started
+    /// the turn may still finish it.
+    HubCancel {
+        correlation_id: Uuid,
+    },
     /// Peer → peer: run a message on a bot's Main session (replies with `hub_submitted`).
     HubSubmit {
         submission: HubSubmission,

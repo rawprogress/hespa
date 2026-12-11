@@ -20,6 +20,42 @@ use uuid::Uuid;
 
 use crate::{ChannelKind, DeliveryTarget, PostfachItem};
 
+/// Default for [`HubConfig::offline_timeout_secs`].
+pub const DEFAULT_HUB_OFFLINE_TIMEOUT_SECS: u64 = 30;
+
+/// `[hub]` section of `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(
+    feature = "ts",
+    derive(ts_rs::TS),
+    ts(export, export_to = "proto.gen.ts")
+)]
+pub struct HubConfig {
+    /// Seconds a peer may stay unreachable while it holds an open `@bot@host` request;
+    /// after that the request fails ("peer offline") and the failure goes back to where
+    /// the message came from. `0` keeps open requests waiting for the peer indefinitely.
+    #[serde(default = "default_hub_offline_timeout_secs")]
+    pub offline_timeout_secs: u64,
+}
+
+impl Default for HubConfig {
+    fn default() -> Self {
+        Self {
+            offline_timeout_secs: DEFAULT_HUB_OFFLINE_TIMEOUT_SECS,
+        }
+    }
+}
+
+impl HubConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+const fn default_hub_offline_timeout_secs() -> u64 {
+    DEFAULT_HUB_OFFLINE_TIMEOUT_SECS
+}
+
 /// What a peer token may do. Shell commands, permission and question answers,
 /// configuration and bot management are never grantable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

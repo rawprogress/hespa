@@ -101,6 +101,8 @@ export interface HubState {
   send: (target: string, text: string) => boolean;
   createToken: (name: string, scopes: PeerScope[]) => void;
   revokeToken: (id: string) => void;
+  /** Gives up on an open request (it fails as cancelled and is no longer polled). */
+  cancelRequest: (correlationId: string) => void;
   /** Secret of the token created last (shown once). */
   createdSecret: { token: PeerTokenInfo; secret: string } | null;
   clearSecret: () => void;
@@ -161,6 +163,10 @@ export function useHub(sendFrame: SendFrame, showToast: ShowToast, hostNames: st
     sendRef.current({ type: "revoke_peer_token", id });
   }, []);
 
+  const cancelRequest = useCallback((correlationId: string) => {
+    sendRef.current({ type: "hub_cancel", correlation_id: correlationId });
+  }, []);
+
   const clearSecret = useCallback(() => setCreatedSecret(null), []);
 
   const handleHubFrame = useCallback((msg: ServerFrame) => {
@@ -180,12 +186,16 @@ export function useHub(sendFrame: SendFrame, showToast: ShowToast, hostNames: st
           if (!before) {
             toastRef.current(`Sent to @${targetLabel(request)}; the reply arrives in the Hub`, true);
           } else if (isFinal && !wasFinal) {
-            toastRef.current(
-              request.status === "done"
-                ? `@${targetLabel(request)} replied`
-                : `@${targetLabel(request)} failed: ${request.error ?? "unknown error"}`,
-              request.status === "done"
-            );
+            if (request.status === "failed" && request.error === "cancelled") {
+              toastRef.current(`Cancelled the request to @${targetLabel(request)}`, true);
+            } else {
+              toastRef.current(
+                request.status === "done"
+                  ? `@${targetLabel(request)} replied`
+                  : `@${targetLabel(request)} failed: ${request.error ?? "unknown error"}`,
+                request.status === "done"
+              );
+            }
           }
           return { ...base, requests: upsertRequest(base.requests, request) };
         });
@@ -227,6 +237,7 @@ export function useHub(sendFrame: SendFrame, showToast: ShowToast, hostNames: st
       send,
       createToken,
       revokeToken,
+      cancelRequest,
       createdSecret,
       clearSecret,
       knownHosts,
@@ -241,6 +252,7 @@ export function useHub(sendFrame: SendFrame, showToast: ShowToast, hostNames: st
       send,
       createToken,
       revokeToken,
+      cancelRequest,
       createdSecret,
       clearSecret,
       knownHosts,

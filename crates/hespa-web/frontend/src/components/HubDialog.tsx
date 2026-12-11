@@ -49,8 +49,17 @@ function StatusBadge({ status }: { status: HubRequest["status"] }) {
   return <Badge variant={variant}>{status}</Badge>;
 }
 
-function RequestRow({ req, onReply }: { req: HubRequest; onReply: (target: string) => void }) {
+function RequestRow({
+  req,
+  onReply,
+  onCancel,
+}: {
+  req: HubRequest;
+  onReply: (target: string) => void;
+  onCancel: (req: HubRequest) => void;
+}) {
   const body = req.reply ?? (req.error ? `Failed: ${req.error}` : null);
+  const open = req.status === "queued" || req.status === "running";
   return (
     <li className="rounded-md border border-border px-3 py-2">
       <div className="flex items-center gap-2 text-sm">
@@ -64,6 +73,17 @@ function RequestRow({ req, onReply }: { req: HubRequest; onReply: (target: strin
           @{targetLabel(req)}
         </button>
         <span className="ml-auto text-xs text-muted-foreground">{formatDateTime(req.created_at)}</span>
+        {open && (
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={`Cancel the request to @${targetLabel(req)}`}
+            title="Cancel this request"
+            onClick={() => onCancel(req)}
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        )}
       </div>
       <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{req.text}</p>
       {body ? (
@@ -88,6 +108,7 @@ export function HubDialog() {
     send,
     createToken,
     revokeToken,
+    cancelRequest,
     createdSecret,
     clearSecret,
   } = hub;
@@ -212,7 +233,21 @@ export function HubDialog() {
           ) : (
             <ul className="max-h-72 space-y-1.5 overflow-y-auto">
               {overview.requests.map((r) => (
-                <RequestRow key={r.correlation_id} req={r} onReply={setTarget} />
+                <RequestRow
+                  key={r.correlation_id}
+                  req={r}
+                  onReply={setTarget}
+                  onCancel={(req) =>
+                    confirmAction({
+                      title: `Cancel the request to @${targetLabel(req)}`,
+                      description:
+                        "Hespa stops waiting for the reply. If the peer already started the turn, it may still finish it there.",
+                      confirmLabel: "Cancel request",
+                      destructive: true,
+                      onConfirm: () => cancelRequest(req.correlation_id),
+                    })
+                  }
+                />
               ))}
             </ul>
           )}

@@ -328,6 +328,7 @@ async fn run_daemon_with(
     manager.set_memory_config(cfg.memory.clone(), embeddings_key);
     manager.set_retention_config(cfg.retention.clone());
     manager.set_log_config(cfg.log.clone());
+    manager.set_hub_config(&cfg.hub);
     manager.set_fetch_via_proxy(cfg.network.fetch_via_proxy);
     manager.set_knowledge_vault(cfg.knowledge.vault_path.as_deref());
     manager.set_knowledge_vault_untrusted_access(cfg.knowledge.vault_untrusted_access);

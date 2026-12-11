@@ -75,8 +75,9 @@ pub use goals::{
 };
 pub use hooks::{DEFAULT_HOOK_TIMEOUT_SECS, HookAction, HookConfig, HookEvent};
 pub use hub::{
-    BridgeClaim, BridgeState, HubHostStatus, HubInboxItem, HubOverview, HubReply, HubRequest,
-    HubRequestStatus, HubSubmission, HubTarget, PeerScope, PeerTokenInfo,
+    BridgeClaim, BridgeState, DEFAULT_HUB_OFFLINE_TIMEOUT_SECS, HubConfig, HubHostStatus,
+    HubInboxItem, HubOverview, HubReply, HubRequest, HubRequestStatus, HubSubmission, HubTarget,
+    PeerScope, PeerTokenInfo,
 };
 pub use identity::{IdentityGroup, IdentityRef, link_into, unlink_from};
 pub use kanban::{
