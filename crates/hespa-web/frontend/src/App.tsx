@@ -1,23 +1,10 @@
-import { useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { BackgroundTasksDialog } from "@/components/BackgroundTasks";
-import { ChannelsDialog } from "@/components/ChannelsDialog";
-import { SendToChannelDialog } from "@/components/SendToChannelDialog";
 import { AuthGate } from "@/components/AuthGate";
-import { CommandPalette } from "@/components/CommandPalette";
-import { Composer } from "@/components/Composer";
-import { DevicesDialog } from "@/components/DevicesDialog";
-import { HubDialog } from "@/components/HubDialog";
-import { IdentityDialog } from "@/components/IdentityDialog";
-import { DiffReviewDialog } from "@/components/DiffReviewDialog";
-import { EvolutionModal } from "@/components/EvolutionModal";
-import { InboxSheet } from "@/components/InboxSheet";
-import { WorkspaceModals } from "@/components/Modals";
-import { OnboardingWizard } from "@/components/OnboardingWizard";
-import { ShortcutsDialog } from "@/components/ShortcutsDialog";
-import { GlobalRecipeGallery } from "@/components/RecipeGallery";
+import { BackgroundTasksDialog } from "@/components/BackgroundTasks";
 import { ConfigIssuesDialog } from "@/components/ConfigIssuesDialog";
-import { MaintenanceDialog } from "@/components/MaintenanceDialog";
+import { Composer } from "@/components/Composer";
+import { InboxSheet } from "@/components/InboxSheet";
 import { SidebarContent } from "@/components/Sidebar";
 import { Timeline } from "@/components/Timeline";
 import { Topbar } from "@/components/Topbar";
@@ -29,19 +16,49 @@ import {
 } from "@/components/UpdateUI";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
-import { HooksView, JobsView, RemindDialog } from "@/components/views/AutomationViews";
-import { MissionControlView, NeedsYouView } from "@/components/views/CockpitViews";
-import { KanbanView } from "@/components/views/KanbanView";
-import { MemoryView } from "@/components/views/MemoryView";
-import { PlaybooksView } from "@/components/views/PlaybooksView";
-import {
-  AuditView,
-  KnowledgeView,
-  LibraryView,
-  QuotaView,
-} from "@/components/views/WorkspaceViews";
 import { HespaProvider, useHespa } from "@/lib/store";
 import { cn } from "@/lib/utils";
+import { lazyNamed, preloadLazyChunks } from "@/lib/lazy";
+import { MountWhen, ViewFallback } from "@/components/Deferred";
+
+// Views other than the chat and dialogs closed on startup load as separate chunks.
+const automationViews = () => import("@/components/views/AutomationViews");
+const cockpitViews = () => import("@/components/views/CockpitViews");
+const workspaceViews = () => import("@/components/views/WorkspaceViews");
+const KanbanView = lazyNamed(() => import("@/components/views/KanbanView"), "KanbanView");
+const PlaybooksView = lazyNamed(() => import("@/components/views/PlaybooksView"), "PlaybooksView");
+const MemoryView = lazyNamed(() => import("@/components/views/MemoryView"), "MemoryView");
+const JobsView = lazyNamed(automationViews, "JobsView");
+const HooksView = lazyNamed(automationViews, "HooksView");
+const RemindDialog = lazyNamed(automationViews, "RemindDialog");
+const LibraryView = lazyNamed(workspaceViews, "LibraryView");
+const KnowledgeView = lazyNamed(workspaceViews, "KnowledgeView");
+const AuditView = lazyNamed(workspaceViews, "AuditView");
+const QuotaView = lazyNamed(workspaceViews, "QuotaView");
+const NeedsYouView = lazyNamed(cockpitViews, "NeedsYouView");
+const MissionControlView = lazyNamed(cockpitViews, "MissionControlView");
+const DiffReviewDialog = lazyNamed(() => import("@/components/DiffReviewDialog"), "DiffReviewDialog");
+const EvolutionModal = lazyNamed(() => import("@/components/EvolutionModal"), "EvolutionModal");
+const OnboardingWizard = lazyNamed(() => import("@/components/OnboardingWizard"), "OnboardingWizard");
+const GlobalRecipeGallery = lazyNamed(
+  () => import("@/components/RecipeGallery"),
+  "GlobalRecipeGallery"
+);
+const WorkspaceModals = lazyNamed(() => import("@/components/Modals"), "WorkspaceModals");
+const CommandPalette = lazyNamed(() => import("@/components/CommandPalette"), "CommandPalette");
+const DevicesDialog = lazyNamed(() => import("@/components/DevicesDialog"), "DevicesDialog");
+const ChannelsDialog = lazyNamed(() => import("@/components/ChannelsDialog"), "ChannelsDialog");
+const SendToChannelDialog = lazyNamed(
+  () => import("@/components/SendToChannelDialog"),
+  "SendToChannelDialog"
+);
+const IdentityDialog = lazyNamed(() => import("@/components/IdentityDialog"), "IdentityDialog");
+const HubDialog = lazyNamed(() => import("@/components/HubDialog"), "HubDialog");
+const ShortcutsDialog = lazyNamed(() => import("@/components/ShortcutsDialog"), "ShortcutsDialog");
+const MaintenanceDialog = lazyNamed(
+  () => import("@/components/MaintenanceDialog"),
+  "MaintenanceDialog"
+);
 
 function WorkspaceShell() {
   const {
@@ -50,9 +67,53 @@ function WorkspaceShell() {
     setMobileSidebarOpen,
     toast,
     dismissToast,
+    diffReview,
+    paletteOpen,
+    evolutionOpen,
+    onboardingOpen,
+    recipesOpen,
+    remote,
+    channelsOpen,
+    sendToChannelDraft,
+    identityOpen,
+    hub,
+    shortcutsOpen,
+    maintenance,
+    remindDraft,
+    createBotOpen,
+    editingBot,
+    searchOpen,
+    goalModalOpen,
+    loopModalOpen,
+    createThreadModal,
+    createRoomOpen,
+    addHostOpen,
+    editingHost,
+    worktreeResult,
+    rewindOpen,
+    lightbox,
+    confirmDialog,
   } = useHespa();
+  // Any of the dialogs in `WorkspaceModals` (New/Edit Bot, thread, room, host, search,
+  // goal, loop, worktree result, rewind, lightbox, confirm).
+  const workspaceModalOpen =
+    createBotOpen ||
+    Boolean(editingBot) ||
+    searchOpen ||
+    goalModalOpen ||
+    loopModalOpen ||
+    createThreadModal.open ||
+    createRoomOpen ||
+    addHostOpen ||
+    Boolean(editingHost) ||
+    Boolean(worktreeResult) ||
+    rewindOpen ||
+    Boolean(lightbox) ||
+    Boolean(confirmDialog);
 
   const [composerPrefill, setComposerPrefill] = useState<string | null>(null);
+
+  useEffect(() => preloadLazyChunks(), []);
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-background text-foreground">
@@ -126,36 +187,66 @@ function WorkspaceShell() {
             />
           </>
         )}
-        {activeView === "kanban" && <KanbanView />}
-        {activeView === "playbooks" && <PlaybooksView />}
-        {activeView === "memory" && <MemoryView />}
-        {activeView === "jobs" && <JobsView />}
-        {activeView === "hooks" && <HooksView />}
-        {activeView === "library" && <LibraryView />}
-        {activeView === "knowledge" && <KnowledgeView />}
-        {activeView === "audit" && <AuditView />}
-        {activeView === "quota" && <QuotaView />}
-        {activeView === "needs_you" && <NeedsYouView />}
-        {activeView === "mission_control" && <MissionControlView />}
+        <Suspense fallback={<ViewFallback />}>
+          {activeView === "kanban" && <KanbanView />}
+          {activeView === "playbooks" && <PlaybooksView />}
+          {activeView === "memory" && <MemoryView />}
+          {activeView === "jobs" && <JobsView />}
+          {activeView === "hooks" && <HooksView />}
+          {activeView === "library" && <LibraryView />}
+          {activeView === "knowledge" && <KnowledgeView />}
+          {activeView === "audit" && <AuditView />}
+          {activeView === "quota" && <QuotaView />}
+          {activeView === "needs_you" && <NeedsYouView />}
+          {activeView === "mission_control" && <MissionControlView />}
+        </Suspense>
       </main>
 
       <InboxSheet />
-      <CommandPalette />
+      <MountWhen when={paletteOpen}>
+        <CommandPalette />
+      </MountWhen>
       <BackgroundTasksDialog />
-      <DiffReviewDialog />
-      <EvolutionModal />
-      <OnboardingWizard />
-      <GlobalRecipeGallery />
-      <DevicesDialog />
-      <ChannelsDialog />
-      <SendToChannelDialog />
-      <IdentityDialog />
-      <HubDialog />
-      <ShortcutsDialog />
+      <MountWhen when={Boolean(diffReview)}>
+        <DiffReviewDialog />
+      </MountWhen>
+      <MountWhen when={evolutionOpen}>
+        <EvolutionModal />
+      </MountWhen>
+      <MountWhen when={onboardingOpen}>
+        <OnboardingWizard />
+      </MountWhen>
+      <MountWhen when={recipesOpen}>
+        <GlobalRecipeGallery />
+      </MountWhen>
+      <MountWhen when={remote.devicesOpen}>
+        <DevicesDialog />
+      </MountWhen>
+      <MountWhen when={channelsOpen}>
+        <ChannelsDialog />
+      </MountWhen>
+      <MountWhen when={sendToChannelDraft !== null}>
+        <SendToChannelDialog />
+      </MountWhen>
+      <MountWhen when={identityOpen}>
+        <IdentityDialog />
+      </MountWhen>
+      <MountWhen when={hub.hubOpen}>
+        <HubDialog />
+      </MountWhen>
+      <MountWhen when={shortcutsOpen}>
+        <ShortcutsDialog />
+      </MountWhen>
       <ConfigIssuesDialog />
-      <MaintenanceDialog />
-      <WorkspaceModals />
-      <RemindDialog />
+      <MountWhen when={maintenance.maintenanceOpen}>
+        <MaintenanceDialog />
+      </MountWhen>
+      <MountWhen when={workspaceModalOpen}>
+        <WorkspaceModals />
+      </MountWhen>
+      <MountWhen when={remindDraft !== null}>
+        <RemindDialog />
+      </MountWhen>
       <UpdatesDialog />
       <WhatsNewDialog />
     </div>

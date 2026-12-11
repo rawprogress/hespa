@@ -392,6 +392,7 @@ export function WorkspaceModals() {
       setEditProfile(profileChoiceFrom(editingBot.isolated_profile));
     }
     // The ACP draft is seeded only when a bot is opened (preset detection may refresh later).
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `presets` left out on purpose
   }, [editingBot, botSandboxes]);
 
   useEffect(() => {

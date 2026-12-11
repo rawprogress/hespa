@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- the store module exports its provider together with hooks and helpers */
 import React, {
   createContext,
   useCallback,
@@ -3077,6 +3078,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       if (sent) noteRunningSend(bid, sid, deliveryId, inboxMode);
       return sent;
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- lists the stable members used, not the whole hook objects
     [
       archiveSession,
       botSandboxes,
@@ -3277,7 +3279,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
           if (!onboardingCheckedRef.current) {
             onboardingCheckedRef.current = true;
             if (list.length === 0) {
-              let dismissed = false;
+              let dismissed: boolean;
               try {
                 dismissed = localStorage.getItem("hespa_onboarding_dismissed") === "1";
               } catch {
@@ -4507,6 +4509,7 @@ export function HespaProvider({ children }: { children: React.ReactNode }) {
       wsRef.current?.close();
     };
   }, [
+    markLoaded,
     refreshView,
     selectSession,
     sendFrame,

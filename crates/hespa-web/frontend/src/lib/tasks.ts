@@ -207,7 +207,7 @@ export function applySubagentActivity(
   const inner = p.event;
   const stepId = `sa-${ev.seq}-${steps.length}`;
   const seqId = ev.seq > 0 ? `sa-${ev.seq}` : stepId;
-  let nextSteps: SubagentStep[] | null = null;
+  let nextSteps: SubagentStep[] | null;
 
   switch (inner.kind) {
     case "assistant_thinking":

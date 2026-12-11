@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- exports helpers used by the Kanban view */
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,

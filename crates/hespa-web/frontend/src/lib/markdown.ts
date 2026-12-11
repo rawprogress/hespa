@@ -54,6 +54,7 @@ export function renderInline(raw: string): string {
 
   // 3. Restore safe <code> spans.
   if (codeTokens.length) {
+    // eslint-disable-next-line no-control-regex -- NUL delimits the placeholders on purpose
     html = html.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeTokens[Number(idx)] || "");
   }
   return html;

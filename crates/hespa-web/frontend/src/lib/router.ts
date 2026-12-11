@@ -64,7 +64,7 @@ export function parseRoute(pathname: string, search = "", hash = ""): Route {
   const seq = parseSeqHash(hash);
 
   if (parts.length === 0) {
-    let legacy: string | null = null;
+    let legacy: string | null;
     try {
       legacy = new URLSearchParams(search).get("session")?.trim() || null;
     } catch {

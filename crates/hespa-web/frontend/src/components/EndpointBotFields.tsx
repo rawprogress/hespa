@@ -46,7 +46,10 @@ export function EndpointBotFields({
   const urlError = baseUrl.trim() && "error" in normalized ? normalized.error : null;
   const url = "url" in normalized ? normalized.url : "";
   const listForUrl = endpointModels.baseUrl === url;
-  const models = listForUrl ? endpointModels.models : [];
+  const models = useMemo(
+    () => (listForUrl ? endpointModels.models : []),
+    [listForUrl, endpointModels.models]
+  );
   const filtered = useMemo(() => filterModels(models, query), [models, query]);
   const selected = models.find((m) => m.id === model.trim()) || null;
   const noTools = models.filter(lacksTools).length;
@@ -61,6 +64,7 @@ export function EndpointBotFields({
   useEffect(() => {
     if (botId && url && endpointModels.baseUrl !== url) load(false);
     // Only when the dialog opens for a bot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per opened bot
   }, [botId]);
 
   return (

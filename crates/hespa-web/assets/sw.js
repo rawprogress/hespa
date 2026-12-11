@@ -1,14 +1,20 @@
 // Network-first shell cache. The daemon embeds these assets in its binary, so after a
 // self-update the network copy is always authoritative; the cache is only an offline
 // fallback. Bump the suffix whenever the caching strategy changes.
-const CACHE_NAME = "hespa-pwa-shell-v3";
+//
+// Lazily loaded views and dialogs live in content-hashed `/chunks/*.js` files. The daemon
+// prepends their list (`const PRECACHE_CHUNKS = [...]`) when it serves this file, so a
+// build with new chunks changes `sw.js`, and the new worker precaches every chunk at
+// install: the whole app keeps working offline, not only the views opened before.
+const CACHE_NAME = "hespa-pwa-shell-v4";
+const CHUNK_URLS = typeof PRECACHE_CHUNKS !== "undefined" ? PRECACHE_CHUNKS : [];
 const SHELL_URLS = ["/", "/app.css", "/app.js", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_URLS))
+      .then((cache) => cache.addAll([...SHELL_URLS, ...CHUNK_URLS]))
       .then(() => self.skipWaiting())
       .catch(() => self.skipWaiting())
   );
@@ -21,6 +27,21 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
       )
+      // Drop chunks of earlier builds (hashed names the current app no longer loads).
+      .then(() => caches.open(CACHE_NAME))
+      .then((cache) =>
+        cache.keys().then((reqs) =>
+          Promise.all(
+            reqs
+              .filter((r) => {
+                const p = new URL(r.url).pathname;
+                return p.startsWith("/chunks/") && !CHUNK_URLS.includes(p);
+              })
+              .map((r) => cache.delete(r))
+          )
+        )
+      )
+      .catch(() => {})
       .then(() => self.clients.claim())
   );
 });
@@ -43,6 +64,27 @@ self.addEventListener("fetch", (event) => {
     url.pathname === "/health" ||
     url.pathname === "/sw.js"
   ) {
+    return;
+  }
+
+  // Hashed chunks never change: cache first, then the network (and remember it).
+  if (url.pathname.startsWith("/chunks/")) {
+    event.respondWith(
+      caches.match(req).then(
+        (cached) =>
+          cached ||
+          fetch(req).then((resp) => {
+            if (resp && resp.ok && resp.type === "basic") {
+              const clone = resp.clone();
+              caches
+                .open(CACHE_NAME)
+                .then((cache) => cache.put(req, clone))
+                .catch(() => {});
+            }
+            return resp;
+          })
+      )
+    );
     return;
   }
 

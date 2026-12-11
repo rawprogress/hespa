@@ -24,6 +24,10 @@ pub const APP_CSS: &str = include_str!("../assets/app.css");
 /// Embedded Hespa v5 WebSocket client application (`app.js`).
 pub const APP_JS: &str = include_str!("../assets/app.js");
 
+// `CHUNKS`: lazily loaded views/dialogs and vendor code (`assets/chunks/*.js`), generated
+// by `build.rs` from the files `vite build` wrote.
+include!(concat!(env!("OUT_DIR"), "/chunks.rs"));
+
 /// Embedded Progressive Web App manifest (`manifest.webmanifest`).
 pub const MANIFEST_JSON: &str = include_str!("../assets/manifest.webmanifest");
 
@@ -84,6 +88,7 @@ where
         .route("/app.js", get(js_handler))
         .route("/manifest.webmanifest", get(manifest_handler))
         .route("/sw.js", get(sw_handler))
+        .route("/chunks/{name}", get(chunk_handler))
         .route("/icons/{name}", get(icon_handler))
         .route(
             "/upload",
@@ -288,6 +293,66 @@ async fn icon_handler(
     (StatusCode::OK, resp_headers, bytes).into_response()
 }
 
+fn chunk_etags() -> &'static [String] {
+    static ETAGS: OnceLock<Vec<String>> = OnceLock::new();
+    ETAGS.get_or_init(|| {
+        CHUNKS
+            .iter()
+            .map(|(_, body)| compute_strong_etag(body.as_bytes()))
+            .collect()
+    })
+}
+
+/// `/chunks/<name>`: content-hashed JS chunks. A name never changes its content, so they
+/// are cached for a year (`immutable`); a new build references new names.
+async fn chunk_handler(
+    axum::extract::Path(name): axum::extract::Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(idx) = CHUNKS.iter().position(|(n, _)| *n == name) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let body = CHUNKS[idx].1;
+    let Some(etag) = chunk_etags().get(idx) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut resp_headers = HeaderMap::new();
+    if let Ok(val) = HeaderValue::from_str(etag) {
+        resp_headers.insert(header::ETAG, val);
+    }
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if if_none_match_matches(&headers, etag) {
+        return (StatusCode::NOT_MODIFIED, resp_headers).into_response();
+    }
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/javascript; charset=utf-8"),
+    );
+    (StatusCode::OK, resp_headers, body).into_response()
+}
+
+/// The service worker with the current chunk list prepended (`PRECACHE_CHUNKS`), so a
+/// build with new chunks also changes `sw.js` and the browser installs the new worker,
+/// which precaches them for offline use.
+fn sw_body() -> &'static str {
+    static BODY: OnceLock<String> = OnceLock::new();
+    BODY.get_or_init(|| {
+        let urls: Vec<String> = CHUNKS
+            .iter()
+            .map(|(name, _)| format!("/chunks/{name}"))
+            .collect();
+        let list = serde_json::to_string(&urls).unwrap_or_else(|_| "[]".to_owned());
+        format!("const PRECACHE_CHUNKS = {list};\n{SW_JS}")
+    })
+}
+
 async fn sw_handler() -> impl IntoResponse {
     (
         StatusCode::OK,
@@ -303,7 +368,7 @@ async fn sw_handler() -> impl IntoResponse {
                 "/",
             ),
         ],
-        SW_JS,
+        sw_body(),
     )
 }
 
@@ -1153,6 +1218,11 @@ mod tests {
         assert!(cached.status_line.contains("304 Not Modified"));
         assert!(cached.body.is_empty());
 
+        // Features live in the entry and in its lazily loaded chunks.
+        let res = RawHttpResponse {
+            body: full_bundle(),
+            ..res
+        };
         assert!(res.body.contains("/ws"));
         assert!(res.body.contains("protocol_version:5"));
         assert!(res.body.contains("hespa-web"));
@@ -1416,12 +1486,114 @@ mod tests {
         Ok(())
     }
 
+    /// `app.js` plus every lazily loaded chunk.
+    fn full_bundle() -> String {
+        let mut out = APP_JS.to_owned();
+        for (_, body) in CHUNKS {
+            out.push('\n');
+            out.push_str(body);
+        }
+        out
+    }
+
+    /// Chunk names referenced by the entry, the shell and the chunks themselves.
+    fn referenced_chunks() -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        let sources = [INDEX_HTML.to_owned(), full_bundle()];
+        for src in &sources {
+            for (idx, _) in src.match_indices("chunks/") {
+                let rest = &src[idx + "chunks/".len()..];
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    .collect();
+                if name.ends_with(".js") {
+                    out.insert(name);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn web_pwa_is_split_into_lazy_chunks_that_are_all_embedded() {
+        assert!(
+            CHUNKS.len() >= 3,
+            "expected vendor and lazy view chunks, found {}",
+            CHUNKS.len()
+        );
+        let embedded: std::collections::BTreeSet<String> =
+            CHUNKS.iter().map(|(n, _)| (*n).to_owned()).collect();
+        let referenced = referenced_chunks();
+        assert!(!referenced.is_empty(), "app.js references no chunks");
+        for name in &referenced {
+            assert!(
+                embedded.contains(name),
+                "chunk {name} is referenced but not embedded (rebuild the frontend)"
+            );
+        }
+        assert!(
+            APP_JS.len() < 700_000,
+            "app.js is {} bytes: views and dialogs should load as chunks",
+            APP_JS.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn chunks_are_served_immutable_with_etag() -> Result<(), Box<dyn Error>> {
+        let Some((name, body)) = CHUNKS.first() else {
+            return Err("no chunks embedded".into());
+        };
+        let path = format!("/chunks/{name}");
+        let res = http_get(web_router(), &path).await?;
+        assert!(res.status_line.contains("200 OK"), "{}", res.status_line);
+        assert!(
+            res.headers
+                .contains("content-type: application/javascript; charset=utf-8")
+        );
+        assert!(
+            res.headers
+                .contains("cache-control: public, max-age=31536000, immutable")
+        );
+        assert_eq!(res.body.len(), body.len());
+        let etag = compute_strong_etag(body.as_bytes());
+        let cached = http_request(
+            web_router(),
+            "GET",
+            &path,
+            None,
+            &[("If-None-Match", etag.as_str())],
+            &[],
+        )
+        .await?;
+        assert!(cached.status_line.contains("304 Not Modified"));
+
+        let missing = http_get(web_router(), "/chunks/missing-0000.js").await?;
+        assert!(missing.status_line.contains("404"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sw_precaches_every_chunk() -> Result<(), Box<dyn Error>> {
+        let res = http_get(web_router(), "/sw.js").await?;
+        assert!(res.body.starts_with("const PRECACHE_CHUNKS = ["));
+        for (name, _) in CHUNKS {
+            assert!(
+                res.body.contains(&format!("\"/chunks/{name}\"")),
+                "sw.js does not precache {name}"
+            );
+        }
+        assert!(res.body.contains("PRECACHE_CHUNKS"));
+        Ok(())
+    }
+
     #[test]
     fn embedded_assets_have_zero_cjk_and_zero_alt_shortcuts() {
+        let bundle = full_bundle();
         for (name, content) in [
             ("index.html", INDEX_HTML),
             ("app.css", APP_CSS),
-            ("app.js", APP_JS),
+            ("app.js + chunks", bundle.as_str()),
             ("manifest.webmanifest", MANIFEST_JSON),
             ("sw.js", SW_JS),
         ] {

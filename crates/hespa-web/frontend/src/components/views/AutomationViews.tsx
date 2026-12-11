@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- exports helpers used by the routine forms */
 import React, { useEffect, useMemo, useState } from "react";
 import {
   Bell,

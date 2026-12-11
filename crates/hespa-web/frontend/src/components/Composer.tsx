@@ -149,6 +149,7 @@ export function Composer({
       requestEndpointModels({ baseUrl: activeEndpointUrl, botId: activeBotIdForModels });
     }
     // Refetch only when the active endpoint changes; the list itself is cached by the daemon.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- deliberately keyed on the endpoint
   }, [activeBotIdForModels, activeEndpointUrl]);
   const activeSession =
     activeBot && activeSessionId
