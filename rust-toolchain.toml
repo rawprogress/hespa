@@ -1,0 +1,7 @@
+# Toolchain for development and CI: the current stable release with the components CI uses
+# (`cargo fmt`, `cargo clippy`). The oldest supported Rust is `rust-version` in Cargo.toml,
+# checked by the `msrv` CI job. Release targets are added per build (see release.yml).
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

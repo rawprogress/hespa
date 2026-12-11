@@ -58,6 +58,37 @@ jobs:
       - name: Installer smoke tests (offline, no controlling terminal)
         run: sh scripts/test-install.sh
 
+  # The oldest supported Rust is `rust-version` in Cargo.toml (rust-toolchain.toml pins the
+  # stable channel for everything else). `cargo +<msrv>` overrides that toolchain file.
+  msrv:
+    name: MSRV (rust-version from Cargo.toml)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          [ -n "$version" ] || { echo "::error::rust-version missing in Cargo.toml"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust ${{ steps.msrv.outputs.version }}
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv-${{ steps.msrv.outputs.version }}
+
+      - name: Check the workspace (all targets) on the MSRV
+        run: cargo +${{ steps.msrv.outputs.version }} check --workspace --all-targets --locked
+
   frontend:
     name: Web PWA typecheck, build & asset freshness
     runs-on: ubuntu-latest
@@ -212,7 +243,7 @@ jobs:
         run: |
           cid="$(podman run -d --rm -p 127.0.0.1:17420:7420 "hespa:${{ github.sha }}")"
           trap 'podman rm -f "$cid" || true' EXIT
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:17420/health; then
               break
             fi

@@ -14,6 +14,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
   - **TUI**: `/endpoint` (also `/new endpoint`, the command menu, `Ctrl+E` in New Bot) opens the endpoint form with a masked key field and a searchable model picker (`Ctrl+R` refresh); Edit Bot and `/model` use the same picker for endpoint bots. Demo mode includes an endpoint bot with fake models.
   - **Web PWA**: engine **OpenAI-compatible endpoint** in New Bot and Edit Bot with base URL, masked key (replace or remove) and a searchable model list with capability hints; the composer's model selector lists the endpoint's models.
   - Protocol: `list_endpoint_models` → `endpoint_models`, and `set_bot_api_key`. Endpoint bots do not run in the container sandbox yet.
+- **Static Linux builds and a hardened release pipeline.** Releases now also ship fully static musl archives (`hespa-<tag>-x86_64-unknown-linux-musl.tar.gz`, `…-aarch64-unknown-linux-musl.tar.gz`) that run on Alpine and on distributions with an old glibc. `install.sh` picks them automatically on musl systems; `--musl` or `HESPA_LIBC=musl` selects them on glibc systems. The self-updater keeps every install on its own build (a static binary updates to the next static archive). Each release attaches a CycloneDX SBOM (`hespa-<tag>-sbom.cdx.json`, listed in the signed `SHA256SUMS.txt`) and GitHub build provenance and SBOM attestations for its archives (`gh attestation verify <archive> --repo rawprogress/hespa`). The install guide shows how to verify a download by hand.
+
+### Changed
+- **Minimum supported Rust is now 1.91** (`rust-version`; the locked dependencies already required it). A new `msrv` CI job checks the workspace on exactly that version, and `rust-toolchain.toml` pins development and CI to the stable channel with `rustfmt` and `clippy`.
 
 ## [0.5.3] - 2026-12-11
 

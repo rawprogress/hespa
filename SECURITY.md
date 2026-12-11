@@ -160,6 +160,7 @@ Every engine subprocess spawned by `hespa-engine` undergoes strict environment h
 - **Safe apply & rollback:** updates are applied only while idle, after a `VACUUM INTO` backup to `<data_dir>/backups/pre-update-v<version>/`, via an atomic rename next to the binary that keeps `hespa.prev`. A boot guard restores `hespa.prev` after three failed starts and blocks that version from being auto-installed again; `hespa update --rollback` does the same on demand.
 - **No self-replacement of managed installs:** `cargo install`, Homebrew, read-only directories, and source builds never overwrite themselves; they only report the command to run.
 - **Installer:** `install.sh` verifies SHA-256 checksums and, when a `minisign` binary is on `PATH`, the release signature as well.
+- **SBOM and build provenance:** every release attaches a CycloneDX SBOM of the binary's dependency graph (`hespa-<tag>-sbom.cdx.json`, listed in the signed `SHA256SUMS.txt`) and carries GitHub build provenance and SBOM attestations (Sigstore) for its archives. Check an archive with `gh attestation verify hespa-<tag>-<target>.tar.gz --repo rawprogress/hespa`.
 
 ---
 
