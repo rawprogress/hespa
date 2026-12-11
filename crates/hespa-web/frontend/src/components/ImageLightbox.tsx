@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { ChevronLeft, ChevronRight, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -8,7 +8,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { RollingNumber } from "@/components/motion/RollingNumber";
 import { useHespa } from "@/lib/store";
+import { cn } from "@/lib/utils";
 import { collectTimelineImages, stepLightbox } from "@/lib/timelineImages";
 
 /**
@@ -23,13 +25,24 @@ export function ImageLightbox() {
   );
   const index = lightbox ? images.findIndex((i) => i.src === lightbox.src) : -1;
   const canStep = index >= 0 && images.length > 1;
+  // The image slides in from the side you stepped toward (not on open: the dialog moves).
+  const [stepDir, setStepDir] = useState<number | null>(null);
   const step = (by: number) => {
     const next = stepLightbox(images, lightbox, by);
-    if (next) setLightbox(next);
+    if (!next) return;
+    setStepDir(by);
+    setLightbox(next);
   };
 
   return (
-    <Dialog open={Boolean(lightbox)} onOpenChange={(o) => !o && setLightbox(null)}>
+    <Dialog
+      open={Boolean(lightbox)}
+      onOpenChange={(o) => {
+        if (o) return;
+        setLightbox(null);
+        setStepDir(null);
+      }}
+    >
       <DialogContent
         className="max-w-4xl"
         onKeyDown={(e) => {
@@ -46,8 +59,8 @@ export function ImageLightbox() {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-mono text-sm">
             {canStep && (
-              <span className="rounded border border-border px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground">
-                {index + 1}/{images.length}
+              <span className="inline-flex rounded border border-border px-1.5 py-0.5 text-2xs tabular-nums text-muted-foreground">
+                <RollingNumber value={index + 1} />/{images.length}
               </span>
             )}
             <span className="min-w-0 truncate">{lightbox?.filename || "Preview"}</span>
@@ -56,9 +69,11 @@ export function ImageLightbox() {
         {lightbox && (
           <div className="relative flex max-h-[70vh] items-center justify-center overflow-auto rounded-lg bg-muted/30 p-2">
             <img
+              key={lightbox.src}
               src={lightbox.src}
               alt={lightbox.filename}
-              className="max-h-[65vh] max-w-full rounded-md object-contain"
+              className={cn("max-h-[65vh] max-w-full rounded-md object-contain", stepDir !== null && "hespa-enter-x")}
+              style={{ "--enter-x": `${(stepDir ?? 1) * 24}px` } as CSSProperties}
             />
           </div>
         )}

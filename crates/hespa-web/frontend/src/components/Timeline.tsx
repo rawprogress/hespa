@@ -507,7 +507,7 @@ const ToolImageStrip = React.memo(function ToolImageStrip({ images }: { images: 
             key={file.id}
             type="button"
             onClick={() => setLightbox({ src: url, filename: file.filename })}
-            className="group overflow-hidden rounded-md border border-border bg-muted/40 text-left cursor-pointer hover:border-ring/50"
+            className="hespa-press group overflow-hidden rounded-md border border-border bg-muted/40 text-left cursor-pointer transition-colors hover:border-border-strong"
             aria-label={`Open image ${file.filename}`}
           >
             <img
@@ -606,7 +606,7 @@ const DeliverablesStrip = React.memo(function DeliverablesStrip({
                   src={url}
                   alt={f.filename}
                   loading="lazy"
-                  className="h-28 w-full object-cover transition-transform hover:scale-[1.02]"
+                  className="h-28 w-full object-cover transition-transform duration-300 ease-[var(--ease-out)] hover:scale-[1.03]"
                 />
               </button>
               <div className="flex items-center justify-between gap-1 px-2 py-1.5">
@@ -971,7 +971,7 @@ function UserAttachmentRow({ attachments, seq }: { attachments: Attachment[]; se
               key={idx}
               type="button"
               onClick={() => setLightbox({ src: imageUrl, filename: name })}
-              className="group overflow-hidden rounded-md border border-border bg-muted/40 text-left cursor-pointer hover:border-ring/50"
+              className="hespa-press group overflow-hidden rounded-md border border-border bg-muted/40 text-left cursor-pointer transition-colors hover:border-border-strong"
               aria-label={`Open image ${name}`}
             >
               <img
@@ -980,7 +980,7 @@ function UserAttachmentRow({ attachments, seq }: { attachments: Attachment[]; se
                 loading="lazy"
                 className="h-24 max-w-[16rem] object-contain"
               />
-              <span className="block max-w-[16rem] truncate px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground group-hover:text-foreground">
+              <span className="block max-w-[16rem] truncate px-1.5 py-0.5 font-mono text-2xs text-muted-foreground group-hover:text-foreground">
                 {name}
               </span>
             </button>
