@@ -1653,3 +1653,102 @@ async fn ws_tail_subscribe_is_feature_gated_and_pages_load_on_request() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn attachment_image_endpoint_serves_only_stored_raster_image_attachments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(tmp.path()).unwrap());
+    let engine = Arc::new(ReplayEngineFactory::builtin_fixture());
+    let mgr = SessionManager::new(Arc::clone(&store), engine, None, "test".to_owned());
+    let (bot, main) = mgr
+        .create_bot(&CreateBotSpec {
+            acp: None,
+            name: "viewer".to_owned(),
+            engine: EngineKind::ClaudeCode,
+            workspace_path: tmp.path().join("ws").to_string_lossy().into_owned(),
+            persona: "Test".to_owned(),
+            model: None,
+            effort: ReasoningEffort::Default,
+            auth_mode: AuthMode::Subscription,
+            permissions: PermissionMode::BypassPermissions,
+        })
+        .unwrap();
+
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR-rest-of-file";
+    let shot = tmp.path().join("shot.png");
+    std::fs::write(&shot, png).unwrap();
+    // Named like an image but holding text: refused by content.
+    let fake = tmp.path().join("notes.png");
+    std::fs::write(&fake, b"secret notes").unwrap();
+    mgr.record_event_quiet(
+        main.id,
+        bot.id,
+        EventPayload::UserMessage {
+            delivery_id: Uuid::new_v4(),
+            text: "look".to_owned(),
+            attachments: vec![
+                hespa_proto::Attachment::from_path(shot.to_string_lossy(), 32),
+                hespa_proto::Attachment::from_path(fake.to_string_lossy(), 12),
+                hespa_proto::Attachment::from_path("/tmp/brief.pdf", 10),
+            ],
+            steered: false,
+            origin: None,
+        },
+    )
+    .unwrap();
+    let seq = store.get_session(main.id).unwrap().last_seq;
+    let app = build_router(Arc::clone(&mgr));
+    let get = |uri: String| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("host", "127.0.0.1:7420")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let ok = get(format!("/attachments/{}/{seq}/0", main.id)).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    assert_eq!(ok.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(ok.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let body = axum::body::to_bytes(ok.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], png);
+
+    assert_eq!(
+        get(format!("/attachments/{}/{seq}/1", main.id)).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    // A file attachment, an index past the end, another seq and another session: not found.
+    for uri in [
+        format!("/attachments/{}/{seq}/2", main.id),
+        format!("/attachments/{}/{seq}/9", main.id),
+        format!("/attachments/{}/{}/0", main.id, seq + 5),
+        format!("/attachments/{}/{seq}/0", Uuid::new_v4()),
+    ] {
+        assert_eq!(get(uri.clone()).await.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+
+    // Non-loopback Host without credentials is rejected like /deliverables.
+    let remote = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/attachments/{}/{seq}/0", main.id))
+                .header("host", "studio.ts.net:7420")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(remote.status(), StatusCode::UNAUTHORIZED);
+}

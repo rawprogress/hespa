@@ -22,6 +22,7 @@ pub(crate) use modals_endpoint::pending_key_frame;
 mod modals_evo;
 mod modals_hub;
 mod modals_identity;
+pub(crate) mod modals_image;
 mod modals_maintenance;
 mod modals_pager;
 mod modals_playbooks;
@@ -449,6 +450,7 @@ pub fn handle_paste(text: &str, state: &mut AppState) {
         | Modal::Channels { .. }
         | Modal::Identities { .. }
         | Modal::RecipeGallery { .. }
+        | Modal::ImageViewer(_)
         | Modal::WhatsNew { .. } => {}
         Modal::Hub { .. } => modals_hub::paste_into_hub(state, &single_line),
     }
@@ -862,6 +864,11 @@ pub async fn handle_mouse(
                         ChatRowTarget::CodeBlock(idx) => {
                             copy_code_block_by_idx(idx, state);
                         }
+                        ChatRowTarget::ImageThumb { key, .. } | ChatRowTarget::Image(key) => {
+                            if modals_image::open_image_viewer(state, Some(&key)) {
+                                state.trigger_modal_scrim();
+                            }
+                        }
                     }
                 }
             }
@@ -924,6 +931,10 @@ fn handle_mouse_wheel(col: u16, row: u16, scroll_up: bool, state: &mut AppState)
     }
     if let Modal::OutputPager(pager) = &mut state.modal {
         pager.scroll_by(if scroll_up { -3 } else { 3 });
+        return;
+    }
+    if matches!(state.modal, Modal::ImageViewer(_)) {
+        modals_image::scroll_image_viewer(state, scroll_up);
         return;
     }
 
@@ -2224,6 +2235,8 @@ fn handle_chat_key(key: KeyEvent, state: &mut AppState) {
         KeyCode::Char('o') | KeyCode::Enter if state.open_tool_output(None) => {
             state.trigger_modal_scrim();
         }
+        // `v` views the image on screen (or the newest) full-screen.
+        KeyCode::Char('v') => modals_image::view_image_from_chat(state),
         _ => {}
     }
 }

@@ -149,6 +149,10 @@ pub struct ChatCacheKey {
     pub engine_tag: &'static str,
     pub bots_empty: bool,
     pub copied_code_block: Option<usize>,
+    /// Thumbnails reserved in the chat, and the image cache revision (captions show pixel
+    /// sizes learned on decode).
+    pub thumbnails: bool,
+    pub images_rev: u64,
 }
 
 /// Cached wrapped historical chat entries + extracted fenced code blocks for O(1) 60 FPS streaming.
@@ -207,6 +211,8 @@ pub struct AppState {
     pub demo_mode: bool,
     /// Terminal color depth, detected once at startup (logo halo needs truecolor).
     pub color_caps: crate::fx::ColorCaps,
+    /// Inline chat images: render mode, caches and background loads.
+    pub images: crate::images::InlineImages,
     pub host_name: String,
     pub daemon_version: String,
     pub claude_version: Option<String>,
@@ -549,6 +555,7 @@ impl AppState {
             connected: demo_mode,
             demo_mode,
             color_caps: crate::fx::ColorCaps::detect(),
+            images: crate::images::InlineImages::default(),
             host_name: "local".to_owned(),
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
             claude_version: None,

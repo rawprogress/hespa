@@ -7,6 +7,7 @@
 
 pub mod app;
 pub mod fx;
+pub mod images;
 pub mod input;
 pub mod markdown;
 pub mod qr;
@@ -66,6 +67,10 @@ pub struct TuiConfig {
     pub show_intro: bool,
     /// Enable smooth 60 FPS animations, sweeps, scrims, and shimmers.
     pub animations_enabled: bool,
+    /// `[tui] inline_images`: thumbnails in the chat (else one metadata line per image).
+    pub inline_images: bool,
+    /// `[tui] image_protocol`: how image pixels are drawn (`auto` asks the terminal).
+    pub image_protocol: hespa_proto::TuiImageProtocol,
 }
 
 impl std::fmt::Debug for TuiConfig {
@@ -77,6 +82,8 @@ impl std::fmt::Debug for TuiConfig {
             .field("default_bots_dir", &self.default_bots_dir)
             .field("show_intro", &self.show_intro)
             .field("animations_enabled", &self.animations_enabled)
+            .field("inline_images", &self.inline_images)
+            .field("image_protocol", &self.image_protocol)
             .finish()
     }
 }
@@ -125,6 +132,15 @@ pub async fn run_tui(config: TuiConfig) -> Result<(), TuiError> {
         PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     )
     .is_ok();
+    // Ask the terminal for graphics support and its cell size before anything reads stdin
+    // (the event stream starts in `event_loop`).
+    let (picker, image_mode) = images::detect_picker(config.image_protocol, state.color_caps);
+    state.images.inline = config.inline_images;
+    state.images.init(
+        picker,
+        image_mode,
+        images::FetchConfig::for_daemon(&config.ws_url, config.demo_mode),
+    );
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -199,6 +215,9 @@ async fn event_loop(
 
         // A newly arrived prompt takes keyboard focus when the user is not typing.
         state.auto_focus_new_prompt(Instant::now());
+
+        // Finished image loads/encodes in, newly wanted ones out (never blocks).
+        state.images.tick();
 
         // Flicker-free atomic frame paint via DECSET 2026 Synchronized Output.
         let _ = queue!(terminal.backend_mut(), BeginSynchronizedUpdate);

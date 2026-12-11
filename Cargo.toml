@@ -68,6 +68,10 @@ notify = "8"
 pulldown-cmark = "0.13"
 qrcode = { version = "0.15", default-features = false }
 ratatui = "0.30"
+# Inline chat images in the TUI: graphics protocol detection (Kitty, iTerm2, Sixel) plus a
+# half-block fallback; decoders limited to the formats chats carry.
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 ring = "0.17"
 # Safe process-group signalling (already in the tree via crossterm/tempfile).
 rustix = { version = "1", default-features = false, features = ["std", "process"] }

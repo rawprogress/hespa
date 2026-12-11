@@ -908,6 +908,8 @@ pub async fn run_tui_launcher(
         on_theme_change,
         show_intro,
         animations_enabled,
+        inline_images: cfg.tui.inline_images,
+        image_protocol: cfg.tui.image_protocol,
     })
     .await
     .context("TUI exited with error")

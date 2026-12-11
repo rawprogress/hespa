@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hespa_proto::{
-    DeliverableFile, EventPayload, SessionEvent, TaskListItem, TaskListStatus, TaskUsage,
+    EventPayload, SessionEvent, TaskListItem, TaskListStatus, TaskUsage,
 };
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -15,6 +15,7 @@ use crate::app::{
     AppState, ChatRowTarget, RunningTask, TASK_TYPE_AGENT, TASK_TYPE_BASH, TaskOutcome,
     TaskOverview, format_task_duration, is_agent_tool, task_outcome,
 };
+use crate::images::{ImageRef, InlineImages, THUMB_ROWS, image_caption};
 use crate::theme::Theme;
 
 type Entries = Vec<(Line<'static>, Option<ChatRowTarget>)>;
@@ -516,7 +517,16 @@ fn push_step_line(
         ..
     } = step
     {
-        push_tool_image_line(entries, t, guide, file, *width, *height);
+        let image = ImageRef::from_deliverable(file, *width, *height);
+        push_image_entries(
+            entries,
+            t,
+            None,
+            guide,
+            Style::default().fg(t.border),
+            Style::default(),
+            &image,
+        );
         return;
     }
     let guide_span = Span::styled(guide, Style::default().fg(t.border));
@@ -800,27 +810,44 @@ pub(super) fn push_task_list(entries: &mut Entries, t: &Theme, items: &[TaskList
     entries.push((Line::from(""), None));
 }
 
-/// `[image: name WxH]  open` row; clicking opens the stored image in the system viewer.
-pub(super) fn push_tool_image_line(
+/// Rows reserved for an image thumbnail (when `images` draws them) and the image's caption
+/// line `🖼 name · W×H · size`. Clicking either opens the image viewer. `guide` prefixes
+/// every row (a rail or indent), `row_style` styles the whole row (card background).
+pub(super) fn push_image_entries(
     entries: &mut Entries,
     t: &Theme,
+    images: Option<&InlineImages>,
     guide: &'static str,
-    file: &DeliverableFile,
-    width: Option<u32>,
-    height: Option<u32>,
+    guide_style: Style,
+    row_style: Style,
+    image: &ImageRef,
 ) {
+    let thumbnails = images.is_some_and(InlineImages::thumbnails_enabled);
+    let dims = images.and_then(|i| i.dims(&image.key));
+    if thumbnails && let Some(images) = images {
+        images.register(image);
+        let indent = unicode_width::UnicodeWidthStr::width(guide) as u16;
+        for row in 0..THUMB_ROWS {
+            entries.push((
+                Line::from(Span::styled(guide, guide_style)).style(row_style),
+                Some(ChatRowTarget::ImageThumb {
+                    key: image.key.clone(),
+                    row,
+                    indent,
+                }),
+            ));
+        }
+    }
     entries.push((
         Line::from(vec![
-            Span::styled(guide, Style::default().fg(t.border)),
+            Span::styled(guide, guide_style),
             Span::styled(
-                format!(
-                    "[image: {}]",
-                    hespa_proto::tool_image_label(&file.filename, width, height)
-                ),
-                Style::default().fg(t.accent_secondary),
+                image_caption(image, dims),
+                row_style.fg(t.accent_secondary),
             ),
-            Span::styled("  open", Style::default().fg(t.text_muted)),
-        ]),
-        Some(ChatRowTarget::Deliverable(file.path.clone())),
+            Span::styled("  click or v to view", row_style.fg(t.text_muted)),
+        ])
+        .style(row_style),
+        Some(ChatRowTarget::Image(image.key.clone())),
     ));
 }

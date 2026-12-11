@@ -944,6 +944,9 @@ pub(super) fn draw_modal(frame: &mut Frame<'_>, area: Rect, state: &AppState) {
         Modal::OutputPager(pager) => {
             super::modals_pager::draw_output_pager(frame, area, state, pager);
         }
+        Modal::ImageViewer(viewer) => {
+            crate::images::draw_image_viewer(frame, area, state, viewer);
+        }
         Modal::Kanban { .. } | Modal::Hooks { .. } => {
             draw_v04_modal(frame, area, state);
         }
