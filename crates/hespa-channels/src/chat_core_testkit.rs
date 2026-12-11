@@ -391,7 +391,7 @@ impl ChatTransport for FakeTransport {
     async fn send(&self, message: OutboundMessage) -> Result<Option<String>, ChannelError> {
         if self
             .reject_next
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .is_ok()
         {
             return Err(ChannelError::Rejected {
