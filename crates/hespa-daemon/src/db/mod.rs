@@ -15,6 +15,7 @@ mod identity;
 mod jobs;
 mod kanban;
 mod migrations;
+mod persona_file;
 mod plans;
 mod retention;
 mod rooms;
@@ -39,7 +40,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 pub use autopilot::ParkedJobRunRow;
-pub use bots::persona_filename;
+pub use bots::{BotUpdate, persona_filename};
+pub use persona_file::{PERSONA_END, PERSONA_START};
 pub(crate) use jobs::normalize_schedule_spec;
 pub use kanban::{CreateKanbanSpec, UpdateKanbanPatch};
 pub use retention::{DbPageStats, SessionPrune};

@@ -1469,7 +1469,7 @@ impl<T: ChatTransport> CoreState<T> {
                 self.bots.push(bot);
                 self.sessions_by_bot.insert(bot_id, vec![main_session]);
             }
-            ServerFrame::BotUpdated { bot } => {
+            ServerFrame::BotUpdated { bot, .. } => {
                 match self.bots.iter_mut().find(|b| b.id == bot.id) {
                     Some(existing) => *existing = bot,
                     None => self.bots.push(bot),

@@ -191,7 +191,7 @@ pub(crate) async fn store_api_key(
     send_frame(ws, &ClientFrame::SetBotApiKey { bot_id, api_key }).await?;
     loop {
         match recv_frame(ws).await? {
-            ServerFrame::BotUpdated { bot } if bot.id == bot_id => return Ok(bot),
+            ServerFrame::BotUpdated { bot, .. } if bot.id == bot_id => return Ok(bot),
             ServerFrame::Error { message, .. } => bail!("{message}"),
             _ => {}
         }
@@ -501,12 +501,13 @@ pub async fn run_bot_command(
                         permissions: permissions.map(Into::into),
                         auth_mode,
                         isolated_profile: isolated_profile.map(CliProfileSetting::to_setting),
+                        force_persona: false,
                     },
                 },
             )
             .await?;
             match recv_frame(&mut ws).await? {
-                ServerFrame::BotUpdated { bot } => {
+                ServerFrame::BotUpdated { bot, .. } => {
                     let bot = match api_key {
                         Some(key) => store_api_key(&mut ws, bot.id, key).await?,
                         None => bot,

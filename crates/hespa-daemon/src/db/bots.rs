@@ -6,15 +6,23 @@ use std::path::Path;
 use chrono::Utc;
 use hespa_proto::{
     AcpAgentConfig, AuthMode, Bot, CreateBotSpec, CreateLibraryItemSpec, EngineKind, HostNode,
-    LibraryItem, LibraryItemKind, PermissionMode, ReasoningEffort, Session, SessionKind,
-    SessionStatus, UpdateBotSpec,
+    LibraryItem, LibraryItemKind, PermissionMode, PersonaFileStatus, PersonaFileSync,
+    PersonaSyncReport, ReasoningEffort, Session, SessionKind, SessionStatus, UpdateBotSpec,
 };
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
-use super::user_core::normalize_user_core;
+use super::persona_file::{PersonaRewrite, render_persona_file, rewrite_persona};
+use super::user_core::all_persona_filenames;
 use super::{DbError, Store, parse_rfc3339_or_now};
-use super::{USER_CORE_END, USER_CORE_START};
+
+/// Result of [`Store::update_bot_reporting`].
+#[derive(Debug, Clone)]
+pub struct BotUpdate {
+    pub bot: Bot,
+    /// Set when persona files were checked (persona edit, `force_persona`, engine switch).
+    pub persona_sync: Option<PersonaSyncReport>,
+}
 
 /// Returns the engine-native persona/instructions filename inside a bot workspace.
 pub fn persona_filename(engine: EngineKind) -> &'static str {
@@ -26,30 +34,6 @@ pub fn persona_filename(engine: EngineKind) -> &'static str {
 }
 
 impl Store {
-    fn render_default_persona_md(&self, bot_name: &str, persona: &str) -> String {
-        let mut content = format!("# {bot_name}\n\n");
-        if !persona.trim().is_empty() {
-            content.push_str(persona.trim());
-            content.push_str("\n\n");
-        }
-        // Bare markers: `sync_workspace_user_core` fills them for the workspace (inline,
-        // or a reference to the git-excluded copy inside a git work tree).
-        content.push_str(USER_CORE_START);
-        content.push('\n');
-        content.push_str(USER_CORE_END);
-        content.push('\n');
-        content
-    }
-
-    /// Whether `existing` is still the default persona content seeded for `persona`
-    /// (ignoring the User Core block's current content and the legacy `@` import form).
-    fn is_default_persona_md(&self, existing: &str, bot_name: &str, persona: &str) -> bool {
-        let user_md = self.shared_user_md_path();
-        let expected = self.render_default_persona_md(bot_name, persona);
-        normalize_user_core(existing, &user_md).trim()
-            == normalize_user_core(&expected, &user_md).trim()
-    }
-
     pub fn list_bots(&self) -> Result<Vec<Bot>, DbError> {
         let conn = self.lock_conn();
         let mut stmt = conn.prepare(
@@ -137,7 +121,7 @@ impl Store {
         fs::create_dir_all(ws)?;
         let persona_path = ws.join(persona_filename(bot.engine));
         if !persona_path.exists() {
-            let content = self.render_default_persona_md(&bot.name, &bot.persona);
+            let content = render_persona_file(&bot.name, &bot.persona);
             fs::write(persona_path, content)?;
             self.sync_workspace_user_core(ws)?;
         }
@@ -190,10 +174,24 @@ impl Store {
         Ok((bot, main_session))
     }
 
-    /// Updates editable bot fields. Seeds or updates the engine-native persona file
-    /// (`CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`) only if it is absent or still matches
-    /// the default seeded content, leaving hand-edited files intact.
+    /// Updates editable bot fields and writes the persona into the bot's engine persona
+    /// files (see [`Store::update_bot_reporting`]).
     pub fn update_bot(&self, bot_id: Uuid, spec: &UpdateBotSpec) -> Result<Bot, DbError> {
+        Ok(self.update_bot_reporting(bot_id, spec)?.bot)
+    }
+
+    /// Updates editable bot fields. A persona edit (or `force_persona`) is written into
+    /// every persona file of the workspace (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) that
+    /// exists, plus the active engine's file when missing; an engine switch alone only
+    /// seeds or migrates the new engine's file. Only the managed persona region is
+    /// replaced (see `persona_file.rs`): evolved context, the User Core block and the
+    /// user's own text stay intact, and hand-edited legacy files are reported instead of
+    /// overwritten.
+    pub fn update_bot_reporting(
+        &self,
+        bot_id: Uuid,
+        spec: &UpdateBotSpec,
+    ) -> Result<BotUpdate, DbError> {
         let mut bot = self.get_bot(bot_id)?;
         let old_engine = bot.engine;
         let old_persona = bot.persona.clone();
@@ -251,48 +249,81 @@ impl Store {
             }
         }
 
-        if spec.persona.is_some() || spec.engine.is_some() {
-            let ws = Path::new(&bot.workspace_path);
-            let updated_md = self.render_default_persona_md(&bot.name, &bot.persona);
+        let persona_changed = bot.persona.trim() != old_persona.trim();
+        let engine_changed = bot.engine != old_engine;
+        let persona_sync = if persona_changed || spec.force_persona {
+            Some(self.sync_persona_files(&bot, &old_persona, true, spec.force_persona))
+        } else if engine_changed {
+            Some(self.sync_persona_files(&bot, &old_persona, false, false))
+        } else {
+            None
+        };
 
-            let target_file = ws.join(persona_filename(bot.engine));
-            let should_update = if target_file.exists() {
-                fs::read_to_string(&target_file)
-                    .map(|existing| self.is_default_persona_md(&existing, &bot.name, &old_persona))
-                    .unwrap_or(false)
+        Ok(BotUpdate { bot, persona_sync })
+    }
+
+    /// Writes `bot.persona` into its workspace persona files: all existing ones when
+    /// `all_files`, else only the active engine's. The active engine's file is created
+    /// when missing. Per-file I/O errors are reported as [`PersonaFileStatus::Failed`].
+    fn sync_persona_files(
+        &self,
+        bot: &Bot,
+        old_persona: &str,
+        all_files: bool,
+        force: bool,
+    ) -> PersonaSyncReport {
+        let ws = Path::new(&bot.workspace_path);
+        let active = persona_filename(bot.engine);
+        let user_md_path = self.shared_user_md_path();
+        let mut report = PersonaSyncReport::default();
+        // Active engine's file first: it is the one the next conversation reads.
+        let mut names = vec![active];
+        names.extend(all_persona_filenames().into_iter().filter(|n| *n != active));
+        for name in names {
+            let path = ws.join(name);
+            let is_active = name == active;
+            if !is_active && (!all_files || !path.is_file()) {
+                continue;
+            }
+            let result = if path.is_file() {
+                fs::read_to_string(&path).and_then(|existing| {
+                    match rewrite_persona(&existing, old_persona, &bot.persona, &user_md_path, force)
+                    {
+                        PersonaRewrite::Updated(content) => {
+                            fs::write(&path, content).map(|()| PersonaFileStatus::Updated)
+                        }
+                        PersonaRewrite::Unchanged => Ok(PersonaFileStatus::Unchanged),
+                        PersonaRewrite::HandEdited => Ok(PersonaFileStatus::HandEdited),
+                        PersonaRewrite::Unmanaged => Ok(PersonaFileStatus::Unmanaged),
+                    }
+                })
             } else {
-                true
+                fs::create_dir_all(ws)
+                    .and_then(|()| fs::write(&path, render_persona_file(&bot.name, &bot.persona)))
+                    .map(|()| PersonaFileStatus::Created)
             };
-            if should_update {
-                if let Some(parent) = target_file.parent() {
-                    let _ = fs::create_dir_all(parent);
+            let (status, detail) = match result {
+                Ok(status) => (status, None),
+                Err(err) => {
+                    tracing::warn!(bot = %bot.name, path = %path.display(), error = %err, "failed writing the persona file");
+                    (PersonaFileStatus::Failed, Some(err.to_string()))
                 }
-                let _ = fs::write(&target_file, &updated_md);
-            }
-
-            // If the engine changed alongside a persona edit, also keep the previous
-            // engine's persona file in sync only when it already exists and still
-            // matches the untouched default seeded content.
-            let old_filename = persona_filename(old_engine);
-            let new_filename = persona_filename(bot.engine);
-            if spec.persona.is_some() && old_filename != new_filename {
-                let old_file = ws.join(old_filename);
-                if old_file.exists()
-                    && fs::read_to_string(&old_file)
-                        .map(|existing| {
-                            self.is_default_persona_md(&existing, &bot.name, &old_persona)
-                        })
-                        .unwrap_or(false)
-                {
-                    let _ = fs::write(&old_file, &updated_md);
-                }
-            }
-            // Fill the freshly written bare markers (best effort, like the writes above;
-            // the next engine spawn retries).
-            let _ = self.sync_workspace_user_core(ws);
+            };
+            report.files.push(PersonaFileSync {
+                file: name.to_owned(),
+                path: path.display().to_string(),
+                status,
+                detail,
+            });
         }
-
-        Ok(bot)
+        if report.changed() {
+            // Fill freshly written bare User Core markers (best effort: the next engine
+            // spawn retries).
+            if let Err(err) = self.sync_workspace_user_core(ws) {
+                tracing::warn!(bot = %bot.name, error = %err, "failed refreshing the User Core block");
+            }
+        }
+        report
     }
 
     pub fn delete_bot(&self, bot_id: Uuid) -> Result<(), DbError> {

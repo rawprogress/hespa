@@ -1119,6 +1119,10 @@ pub enum ServerFrame {
     },
     BotUpdated {
         bot: Bot,
+        /// Set when the update touched the bot's persona files (persona edit or engine
+        /// switch): which files got the persona and which were left alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        persona_sync: Option<PersonaSyncReport>,
     },
     BotDeleted {
         bot_id: Uuid,

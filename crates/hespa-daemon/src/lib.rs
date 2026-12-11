@@ -292,7 +292,7 @@ mod tests {
         .await;
         let updated_bot =
             recv_until(&mut ws, |f| matches!(f, ServerFrame::BotUpdated { .. })).await;
-        if let ServerFrame::BotUpdated { bot } = updated_bot {
+        if let ServerFrame::BotUpdated { bot, .. } = updated_bot {
             assert_eq!(bot.persona, "Upgraded persona");
             assert_eq!(bot.model.as_deref(), Some("opus"));
             assert_eq!(bot.effort, ReasoningEffort::High);

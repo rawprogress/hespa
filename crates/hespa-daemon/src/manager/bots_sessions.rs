@@ -1,4 +1,6 @@
 use super::*;
+use crate::db::BotUpdate;
+use hespa_proto::PersonaSyncReport;
 
 impl SessionManager {
     pub fn get_bot(&self, bot_id: Uuid) -> Result<Bot, ManagerError> {
@@ -75,8 +77,16 @@ impl SessionManager {
             effective_spec.model = Some(None);
         }
 
-        let updated = self.store.update_bot(bot_id, &effective_spec)?;
-        let _ = self.tx.send(DaemonBroadcast::BotUpdated(updated.clone()));
+        let BotUpdate {
+            bot: updated,
+            persona_sync,
+        } = self.store.update_bot_reporting(bot_id, &effective_spec)?;
+        let persona_files_changed = persona_sync
+            .as_ref()
+            .is_some_and(PersonaSyncReport::changed);
+        let _ = self
+            .tx
+            .send(DaemonBroadcast::BotUpdated(updated.clone(), persona_sync));
 
         // Another ACP agent cannot resume the previous agent's sessions.
         let acp_agent_changed = updated.engine == EngineKind::Acp
@@ -112,9 +122,12 @@ impl SessionManager {
             || previous.acp != updated.acp
             || previous.isolated_profile != updated.isolated_profile
             || previous.auth_mode != updated.auth_mode
+            || persona_files_changed
         {
             // Effort, ACP args/env, the engine profile and the auth mode (key, endpoint)
             // are launch settings only: restart idle processes (resumed on next turn).
+            // Same after a persona file changed: engines read it when they start, so a
+            // fresh process picks it up where the engine re-reads it on resume.
             self.stop_idle_bot_processes(bot_id).await?;
         } else if previous.model != updated.model || previous.permissions != updated.permissions {
             self.switch_warm_processes_live(&previous, &updated).await?;

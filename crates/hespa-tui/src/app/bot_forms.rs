@@ -554,6 +554,7 @@ impl AppState {
                     permissions,
                     auth_mode: None,
                     isolated_profile,
+                    force_persona: false,
                 },
             ));
         }

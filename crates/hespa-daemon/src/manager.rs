@@ -186,7 +186,8 @@ pub enum DaemonBroadcast {
         bot: Bot,
         main_session: Session,
     },
-    BotUpdated(Bot),
+    /// A bot changed; the report is set when its persona files were touched.
+    BotUpdated(Bot, Option<hespa_proto::PersonaSyncReport>),
     BotDeleted(Uuid),
     JobUpdated(Job),
     JobDeleted(Uuid),

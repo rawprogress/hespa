@@ -431,4 +431,112 @@ pub struct UpdateBotSpec {
         deserialize_with = "deserialize_double_option"
     )]
     pub isolated_profile: Option<Option<bool>>,
+    /// Writes the persona into persona files whose persona text was edited by hand (the
+    /// "reset" for a [`PersonaFileStatus::HandEdited`] file). Only the persona text is
+    /// replaced: evolved context, the User Core block and anything after them stay intact.
+    /// Without `persona`, the bot's current persona is written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force_persona: bool,
 }
+
+/// What happened to one engine persona file (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`) of a
+/// bot workspace after a persona edit or engine switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts"))]
+#[serde(rename_all = "snake_case")]
+pub enum PersonaFileStatus {
+    /// The file was missing and has been created with the persona.
+    Created,
+    /// The persona text in the file was replaced.
+    Updated,
+    /// The file already carried the persona.
+    Unchanged,
+    /// The persona text in the file differs from the bot's previous persona (edited by
+    /// hand), so it was left alone. `UpdateBotSpec::force_persona` overwrites it.
+    HandEdited,
+    /// The file has no Hespa-managed structure (written by hand, or a project's own
+    /// instructions file), so Hespa never writes the persona into it.
+    Unmanaged,
+    /// Reading or writing the file failed (see [`PersonaFileSync::detail`]).
+    Failed,
+}
+
+/// One persona file in a [`PersonaSyncReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts"))]
+pub struct PersonaFileSync {
+    /// File name, e.g. `CLAUDE.md`.
+    pub file: String,
+    /// Absolute path of the file.
+    pub path: String,
+    pub status: PersonaFileStatus,
+    /// Error message for [`PersonaFileStatus::Failed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// How a persona edit (or engine switch) reached the bot's engine persona files. The engine
+/// reads its persona file when a conversation starts: running conversations keep the
+/// previous persona until `/clear` or a new thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, export_to = "proto.gen.ts"))]
+pub struct PersonaSyncReport {
+    #[serde(default)]
+    pub files: Vec<PersonaFileSync>,
+}
+
+impl PersonaSyncReport {
+    /// Whether at least one persona file was created or rewritten.
+    pub fn changed(&self) -> bool {
+        self.files.iter().any(|f| {
+            matches!(
+                f.status,
+                PersonaFileStatus::Created | PersonaFileStatus::Updated
+            )
+        })
+    }
+
+    /// Files the persona could not be written to (hand-edited, unmanaged or failed).
+    pub fn skipped(&self) -> impl Iterator<Item = &PersonaFileSync> {
+        self.files.iter().filter(|f| {
+            matches!(
+                f.status,
+                PersonaFileStatus::HandEdited
+                    | PersonaFileStatus::Unmanaged
+                    | PersonaFileStatus::Failed
+            )
+        })
+    }
+
+    /// One user-facing line per skipped file, e.g. for a CLI warning or TUI banner.
+    pub fn skipped_messages(&self) -> Vec<String> {
+        self.skipped()
+            .map(|f| match f.status {
+                PersonaFileStatus::HandEdited => format!(
+                    "{} was edited by hand, so the new persona was not written there. Edit {} directly, or overwrite its persona text (evolved context and the User Core block are kept).",
+                    f.file, f.path
+                ),
+                PersonaFileStatus::Failed => format!(
+                    "Could not write the new persona to {}: {}",
+                    f.path,
+                    f.detail.as_deref().unwrap_or("unknown error")
+                ),
+                _ => format!(
+                    "{} is not managed by Hespa (no Hespa markers), so the new persona was not written there. Edit {} directly.",
+                    f.file, f.path
+                ),
+            })
+            .collect()
+    }
+
+    /// Whether any skipped file can be fixed with `UpdateBotSpec::force_persona`.
+    pub fn has_hand_edited(&self) -> bool {
+        self.files
+            .iter()
+            .any(|f| f.status == PersonaFileStatus::HandEdited)
+    }
+}
+
+/// Shown after a persona file changed: engines read it when a conversation starts.
+pub const PERSONA_NEXT_CONVERSATION_NOTE: &str =
+    "The new persona applies from the next conversation (/clear or a new thread).";

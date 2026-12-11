@@ -143,7 +143,7 @@ impl SlackBridgeState {
                 self.bots.push(bot);
                 self.sessions_by_bot.insert(bot_id, vec![main_session]);
             }
-            ServerFrame::BotUpdated { bot } => {
+            ServerFrame::BotUpdated { bot, .. } => {
                 let bot_id = bot.id;
                 if let Some(existing) = self.bots.iter_mut().find(|b| b.id == bot_id) {
                     *existing = bot.clone();

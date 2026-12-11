@@ -152,14 +152,14 @@ fn ensure_git_excluded(exclude: &Path) -> std::io::Result<()> {
 }
 
 /// Byte range of the managed block (markers included) in `text`.
-fn block_span(text: &str) -> Option<(usize, usize)> {
+pub(crate) fn block_span(text: &str) -> Option<(usize, usize)> {
     let start = text.find(USER_CORE_START)?;
     let rel_end = text[start..].find(USER_CORE_END)?;
     Some((start, start + rel_end + USER_CORE_END.len()))
 }
 
 /// Byte range of the legacy `@<user_md_path>` import line (without its newline).
-fn legacy_line_span(text: &str, user_md_path: &Path) -> Option<(usize, usize)> {
+pub(crate) fn legacy_line_span(text: &str, user_md_path: &Path) -> Option<(usize, usize)> {
     let legacy = format!("@{}", user_md_path.display());
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
