@@ -9,9 +9,9 @@ use std::time::Duration;
 use hespa_proto::{MAX_INLINE_IMAGE_BYTES, sniff_raster_image};
 use image::{DynamicImage, ImageFormat, ImageReader, Limits};
 use ratatui::layout::Size;
-use ratatui_image::Resize;
 use ratatui_image::picker::Picker;
 use ratatui_image::sliced::SlicedProtocol;
+use ratatui_image::{FilterType, Resize};
 
 use super::{ImageSource, Job, JobResult, MASTER_MAX_EDGE};
 
@@ -28,7 +28,10 @@ const DEMO_ASSETS: &[(&str, &[u8])] = &[
         "image-1a2b3c4d.png",
         include_bytes!("../../assets/demo/image-1a2b3c4d.png"),
     ),
-    ("auth-flow.png", include_bytes!("../../assets/demo/auth-flow.png")),
+    (
+        "auth-flow.png",
+        include_bytes!("../../assets/demo/auth-flow.png"),
+    ),
 ];
 
 /// Bytes of the demo image named like the basename of `path`.
@@ -67,7 +70,10 @@ impl FetchConfig {
         let client = if demo {
             None
         } else {
-            reqwest::Client::builder().timeout(FETCH_TIMEOUT).build().ok()
+            reqwest::Client::builder()
+                .timeout(FETCH_TIMEOUT)
+                .build()
+                .ok()
         };
         Self {
             http_base: if demo { None } else { http_base },
@@ -176,9 +182,21 @@ pub fn decode_image(bytes: &[u8]) -> Result<(DynamicImage, u32, u32), String> {
     Ok((image, width, height))
 }
 
-/// Encodes `image` fitted into `size` cells for the picker's protocol (never upscaled).
-pub(super) fn encode(picker: &Picker, image: DynamicImage, size: Size) -> Result<SlicedProtocol, String> {
-    SlicedProtocol::new_with_resize(picker, image, size, Resize::Fit(None)).map_err(|e| e.to_string())
+/// Encodes `image` fitted into `size` cells for the picker's protocol: shrunk to fit, and
+/// with `upscale` also enlarged to fill (the viewer).
+pub(super) fn encode(
+    picker: &Picker,
+    image: DynamicImage,
+    size: Size,
+    upscale: bool,
+) -> Result<SlicedProtocol, String> {
+    let filter = Some(FilterType::Triangle);
+    let resize = if upscale {
+        Resize::Scale(filter)
+    } else {
+        Resize::Fit(filter)
+    };
+    SlicedProtocol::new_with_resize(picker, image, size, resize).map_err(|e| e.to_string())
 }
 
 /// Reads a regular file of at most [`MAX_INLINE_IMAGE_BYTES`].
@@ -221,7 +239,10 @@ async fn fetch_http(cfg: &FetchConfig, url: &str) -> Result<Vec<u8>, String> {
 
 /// Bytes of `source`: the demo asset, the local file (daemon on this machine) or the
 /// daemon's HTTP endpoint.
-pub(super) async fn fetch_bytes(cfg: &FetchConfig, source: &ImageSource) -> Result<Vec<u8>, String> {
+pub(super) async fn fetch_bytes(
+    cfg: &FetchConfig,
+    source: &ImageSource,
+) -> Result<Vec<u8>, String> {
     if cfg.demo {
         return demo_asset(source.path())
             .map(<[u8]>::to_vec)
@@ -265,10 +286,17 @@ pub(super) async fn run_job(cfg: &FetchConfig, picker: Picker, job: Job) -> JobR
                 Err(error) => JobResult::LoadFailed { key, error },
             }
         }
-        Job::Encode { hash, image, size } => {
-            let key = (hash, size.width, size.height);
-            let encoded =
-                tokio::task::spawn_blocking(move || encode(&picker, (*image).clone(), size)).await;
+        Job::Encode {
+            hash,
+            image,
+            size,
+            upscale,
+        } => {
+            let key = (hash, size.width, size.height, upscale);
+            let encoded = tokio::task::spawn_blocking(move || {
+                encode(&picker, (*image).clone(), size, upscale)
+            })
+            .await;
             match encoded {
                 Ok(Ok(protocol)) => JobResult::Encoded {
                     key,

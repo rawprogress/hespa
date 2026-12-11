@@ -114,14 +114,18 @@ pub(super) async fn attachment_image_handler(
         Ok((events, _)) => events,
         Err(_) => return not_found(),
     };
-    let path = events.iter().find(|ev| ev.seq == seq).and_then(|ev| match &ev.payload {
-        hespa_proto::EventPayload::UserMessage { attachments, .. } => match attachments.get(index)
-        {
-            Some(hespa_proto::Attachment::Image { path, .. }) => Some(path.clone()),
+    let path = events
+        .iter()
+        .find(|ev| ev.seq == seq)
+        .and_then(|ev| match &ev.payload {
+            hespa_proto::EventPayload::UserMessage { attachments, .. } => {
+                match attachments.get(index) {
+                    Some(hespa_proto::Attachment::Image { path, .. }) => Some(path.clone()),
+                    _ => None,
+                }
+            }
             _ => None,
-        },
-        _ => None,
-    });
+        });
     let Some(path) = path else {
         return not_found();
     };
@@ -150,7 +154,10 @@ pub(super) async fn attachment_image_handler(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
     );
-    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("inline"));
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("inline"),
+    );
     (StatusCode::OK, headers, bytes).into_response()
 }
 

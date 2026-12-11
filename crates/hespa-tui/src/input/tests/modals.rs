@@ -616,7 +616,9 @@ fn image_slash_command_opens_the_viewer_at_the_newest_image_of_the_demo_thread()
     let mut state = AppState::new(Theme::neutral(), true, PathBuf::from("/tmp/bots"));
     state.motion.intro = None;
     select_session_titled(&mut state, "ws-auth-audit");
-    assert!(super::super::modals_image::open_image_viewer(&mut state, None));
+    assert!(super::super::modals_image::open_image_viewer(
+        &mut state, None
+    ));
     let Modal::ImageViewer(viewer) = &state.modal else {
         panic!("viewer expected, got {:?}", state.modal);
     };

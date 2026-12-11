@@ -11,8 +11,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 
 use super::chat_tasks::{
-    TaskIndex, TaskListPlacement, has_running_agent, push_agent_card, push_orphan_step,
-    push_image_entries, push_task_finished_line, push_task_list, push_task_started_line,
+    TaskIndex, TaskListPlacement, has_running_agent, push_agent_card, push_image_entries,
+    push_orphan_step, push_task_finished_line, push_task_list, push_task_started_line,
 };
 use super::widgets::fill_surface;
 use super::{SPINNER_FRAMES, attachment_label, summarize_tool_input};
@@ -773,7 +773,8 @@ fn build_history_entries(state: &AppState, wrap_width: Option<usize>) -> History
                     ..
                 } => {
                     if let Some(file) = file {
-                        let image = crate::images::ImageRef::from_deliverable(file, *width, *height);
+                        let image =
+                            crate::images::ImageRef::from_deliverable(file, *width, *height);
                         push_image_entries(
                             &mut entries,
                             t,

@@ -15,7 +15,7 @@ use ratatui::Frame;
 use ratatui::layout::{Rect, Size};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Clear, Paragraph};
 use ratatui_image::sliced::{SignedPosition, SlicedImage};
 
 use super::{Drawable, ImageViewerState, InlineImages, RenderMode, image_caption};
@@ -74,11 +74,18 @@ pub(crate) fn paint_chat_images(
         };
         let first_y = text_area.y.saturating_add(row_idx as u16);
         let x = text_area.x.saturating_add(*indent);
-        match images.drawable(&image, InlineImages::thumb_size()) {
+        match images.drawable(&image, InlineImages::thumb_size(), false) {
             Drawable::Ready(protocol) => {
                 let size = protocol.size();
                 if indent.saturating_add(size.width) > text_area.width {
-                    label(frame, text_area, x, first_y, "widen the window to see the image", muted);
+                    label(
+                        frame,
+                        text_area,
+                        x,
+                        first_y,
+                        "widen the window to see the image",
+                        muted,
+                    );
                 } else if pixels_ok {
                     let top = row_idx as i32 - i32::from(*row);
                     let position = SignedPosition {
@@ -110,6 +117,7 @@ pub(crate) fn draw_image_viewer(
     viewer: &ImageViewerState,
 ) {
     let t = &state.theme;
+    frame.render_widget(Clear, area);
     fill_surface(frame, area, t.bg);
     state.last_floating_modal_rect.set(area);
     let Some(image) = viewer.current() else {
@@ -169,12 +177,18 @@ pub(crate) fn draw_image_viewer(
         let w = unicode_width::UnicodeWidthStr::width(text) as u16;
         let x = body.x + body.width.saturating_sub(w) / 2;
         let y = body.y + (body.height / 2).saturating_add(dy).min(body.height - 1);
-        (Rect::new(x, y, w.min(body.width), 1), Line::from(Span::styled(text.to_owned(), style)))
+        (
+            Rect::new(x, y, w.min(body.width), 1),
+            Line::from(Span::styled(text.to_owned(), style)),
+        )
     };
     let muted = Style::default().fg(t.text_muted);
     if !state.images.mode.draws_pixels() {
         for (dy, text) in [
-            (0, "Image previews are off in this terminal ([tui] image_protocol)."),
+            (
+                0,
+                "Image previews are off in this terminal ([tui] image_protocol).",
+            ),
             (1, "Press o to open the image in the system viewer."),
         ] {
             let (rect, line) = center(text, dy, muted);
@@ -184,7 +198,7 @@ pub(crate) fn draw_image_viewer(
     }
     match state
         .images
-        .drawable(image, Size::new(body.width, body.height))
+        .drawable(image, Size::new(body.width, body.height), true)
     {
         Drawable::Ready(protocol) => {
             let size = protocol.size();
@@ -217,4 +231,3 @@ pub(crate) fn draw_image_viewer(
         }
     }
 }
-

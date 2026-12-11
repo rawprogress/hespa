@@ -1724,7 +1724,9 @@ async fn attachment_image_endpoint_serves_only_stored_raster_image_attachments()
     assert_eq!(&body[..], png);
 
     assert_eq!(
-        get(format!("/attachments/{}/{seq}/1", main.id)).await.status(),
+        get(format!("/attachments/{}/{seq}/1", main.id))
+            .await
+            .status(),
         StatusCode::FORBIDDEN
     );
     // A file attachment, an index past the end, another seq and another session: not found.
@@ -1734,7 +1736,11 @@ async fn attachment_image_endpoint_serves_only_stored_raster_image_attachments()
         format!("/attachments/{}/{}/0", main.id, seq + 5),
         format!("/attachments/{}/{seq}/0", Uuid::new_v4()),
     ] {
-        assert_eq!(get(uri.clone()).await.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(
+            get(uri.clone()).await.status(),
+            StatusCode::NOT_FOUND,
+            "{uri}"
+        );
     }
 
     // Non-loopback Host without credentials is rejected like /deliverables.

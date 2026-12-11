@@ -13,6 +13,9 @@
 
 mod loader;
 mod paint;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -84,7 +87,11 @@ pub struct ImageRef {
 
 impl ImageRef {
     /// A stored deliverable or tool-result image.
-    pub fn from_deliverable(file: &DeliverableFile, width: Option<u32>, height: Option<u32>) -> Self {
+    pub fn from_deliverable(
+        file: &DeliverableFile,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Self {
         Self {
             key: format!("d:{}", file.id),
             source: ImageSource::Deliverable {
@@ -172,8 +179,7 @@ pub fn thread_images(session_id: Uuid, events: &[hespa_proto::SessionEvent]) -> 
         match payload {
             EventPayload::UserMessage { attachments, .. } => {
                 for (index, att) in attachments.iter().enumerate() {
-                    if let Some(image) = ImageRef::from_attachment(session_id, ev.seq, index, att)
-                    {
+                    if let Some(image) = ImageRef::from_attachment(session_id, ev.seq, index, att) {
                         push(image, &mut out);
                     }
                 }
@@ -357,15 +363,20 @@ pub(crate) enum Drawable {
     Failed(String),
 }
 
-type EncodingKey = (u64, u16, u16);
+/// (content hash, columns, rows, upscale).
+type EncodingKey = (u64, u16, u16, bool);
 
 /// Work for the background pool.
 enum Job {
-    Load { key: String, source: ImageSource },
+    Load {
+        key: String,
+        source: ImageSource,
+    },
     Encode {
         hash: u64,
         image: Arc<DynamicImage>,
         size: Size,
+        upscale: bool,
     },
 }
 
@@ -487,7 +498,7 @@ pub struct InlineImages {
     encodings: RefCell<EncodingCache>,
     /// Loads the render pass asked for (deduplicated in [`Self::tick`]).
     wanted_loads: RefCell<Vec<(String, ImageSource)>>,
-    wanted_encodes: RefCell<Vec<(u64, Size)>>,
+    wanted_encodes: RefCell<Vec<(u64, Size, bool)>>,
     /// Bumped whenever a load finishes (captions learn pixel sizes).
     rev: Cell<u64>,
 }
@@ -584,9 +595,10 @@ impl InlineImages {
         Size::new(THUMB_MAX_COLS, THUMB_ROWS)
     }
 
-    /// The encoding of `image` fitted into `size` cells, queueing the load or encode that is
-    /// missing. Called from the render pass.
-    pub(crate) fn drawable(&self, image: &ImageRef, size: Size) -> Drawable {
+    /// The encoding of `image` fitted into `size` cells (scaled up to fill it when `upscale`,
+    /// for the viewer), queueing the load or encode that is missing. Called from the render
+    /// pass.
+    pub(crate) fn drawable(&self, image: &ImageRef, size: Size, upscale: bool) -> Drawable {
         if !self.mode.draws_pixels() {
             return Drawable::Failed("image rendering is off".to_owned());
         }
@@ -605,7 +617,7 @@ impl InlineImages {
             Some(LoadState::Failed(err)) => return Drawable::Failed(err),
             Some(LoadState::Ready { hash, .. }) => hash,
         };
-        let key = (hash, size.width, size.height);
+        let key = (hash, size.width, size.height, upscale);
         let status = match self.encodings.borrow().slots.get(&key) {
             Some(Encoding::Ready(protocol)) => Some(Ok(Arc::clone(protocol))),
             Some(Encoding::Pending) => return Drawable::Loading,
@@ -622,7 +634,7 @@ impl InlineImages {
                 self.encodings
                     .borrow_mut()
                     .insert(key, Encoding::Pending, MAX_ENCODINGS);
-                self.wanted_encodes.borrow_mut().push((hash, size));
+                self.wanted_encodes.borrow_mut().push((hash, size, upscale));
                 Drawable::Loading
             }
         }
@@ -687,21 +699,33 @@ impl InlineImages {
             }
         }
         let encodes = std::mem::take(&mut *self.wanted_encodes.borrow_mut());
-        for (hash, size) in encodes {
+        for (hash, size, upscale) in encodes {
             let master = self.masters.borrow_mut().get(hash);
             match master {
-                Some(image) => spawn_job(worker, Job::Encode { hash, image, size }),
+                Some(image) => spawn_job(
+                    worker,
+                    Job::Encode {
+                        hash,
+                        image,
+                        size,
+                        upscale,
+                    },
+                ),
                 None => {
                     // Dropped from the memory budget: decode again, then encode.
-                    self.encodings
-                        .borrow_mut()
-                        .slots
-                        .remove(&(hash, size.width, size.height));
+                    self.encodings.borrow_mut().slots.remove(&(
+                        hash,
+                        size.width,
+                        size.height,
+                        upscale,
+                    ));
                     let stale: Vec<String> = self
                         .states
                         .borrow()
                         .iter()
-                        .filter(|(_, s)| matches!(s, LoadState::Ready { hash: h, .. } if *h == hash))
+                        .filter(
+                            |(_, s)| matches!(s, LoadState::Ready { hash: h, .. } if *h == hash),
+                        )
                         .map(|(k, _)| k.clone())
                         .collect();
                     for key in stale {
@@ -717,17 +741,18 @@ impl InlineImages {
     /// Decodes `bytes` for `image` and encodes it at `sizes` on the calling thread (tests
     /// and snapshots, which need finished images without a runtime).
     #[cfg(test)]
-    pub fn load_now(&mut self, image: &ImageRef, bytes: &[u8], sizes: &[Size]) {
+    pub fn load_now(&mut self, image: &ImageRef, bytes: &[u8], sizes: &[(Size, bool)]) {
         let Some(picker) = self.picker.clone() else {
             return;
         };
         match decode_image(bytes) {
             Ok((decoded, width, height)) => {
                 let hash = loader::content_hash(bytes);
-                for size in sizes {
-                    if let Ok(protocol) = loader::encode(&picker, decoded.clone(), *size) {
+                for (size, upscale) in sizes {
+                    if let Ok(protocol) = loader::encode(&picker, decoded.clone(), *size, *upscale)
+                    {
                         self.encodings.borrow_mut().insert(
-                            (hash, size.width, size.height),
+                            (hash, size.width, size.height, *upscale),
                             Encoding::Ready(Arc::new(protocol)),
                             MAX_ENCODINGS,
                         );

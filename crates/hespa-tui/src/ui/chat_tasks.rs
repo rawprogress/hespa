@@ -3,9 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hespa_proto::{
-    EventPayload, SessionEvent, TaskListItem, TaskListStatus, TaskUsage,
-};
+use hespa_proto::{EventPayload, SessionEvent, TaskListItem, TaskListStatus, TaskUsage};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use uuid::Uuid;
@@ -841,10 +839,7 @@ pub(super) fn push_image_entries(
     entries.push((
         Line::from(vec![
             Span::styled(guide, guide_style),
-            Span::styled(
-                image_caption(image, dims),
-                row_style.fg(t.accent_secondary),
-            ),
+            Span::styled(image_caption(image, dims), row_style.fg(t.accent_secondary)),
             Span::styled("  click or v to view", row_style.fg(t.text_muted)),
         ])
         .style(row_style),

@@ -306,3 +306,79 @@ async fn snapshot_command_palette() {
     };
     insta::assert_snapshot!("command_palette", text(W, H, &state));
 }
+
+/// Selects the demo thread `title` (the `ws-auth-audit` thread carries an attached sketch
+/// and a tool screenshot).
+fn select_thread(state: &mut AppState, title: &str) {
+    let sid = state
+        .sessions_by_bot
+        .values()
+        .flatten()
+        .find(|s| s.title == title)
+        .map(|s| s.id)
+        .unwrap();
+    state.selected_session_id = Some(sid);
+}
+
+/// Half-block thumbnails with both demo images decoded synchronously.
+fn demo_with_halfblock_images() -> AppState {
+    use crate::images::{InlineImages, RenderMode, demo_asset, thread_images};
+    let mut state = demo(Theme::neutral());
+    select_thread(&mut state, "ws-auth-audit");
+    state.images.init_for_tests(
+        ratatui_image::picker::Picker::halfblocks(),
+        RenderMode::Halfblocks,
+    );
+    let sid = state.selected_session_id.unwrap();
+    let images = thread_images(sid, &state.events_by_session[&sid]);
+    assert_eq!(images.len(), 2);
+    for image in &images {
+        let bytes = demo_asset(image.source.path()).unwrap();
+        state.images.load_now(
+            image,
+            bytes,
+            &[
+                (InlineImages::thumb_size(), false),
+                (ratatui::layout::Size::new(W - 2, H - 4), true),
+            ],
+        );
+    }
+    state
+}
+
+#[test]
+fn snapshot_chat_images_halfblocks_and_scroll_clipping() {
+    // Newest image (tool screenshot) at the bottom of the thread.
+    let mut state = demo_with_halfblock_images();
+    insta::assert_snapshot!("chat_image_halfblocks_bottom", text(W, H, &state));
+    // The attached sketch in the first user message, at the top.
+    state.scroll_offset = u16::MAX;
+    insta::assert_snapshot!("chat_image_halfblocks_top", text(W, H, &state));
+    // Scrolled so the screenshot is cut by the bottom edge: only its visible rows draw.
+    state.scroll_offset = 4;
+    let screen = text(W, H, &state);
+    assert!(screen.contains('▀'), "{screen}");
+    insta::assert_snapshot!("chat_image_halfblocks_clipped", screen);
+}
+
+#[test]
+fn snapshot_chat_image_placeholder_lines() {
+    // No graphics (dumb terminal, `image_protocol = "off"`): one metadata line per image.
+    let mut state = demo(Theme::neutral());
+    select_thread(&mut state, "ws-auth-audit");
+    let screen = text(W, H, &state);
+    assert!(!screen.contains('▀'));
+    insta::assert_snapshot!("chat_image_placeholder", screen);
+}
+
+#[test]
+fn snapshot_image_viewer_overlay() {
+    let mut state = demo_with_halfblock_images();
+    assert!(crate::input::modals_image::open_image_viewer(
+        &mut state, None
+    ));
+    insta::assert_snapshot!("image_viewer_halfblocks", text(W, H, &state));
+    // Off: metadata and how to open it externally.
+    state.images.mode = crate::images::RenderMode::Placeholder;
+    insta::assert_snapshot!("image_viewer_off", text(W, H, &state));
+}

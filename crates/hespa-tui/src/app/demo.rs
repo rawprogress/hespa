@@ -2,17 +2,17 @@
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use hespa_proto::{
-    AcpPresetInfo, Attachment, AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig, ChannelKind,
-    ChannelPairingCode, Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD, DeliverableFile,
-    DeliverableKind, DeliveryTarget, EngineAvailability, EngineKind, EngineModelInfo, EngineQuota,
-    EpistemicState, EventPayload, EvolutionArtifactKind, EvolutionCampaign,
-    EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus, EvolutionVariant,
-    EvolutionVariantStatus, FrictionEpisode, FrictionKind, GateStage, GoalContract, GoalStatus,
-    HookAction, HookConfig, HookEvent, HostNode, Job, JobAction, JobDelivery, JobKind, JobRun,
-    JobRunOutcome, JobTarget, KanbanBoardSettings, KanbanCiBatch, KanbanCiRun, KanbanCiState,
-    KanbanComment, KanbanMergeState, KanbanPlan, KanbanPlanStatus, KanbanPrFeedback,
-    KanbanPrFeedbackKind, KanbanShipMode, KanbanShipState, KanbanStatus, KanbanTask,
-    KanbanWorkspaceMode, KnowledgeDoc, KnowledgeSource, LibraryItem, LibraryItemKind,
+    AcpPresetInfo, Attachment, AuditEntry, AuthMode, Bot, BotCostSummary, BotSandboxConfig,
+    ChannelKind, ChannelPairingCode, Checkpoint, ContextUsage, DEFAULT_KANBAN_BOARD,
+    DeliverableFile, DeliverableKind, DeliveryTarget, EngineAvailability, EngineKind,
+    EngineModelInfo, EngineQuota, EpistemicState, EventPayload, EvolutionArtifactKind,
+    EvolutionCampaign, EvolutionCampaignStatus, EvolutionCandidate, EvolutionCandidateStatus,
+    EvolutionVariant, EvolutionVariantStatus, FrictionEpisode, FrictionKind, GateStage,
+    GoalContract, GoalStatus, HookAction, HookConfig, HookEvent, HostNode, Job, JobAction,
+    JobDelivery, JobKind, JobRun, JobRunOutcome, JobTarget, KanbanBoardSettings, KanbanCiBatch,
+    KanbanCiRun, KanbanCiState, KanbanComment, KanbanMergeState, KanbanPlan, KanbanPlanStatus,
+    KanbanPrFeedback, KanbanPrFeedbackKind, KanbanShipMode, KanbanShipState, KanbanStatus,
+    KanbanTask, KanbanWorkspaceMode, KnowledgeDoc, KnowledgeSource, LibraryItem, LibraryItemKind,
     LibraryItemMeta, MemoryFact, MemoryStats, ParetoStatus, ParkKind, PendingPermission,
     PermissionMode, PostfachItem, ProposalStatus, QualityGate, QuotaPolicy, QuotaSource,
     QuotaStats, QuotaStatus, QuotaWindow, RateLimitStatus, ReasoningEffort, RemoteHostState, Room,
@@ -2472,8 +2472,8 @@ impl AppState {
             ),
         );
         push(24, tool_result("toolu_demo_screenshot", ""));
-        let screenshot_bytes = crate::images::demo_asset("image-1a2b3c4d.png")
-            .map_or(0, |bytes| bytes.len() as u64);
+        let screenshot_bytes =
+            crate::images::demo_asset("image-1a2b3c4d.png").map_or(0, |bytes| bytes.len() as u64);
         push(
             24,
             EventPayload::ToolImage {
